@@ -6,11 +6,14 @@ import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headle
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
-// A mark inside a span-written mark (a link or a code span inside an authorship, flag, approval,
-// comment, suggestion or ask span) is written as before the span's text took the writer's own
-// escapes, wherever that writing loses no text: only the text under the span gains escapes.
-// Each row's bytes are the ones the fork's inline renderer writes for it, and each reads back as
-// the document it was written from.
+// A link or a code span inside a span-written mark (an authorship, flag, approval, comment,
+// suggestion or ask span) is written inside the span as the same writer writes it without the
+// span's mark: taking the span's two tags out of the marked paragraph's bytes leaves the bytes of
+// the unmarked paragraph. So the marked paragraph reads back as the unmarked one does, with the
+// span's mark over all its text and no other mark lost or added. Each row is a mark the writer
+// writes in a form plain text under the span never takes: a link whose words are its web or email
+// address (`<http://zed.com>`, `<zed@zed.com>`) and a code span holding a backtick (``` ``a`b`` ```).
+// The headless engine and the live editor are each held to their own unmarked writing.
 
 const {
   marks,
@@ -23,11 +26,12 @@ const {
   )
 );
 
+type SpanMark = (typeof marks)[number];
+
 interface Row {
   readonly name: string;
   readonly text: string;
   readonly inner: readonly DocumentMarkJSON[];
-  readonly written: string;
 }
 
 const rows: readonly Row[] = [
@@ -35,19 +39,16 @@ const rows: readonly Row[] = [
     name: "a link whose words are its web address",
     text: "http://zed.com",
     inner: [{ type: "link", attrs: { href: "http://zed.com", title: null } }],
-    written: "[http://zed.com](http://zed.com)",
   },
   {
     name: "a link whose words are its email address",
     text: "zed@zed.com",
     inner: [{ type: "link", attrs: { href: "mailto:zed@zed.com", title: null } }],
-    written: "[zed@zed.com](mailto:zed@zed.com)",
   },
   {
     name: "a code span holding a backtick",
     text: "a`b",
     inner: [{ type: "inlineCode" }],
-    written: "`` a`b ``",
   },
 ];
 
@@ -56,25 +57,27 @@ beforeAll(async () => {
   engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
 });
 
-function paragraph(row: Row, mark: (typeof marks)[number]): DocumentJSON {
-  const span = { type: mark.mark, attrs: mark.attrs };
+function paragraph(row: Row, mark?: SpanMark): DocumentJSON {
+  const span = mark ? [{ type: mark.mark, attrs: mark.attrs }] : [];
   return {
     type: "doc",
     content: [
       {
         type: "paragraph",
         content: [
-          { type: "text", text: "see ", marks: [span] },
-          { type: "text", text: row.text, marks: [...row.inner, span] },
-          { type: "text", text: " here", marks: [span] },
+          { type: "text", text: "see ", marks: span },
+          { type: "text", text: row.text, marks: [...row.inner, ...span] },
+          { type: "text", text: " here", marks: span },
         ],
       },
     ],
   };
 }
 
+// Every run of the one paragraph with every mark and all its attributes.
 function runs(doc: ProseMirrorNode) {
-  const out: { text: string | undefined; marks: unknown[] }[] = [];
+  expect(doc.childCount).toBe(1);
+  const out: { text: string | undefined; marks: DocumentMarkJSON[] }[] = [];
   doc.firstChild?.forEach((child) => {
     out.push({
       text: child.text,
@@ -85,7 +88,7 @@ function runs(doc: ProseMirrorNode) {
 }
 
 for (const row of rows) {
-  test(`${row.name} inside each span-written mark is written as before, headless and live`, async () => {
+  test(`${row.name} inside each span-written mark is written as without the mark and reads back with the mark added, headless and live`, async () => {
     expect(marks.map((mark) => mark.mark)).toEqual([
       "proofAuthored",
       "proofFlagged",
@@ -97,15 +100,34 @@ for (const row of rows) {
     await withMarksEditor(
       "",
       ({ handle }) => {
-        for (const mark of marks) {
-          const json = paragraph(row, mark);
-          const want = `${mark.openTag}see ${row.written} here</span>\n`;
-          const headless = engine.serializeMarkdown(documentFromJSON(engine.schema, json));
-          handle.setDocumentJSON(json);
-          for (const written of [headless, handle.getMarkdown()]) {
-            expect(written, mark.mark).toBe(want);
-            expect(runs(engine.parseMarkdown(written)), mark.mark).toEqual(
-              runs(documentFromJSON(engine.schema, json))
+        const writers: readonly [string, (json: DocumentJSON) => string][] = [
+          ["headless", (json) => engine.serializeMarkdown(documentFromJSON(engine.schema, json))],
+          [
+            "live",
+            (json) => {
+              handle.setDocumentJSON(json);
+              return handle.getMarkdown();
+            },
+          ],
+        ];
+        for (const [writer, write] of writers) {
+          const unmarked = write(paragraph(row));
+          const control = runs(engine.parseMarkdown(unmarked));
+          expect(control, writer).toEqual(runs(documentFromJSON(engine.schema, paragraph(row))));
+          for (const mark of marks) {
+            const label = `${writer}/${mark.mark}`;
+            const written = write(paragraph(row, mark));
+            expect(written.split(mark.openTag), label).toHaveLength(2);
+            expect(written.split("</span>"), label).toHaveLength(2);
+            expect(written.replace(mark.openTag, "").replace("</span>", ""), label).toBe(unmarked);
+            const span: DocumentMarkJSON = engine.schema.marks[mark.mark]
+              .create(mark.attrs)
+              .toJSON();
+            expect(runs(engine.parseMarkdown(written)), label).toEqual(
+              control.map((run) => ({
+                ...run,
+                marks: [...run.marks, span].sort((a, b) => a.type.localeCompare(b.type)),
+              }))
             );
           }
         }

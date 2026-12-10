@@ -385,7 +385,15 @@
         },
         {
           "text": "Zed",
-          "link": "https://example.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com",
+                "title": null
+              }
+            }
+          ]
         }
       ],
       "reading": [
@@ -398,7 +406,15 @@
         },
         {
           "text": "Zed",
-          "link": "https://example.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com",
+                "title": null
+              }
+            }
+          ]
         }
       ],
       "unmarked": "Alpha \\![Zed](https://example.com)\n",
@@ -1168,7 +1184,15 @@
         },
         {
           "text": "http://zed.com",
-          "link": "http://zed.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "http://zed.com",
+                "title": null
+              }
+            }
+          ]
         },
         {
           "text": " Bravo"
@@ -1181,7 +1205,15 @@
         {
           "text": "http://zed.com",
           "marked": true,
-          "link": "http://zed.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "http://zed.com",
+                "title": null
+              }
+            }
+          ]
         },
         {
           "text": " Bravo"
@@ -1234,7 +1266,15 @@
         },
         {
           "text": "www.zed.com",
-          "link": "http://www.zed.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "http://www.zed.com",
+                "title": null
+              }
+            }
+          ]
         },
         {
           "text": " Bravo"
@@ -1247,7 +1287,15 @@
         {
           "text": "www.zed.com",
           "marked": true,
-          "link": "http://www.zed.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "http://www.zed.com",
+                "title": null
+              }
+            }
+          ]
         },
         {
           "text": " Bravo"
@@ -1300,7 +1348,15 @@
         },
         {
           "text": "zed@zed.com",
-          "link": "mailto:zed@zed.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "mailto:zed@zed.com",
+                "title": null
+              }
+            }
+          ]
         },
         {
           "text": " Bravo"
@@ -1313,7 +1369,15 @@
         {
           "text": "zed@zed.com",
           "marked": true,
-          "link": "mailto:zed@zed.com"
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "mailto:zed@zed.com",
+                "title": null
+              }
+            }
+          ]
         },
         {
           "text": " Bravo"
@@ -1665,6 +1729,752 @@
       "before": "Alpha ",
       "text": "**Zed**",
       "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">\\*\\*Zed\\*\\*</span></span>\n"
+    }
+  ],
+  "shapes": [
+    {
+      "name": "link-web-words",
+      "before": "see ",
+      "inner": {
+        "text": "http://zed.com",
+        "marks": [
+          {
+            "type": "link",
+            "attrs": {
+              "href": "http://zed.com",
+              "title": null
+            }
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see <http://zed.com> here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "http://zed.com",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "http://zed.com",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "http://zed.com",
+          "marked": true,
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "http://zed.com",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see <http://zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see <http://zed.com> here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "link-email-words",
+      "before": "see ",
+      "inner": {
+        "text": "zed@zed.com",
+        "marks": [
+          {
+            "type": "link",
+            "attrs": {
+              "href": "mailto:zed@zed.com",
+              "title": null
+            }
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see <zed@zed.com> here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "zed@zed.com",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "mailto:zed@zed.com",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "zed@zed.com",
+          "marked": true,
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "mailto:zed@zed.com",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see <zed@zed.com> here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "link-title",
+      "before": "see ",
+      "inner": {
+        "text": "Zed",
+        "marks": [
+          {
+            "type": "link",
+            "attrs": {
+              "href": "https://example.com",
+              "title": "Zed title"
+            }
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see [Zed](https://example.com \"Zed title\") here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "Zed",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com",
+                "title": "Zed title"
+              }
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "Zed",
+          "marked": true,
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com",
+                "title": "Zed title"
+              }
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "link-space",
+      "before": "see ",
+      "inner": {
+        "text": "Zed",
+        "marks": [
+          {
+            "type": "link",
+            "attrs": {
+              "href": "https://example.com/a b",
+              "title": null
+            }
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see [Zed](<https://example.com/a b>) here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "Zed",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com/a b",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "Zed",
+          "marked": true,
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com/a b",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see [Zed](<https://example.com/a b>) here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "link-paren",
+      "before": "see ",
+      "inner": {
+        "text": "Zed",
+        "marks": [
+          {
+            "type": "link",
+            "attrs": {
+              "href": "https://example.com/a)b",
+              "title": null
+            }
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see [Zed](https://example.com/a\\)b) here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "Zed",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com/a)b",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "Zed",
+          "marked": true,
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://example.com/a)b",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see [Zed](https://example.com/a\\)b) here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "code-backtick",
+      "before": "see ",
+      "inner": {
+        "text": "a`b",
+        "marks": [
+          {
+            "type": "inlineCode"
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see ``a`b`` here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "a`b",
+          "marks": [
+            {
+              "type": "inlineCode"
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "a`b",
+          "marked": true,
+          "marks": [
+            {
+              "type": "inlineCode"
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see ``a`b`` here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see ``a`b`` here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see ``a`b`` here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see ``a`b`` here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see ``a`b`` here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see ``a`b`` here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "code-edge-spaces",
+      "before": "see ",
+      "inner": {
+        "text": " Zed ",
+        "marks": [
+          {
+            "type": "inlineCode"
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see `  Zed  ` here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": " Zed ",
+          "marks": [
+            {
+              "type": "inlineCode"
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": " Zed ",
+          "marked": true,
+          "marks": [
+            {
+              "type": "inlineCode"
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see `  Zed  ` here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see `  Zed  ` here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "code-two-backticks",
+      "before": "see ",
+      "inner": {
+        "text": "a``b",
+        "marks": [
+          {
+            "type": "inlineCode"
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see `a``b` here\n",
+      "unmarkedReading": [
+        {
+          "text": "see "
+        },
+        {
+          "text": "a``b",
+          "marks": [
+            {
+              "type": "inlineCode"
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see ",
+          "marked": true
+        },
+        {
+          "text": "a``b",
+          "marked": true,
+          "marks": [
+            {
+              "type": "inlineCode"
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see `a``b` here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see `a``b` here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see `a``b` here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see `a``b` here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see `a``b` here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see `a``b` here</span>\n"
+        }
+      ]
+    },
+    {
+      "name": "strong-punct",
+      "before": "see a",
+      "inner": {
+        "text": "!Zed",
+        "marks": [
+          {
+            "type": "strong",
+            "attrs": {
+              "marker": "*"
+            }
+          }
+        ]
+      },
+      "after": " here",
+      "unmarked": "see &#x61;**!Zed** here\n",
+      "unmarkedReading": [
+        {
+          "text": "see a"
+        },
+        {
+          "text": "!Zed",
+          "marks": [
+            {
+              "type": "strong",
+              "attrs": {
+                "marker": "*"
+              }
+            }
+          ]
+        },
+        {
+          "text": " here"
+        }
+      ],
+      "reading": [
+        {
+          "text": "see a",
+          "marked": true
+        },
+        {
+          "text": "!Zed",
+          "marked": true,
+          "marks": [
+            {
+              "type": "strong",
+              "attrs": {
+                "marker": "*"
+              }
+            }
+          ]
+        },
+        {
+          "text": " here",
+          "marked": true
+        }
+      ],
+      "rows": [
+        {
+          "mark": "proofAuthored",
+          "markdown": "<span data-proof=\"authored\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n"
+        },
+        {
+          "mark": "proofFlagged",
+          "markdown": "<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n"
+        },
+        {
+          "mark": "proofApproved",
+          "markdown": "<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n"
+        },
+        {
+          "mark": "proofComment",
+          "markdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n"
+        },
+        {
+          "mark": "proofSuggestion",
+          "markdown": "<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see &#x61;**!Zed** here</span>\n"
+        },
+        {
+          "mark": "dispatchAsk",
+          "markdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n"
+        }
+      ]
     }
   ],
   "comparisonFixtures": [
@@ -8079,6 +8889,3524 @@
         ]
       },
       "rendered_by_milkdown": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">the quick fox</span>\n"
+    },
+    {
+      "name": "span-escape-shape-link-web-words",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "http://zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see <http://zed.com> here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see <http://zed.com> here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see <http://zed.com> here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see <http://zed.com> here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-link-email-words",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:zed@zed.com",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "zed@zed.com"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see <zed@zed.com> here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see <zed@zed.com> here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see <zed@zed.com> here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-link-title",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com",
+                      "title": "Zed title"
+                    }
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see [Zed](https://example.com \"Zed title\") here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see [Zed](https://example.com \"Zed title\") here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see [Zed](https://example.com \"Zed title\") here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-link-space",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see [Zed](<https://example.com/a b>) here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see [Zed](<https://example.com/a b>) here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see [Zed](<https://example.com/a b>) here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-link-paren",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.com/a)b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see [Zed](https://example.com/a\\)b) here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see [Zed](https://example.com/a\\)b) here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see [Zed](https://example.com/a\\)b) here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-code-backtick",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a`b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see ``a`b`` here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see ``a`b`` here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see ``a`b`` here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see ``a`b`` here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see ``a`b`` here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see ``a`b`` here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see ``a`b`` here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-code-edge-spaces",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " Zed "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see `  Zed  ` here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see `  Zed  ` here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see `  Zed  ` here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see `  Zed  ` here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-code-two-backticks",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "a``b"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see `a``b` here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see `a``b` here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see `a``b` here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see `a``b` here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see `a``b` here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see `a``b` here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see `a``b` here</span>\n"
+    },
+    {
+      "name": "span-escape-shape-strong-punct",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000003"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofFlagged",
+                    "attrs": {
+                      "id": "f1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000004"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofApproved",
+                    "attrs": {
+                      "id": "p1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000005"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000006"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "s1",
+                      "kind": "replace",
+                      "by": "human:alice",
+                      "content": null,
+                      "status": null,
+                      "createdAt": null,
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000007"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "see a"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "!Zed"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "dispatchAsk",
+                    "attrs": {
+                      "id": "a1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": " here"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "see &#x61;**!Zed** here\n\n<span data-proof=\"authored\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n\n<span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n\n<span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n\n<span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">see &#x61;**!Zed** here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see &#x61;**!Zed** here</span>\n"
     }
   ]
 }
