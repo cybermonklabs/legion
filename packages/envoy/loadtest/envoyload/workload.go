@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -1255,6 +1256,16 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 // missed. previous is the start of the read before it on the sampler's cadence (runStep), zero
 // for a read off that cadence: the time between the two starts can raise consumer_reads'
 // max_gap_s. It answers the start of its own read.
+//
+// The read is the stream's STREAM.INFO and every page of its CONSUMER.LIST (readConsumers),
+// bounded as a whole by bus.RequestTimeout whatever ctx's deadline, and made again as one unit
+// while the server leaves a request of it unanswered (bus.ReadAgain): a server can drop such a
+// request and never answer it, and nats.go would wait for its answer until ctx's deadline. It
+// is one read however many units it took. The record holds the consumers of its last unit alone:
+// every one, once, for a read that answered, and those the unit returned beside its error for one
+// that failed. A read the server answers with an error, or that no unit answered within the bound,
+// is missed and fails the step; no answer of the server is read again. authReloadMu is held from
+// before the read's start until the context of each of its units has ended.
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
 	w.authReloadMu.Lock()
 	start := time.Now()
@@ -1263,16 +1274,13 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 			w.consumerReads.MaxGapS = &gap
 		}
 	}
-	values := []any{}
-	stream, err := w.js.Stream(ctx, bus.Stream)
-	if err == nil {
-		lister := stream.ListConsumers(ctx)
-		for info := range lister.Info() {
-			values = append(values, info)
-		}
-		err = lister.Err()
-	}
+	readCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	values, err := bus.ReadAgain(readCtx, slog.Default(), bus.Stream+" STREAM.INFO and CONSUMER.LIST", w.readConsumers)
+	cancel()
 	w.authReloadMu.Unlock()
+	if values == nil {
+		values = []any{}
+	}
 	at := time.Now().UTC()
 	w.consumerReads.Reads++
 	if err != nil {
@@ -1287,6 +1295,24 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		record.Error = err.Error()
 	}
 	return start, errors.Join(err, w.emit(ctx, "consumers", record))
+}
+
+// readConsumers is one unit of sampleConsumers' read, made under ctx: the stream's STREAM.INFO and
+// each page of its CONSUMER.LIST, with the consumers read before an error beside it. The lister is
+// read until it closes, after ctx has ended too: nats.go's lister reads ctx before it sends each
+// consumer on its unbuffered channel and not during the send, so a reader that stopped first would
+// leave it blocked for good.
+func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, error) {
+	values := []any{}
+	stream, err := w.js.Stream(ctx, bus.Stream)
+	if err != nil {
+		return values, err
+	}
+	lister := stream.ListConsumers(ctx)
+	for info := range lister.Info() {
+		values = append(values, info)
+	}
+	return values, lister.Err()
 }
 
 func (w *loadWorkload) probe(ctx context.Context) error {

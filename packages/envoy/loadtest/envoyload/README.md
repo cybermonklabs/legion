@@ -880,7 +880,11 @@ A decrease in the same live generation, an unexpected death, or a live process o
 If the step's sampler fails, the failure record puts the labeled sampler cause before the schedule's cancellation error.
 Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
 For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.
-The read-start time includes that wait, and failed reads still fail the step without retries.
+The read-start time includes that wait.
+One consumer read is the stream's `STREAM.INFO` and every page of its `CONSUMER.LIST`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
+A unit of the read that draws no answer within its read limit is abandoned with its context ended and made again whole (`bus.ReadAgain`); the read counts once in `reads`, and its `consumers` line holds the last unit's consumers alone.
+A read the server answers with an error, or that no unit answered within the bound, is one `missed` read that keeps its error and the consumers its last unit returned, and fails the step; no answer of the server is read again, and no earlier read stands in for it.
+At a step's end the sampler's read in flight is waited for, never cut, so that wait ends within the same bound.
 
 ### Event parts
 
