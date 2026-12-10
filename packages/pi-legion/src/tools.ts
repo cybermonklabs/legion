@@ -1016,7 +1016,8 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, or a change to a running task " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, a task whose only step is " +
+        "`acceptance:owner`, with or without needs, which this release of Legion does not carry out yet, or a change to a running task " +
         "beyond its text: stop that task first; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +

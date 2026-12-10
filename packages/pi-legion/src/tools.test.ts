@@ -1992,6 +1992,20 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
   expect(JSON.stringify(result.content)).toContain("task a names the step prober");
 });
 
+// An architect reads in register_plan's refusals that Legion refuses a task whose only step is
+// the owner's acceptance, with or without needs, as a plan this release does not carry out yet
+// (the daemon's plan.Supported). The control is the description without that refusal, under which
+// the case names the phrase missing.
+test("register_plan's description names the refusal of a task whose only step is the owner's acceptance", () => {
+  const { description } = toolFor(claimSession("architect"));
+  const missing = namesMissing(description, [
+    "a task whose only step is `acceptance:owner`, with or without needs",
+    "which this release of Legion does not carry out yet",
+    "PLAN_REFUSED",
+  ]);
+  expect(missing).toEqual([]);
+});
+
 test("stop_task stops the task its block names, and is the architect's alone", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>

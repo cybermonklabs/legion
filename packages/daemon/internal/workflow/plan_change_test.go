@@ -139,6 +139,32 @@ func TestAVersionTheRouteLeftToTheWorkflowIsJudgedWhole(t *testing.T) {
 	}
 }
 
+// The workflow judges a later version under the fact lock with Supported, since register_plan
+// leaves that check of a later version to it (plan.Refusals, Standing.Later). Version 1 is task a,
+// `implementer tester`, which waits at admitted; version 2 keeps a and adds z, whose only step is
+// acceptance:owner and which needs a. The workflow refuses version 2 for z with the reason that
+// this release does not carry it out yet, and the refusal changes no plan, task, issue or outbox
+// row. The control is stepReasons without its acceptance-only refusal, under which version 2 is
+// taken.
+func TestTheWorkflowRefusesALaterVersionThatAddsAnAcceptanceOnlyTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	built := givenTask(t, "Build the widget.", "implementer", "tester")
+	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, built)))
+	before := planStandingOf(t, pool, engine, key, gen)
+	acceptance := givenTask(t, "Accept the widget.", "acceptance:owner")
+	acceptance.ID, acceptance.Needs = "z", []string{"a"}
+	later := ownersPlan(t, key, gen, 2, built, acceptance)
+	id := planID(key, gen, 2)
+	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, later), intake.PlanRefused([]plan.Refusal{
+		{Task: "z", Reason: "task z has acceptance:owner as its only step, so its acceptance has no step before it to accept. This release of Legion does not carry it out yet."},
+	}), before)
+}
+
 // mustTake fails unless result, what applied what names, is taken: spent, with no refusal, and no
 // duplicate of a fact applied before.
 func mustTake(t *testing.T, what string, result intake.Result) {

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `register_plan` names among its `PLAN_REFUSED` causes a task
+    whose only step is `acceptance:owner`, with or without needs, which this release of Legion does
+    not carry out yet, as the daemon of the same release refuses it.
+time: 2026-12-10T17:26:32Z
+custom:
+    Issue: INFRA-6539

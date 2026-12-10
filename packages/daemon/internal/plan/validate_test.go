@@ -606,14 +606,15 @@ func counting(count int) []shown { return []shown{{count: count}} }
 // so the number of its reasons does not grow with the plan and no kind pushes another out. Each
 // check that finds a cause for each item of the plan is held to it: a `needs` word that names no
 // task, a role nobody defines, a step's key, a step that reads a pull request with no implementer
-// before it, and a step of the type implementation after the implementer's. A kind with
-// MostReasons causes or fewer is named whole. Each kind has its own bound, so a cycle is named
-// whatever else the plan has, and the reasons named keep the order the checks find them in, the
-// dropped ones left out. Each case holds the task and the word or step each reason names, and each
-// count, in order; none holds a sentence. The fault is a refusal that names every cause, or one
-// bound for the whole refusal, under which the plan of a ring of 22 tasks, each needing a word that
-// names no task, names 20 of those words and counts its cycle among the rest. The control is
-// reasons.add with its bound taken out, under which each case past the bound names every cause.
+// before it, a task whose only step is acceptance:owner, and a step of the type implementation
+// after the implementer's. A kind with MostReasons causes or fewer is named whole. Each kind has
+// its own bound, so a cycle is named whatever else the plan has, and the reasons named keep the
+// order the checks find them in, the dropped ones left out. Each case holds the task and the word
+// or step each reason names, and each count, in order; none holds a sentence. The fault is a
+// refusal that names every cause, or one bound for the whole refusal, under which the plan of a
+// ring of 22 tasks, each needing a word that names no task, names 20 of those words and counts its
+// cycle among the rest. The control is reasons.add with its bound taken out, under which each case
+// past the bound names every cause.
 func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	steps := func(words ...[]string) Plan { return oneTask("a", strings.Join(slices.Concat(words...), " ")) }
@@ -676,6 +677,22 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 	for _, coder := range coders {
 		d.Roles[coder] = RoleDef{Name: coder, Type: TypeImplementation}
 	}
+	// A chain has one final task and no other cause beside the acceptance-only refusals.
+	acceptances := func(count int) (Plan, []shown) {
+		p := Plan{Tasks: []Task{stepsTask(t, "a", "implementer tester")}}
+		var want []shown
+		previous := "a"
+		for _, id := range numbered("z", count) {
+			p.Tasks = append(p.Tasks, stepsTask(t, id, "acceptance:owner", previous))
+			if len(want) < MostReasons {
+				want = append(want, shown{task: id, item: "acceptance:owner"})
+			}
+			previous = id
+		}
+		return p, want
+	}
+	acceptancesAtBound, atBoundReasons := acceptances(MostReasons)
+	acceptancesPastBound, pastBoundReasons := acceptances(past)
 	for _, tc := range []struct {
 		name string
 		plan Plan
@@ -704,6 +721,10 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 			want: slices.Concat(naming("a", coders[:MostReasons]...), counting(7))},
 		{name: "steps of the type implementation after the implementer, at the bound", plan: steps(implementer, coders[:MostReasons], reviewer),
 			want: naming("a", coders[:MostReasons]...)},
+		{name: "acceptance-only tasks, past the bound", plan: acceptancesPastBound,
+			want: slices.Concat(pastBoundReasons, counting(7))},
+		{name: "acceptance-only tasks, at the bound", plan: acceptancesAtBound,
+			want: atBoundReasons},
 		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("acceptance", numbered("k", 25)), numbered("r", 25), reviewer),
 			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5), naming("a", "acceptance at steps 2 and 3"),
 				naming("a", numbered("r", MostReasons)...), counting(5))},
