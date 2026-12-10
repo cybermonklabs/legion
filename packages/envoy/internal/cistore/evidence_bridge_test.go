@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -1436,4 +1437,336 @@ func TestThisBuildNeverWritesALowerIDOverARunTheBuildBeforeWrote(t *testing.T) {
 	if run := runOf(t, settled, o.CheckName); run.ID != 400 || run.Conclusion != "failure" || !slices.Contains(settled.Failed.Checks, o.CheckName) {
 		t.Fatalf("the settlement names %+v, want main's run 400, failed: %+v", run, settled)
 	}
+}
+
+// A head whose pull request's record its evidence record accounts for is claimed and published as
+// any other while the head owes a whole read (evidenceValue.AskReason): the claim's bridge
+// (bridgeBeforeClaim) and the publish's (bridgeBeforePublish) each write nothing and renew the head's
+// read request, and the settlement is published. A renewal the bus refuses fails that claim, as any
+// failure of the bucket fails it: the record stays unclaimed and the request where it was, and the
+// next claim takes the record.
+func TestAnAccountedHeadIsClaimedAndPublishedWhileItsReadRequestRenews(t *testing.T) {
+	r := newBridgeRig(t)
+	o := sharedRun(t, sharedAppA, 100, "failure")
+	head := evidenceHeadOf(o)
+	key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+	observeEvidence(t, r.store, o)
+	listed := listedAsk(t, r.writer, head)
+	made := evidenceOf(t, r.store, o)
+	refused := errors.New("the bus refused the renewal")
+	wrapAsks(t, r.store, head, nil).next(nil, refused, nil)
+	_, _, revision := storedRaw(t, r.store, key)
+	cachedAt(t, r.store, key, revision)
+	cached, _ := r.store.cached(key)
+	now := r.fake.Now().UnixMilli()
+	if _, claimed, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, 0); !errors.Is(err, refused) || claimed {
+		t.Fatalf("the claim whose renewal the bus refused answered %t, %v; want no claim and the refusal", claimed, err)
+	}
+	if revision, _ := askedAt(t, r.store, head); revision != listed || getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA).Claim != nil {
+		t.Fatalf("the refused claim left the read request at %d, want it at the listed %d, and the record unclaimed", revision, listed)
+	}
+	claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, 0)
+	if err != nil || !ok {
+		t.Fatalf("the next claim: %t, %v", ok, err)
+	}
+	atClaim, asked := askedAt(t, r.store, head)
+	if !asked || atClaim <= listed {
+		t.Fatalf("the claim left the read request at %d (a request: %t), want it renewed past the listed %d", atClaim, asked, listed)
+	}
+	pub := &recPub{}
+	testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, *claimed.Claim, 0, now)
+	if settled := onlySettlement(t, settlementsOf(t, pub.all()), "the publish of a head that owes a read"); settled.Generation != claimed.Generation || settled.Snapshot != claimed.Hash() {
+		t.Fatalf("the settlement %+v is not the claim's, generation %d snapshot %s", settled, claimed.Generation, claimed.Hash())
+	}
+	atPublish, asked := askedAt(t, r.store, head)
+	if !asked || atPublish <= atClaim {
+		t.Fatalf("the publish left the read request at %d (a request: %t), want it renewed past the claim's %d", atPublish, asked, atClaim)
+	}
+	if v := evidenceOf(t, r.store, o); v.Seq != made.Seq || v.AskReason == "" {
+		t.Fatalf("the claim and the publish left the record at %d asking %q, want it unwritten at %d and owing its read", v.Seq, v.AskReason, made.Seq)
+	}
+}
+
+// olderAnswer is the answer of a read of o's head at boundary: GitHub's run o, whole, read at the
+// rig's read time.
+func olderAnswer(o contracts.CIObservation, boundary uint64) cievidence.ReadAnswer {
+	return cievidence.ReadAnswer{Head: evidenceHeadOf(o), Read: cievidence.ReadPoint{Boundary: boundary, ReadAt: evidenceReadTime()}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}}
+}
+
+// A read answer renews the head's read request only for a cause newer than its boundary that leaves
+// the head owing a read, and otherwise discharges it, so that Dispatch's delete at the revision it
+// listed leaves no request and the next listing reads nothing: a whole answer, one that leaves a run
+// held (its App's slug GitHub gave neither the observation nor the read), a partial answer
+// (RecordPartialAnswer) and an answer that cannot read the head (RecordUnreadable), each of what its
+// boundary covered, renew nothing, and the last clears the reason the head owed a read. A partial
+// answer and an unreadable answer after a change past the boundary -- a completion of the run that
+// differs from the read's, which no answer of an older read settles -- renew it past the change's
+// own renewal, the unreadable one keeping the reason the head owed, so Dispatch's delete is refused.
+// An answer whose renewal the bus refuses is no answer: it commits its record change and answers the
+// refusal, so Dispatch keeps the request it listed.
+func TestAReadAnswerRenewsItsRequestOnlyForACauseNewerThanItsBoundary(t *testing.T) {
+	const unread = "the head's statuses list was not read: GitHub answered 403"
+	const refusal = "GitHub answered 404 Not Found"
+	whole := func(t *testing.T, r *bridgeRig, o contracts.CIObservation, boundary uint64) error {
+		_, _, err := r.writer.RecordAnswer(t.Context(), olderAnswer(o, boundary))
+		return err
+	}
+	partial := func(t *testing.T, r *bridgeRig, o contracts.CIObservation, boundary uint64) error {
+		_, err := r.writer.RecordPartialAnswer(t.Context(), olderAnswer(o, boundary), unread)
+		return err
+	}
+	unreadable := func(t *testing.T, r *bridgeRig, o contracts.CIObservation, boundary uint64) error {
+		_, err := r.writer.RecordUnreadable(t.Context(), evidenceHeadOf(o), boundary, refusal)
+		return err
+	}
+	differing := func(t *testing.T, r *bridgeRig, o contracts.CIObservation) {
+		later := o
+		later.Conclusion = "failure"
+		observeEvidence(t, r.store, later)
+	}
+	for _, row := range []struct {
+		name   string
+		held   bool
+		change func(*testing.T, *bridgeRig, contracts.CIObservation)
+		answer func(*testing.T, *bridgeRig, contracts.CIObservation, uint64) error
+		renews bool
+	}{
+		{"a whole answer of what its boundary covered", false, nil, whole, false},
+		{"a whole answer that leaves a run held, of what its boundary covered", true, nil, whole, false},
+		{"a partial answer of what its boundary covered", false, nil, partial, false},
+		{"a partial answer after a change past its boundary", false, differing, partial, true},
+		{"an unreadable answer of what its boundary covered", false, nil, unreadable, false},
+		{"an unreadable answer after a change past its boundary", false, differing, unreadable, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newBridgeRig(t)
+			o := sharedRun(t, sharedAppA, 100, "success")
+			if row.held {
+				o.AppSlug = ""
+			}
+			head := evidenceHeadOf(o)
+			observeEvidence(t, r.store, o)
+			listed := listedAsk(t, r.writer, head)
+			boundary := boundaryOf(t, r.writer, head)
+			if row.change != nil {
+				row.change(t, r, o)
+			}
+			before, _ := askedAt(t, r.store, head)
+			if err := row.answer(t, r, o, boundary); err != nil {
+				t.Fatal(err)
+			}
+			after, asked := askedAt(t, r.store, head)
+			v := evidenceOf(t, r.store, o)
+			if v.holdsForRead() != row.held {
+				t.Fatalf("the answer left the record holding for a read: %t, want %t", v.holdsForRead(), row.held)
+			}
+			if !row.renews {
+				if after != before || (v.AskReason != "") != row.held {
+					t.Fatalf("the answer left the read request at %d after %d and the record asking %q; want no renewal, a reason only for the held run", after, before, v.AskReason)
+				}
+				doneAsking(t, r.writer, head, listed)
+				noAsks(t, r.writer)
+				return
+			}
+			if !asked || after <= before || v.AskReason == "" {
+				t.Fatalf("the answer left the read request at %d (a request: %t) after the change's %d and the record asking %q; want it renewed and a read owed",
+					after, asked, before, v.AskReason)
+			}
+			doneAsking(t, r.writer, head, listed)
+			if next := listedAsk(t, r.writer, head); next != after {
+				t.Fatalf("the listing after the delete at %d names %d, want the answer's %d", listed, next, after)
+			}
+		})
+	}
+
+	t.Run("an answer whose renewal the bus refuses", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		head := evidenceHeadOf(o)
+		observeEvidence(t, r.store, o)
+		boundary := boundaryOf(t, r.writer, head)
+		differing(t, r, o)
+		before, _ := askedAt(t, r.store, head)
+		refused := errors.New("the bus refused the renewal")
+		wrapAsks(t, r.writer.store, head, nil).next(nil, refused, nil)
+		seq, _, err := r.writer.RecordAnswer(t.Context(), olderAnswer(o, boundary))
+		if !errors.Is(err, refused) {
+			t.Fatalf("the answer whose renewal the bus refused answered %v, want the refusal", err)
+		}
+		if v := evidenceOf(t, r.store, o); seq == 0 || v.Seq != seq || !v.AnswersRead {
+			t.Fatalf("the answer committed %d, the record stands at %d answering the read %t; want the answer's change committed", seq, v.Seq, v.AnswersRead)
+		}
+		if after, _ := askedAt(t, r.store, head); after != before {
+			t.Fatalf("the refused renewal moved the read request from %d to %d", before, after)
+		}
+	})
+}
+
+// A hold the build before's record brings into a head's evidence record after Dispatch read the
+// boundary of its answer -- a commit status, which that record keeps with no GitHub id or creator,
+// and a queued run, which it keeps with no App slug or suite -- is a cause the answer's read did not
+// cover, however it arrives: bridged by a listener's write of the head, whose sequence passes the
+// boundary, or by the answer's own write, whose snapshot holds no sequence past it, and none at all
+// once the bucket's backstop removed the head's evidence record. The answer leaves the hold standing
+// and renews the request, so Dispatch's delete at the revision it listed is refused; the next whole
+// answer reads the status or the run whole, ends the hold, renews nothing, and its delete leaves no
+// request to list. GitHub's queued run starts when the build before's entry says it did, as
+// CompareRun needs to take a read of a queued run for the state the entry holds.
+func TestAHoldBridgedPastTheBoundaryKeepsTheRequestUntilAWholeAnswerEndsIt(t *testing.T) {
+	status := func(t *testing.T, o contracts.CIObservation) contracts.StatusObservation {
+		return capturedStatus(t, "175d7a859059de58dca3d18822fd5e9d42adcdbf", o)
+	}
+	queued := func(t *testing.T) contracts.CIObservation {
+		run := queuedAfter(sharedRun(t, sharedAppB, 300, ""))
+		run.CheckRunID, run.CheckName = 300, "late"
+		return run
+	}
+	for _, hold := range []struct {
+		name  string
+		write func(*testing.T, *bridgeRig, contracts.CIObservation)
+		whole func(*testing.T, *cievidence.ReadAnswer, contracts.CIObservation)
+	}{
+		{"a commit status", func(t *testing.T, r *bridgeRig, o contracts.CIObservation) {
+			if _, err := r.mainFold(t).recordStatus(t.Context(), status(t, o)); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, answer *cievidence.ReadAnswer, o contracts.CIObservation) {
+			answer.Statuses = append(answer.Statuses, evidenceStatus(status(t, o)))
+		}},
+		{"a queued run", func(t *testing.T, r *bridgeRig, _ contracts.CIObservation) {
+			if err := r.mainFold(t).Record(t.Context(), queued(t)); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, answer *cievidence.ReadAnswer, _ contracts.CIObservation) {
+			answer.CheckRuns = append(answer.CheckRuns, evidenceRun(queued(t)))
+		}},
+	} {
+		for _, arrival := range []struct {
+			name              string
+			expired, listener bool
+		}{
+			{"bridged by a listener's write", false, true},
+			{"bridged by a listener's write once the head's record was removed", true, true},
+			{"bridged by the answer's own write", false, false},
+			{"bridged by the answer's own write once the head's record was removed", true, false},
+		} {
+			t.Run(hold.name+" "+arrival.name, func(t *testing.T) {
+				r := newBridgeRig(t)
+				o := sharedRun(t, sharedAppA, 100, "success")
+				head := evidenceHeadOf(o)
+				observeEvidence(t, r.store, o)
+				listed := listedAsk(t, r.writer, head)
+				if arrival.expired {
+					r.expireEvidence(t)
+				}
+				boundary := boundaryOf(t, r.writer, head)
+				if arrival.expired != (boundary == 0) {
+					t.Fatalf("the boundary is %d, want 0 exactly where the head's evidence record is gone", boundary)
+				}
+				hold.write(t, r, o)
+				if arrival.listener {
+					observeEvidence(t, r.store, o)
+				}
+				before, _ := askedAt(t, r.store, head)
+				if _, _, err := r.writer.RecordAnswer(t.Context(), olderAnswer(o, boundary)); err != nil {
+					t.Fatal(err)
+				}
+				if v := evidenceOf(t, r.store, o); !v.holdsForRead() || v.AskReason == "" || v.Complete {
+					t.Fatalf("the older answer left the record holding for a read %t, asking %q, complete %t; want the hold standing and a read owed",
+						v.holdsForRead(), v.AskReason, v.Complete)
+				}
+				renewed, asked := askedAt(t, r.store, head)
+				if !asked || renewed <= before {
+					t.Fatalf("the older answer left the read request at %d (a request: %t), want it renewed past %d", renewed, asked, before)
+				}
+				doneAsking(t, r.writer, head, listed)
+				if next := listedAsk(t, r.writer, head); next != renewed {
+					t.Fatalf("the listing after the delete at %d names %d, want the renewed %d", listed, next, renewed)
+				}
+				newer := olderAnswer(o, boundaryOf(t, r.writer, head))
+				newer.Read.ReadAt = newer.Read.ReadAt.Add(time.Second)
+				hold.whole(t, &newer, o)
+				if _, _, err := r.writer.RecordAnswer(t.Context(), newer); err != nil {
+					t.Fatal(err)
+				}
+				if v := evidenceOf(t, r.store, o); v.holdsForRead() || v.AskReason != "" || !v.Complete {
+					t.Fatalf("the whole answer left the record holding for a read %t, asking %q, complete %t; want the hold ended and nothing owed",
+						v.holdsForRead(), v.AskReason, v.Complete)
+				}
+				if revision, _ := askedAt(t, r.store, head); revision != renewed {
+					t.Fatalf("the whole answer moved the read request from %d to %d, want no renewal", renewed, revision)
+				}
+				doneAsking(t, r.writer, head, renewed)
+				noAsks(t, r.writer)
+			})
+		}
+	}
+}
+
+// The boundary is set to the competing write's sequence to isolate the committing attempt's bridge
+// flag: the first attempt bridges a status and loses its CAS, but the covered committed attempt
+// bridges nothing. With a boundary read before the first attempt, that competing source write is
+// newer and renews by its sequence anyway, so this is a unit-level flag check, not an end-to-end
+// pre-read-boundary schedule.
+func TestAnAnswerRenewsForNoBridgeOfAnAttemptItsHeadFenceRefused(t *testing.T) {
+	r := newBridgeRig(t)
+	o := sharedRun(t, sharedAppA, 100, "success")
+	head := evidenceHeadOf(o)
+	observeEvidence(t, r.store, o)
+	first := evidenceOf(t, r.store, o).Seq
+	if _, err := r.mainFold(t).recordStatus(t.Context(), capturedStatus(t, "175d7a859059de58dca3d18822fd5e9d42adcdbf", o)); err != nil {
+		t.Fatal(err)
+	}
+	streams := &fencedStreams{JetStream: r.handle.Streams()}
+	r.writer.store.evidence = bus.NewKeyValue(r.handle.Legacy(), r.handle.WatchHandle(), streams)
+	var listener uint64
+	streams.beforeNext(func() error {
+		if err := r.store.Record(context.Background(), o); err != nil {
+			return err
+		}
+		listener, _ = askedAt(t, r.store, head)
+		return nil
+	})
+	conflicts := 0
+	r.writer.store.fenceHook = func(cievidence.Head, error) { conflicts++ }
+	if _, _, err := r.writer.RecordAnswer(t.Context(), olderAnswer(o, first+1)); err != nil {
+		t.Fatal(err)
+	}
+	v := evidenceOf(t, r.store, o)
+	if conflicts != 1 || v.Seq != first+2 || !v.holdsForRead() || v.AskReason == "" {
+		t.Fatalf("the answer met %d refusals and committed at %d after the listener's %d, holding for a read %t asking %q; "+
+			"want one refusal, the answer after the listener's write, and the status held", conflicts, v.Seq, first+1, v.holdsForRead(), v.AskReason)
+	}
+	if revision, asked := askedAt(t, r.store, head); !asked || listener == 0 || revision != listener {
+		t.Fatalf("the answer left the read request at %d (a request: %t), want the listener's renewal %d untouched", revision, asked, listener)
+	}
+}
+
+// A receipt newer than an unreadable answer's boundary is a newer cause, not an obligation by
+// itself. When the expired series owed no read and no pull record supplies a bridge, the answer
+// must not keep the default reason sourceTransition gives a new observation-created series.
+func TestAnUnreadableAnswerCreatesNoObligationFromAnExpiryReceiptAlone(t *testing.T) {
+	r := newBridgeRig(t)
+	o := sharedRun(t, sharedAppA, 100, "success")
+	head := evidenceHeadOf(o)
+	if _, _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.store.readHead(t.Context(), head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.source.AskReason != "" {
+		t.Fatalf("the answer-created series owes a read: %q", snap.source.AskReason)
+	}
+	r.fake.Advance(snap.due.Sub(r.fake.Now()) + time.Second)
+	if _, err := r.writer.RecordUnreadable(t.Context(), head, 0, "GitHub answered 404 Not Found"); err != nil {
+		t.Fatal(err)
+	}
+	value := evidenceOf(t, r.store, o)
+	if value.Series == snap.source.Series || value.AskReason != "" || value.holdsForRead() {
+		t.Fatalf("the unreadable answer made series %s asking %q, held %t; want a new series owing no read",
+			value.Series, value.AskReason, value.holdsForRead())
+	}
+	noAsks(t, r.writer)
 }

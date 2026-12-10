@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 )
@@ -473,6 +472,16 @@ func (snap *headSnapshot) text(rev owedRevision) ([]byte, error) {
 	return snap.source.SentText, nil
 }
 
+// sourceSeq is the newest source sequence snap holds: its source series' Seq, or, where the receipt
+// of its expired series stands in place of a series, the receipt's (expiredReceipt.Seq); 0 for a
+// head that holds neither.
+func (snap *headSnapshot) sourceSeq() uint64 {
+	if snap.receipt != nil {
+		return snap.receipt.Seq
+	}
+	return snap.source.Seq
+}
+
 // nextSeq is the sequence of the head's next change: past every sequence the head's state names,
 // its expired series' receipt and the post-deadline change that receipt left out among them, and at
 // least now in Unix microseconds, so the sequence goes on rising across a series made again.
@@ -763,35 +772,69 @@ func slotPoll(attempt int) time.Duration {
 }
 
 // changeEvidence is a source change of head's evidence record through the head fence, within
-// RecordWait: apply changes the evidence as of the snapshot's source series at the change's
-// sequence, and answers whether it changed it. An unchanged record commits nothing. A change commits
-// one source transition (sourceTransition), unless its head owes two revisions already, where it
-// waits for a slot and at the write's deadline fails with ErrRevisionSlotsFull, its refusal counted
-// and logged (refuseChange). A read the change asks for is asked once it committed, and again on a
-// redelivered change that changes nothing.
+// RecordWait (changeSource), followed by the renewal of the head's read request of the contract
+// (renewAsk) wherever the head the change leaves owes a whole read (evidenceValue.AskReason): the
+// value the change committed, or, where it changed nothing, the stored one, so an unchanged
+// redelivery renews the request too. A head that owes none gets no request written. A renewal that
+// fails is the change's error, so its caller gives the input again, and that retry, which changes
+// nothing, renews the request. It answers the value as apply left it and whether the change
+// committed.
 func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
 	if !s.evidence.Opened() {
 		return evidenceValue{}, false, nil
 	}
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	var value evidenceValue
-	changed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
-		return s.sourceTransition(snap, op, apply, &value)
+	change, err := s.changeSource(ctx, head, func(value *evidenceValue, seq, _ uint64) bool { return apply(value, seq) })
+	if err != nil {
+		return evidenceValue{}, false, err
+	}
+	if change.owed != "" {
+		if err := s.renewAsk(ctx, head, change.owed); err != nil {
+			return change.value, change.committed, err
+		}
+	}
+	return change.value, change.committed, nil
+}
+
+// sourceChange is what one source change of a head did (changeSource), as the head fence's last
+// attempt of it left it: the value as apply left it, written or not; whether it committed; and the
+// read the head owes once it is done, as stored -- the committed value's AskReason, or, where
+// nothing committed, the stored series' ("" where the head holds no series).
+type sourceChange struct {
+	value     evidenceValue
+	committed bool
+	owed      string
+}
+
+// changeSource is a source change of head's evidence record through the head fence, within ctx:
+// apply changes the evidence as of the snapshot's source series at the change's sequence, given the
+// newest source sequence that snapshot holds (before, headSnapshot.sourceSeq), and answers whether
+// it changed it. An unchanged record commits nothing. A change commits one source transition
+// (sourceTransition), unless its head owes two revisions already, where it waits for a slot and at
+// ctx's end fails with ErrRevisionSlotsFull, its refusal counted and logged (refuseChange). The head
+// fence runs apply once for each attempt it decides, and what changeSource answers is the last
+// attempt's: the one that committed, where one did. It renews no read request (changeEvidence).
+func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply func(value *evidenceValue, seq, before uint64) bool) (sourceChange, error) {
+	var change sourceChange
+	var before uint64
+	var stored string
+	attempt := func(value *evidenceValue, seq uint64) bool { return apply(value, seq, before) }
+	committed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
+		before, stored = snap.sourceSeq(), snap.source.AskReason
+		return s.sourceTransition(snap, op, attempt, &change.value)
 	})
 	if errors.Is(err, ErrRevisionSlotsFull) {
 		s.refuseChange(head, refusedSlotsFull, err)
 	}
 	if err != nil {
-		return evidenceValue{}, false, err
+		return sourceChange{}, err
 	}
-	if value.AskReason != "" {
-		_, err = kvask.Ask(ctx, s.kv().WatchHandle(), cievidence.ReadRequest{Head: head, Reason: value.AskReason, AskedAt: s.clock.Now()})
-		if err != nil {
-			return value, changed, err
-		}
+	change.committed, change.owed = committed, stored
+	if committed {
+		change.owed = change.value.AskReason
 	}
-	return value, changed, nil
+	return change, nil
 }
 
 // askUnknownHead is the read a new series asks where no expiry receipt of its head precedes it
@@ -803,18 +846,18 @@ const askUnknownHead = "a record made for an unknown head"
 // series where the head has none, and apply's change at that sequence. A new series asks a whole
 // read, whatever its first change: the head had no record (askUnknownHead), or only the receipt of
 // its expired series, which the new series names (headLedger.After) and whose history is gone
-// (askAfterExpiry). Only a read answer clears that reason (recordAnswer, RecordUnreadable): every
-// record an observation makes asks a read, and a record an answer makes asks only for what the
-// answer leaves held or unresolved (askForHeldRuns). Where the change goes
-// depends on the head's slots (headSnapshot.slot): it starts the current revision, joins it, or
-// keeps the current revision's text in the kept slot first; with both slots owed it waits
-// (errSlotWait). The kept slot takes the text the current revision's first send stored, as it is,
-// where that send began, and otherwise the revision's encoding, made here, its one. The value
-// carries the sending state the head's newest first send left in the source series, while no write
-// of the sending key followed (headSnapshot.carriedSent), and the ledger moved on by the change, and
-// is checked against its bounds before it is written (encodeEvidence). The write names the deadline
-// the change continues, the snapshot's (headSnapshot.due), none for a series' first change. out is
-// the value as apply left it, written or not.
+// (askAfterExpiry). Only a read answer clears that reason (recordAnswer, and RecordUnreadable where
+// no cause newer than its boundary stands): every record an observation makes asks a read, and a
+// record an answer makes asks only for what the answer leaves held or unresolved (askForHeldRuns).
+// Where the change goes depends on the head's slots (headSnapshot.slot): it starts the current
+// revision, joins it, or keeps the current revision's text in the kept slot first; with both slots
+// owed it waits (errSlotWait). The kept slot takes the text the current revision's first send
+// stored, as it is, where that send began, and otherwise the revision's encoding, made here, its
+// one. The value carries the sending state the head's newest first send left in the source series,
+// while no write of the sending key followed (headSnapshot.carriedSent), and the ledger moved on by
+// the change, and is checked against its bounds before it is written (encodeEvidence). The write
+// names the deadline the change continues, the snapshot's (headSnapshot.due), none for a series'
+// first change. out is the value as apply left it, written or not.
 func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evidenceValue, uint64) bool, out *evidenceValue) (*headWrite, error) {
 	value := snap.source
 	next := snap.nextSeq(s.clock.Now())

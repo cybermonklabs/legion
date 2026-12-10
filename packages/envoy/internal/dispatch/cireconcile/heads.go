@@ -33,7 +33,8 @@ const maxPages = 100
 // a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify). Asks,
 // EvidenceSeq, RecordAnswer, RecordPartialAnswer, RecordUnreadable and DoneAsking are its answer
 // to a read request of the contract, for a head of any age (Reconciler.ask): the head's evidence
-// record is written by the read answer alone.
+// record is written by the read answer alone, at the boundary EvidenceSeq read before the read of
+// GitHub began.
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -49,7 +50,7 @@ type Writer interface {
 	EvidenceSeq(context.Context, cievidence.Head) (uint64, error)
 	RecordAnswer(context.Context, cievidence.ReadAnswer) (uint64, bool, error)
 	RecordPartialAnswer(context.Context, cievidence.ReadAnswer, string) (uint64, error)
-	RecordUnreadable(context.Context, cievidence.Head, string) (uint64, error)
+	RecordUnreadable(context.Context, cievidence.Head, uint64, string) (uint64, error)
 	DoneAsking(context.Context, cievidence.Head, uint64) error
 }
 

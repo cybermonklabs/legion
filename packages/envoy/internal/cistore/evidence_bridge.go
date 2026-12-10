@@ -47,21 +47,21 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 	return cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}
 }
 
-// writeHead is each write of a head with an evidence bucket (Store.Record, recordRuns, recordSuite,
-// recordStatus, RecordAnswer, bridgeBeforeClaim), all of it within ctx and RecordWait:
+// writeHead is each source write of a head with an evidence bucket (Store.Record, recordRuns,
+// recordSuite, recordStatus, bridgeBeforeClaim), all of it within ctx and RecordWait:
 //
 //  1. It reads each pull request's record of the head the bucket holds (headRecords).
 //  2. In one change of the head's evidence record (changeEvidence) it folds those records' checks,
 //     suites and statuses into it by check-run id first (the bridge, bridge), which seeds the
-//     evidence record where the store holds none, never made or gone, and then fold's observation
-//     or read answer.
+//     evidence record where the store holds none, never made or gone, and then fold's observation;
+//     the change renews the head's read request where the head it leaves owes a read.
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
 //     that carries the head and the webhook makes one observation of each, so a pull request no
 //     observation names (closed, or moved on to another head) gets no new settlement, as the
 //     build before never writes a record its observation does not name. A write that names none
-//     (a read answer, a workflow run's event: pull nil) writes no record.
+//     (a workflow run's event: pull nil) writes no record. A read answer is written by writeAnswer.
 //
 // A pull request's record that another writer wrote between the first step and the last with what
 // the evidence record lacks is not written over (settlementFrom): the steps run again, with no fold
@@ -108,6 +108,44 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 	}
 }
 
+// writeAnswer is the write of a read answer of head (recordAnswer, RecordUnreadable), within ctx and
+// RecordWait: writeHead's first two steps -- the bridge of each pull request's record of the head,
+// then fold -- in one change of the head's evidence record (changeSource). It names no pull request,
+// so it writes no pull request's record, and it renews no read request: an answer renews one only
+// for a cause newer than its boundary, which its caller does. fold takes the value, the change's
+// sequence and whether such a cause stands in the attempt deciding the change: the snapshot's source
+// sequence (headSnapshot.sourceSeq, an expiry receipt's among them) past boundary, or input that
+// attempt's own bridge took in, which a pull request's record keeps with no sequence to compare. It
+// answers the value and that flag as the attempt that committed left them: what an attempt the head
+// fence refused bridged is no cause, since the attempt after it decides on the head afresh.
+func (s *Store) writeAnswer(ctx context.Context, head cievidence.Head, boundary uint64, fold func(value *evidenceValue, seq uint64, newer bool) bool) (evidenceValue, bool, error) {
+	if !s.evidence.Opened() {
+		return evidenceValue{}, false, nil
+	}
+	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	records, err := s.headRecords(ctx, head)
+	if err != nil {
+		return evidenceValue{}, false, err
+	}
+	newer := false
+	change, err := s.changeSource(ctx, head, func(value *evidenceValue, seq, before uint64) bool {
+		if value.Seq == 0 {
+			// Making an answer-created series creates no obligation. Keep only the reason an
+			// existing series owed, or one this attempt's bridge introduces below.
+			value.AskReason = ""
+		}
+		bridged := value.bridge(records, seq)
+		newer = bridged || before > boundary
+		folded := fold(value, seq, newer)
+		return bridged || folded
+	})
+	if err != nil {
+		return evidenceValue{}, false, err
+	}
+	return change.value, newer, nil
+}
+
 // headRecords reads each pull request's record of head the bucket holds, in pull request order: one
 // scan of the bucket's keys of the head (Key's owner, repository and SHA, with any pull request),
 // within ctx, each value decoded as the copy decodes a record (decodeState), so a retired head
@@ -150,8 +188,8 @@ func comparePullNumbers(a, b string) int {
 // or a status the evidence record lacks or holds at an earlier state. Where it does, it writes
 // exactly that record again from the evidence record (bridgeRead), and answers true, since the
 // snapshot the claim expected has moved. A record the evidence record accounts for whole, and a key
-// the bucket holds no record at, answer false. The reads are the stream leaders', within
-// RecordWait.
+// the bucket holds no record at, answer false, the first once the head's read request is renewed
+// where the head owes a read (bridgeRead). The reads are the stream leaders', within RecordWait.
 func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -181,7 +219,11 @@ func (s *Store) bridgeBeforePublish(st State) (bool, error) {
 
 // bridgeRead writes st, a pull request's record as a leader read gave it, again from its head's
 // evidence record (writeHead) where the evidence record does not account for it whole, by the
-// listing the record keeps rather than one of now, and answers whether it did.
+// listing the record keeps rather than one of now, and answers whether it did. Where the evidence
+// record accounts for it, nothing is written and the head's read request is renewed while the head
+// owes a read (renewAsk), as after any source write, so a claim or a publish after a bridge whose
+// process ended before it renewed the request renews it: it answers false all the same, and the
+// claim or the publish goes on, unless the renewal failed, whose error is then the bridge's.
 func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	head := cievidence.Head{Owner: st.Owner, Repo: st.Repo, SHA: st.SHA}
 	value, _, err := s.readEvidence(ctx, head)
@@ -189,6 +231,9 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 		return false, err
 	}
 	if value.accountsFor(st) {
+		if value.AskReason != "" {
+			return false, s.renewAsk(ctx, head, value.AskReason)
+		}
 		return false, nil
 	}
 	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil)

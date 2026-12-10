@@ -5,15 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readLine is the summary loop's line for a read request it wrote.
@@ -505,5 +510,578 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	}
 	if reads, err := writer.ReadRequests(ctx); err != nil || len(reads) != 0 {
 		t.Fatalf("the read listing after the delete answered %+v (%v), want none", reads, err)
+	}
+}
+
+// askedAt is head's read request of the contract as the stream leader of s's CI bucket holds it:
+// the revision a write over it names (a request's, a delete marker's, 0 where the key holds
+// nothing) and whether it is a request.
+func askedAt(t *testing.T, s *Store, head cievidence.Head) (uint64, bool) {
+	t.Helper()
+	latest, err := s.kv().GetLatestFromLeader(testwait.Context(t), cievidence.AskKey(head))
+	if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("read the read request of %s from the stream's leader: %v", head, err)
+	}
+	return latest.Revision, latest.Entry != nil
+}
+
+// listedAsk is the revision Dispatch's listing (Writer.Asks) names head's read request at, as its
+// verify loop lists it before it reads the head, failing t unless the listing holds that one alone.
+func listedAsk(t *testing.T, w *Writer, head cievidence.Head) uint64 {
+	t.Helper()
+	asks, err := w.Asks(t.Context())
+	if err != nil || len(asks) != 1 || asks[0].Head != head {
+		t.Fatalf("Dispatch's listing of the read requests is %+v (%v), want the one of %s", asks, err, head)
+	}
+	return asks[0].Revision
+}
+
+// noAsks fails t unless Dispatch's listing (Writer.Asks) holds no read request: every read asked was
+// answered, and the next verify pass reads nothing.
+func noAsks(t *testing.T, w *Writer) {
+	t.Helper()
+	if asks, err := w.Asks(t.Context()); err != nil || len(asks) != 0 {
+		t.Fatalf("Dispatch's listing of the read requests is %+v (%v), want none", asks, err)
+	}
+}
+
+// boundaryOf is head's evidence sequence as Dispatch reads it before it reads GitHub
+// (Writer.EvidenceSeq): the boundary of its answer.
+func boundaryOf(t *testing.T, w *Writer, head cievidence.Head) uint64 {
+	t.Helper()
+	boundary, err := w.EvidenceSeq(t.Context(), head)
+	if err != nil {
+		t.Fatalf("read the boundary of %s: %v", head, err)
+	}
+	return boundary
+}
+
+// doneAsking is Dispatch's delete of head's read request at the revision it listed (DoneAsking),
+// failing t where the delete fails; a delete the bucket refuses because a newer request stands is
+// no failure.
+func doneAsking(t *testing.T, w *Writer, head cievidence.Head, revision uint64) {
+	t.Helper()
+	if err := w.DoneAsking(t.Context(), head, revision); err != nil {
+		t.Fatalf("delete the read request of %s at %d: %v", head, revision, err)
+	}
+}
+
+// askKV is a store's bucket handle with the test's hand on the updates and the leader reads of one
+// read request's key (key, cievidence.AskKey), each set for the key's next update or read alone:
+// before runs ahead of the update; refuse answers it without sending it; lost answers it, once it
+// was sent, in place of the bucket's answer, as an acknowledgement that never came leaves a write
+// that may have landed; and stale answers the key's next leader reads, one entry each, with entries
+// read earlier rather than the leader's. It counts the key's updates and keeps each leader read of
+// the key the stream answered. Every other call reaches the bucket as it is, the leader's reads
+// through leader, the handle it wraps.
+type askKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	key    string
+
+	mu        sync.Mutex
+	before    func()
+	refuse    error
+	lost      error
+	stale     []natsgo.KeyValueEntry
+	updates   int
+	reads     []natsgo.KeyValueEntry
+	conflicts chan error
+}
+
+// wrapAsks puts an askKV of head's read request over kv, the bucket handle s writes through or a
+// wrapper of it (s's own where nil), in s's way: for a listener's store it rebuilds the watcher over
+// it (useKV), and a writer's store, which has no watcher, holds it as its one handle.
+func wrapAsks(t *testing.T, s *Store, head cievidence.Head, kv natsgo.KeyValue) *askKV {
+	t.Helper()
+	base := s.kv()
+	if kv == nil {
+		kv = base.Legacy()
+	}
+	ask := &askKV{KeyValue: kv, leader: base, key: cievidence.AskKey(head), conflicts: make(chan error, 1)}
+	if s.watcher == nil {
+		wrapped := bus.NewKeyValue(ask, base.WatchHandle(), base.Streams())
+		s.kv = func() bus.KeyValue { return wrapped }
+		return ask
+	}
+	useKV(t, s, ask)
+	return ask
+}
+
+// next sets the hand on the key's next update and its next leader reads.
+func (kv *askKV) next(before func(), refuse, lost error, stale ...natsgo.KeyValueEntry) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	kv.before, kv.refuse, kv.lost, kv.stale = before, refuse, lost, stale
+}
+
+// seen is how many updates of the key were sent or refused, and each leader read of it the stream
+// answered.
+func (kv *askKV) seen() (int, []natsgo.KeyValueEntry) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	return kv.updates, append([]natsgo.KeyValueEntry(nil), kv.reads...)
+}
+
+func (kv *askKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	if key != kv.key {
+		return kv.KeyValue.Update(key, value, last)
+	}
+	kv.mu.Lock()
+	kv.updates++
+	before, refuse, lost := kv.before, kv.refuse, kv.lost
+	kv.before, kv.refuse, kv.lost = nil, nil, nil
+	kv.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	if refuse != nil {
+		return 0, refuse
+	}
+	revision, err := kv.KeyValue.Update(key, value, last)
+	if bus.IsCASConflict(err) {
+		select {
+		case kv.conflicts <- err:
+		default:
+		}
+	}
+	if lost != nil {
+		return 0, lost
+	}
+	return revision, err
+}
+
+// NewestFromLeader answers a leader read (bus.LeaderReads): a stale entry set for the key, else the
+// stream leader's answer, kept where it is the key's.
+func (kv *askKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	kv.mu.Lock()
+	if len(kv.stale) > 0 {
+		stale := kv.stale[0]
+		kv.stale = kv.stale[1:]
+		kv.mu.Unlock()
+		return stale, nil
+	}
+	kv.mu.Unlock()
+	entry, err := kv.leader.NewestFromLeader(ctx, key)
+	if err == nil {
+		kv.mu.Lock()
+		kv.reads = append(kv.reads, entry)
+		kv.mu.Unlock()
+	}
+	return entry, err
+}
+
+// queuedAfter is a second run of o's head, queued, which GitHub's read at an earlier boundary did
+// not see: o's check-run id one higher, no conclusion and no completion, observed at its start.
+func queuedAfter(o contracts.CIObservation) contracts.CIObservation {
+	later := o
+	later.CheckRunID++
+	later.Status, later.Conclusion, later.CompletedAt = "queued", "", ""
+	later.ObservedAt = later.StartedAt
+	return later
+}
+
+// A source write renews the head's read request of the contract once it has written, while the head
+// it leaves owes a whole read (evidenceValue.AskReason), whether or not it changed the record: an
+// unchanged redelivery of the observation that made the head renews the request Dispatch listed, so
+// the request moves past the revision the listing named and Dispatch's delete at that revision
+// leaves it for the next listing. A head a whole answer left complete owes none: a change of it, and
+// an unchanged redelivery of that change, neither write a request nor move the marker the answered
+// request's delete left.
+func TestASourceWriteRenewsTheReadRequestOnlyWhileItsHeadOwesARead(t *testing.T) {
+	t.Run("an unchanged redelivery of a head that owes a read", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		made := evidenceOf(t, s, o)
+		observeEvidence(t, s, o)
+		if again := evidenceOf(t, s, o); again.Seq != made.Seq || again.AskReason == "" {
+			t.Fatalf("the redelivery left the record at %d asking %q, want it unchanged at %d and owing a read", again.Seq, again.AskReason, made.Seq)
+		}
+		renewed, asked := askedAt(t, s, head)
+		if !asked || renewed <= listed {
+			t.Fatalf("the redelivery left the read request at %d (a request: %t), want it renewed past the listed %d", renewed, asked, listed)
+		}
+		doneAsking(t, w, head, listed)
+		if next := listedAsk(t, w, head); next != renewed {
+			t.Fatalf("the listing after the delete at %d names %d, want the renewed %d", listed, next, renewed)
+		}
+	})
+
+	t.Run("a head a whole answer left owing none", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		answerEvidence(t, w, o, boundaryOf(t, w, head), evidenceReadTime())
+		doneAsking(t, w, head, listed)
+		marker, asked := askedAt(t, s, head)
+		if asked || marker <= listed {
+			t.Fatalf("the answered request's delete left %d (a request: %t), want its marker past %d", marker, asked, listed)
+		}
+		answered := evidenceOf(t, s, o).Seq
+		second := o
+		second.CheckRunID++
+		for i, delivery := range []string{"the change", "its unchanged redelivery"} {
+			observeEvidence(t, s, second)
+			v := evidenceOf(t, s, o)
+			if len(v.Record.CheckRuns) != 2 || !v.Complete || v.AskReason != "" || (v.Seq > answered) != (i == 0) {
+				t.Fatalf("%s left %d runs at %d after the answer's %d, complete %t, asking %q; want both runs, complete, owing no read, changed by the change alone",
+					delivery, len(v.Record.CheckRuns), v.Seq, answered, v.Complete, v.AskReason)
+			}
+			answered = v.Seq
+			if revision, asked := askedAt(t, s, head); asked || revision != marker {
+				t.Fatalf("%s left the read request at %d (a request: %t), want the marker %d untouched", delivery, revision, asked, marker)
+			}
+		}
+		noAsks(t, w)
+	})
+}
+
+// A source change committed after Dispatch listed a head's read request and read the boundary of its
+// answer (EvidenceSeq) outlives that answer: the change renews the request past the revision Dispatch
+// listed, so the answer's delete at that revision (DoneAsking) is refused and the next listing names
+// the renewed request for another read. It holds whichever lands first: Dispatch's delete first
+// leaves a marker, which the renewal writes the request over. It holds for a change whose process
+// ended once its write committed, before any renewal (changeHead with sourceTransition, as a source
+// change makes its write): the redelivery of the same observation changes nothing and renews the
+// request. And it holds for the bridge of a pull request's record the build before wrote, whose
+// write committed the same way: the next claim of the record finds the head's evidence record
+// accounting for it (bridgeBeforeClaim), writes nothing and renews the request.
+func TestASourceChangeAfterTheBoundaryOutlivesTheAnswerOfTheOlderRead(t *testing.T) {
+	t.Run("the change renews before the old answer's delete", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		boundary := boundaryOf(t, w, head)
+		observeEvidence(t, s, queuedAfter(o))
+		answerEvidence(t, w, o, boundary, evidenceReadTime())
+		doneAsking(t, w, head, listed)
+		if next := listedAsk(t, w, head); next <= listed {
+			t.Fatalf("the listing after the old answer names %d, want a request renewed past the listed %d", next, listed)
+		}
+	})
+
+	t.Run("the old answer's delete lands before the change", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		answerEvidence(t, w, o, boundaryOf(t, w, head), evidenceReadTime())
+		doneAsking(t, w, head, listed)
+		marker, _ := askedAt(t, s, head)
+		// A completion of the run that differs from the one the answer read: the run is
+		// unresolved, and the head owes a read again.
+		differing := o
+		differing.Conclusion = "failure"
+		observeEvidence(t, s, differing)
+		renewed, asked := askedAt(t, s, head)
+		if !asked || renewed <= marker {
+			t.Fatalf("the change after the delete left the read request at %d (a request: %t), want one written over the marker %d", renewed, asked, marker)
+		}
+		if next := listedAsk(t, w, head); next != renewed {
+			t.Fatalf("the listing names %d, want the renewed %d", next, renewed)
+		}
+	})
+
+	t.Run("a change whose process ended once its write committed", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		boundary := boundaryOf(t, w, head)
+		later := queuedAfter(o)
+		var committed evidenceValue
+		if _, err := s.changeHead(testwait.Context(t), head, func(snap *headSnapshot, op string) (*headWrite, error) {
+			return s.sourceTransition(snap, op, foldRuns([]contracts.CIObservation{later}), &committed)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if revision, _ := askedAt(t, s, head); revision != listed {
+			t.Fatalf("the commit alone moved the read request to %d, want it at the listed %d", revision, listed)
+		}
+		observeEvidence(t, s, later)
+		if v := evidenceOf(t, s, o); v.Seq != committed.Seq {
+			t.Fatalf("the redelivery changed the record from %d to %d, want no change", committed.Seq, v.Seq)
+		}
+		answerEvidence(t, w, o, boundary, evidenceReadTime())
+		doneAsking(t, w, head, listed)
+		if next := listedAsk(t, w, head); next <= listed {
+			t.Fatalf("the listing after the old answer names %d, want a request renewed past the listed %d", next, listed)
+		}
+	})
+
+	t.Run("a bridge whose process ended once its write committed, then a claim", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		head := evidenceHeadOf(o)
+		observeEvidence(t, r.store, o)
+		listed := listedAsk(t, r.writer, head)
+		late := sharedRun(t, sharedAppB, 200, "failure")
+		late.CheckName = "late"
+		if err := r.mainFold(t).Record(t.Context(), late); err != nil {
+			t.Fatal(err)
+		}
+		records, err := r.store.headRecords(testwait.Context(t), head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var committed evidenceValue
+		if _, err := r.store.changeHead(testwait.Context(t), head, func(snap *headSnapshot, op string) (*headWrite, error) {
+			return r.store.sourceTransition(snap, op, func(value *evidenceValue, seq uint64) bool { return value.bridge(records, seq) }, &committed)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !committed.holdsForRead() || committed.AskReason == "" {
+			t.Fatalf("the bridge committed %+v, want main's run held and a read owed", committed)
+		}
+		if revision, _ := askedAt(t, r.store, head); revision != listed {
+			t.Fatalf("the bridge's commit alone moved the read request to %d, want it at the listed %d", revision, listed)
+		}
+		if bridged, err := r.store.bridgeBeforeClaim(Key(o.Owner, o.Repo, o.Number, o.SHA)); err != nil || bridged {
+			t.Fatalf("the claim's bridge of a record the evidence record accounts for answered %t, %v; want no write and no error", bridged, err)
+		}
+		if v := evidenceOf(t, r.store, o); v.Seq != committed.Seq {
+			t.Fatalf("the claim's bridge changed the record from %d to %d, want no change", committed.Seq, v.Seq)
+		}
+		renewed, asked := askedAt(t, r.store, head)
+		if !asked || renewed <= listed {
+			t.Fatalf("the claim's bridge left the read request at %d (a request: %t), want it renewed past the listed %d", renewed, asked, listed)
+		}
+		doneAsking(t, r.writer, head, listed)
+		if next := listedAsk(t, r.writer, head); next != renewed {
+			t.Fatalf("the listing after the delete at %d names %d, want the renewed %d", listed, next, renewed)
+		}
+	})
+}
+
+// A renewal lands its request past every write it races, and stops only on another writer's
+// request newer than the one it lost to: a completion that differs from a run already unresolved,
+// which changes nothing, renews the request; of two renewals at once, the one whose update the
+// other's request refused reads that request from the stream's leader and writes nothing more; a
+// renewal over the marker of Dispatch's delete writes the request over it; one whose read after a
+// refusal is answered by a stale entry (no newer request) writes again until it lands past the
+// delete; and one whose acknowledgement never comes fails the source write, which its caller gives
+// again, and the retry renews the request.
+func TestTheReadRequestRenewalLandsPastEveryWriteItRaces(t *testing.T) {
+	t.Run("a differing completion of a run already unresolved", func(t *testing.T) {
+		s, w, o := unresolvedEvidence(t)
+		head := evidenceHead(o)
+		listed := listedAsk(t, w, head)
+		before := evidenceOf(t, s, o)
+		third := o
+		third.Conclusion = "cancelled"
+		observeEvidence(t, s, third)
+		if after := evidenceOf(t, s, o); after.Seq != before.Seq || !after.Record.CheckRuns[0].Unresolved {
+			t.Fatalf("the third completion left the run %+v at %d, want it unresolved and unchanged at %d", after.Record.CheckRuns[0], after.Seq, before.Seq)
+		}
+		if renewed, asked := askedAt(t, s, head); !asked || renewed <= listed {
+			t.Fatalf("the third completion left the read request at %d (a request: %t), want it renewed past the listed %d", renewed, asked, listed)
+		}
+	})
+
+	t.Run("two renewals at once", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		ask := wrapAsks(t, s, head, nil)
+		var competing uint64
+		var competingErr error
+		// The writer's redelivery of the same observation renews the request between the
+		// listener's read of it and the listener's update.
+		ask.next(func() {
+			if _, competingErr = w.RecordRuns(context.Background(), []contracts.CIObservation{o}); competingErr == nil {
+				var latest bus.LatestEntry
+				latest, competingErr = w.store.kv().GetLatestFromLeader(testwait.Context(t), cievidence.AskKey(head))
+				competing = latest.Revision
+			}
+		}, nil, nil)
+		observeEvidence(t, s, o)
+		if competingErr != nil {
+			t.Fatalf("the competing renewal: %v", competingErr)
+		}
+		updates, _ := ask.seen()
+		renewed, asked := askedAt(t, s, head)
+		if competing <= listed || updates != 1 || !asked || renewed != competing {
+			t.Fatalf("the renewals left the request at %d (a request: %t) after the competing one's %d past the listed %d, with %d updates of the listener's; "+
+				"want the competing request, the listener's one update refused by it", renewed, asked, competing, listed, updates)
+		}
+	})
+
+	t.Run("over the marker of Dispatch's delete", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		doneAsking(t, w, head, listedAsk(t, w, head))
+		marker, _ := askedAt(t, s, head)
+		observeEvidence(t, s, o)
+		if renewed, asked := askedAt(t, s, head); !asked || renewed <= marker {
+			t.Fatalf("the renewal left the read request at %d (a request: %t), want one written over the marker %d", renewed, asked, marker)
+		}
+	})
+
+	t.Run("a stale read after a refused update", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		stale, err := s.kv().NewestFromLeader(testwait.Context(t), cievidence.AskKey(head))
+		if err != nil || stale.Revision() != listed {
+			t.Fatalf("read the listed request: %v, %v", stale, err)
+		}
+		doneAsking(t, w, head, listed)
+		marker, _ := askedAt(t, s, head)
+		// The renewal's first read, and its read after its update is refused, answer the request
+		// as it stood before the delete.
+		ask := wrapAsks(t, s, head, nil)
+		ask.next(nil, nil, nil, stale, stale)
+		observeEvidence(t, s, o)
+		updates, reads := ask.seen()
+		renewed, asked := askedAt(t, s, head)
+		if updates != 3 || len(reads) != 1 || reads[0].Revision() != marker || !asked || renewed <= marker {
+			t.Fatalf("the renewal sent %d updates after the leader's reads %v and left the request at %d (a request: %t); "+
+				"want two refused at the stale %d, a third at the marker %d, and the request past it", updates, reads, renewed, asked, listed, marker)
+		}
+	})
+
+	t.Run("an acknowledgement that never comes", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		head := evidenceHead(o)
+		observeEvidence(t, s, o)
+		listed := listedAsk(t, w, head)
+		ask := wrapAsks(t, s, head, nil)
+		ask.next(nil, nil, natsgo.ErrTimeout)
+		if err := s.Record(t.Context(), o); !errors.Is(err, natsgo.ErrTimeout) {
+			t.Fatalf("the source write whose renewal drew no acknowledgement answered %v, want its caller to give it again", err)
+		}
+		landed, asked := askedAt(t, s, head)
+		if !asked || landed <= listed {
+			t.Fatalf("the unacknowledged renewal left the read request at %d (a request: %t), want the write it sent past %d", landed, asked, listed)
+		}
+		observeEvidence(t, s, o)
+		if renewed, asked := askedAt(t, s, head); !asked || renewed <= landed {
+			t.Fatalf("the retry left the read request at %d (a request: %t), want it renewed past %d", renewed, asked, landed)
+		}
+	})
+}
+
+// A renewal meets a replicated delete marker being rewritten by HoldReplicatingWrite, and then an
+// actual DoneAsking delete held before quorum by FreezeRoutes. Both refuse the renewal's update
+// with 10164. The renewal reads the leader again and writes over the delete marker, leaving a put
+// at a revision strictly greater than the delete's. No sleep decides either schedule.
+func TestAReadRequestRenewalLandsPastADeleteStillBeingReplicated(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, History: 1, Storage: jetstream.FileStorage, Replicas: 3}); err != nil {
+		t.Fatalf("make the evidence bucket of three copies: %v", err)
+	}
+	cluster.MoveStreamLeader(t, evidenceStream, 0)
+	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 3, Storage: natsgo.FileStorage, TTL: time.Hour})
+	cluster.MoveStreamLeader(t, "KV_"+bus.CIStateBucket, 0)
+	legacy, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := bus.OpenKeyValue(t.Context(), conn, legacy, cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, conn, WithReplicas(3), WithEvidenceBucket(handle))
+	w := dispatchWriter(t, conn, WithWriterEvidenceBucket(handle))
+
+	o := capturedEvidenceRun(t)
+	head := evidenceHead(o)
+	observeEvidence(t, s, o)
+	doneAsking(t, w, head, listedAsk(t, w, head))
+	deleted, asked := askedAt(t, s, head)
+	if asked {
+		t.Fatal("Dispatch's delete left the request")
+	}
+	raced := cluster.RaceKeyValue(t, s.kv().Legacy(), 1)
+	ask := wrapAsks(t, s, head, raced)
+	observeEvidence(t, s, o)
+	_, reads := ask.seen()
+	if raced.Lost() != 1 || len(reads) != 2 || reads[0].Operation() != natsgo.KeyValueDelete || reads[0].Revision() != deleted ||
+		reads[1].Operation() != natsgo.KeyValueDelete || reads[1].Revision() <= deleted {
+		t.Fatalf("the renewal lost %d races after the leader's reads %v, want one lost to the replicating delete, read at %d and then landed past it",
+			raced.Lost(), reads, deleted)
+	}
+	renewed, asked := askedAt(t, s, head)
+	if !asked || renewed <= reads[1].Revision() {
+		t.Fatalf("the renewal left the read request at %d (a request: %t), want one past the replicated delete's %d", renewed, asked, reads[1].Revision())
+	}
+	if next := listedAsk(t, w, head); next != renewed {
+		t.Fatalf("the listing names %d, want the renewed %d", next, renewed)
+	}
+
+	// Now hold the real DoneAsking delete before quorum, rather than rewriting an existing
+	// marker. A wrong-revision probe cannot commit and proves when the delete is in process.
+	plain := ask.leader.Legacy()
+	observed := wrapAsks(t, s, head, nil)
+	reason := evidenceOf(t, s, o).AskReason
+	cluster.AwaitReplicated(t, "KV_"+bus.CIStateBucket)
+	thaw := cluster.FreezeRoutes(t)
+	defer thaw()
+	deletion := make(chan error, 1)
+	go func() { deletion <- w.DoneAsking(testwait.Context(t), head, renewed) }()
+	testwait.Until(t, "DoneAsking's delete to be proposed before quorum", func() (error, bool) {
+		_, err := plain.Update(cievidence.AskKey(head), nil, renewed+1000)
+		var api *natsgo.APIError
+		return err, errors.As(err, &api) && api.ErrorCode == natsgo.JSErrCodeStreamWrongLastSequenceConstant
+	})
+	renewal := make(chan error, 1)
+	// Exercise the renewal itself: writeHead's preceding headRecords scan needs a new watch,
+	// whose consumer creation needs the routes this schedule deliberately freezes.
+	go func() { renewal <- s.renewAsk(testwait.Context(t), head, reason) }()
+	var conflict error
+	select {
+	case conflict = <-observed.conflicts:
+	case err := <-renewal:
+		t.Fatalf("the renewal returned %v before meeting DoneAsking's in-flight delete", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the renewal never met DoneAsking's in-flight delete")
+	}
+	var api *natsgo.APIError
+	if !errors.As(conflict, &api) || api.ErrorCode != natsgo.JSErrCodeStreamWrongLastSequenceConstant {
+		t.Fatalf("the renewal was refused %v, want 10164 while DoneAsking replicates", conflict)
+	}
+	thaw()
+	if err := testwait.Receive(t, "DoneAsking to finish after quorum resumes", deletion); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the renewal to finish after the delete", renewal); err != nil {
+		t.Fatal(err)
+	}
+	_, reads = observed.seen()
+	var deleteRevision uint64
+	for _, entry := range reads {
+		if entry.Operation() == natsgo.KeyValueDelete {
+			deleteRevision = max(deleteRevision, entry.Revision())
+		}
+	}
+	put, asked := askedAt(t, s, head)
+	if !asked || deleteRevision <= renewed || put <= deleteRevision {
+		t.Fatalf("the real DoneAsking race left put %d (present %t), delete %d, listed %d; want put > delete > listed",
+			put, asked, deleteRevision, renewed)
 	}
 }

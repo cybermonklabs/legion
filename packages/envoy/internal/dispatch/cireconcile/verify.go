@@ -449,14 +449,18 @@ type readAnswered struct {
 // failure no later read mends (permanentVerifyFailure) -- GitHub refusing the head, the App not
 // installed on its repository, a limit the read reached, or the record's bound refusing the
 // answer -- is answered by a change of the head's record as it stands, not complete, naming that
-// failure (cistore.Writer.RecordUnreadable), so no reader asks for the head for ever. Each answer
-// logs one line, `ci read answered`, with the head's repo and sha, its state, record_seq (the
-// sequence its write committed, which the acknowledged revision whose range holds it answers),
-// complete, and cause where it is not complete; and requests, the GitHub requests the answer sent,
-// as the read request's line has them.
+// failure (cistore.Writer.RecordUnreadable), at the boundary read before the read began and never
+// read again after the failure, so no reader asks for the head for ever. Each answer logs one line,
+// `ci read answered`, with the head's repo and sha, its state, record_seq (the sequence its write
+// committed, which the acknowledged revision whose range holds it answers), complete, and cause
+// where it is not complete; and requests, the GitHub requests the answer sent, as the read
+// request's line has them.
 // The request is then deleted where the key still holds it at the revision listed
-// (cistore.Writer.DoneAsking). Any other failure leaves the request for a later pass after a wait
-// that doubles from verifyRetry to verifyRetryMax (askFailed), named at WARN.
+// (cistore.Writer.DoneAsking): an answer whose change holds a cause newer than its boundary that
+// leaves the head owing a read renews the request, and the head's own changes since the listing
+// renew it too, so the delete leaves it for the next pass. Any other failure, the failure of such a
+// renewal among them, leaves the request for a later pass after a wait that doubles from
+// verifyRetry to verifyRetryMax (askFailed), named at WARN.
 //
 // Its calls to GitHub count under the CI reconcile's caller kind, as a read request's do.
 func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bool {
@@ -469,12 +473,12 @@ func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bo
 		return true
 	}
 	var c counts
-	answer, what, err, stopped, goOn := r.answerAsk(ctx, writer, head, &c)
+	answer, boundary, what, err, stopped, goOn := r.answerAsk(ctx, writer, head, &c)
 	if stopped {
 		return goOn
 	}
 	if err != nil && permanentVerifyFailure(err) {
-		answer, what, err = r.answerUnreadable(ctx, writer, head, what+": "+err.Error())
+		answer, what, err = r.answerUnreadable(ctx, writer, head, boundary, what+": "+err.Error())
 	}
 	if err != nil {
 		failed.revision, failed.at = asked.Revision, now
@@ -497,25 +501,26 @@ func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bo
 	return true
 }
 
-// answerAsk reads head from GitHub whole and its state, and writes them as one read answer (ask).
-// A read that did not complete answers what failed and its error, or stopped, with goOn, where a
-// rate limit or the pass's own end stopped it, as readRequested answers them.
-func (r *Reconciler) answerAsk(ctx context.Context, writer Writer, head cievidence.Head, c *counts) (answer readAnswered, what string, err error, stopped, goOn bool) {
-	boundary, err := writer.EvidenceSeq(ctx, head)
+// answerAsk reads head from GitHub whole and its state, and writes them as one read answer (ask) at
+// boundary, the head's evidence sequence read before the read begins, which it answers too. A read
+// that did not complete answers what failed and its error, or stopped, with goOn, where a rate limit
+// or the pass's own end stopped it, as readRequested answers them.
+func (r *Reconciler) answerAsk(ctx context.Context, writer Writer, head cievidence.Head, c *counts) (answer readAnswered, boundary uint64, what string, err error, stopped, goOn bool) {
+	boundary, err = writer.EvidenceSeq(ctx, head)
 	if err != nil {
-		return readAnswered{}, "the head's evidence record was not read", err, false, true
+		return readAnswered{}, 0, "the head's evidence record was not read", err, false, true
 	}
 	read := cievidence.ReadPoint{Boundary: boundary, ReadAt: r.clock()}
 	pull, whole, what, err, stopped, goOn := r.readHeadWhole(ctx, head.Owner, head.Repo, "", head.SHA, c)
 	if stopped || err != nil {
-		return readAnswered{}, what, err, stopped, goOn
+		return readAnswered{}, boundary, what, err, stopped, goOn
 	}
 	answer.state, err = r.headState(ctx, pull, c)
 	if err != nil {
 		if stopped, goOn := r.stoppedBy(ctx, err, pull.scope); stopped {
-			return readAnswered{}, "", nil, true, goOn
+			return readAnswered{}, boundary, "", nil, true, goOn
 		}
-		return readAnswered{}, "the pull requests of the head were not read", err, false, true
+		return readAnswered{}, boundary, "the pull requests of the head were not read", err, false, true
 	}
 	answer.cause = whole.unread()
 	if answer.cause != "" {
@@ -527,21 +532,21 @@ func (r *Reconciler) answerAsk(ctx context.Context, writer Writer, head cieviden
 		}
 	}
 	if err != nil {
-		return readAnswered{}, "the answer was not written", err, false, true
+		return readAnswered{}, boundary, "the answer was not written", err, false, true
 	}
-	return answer, "", nil, false, true
+	return answer, boundary, "", nil, false, true
 }
 
 // answerUnreadable answers a read request of head that no read of GitHub answers whole, for cause,
-// by a change of its record as it stands, not complete (cistore.Writer.RecordUnreadable). The
-// head's state is its row's alone, none where no row names it: GitHub answers nothing of a head it
-// refused.
-func (r *Reconciler) answerUnreadable(ctx context.Context, writer Writer, head cievidence.Head, cause string) (answer readAnswered, what string, err error) {
+// by a change of its record as it stands, not complete, at boundary, the head's evidence sequence
+// answerAsk read before the read began (cistore.Writer.RecordUnreadable). The head's state is its
+// row's alone, none where no row names it: GitHub answers nothing of a head it refused.
+func (r *Reconciler) answerUnreadable(ctx context.Context, writer Writer, head cievidence.Head, boundary uint64, cause string) (answer readAnswered, what string, err error) {
 	answer.state, err = r.rowState(ctx, head.Owner, head.Repo, head.SHA)
 	if err != nil {
 		return readAnswered{}, "the head's row was not read", err
 	}
-	answer.seq, err = writer.RecordUnreadable(ctx, head, cause)
+	answer.seq, err = writer.RecordUnreadable(ctx, head, boundary, cause)
 	if err != nil {
 		return readAnswered{}, "the answer of a head GitHub was not read of was not written", err
 	}

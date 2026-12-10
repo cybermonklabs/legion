@@ -47,7 +47,10 @@ type evidenceValue struct {
 	// read answer's status of the context, or an observation's, ends the hold. Until then no
 	// revision carries it and the record is not complete, as for a held run.
 	HeldStatuses []string `json:"held_statuses,omitempty"`
-	// A failed Ask is retried even when the redelivered observation is Equal.
+	// AskReason is why the head owes a whole read (sourceTransition, askForHeldRuns), "" where it
+	// owes none. While it is set, each source write of the head renews its read request of the
+	// contract, changed or not (changeEvidence), so a write whose renewal failed renews it when its
+	// input is given again.
 	AskReason string `json:"ask_reason,omitempty"`
 	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer,
 	// RecordPartialAnswer, RecordUnreadable).
@@ -260,10 +263,12 @@ func (value evidenceValue) sendBegun() bool {
 
 // RecordAnswer folds a whole GitHub read, including its source boundary and read
 // time. It commits even if every run is Equal: the version answers that read.
-// It names no pull request, so it writes no pull request's record (writeHead):
+// It names no pull request, so it writes no pull request's record (writeAnswer):
 // the next write that names one derives that record from the evidence record.
 // It answers the sequence of the version it committed and whether that version's
-// record is complete: a run or a status the read did not answer stays held.
+// record is complete: a run or a status the read did not answer stays held. It
+// renews the head's read request only for a cause newer than the boundary
+// (recordAnswer).
 func (w *Writer) RecordAnswer(ctx context.Context, answer cievidence.ReadAnswer) (uint64, bool, error) {
 	return w.store.RecordAnswer(ctx, answer)
 }
@@ -286,12 +291,16 @@ func (w *Writer) RecordPartialAnswer(ctx context.Context, answer cievidence.Read
 }
 
 // recordAnswer is RecordAnswer, and RecordPartialAnswer where unread, the cause the record keeps
-// (evidenceValue.Unreadable), names the lists the read did not take.
+// (evidenceValue.Unreadable), names the lists the read did not take. The answer discharges every
+// read the head owed for a cause its boundary covers, held and not-complete results included, so
+// Dispatch's delete of the request it listed leaves none; it renews the request only where the change
+// that committed holds a cause newer than its boundary (writeAnswer) and the head still owes a read
+// once the answer is folded in (renewAfterAnswer).
 func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, unread string) (uint64, bool, error) {
 	if answer.Read.ReadAt.IsZero() {
 		return 0, false, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
 	}
-	value, _, err := s.writeHead(ctx, answer.Head, nil, func(value *evidenceValue, seq uint64) bool {
+	value, newer, err := s.writeAnswer(ctx, answer.Head, answer.Read.Boundary, func(value *evidenceValue, seq uint64, _ bool) bool {
 		point := answer.Read
 		for _, run := range answer.CheckRuns {
 			run.Read = &point
@@ -310,7 +319,26 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 		value.askForHeldRuns()
 		return true
 	})
-	return value.Seq, value.Complete, err
+	if err != nil {
+		return value.Seq, value.Complete, err
+	}
+	return value.Seq, value.Complete, s.renewAfterAnswer(ctx, answer.Head, value, newer)
+}
+
+// renewAfterAnswer renews head's read request (renewAsk) after an answer whose committed change,
+// value, holds a cause newer than the answer's boundary (newer, writeAnswer) and leaves the head
+// owing a read, within RecordWait. A renewal that fails is the answer's error: its change stays
+// committed, and Dispatch, answered an error, keeps the request it listed for another read.
+func (s *Store) renewAfterAnswer(ctx context.Context, head cievidence.Head, value evidenceValue, newer bool) error {
+	if !newer || value.AskReason == "" {
+		return nil
+	}
+	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	if err := s.renewAsk(ctx, head, value.AskReason); err != nil {
+		return fmt.Errorf("cistore: the answer of %s committed %d with a cause newer than its boundary, and its read request was not renewed: %w", head, value.Seq, err)
+	}
+	return nil
 }
 
 // maxUnreadableBytes bounds the cause an answer of a read request that read GitHub not whole keeps
@@ -329,23 +357,33 @@ func cutCause(cause string) string {
 
 // RecordUnreadable answers a read request of head that no read of GitHub answers whole (D5): GitHub
 // refused the head, and cause names its answer, or the read reached a limit no read passes, and
-// cause names the limit. It commits a version of the head's record as it stands, which answers the
-// read, so its revision is marked answers_read and is not complete, and it asks no read again. The
-// record keeps cause, cut to maxUnreadableBytes, and stays not complete until a whole read answers
-// it (RecordAnswer). It names no pull request, as RecordAnswer does, and answers the sequence of
-// the version it committed.
-func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, cause string) (uint64, error) {
+// cause names the limit. boundary is the head's evidence sequence the answer read before it read
+// GitHub (EvidenceSeq), never one read after the failure. It commits a version of the head's record
+// as it stands, which answers the read, so its revision is marked answers_read and is not complete.
+// Where the change that commits holds no cause newer than boundary (writeAnswer), the version
+// discharges every read the head owed and asks none again: its record owes none. Where it holds one,
+// the record keeps the read the head owed, and any its own bridge took in, and the request is renewed
+// (renewAfterAnswer), so Dispatch's delete at the revision it listed leaves it. The record keeps
+// cause, cut to maxUnreadableBytes, and stays not complete until a whole read answers it
+// (RecordAnswer). It names no pull request, as RecordAnswer does, and answers the sequence of the
+// version it committed.
+func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, boundary uint64, cause string) (uint64, error) {
 	if cause == "" {
 		return 0, fmt.Errorf("cistore: an answer of %s that read GitHub not whole names no cause", head)
 	}
 	cause = cutCause(cause)
-	value, _, err := w.store.writeHead(ctx, head, nil, func(value *evidenceValue, _ uint64) bool {
-		value.AskReason = ""
+	value, newer, err := w.store.writeAnswer(ctx, head, boundary, func(value *evidenceValue, _ uint64, newer bool) bool {
+		if !newer {
+			value.AskReason = ""
+		}
 		value.AnswersRead = true
 		value.Unreadable = cause
 		return true
 	})
-	return value.Seq, err
+	if err != nil {
+		return value.Seq, err
+	}
+	return value.Seq, w.store.renewAfterAnswer(ctx, head, value, newer)
 }
 
 // EvidenceSeq is the sequence of head's evidence record as the stream's leader holds it now, 0

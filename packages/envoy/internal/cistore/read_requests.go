@@ -171,12 +171,18 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 }
 
 // The contract's read requests (cievidence.ReadRequest), at cievidence.AskKey in the same bucket: a
-// head of any age, open, closed or merged, whose whole read from GitHub the fold (a late observation
-// of an unknown head, a run the bridge holds) or another reader (Dispatch's backfill of old heads)
-// asks for, which kvask.Ask writes where none waits. Dispatch's CI verify loop lists them beside
-// the read requests (Writer.Asks), reads each head whole whatever Dispatch's rows say of it, records
-// the answer through the evidence record (Writer.RecordAnswer, Writer.RecordUnreadable), and deletes
-// the request at the revision it listed (Writer.DoneAsking).
+// head of any age, open, closed or merged, whose whole read from GitHub the fold or another reader
+// (Dispatch's backfill of old heads, through kvask.Ask, which writes one where none waits) asks for.
+// The fold asks while the head's evidence record owes a whole read (evidenceValue.AskReason): a
+// record an observation made, a series made again after its head's expiry, a run or a status the
+// bridge holds, and a run whose completions differ (sourceTransition, askForHeldRuns). It renews the
+// request after each source write of such a head, changed or not, and after an answer that leaves
+// such a head with a cause newer than the answer's boundary (renewAsk), so a request Dispatch listed
+// before that write or that cause is never the one its answer deletes. Dispatch's CI verify loop
+// lists them beside the read requests (Writer.Asks), reads each head whole whatever Dispatch's rows
+// say of it, records the answer through the evidence record (Writer.RecordAnswer,
+// Writer.RecordPartialAnswer, Writer.RecordUnreadable), and deletes the request at the revision it
+// listed (Writer.DoneAsking).
 
 // askKeys is the watch filter of every read request of the contract and of nothing else: its key
 // (cievidence.AskKey) with each of its head's three segments a wildcard.
@@ -236,6 +242,60 @@ func (w *Writer) DoneAsking(ctx context.Context, head cievidence.Head, revision 
 		return nil
 	}
 	return err
+}
+
+// renewAsk renews head's read request of the contract, for reason, after a change of the head's
+// evidence record that leaves the head owing a whole read: a source write, changed or not
+// (changeEvidence, bridgeRead), and an answer that leaves a cause newer than its boundary
+// (recordAnswer, RecordUnreadable). Dispatch deletes a request at the revision it listed before it
+// read the head (DoneAsking), so the renewal writes the request at a revision past any a listing
+// named: it reads the key from the bucket's stream leader (bus.KeyValue.GetLatestFromLeader, which
+// answers the revision of a request, of a delete's marker, or 0 for no entry) and updates it at that
+// revision. An update another write refused (bus.IsCASConflict: 10071, or 10164 against a write of
+// the key still being replicated) reads the leader again: a request stored past the revision the
+// refused update named is another writer's renewal, as new as this one, and ends it; anything else
+// -- a marker, no entry, or the same request still, where the refusing write has not landed or the
+// read answered stale -- is written over at the revision just read, until ctx ends. A create is
+// never that write: nats.go's create, refused over a marker, answers that the key exists however its
+// own read of the key ends, which against a delete still being replicated leaves the request
+// deleted. A write whose answer never came is an error, as is every other failure, so the caller
+// fails and its input is given again. The exported kvask.Ask stays an external sender's create.
+func (s *Store) renewAsk(ctx context.Context, head cievidence.Head, reason string) error {
+	value, err := cievidence.EncodeReadRequest(cievidence.ReadRequest{Head: head, Reason: reason, AskedAt: s.clock.Now()})
+	if err != nil {
+		return err
+	}
+	kv, key := s.kv(), cievidence.AskKey(head)
+	read := func() (bus.LatestEntry, error) {
+		latest, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (bus.LatestEntry, error) { return kv.GetLatestFromLeader(ctx, key) })
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			return latest, fmt.Errorf("cistore: read the read request of %s from its stream's leader: %w", head, err)
+		}
+		return latest, nil
+	}
+	latest, err := read()
+	if err != nil {
+		return err
+	}
+	for attempt := 0; ; attempt++ {
+		expected := latest.Revision
+		_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Update(key, value, expected) })
+		if err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("cistore: renew the read request of %s at revision %d: %w", head, expected, err)
+		}
+		if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
+			return fmt.Errorf("cistore: renew the read request of %s: %w", head, err)
+		}
+		if latest, err = read(); err != nil {
+			return err
+		}
+		if latest.Entry != nil && latest.Revision > expected {
+			return nil
+		}
+	}
 }
 
 // readAsk is what the summary loop remembers of a held head it asked Dispatch to read: the

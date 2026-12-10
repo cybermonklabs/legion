@@ -14,15 +14,21 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -910,5 +916,392 @@ func TestAReadReconstructsCurrentStateNotExpiredHistory(t *testing.T) {
 	revision := sent.receive(t, 1)[0]
 	if revision.LowestSeq != seq || revision.Seq != seq || slices.ContainsFunc([]uint64{old.LowestSeq, old.Seq}, func(lost uint64) bool { return revision.Covers(head, lost) }) {
 		t.Fatalf("the revision after the expiry covers %d..%d, want the answer's change %d alone and none of the expired %d..%d", revision.LowestSeq, revision.Seq, seq, old.LowestSeq, old.Seq)
+	}
+}
+
+// askRevision is the revision the CI bucket holds head's read request of the contract at, as its
+// stream's leader answers, which fails the test where it holds no request.
+func (h *harness) askRevision(head cievidence.Head) uint64 {
+	h.t.Helper()
+	latest, err := h.ci.GetLatestFromLeader(h.giveUp, cievidence.AskKey(head))
+	if err != nil || latest.Entry == nil {
+		h.t.Fatalf("the CI bucket holds no read request of %s (revision %d): %v", head, latest.Revision, err)
+	}
+	return latest.Revision
+}
+
+// boundaryHook is a writer the Reconciler binds, with the test's hand after each read of a head's
+// boundary (Writer.EvidenceSeq), the read an answer of a read request of the contract makes before
+// it reads GitHub: what after does lands after the boundary and before the answer is written. Every
+// call reaches the writer as it is.
+type boundaryHook struct {
+	Writer
+	after func()
+}
+
+func (w boundaryHook) EvidenceSeq(ctx context.Context, head cievidence.Head) (uint64, error) {
+	boundary, err := w.Writer.EvidenceSeq(ctx, head)
+	w.after()
+	return boundary, err
+}
+
+// afterBoundary runs after once, right after the next read of a head's boundary that a writer the
+// Reconciler binds from now on makes (boundaryHook).
+func (h *harness) afterBoundary(after func()) {
+	open := h.reconciler.Open
+	var once sync.Once
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := open()
+		if err != nil {
+			return nil, err
+		}
+		return boundaryHook{Writer: writer, after: func() { once.Do(after) }}, nil
+	}
+}
+
+// A read request of the contract that a change of its head renews while Dispatch reads it -- a
+// webhook the listener records after the answer read the head's boundary and before the answer is
+// written -- outlives that answer: the request stands past the revision the verify loop listed, so
+// the answer's delete at that revision is refused, and the next listing reads the head again and
+// answers the change; that answer's delete leaves no request, and a later pass reads nothing.
+func TestAReadRequestRenewedDuringItsReadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	build := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z")
+	test := fullRun(gitHubRepository, headSHA, 2, "test", "queued", "", "2026-11-05T02:01:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, build)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.post("check_run", webhookBody("check_run", build), "d1")
+	listed := h.askRevision(head)
+	h.afterBoundary(func() { h.post("check_run", webhookBody("check_run", test), "d2") })
+	advance := h.clockAt(harnessStart)
+
+	h.verifyPass()
+
+	if lines := h.answeredLines(head); len(lines) != 1 || lines[0]["complete"] != true {
+		t.Fatalf("the first pass logged %v, want one complete answer", lines)
+	}
+	if renewed := h.askRevision(head); renewed <= listed {
+		t.Fatalf("the read request stands at %d, want it renewed past the listed %d", renewed, listed)
+	}
+	h.github.setCheckRuns(gitHubRepository, headSHA, build, test)
+	advance(ReadRequestInterval)
+	h.verifyPass()
+	lines := h.answeredLines(head)
+	if len(lines) != 2 || lines[1]["complete"] != true || recordSeq(t, lines[1]) != h.mustEvidenceOf(head).Seq {
+		t.Fatalf("the second pass left the lines %v, want a second complete answer at the record's sequence", lines)
+	}
+	if runs := h.mustEvidenceOf(head).Record.CheckRuns; len(runs) != 2 {
+		t.Fatalf("the record holds the runs %+v, want both", runs)
+	}
+	if h.asked(head) {
+		t.Fatal("the read request the second answer answered is still in the CI bucket")
+	}
+	t.Logf("in-flight source renewal: %d whole reads, %d GitHub requests",
+		len(lines), number(t, lines[0], "requests")+number(t, lines[1], "requests"))
+	advance(ReadRequestInterval)
+	h.verifyPass()
+	if lines := h.answeredLines(head); len(lines) != 2 {
+		t.Fatalf("a pass after the answer logged %d answers, want none more", len(lines)-2)
+	}
+}
+
+// A change of a head committed after Dispatch read the boundary of its answer -- a completion of the
+// head's run that differs from the one GitHub answers, which leaves the run unresolved -- keeps the
+// request through an answer that is not whole: one whose statuses list GitHub refused, one whose
+// workflow runs it did not answer, and one of a head GitHub refuses (404), each answered not
+// complete. The answer renews the request past the change's own renewal, the delete at the listed
+// revision is refused, and the next pass answers again, with no cause past its boundary: that
+// answer discharges the request, its delete leaves none, and a later pass reads nothing.
+func TestAChangePastTheBoundaryKeepsTheRequestThroughAnAnswerNotWhole(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, cause string
+		serve       func(h *harness)
+	}{
+		{"the statuses list refused", "the head's statuses list was not read", func(h *harness) { h.github.refuseStatuses(gitHubRepository, headSHA) }},
+		{"the workflow runs not answered", "the head's workflow runs were not read", func(h *harness) {
+			h.github.answerStatus("/repos/"+gitHubRepository+"/actions/runs", http.StatusBadGateway)
+		}},
+		{"a head GitHub refuses", "GitHub answered 404", func(h *harness) { h.github.answerStatus(checkRunsPath, http.StatusNotFound) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newEvidenceHarness(t, evidenceBucket())
+			h.grant("statuses", "actions")
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			build := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z")
+			h.github.setCheckRuns(gitHubRepository, headSHA, build)
+			row.serve(h)
+			head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+			h.post("check_run", webhookBody("check_run", build), "d1")
+			listed := h.askRevision(head)
+			var changed uint64
+			h.afterBoundary(func() {
+				h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 1, "build", "completed", "failure", "2026-11-05T02:00:00Z")), "d2")
+				changed = h.askRevision(head)
+			})
+			advance := h.clockAt(harnessStart)
+
+			h.verifyPass()
+
+			line := h.answeredLine(head)
+			if cause, _ := line["cause"].(string); line["complete"] != false || !strings.Contains(cause, row.cause) {
+				t.Fatalf("the answer's line is %v, want not complete, its cause naming %q", line, row.cause)
+			}
+			if answered := h.askRevision(head); changed <= listed || answered <= changed {
+				t.Fatalf("the read request stands at %d after the change's %d past the listed %d, want the answer's renewal past the change's", answered, changed, listed)
+			}
+			advance(ReadRequestInterval)
+			h.verifyPass()
+			if lines := h.answeredLines(head); len(lines) != 2 || lines[1]["complete"] != false {
+				t.Fatalf("the second pass left the lines %v, want a second answer, not complete", lines)
+			}
+			if h.asked(head) {
+				t.Fatal("the read request the second answer discharged is still in the CI bucket")
+			}
+			advance(ReadRequestInterval)
+			h.verifyPass()
+			if lines := h.answeredLines(head); len(lines) != 2 {
+				t.Fatalf("a pass after the answer logged %d answers, want none more", len(lines)-2)
+			}
+		})
+	}
+}
+
+// A read of a head whose check runs GitHub fails to list with a 502, a failure a later read mends,
+// answers nothing and keeps the request where the verify loop listed it, and the loop leaves the
+// head for a wait that doubles at each failure (askFailed): a second failure a minute later waits two
+// minutes, so the pass a minute after it reads nothing of the head, and the pass at the end of the
+// wait answers it and deletes the request.
+func TestATransientCheckRunsFailureKeepsTheRequestUnderItsBackoff(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	build := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, build)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.post("check_run", webhookBody("check_run", build), "d1")
+	listed := h.askRevision(head)
+	h.github.failNext(checkRunsPath)
+	h.github.failNext(checkRunsPath)
+	advance := h.clockAt(harnessStart)
+	const failed = "ci verify did not answer a read request of the contract: GitHub's answer for the head was not read whole"
+	for i, pass := range []struct {
+		reads    int
+		failures int
+		retry    string
+	}{{1, 1, "1m0s"}, {2, 2, "2m0s"}, {2, 2, ""}} {
+		if i > 0 {
+			advance(ReadRequestInterval)
+		}
+		h.verifyPass()
+		warnings := h.lines(failed)
+		if reads := h.github.countPath(checkRunsPath); reads != pass.reads || len(warnings) != pass.failures || len(h.answeredLines(head)) != 0 {
+			t.Fatalf("pass %d read the check runs %d times, logged %d failures and %d answers; want %d reads, %d failures and no answer",
+				i+1, reads, len(warnings), len(h.answeredLines(head)), pass.reads, pass.failures)
+		}
+		if last := warnings[len(warnings)-1]; pass.retry != "" && (last["retry_in"] != pass.retry || number(t, last, "failures") != pass.failures) {
+			t.Fatalf("pass %d logged %v, want the failure numbered %d with a retry in %s", i+1, last, pass.failures, pass.retry)
+		}
+		if revision := h.askRevision(head); revision != listed {
+			t.Fatalf("pass %d left the read request at %d, want it at the listed %d", i+1, revision, listed)
+		}
+	}
+	advance(ReadRequestInterval)
+	h.verifyPass()
+	if line := h.answeredLine(head); line["complete"] != true {
+		t.Fatalf("the pass at the end of the wait logged %v, want a complete answer", line)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+}
+
+// refusingAsks is a legacy JetStream context whose handle of a bucket refuses each update of the
+// key key while refusing holds, answering it with errRenewalRefused without sending it, as a bus
+// that cannot take the write answers. Every other call is the context's own.
+type refusingAsks struct {
+	nats.JetStreamContext
+	key      string
+	refusing *atomic.Bool
+}
+
+// errRenewalRefused is refusingAsks' refusal.
+var errRenewalRefused = errors.New("the bus refused the read request's renewal")
+
+func (js refusingAsks) KeyValue(bucket string) (nats.KeyValue, error) {
+	kv, err := js.JetStreamContext.KeyValue(bucket)
+	if err != nil {
+		return nil, err
+	}
+	return refusingAsksKV{KeyValue: kv, key: js.key, refusing: js.refusing}, nil
+}
+
+// refusingAsksKV is refusingAsks' handle of a bucket.
+type refusingAsksKV struct {
+	nats.KeyValue
+	key      string
+	refusing *atomic.Bool
+}
+
+func (kv refusingAsksKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	if key == kv.key && kv.refusing.Load() {
+		return 0, errRenewalRefused
+	}
+	return kv.KeyValue.Update(key, value, last)
+}
+
+// A commit status the build before writes into the head's pull request record after Dispatch read
+// the boundary of its answer -- a record that keeps no GitHub id or creator of it -- is bridged into
+// the head's evidence record by the answer's own write, held: a cause the answer's read did not
+// cover. The answer, not complete, renews the request, so its delete at the listed revision is
+// refused, and the next pass reads the status whole, ends the hold, answers complete and deletes the
+// request. Where the bus refuses that renewal, the answer is no answer: the verify loop logs the
+// failure, logs no answer and deletes nothing, and its next pass, past the wait, answers the head
+// and deletes the request it listed. Either way a later pass reads nothing.
+func TestAHoldTheAnswersOwnWriteBridgesRenewsTheRequestOrFailsTheAnswer(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the renewal lands", true: "the bus refuses the renewal"}[refused], func(t *testing.T) {
+			t.Parallel()
+			h := newEvidenceHarness(t, evidenceBucket())
+			h.grant("statuses", "actions")
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			build := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z")
+			h.github.setCheckRuns(gitHubRepository, headSHA, build)
+			head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+			h.post("check_run", webhookBody("check_run", build), "d1")
+			listed := h.askRevision(head)
+
+			var refusing atomic.Bool
+			refusing.Store(refused)
+			requests := cistore.NewVerifyWatch(logging.New("writer"))
+			t.Cleanup(func() { requests.End(h.natsGiveUp) })
+			h.reconciler.Open = func() (Writer, error) {
+				js := refusingAsks{JetStreamContext: h.bus.JS(), key: cievidence.AskKey(head), refusing: &refusing}
+				writer, err := cistore.OpenWriter(h.bus.Connection(), js, logging.New("writer"), requests,
+					cistore.WithWriterClock(clocktest.WithNow(clock.Real(), h.ciClock.Now)), cistore.WithWriterEvidenceBucket(h.evidence))
+				if err != nil {
+					return nil, err
+				}
+				return writer, nil
+			}
+			olderRequests := cistore.NewVerifyWatch(logging.New("the build before's writer"))
+			t.Cleanup(func() { olderRequests.End(h.natsGiveUp) })
+			older, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("the build before's writer"), olderRequests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.afterBoundary(func() {
+				if _, err := older.RecordStatus(h.ctx, contracts.StatusObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
+					ID: "801", Context: "ci/legacy", State: "success", CreatedAt: "2026-11-05T02:01:00Z", CreatorLogin: "ci-bot", CreatorID: "9"}); err != nil {
+					t.Errorf("the build before's write of the status: %v", err)
+				}
+			})
+			advance := h.clockAt(harnessStart)
+
+			h.verifyPass()
+
+			if source := h.mustEvidenceOf(head); len(source.Record.Statuses) != 1 || source.Record.Statuses[0].CreatorLogin != "" || source.Complete || !source.AnswersRead {
+				t.Fatalf("the first answer left the record %+v, want the status as the build before's record keeps it, held, not complete, answering the read", source)
+			}
+			if refused {
+				if lines := h.answeredLines(head); len(lines) != 0 || !h.logged(errRenewalRefused.Error()) {
+					t.Fatalf("the answer whose renewal the bus refused logged %v, want no answer and the refusal", lines)
+				}
+				if revision := h.askRevision(head); revision != listed {
+					t.Fatalf("the failed answer left the read request at %d, want it at the listed %d", revision, listed)
+				}
+			} else {
+				if line := h.answeredLine(head); line["complete"] != false {
+					t.Fatalf("the answer's line is %v, want not complete", line)
+				}
+				if revision := h.askRevision(head); revision <= listed {
+					t.Fatalf("the read request stands at %d, want it renewed past the listed %d", revision, listed)
+				}
+			}
+			refusing.Store(false)
+			h.github.setStatuses(gitHubRepository, headSHA, object{"id": 801, "context": "ci/legacy", "state": "success", "created_at": "2026-11-05T02:01:00Z",
+				"creator": object{"login": "ci-bot", "id": 9}})
+			advance(ReadRequestInterval)
+			h.verifyPass()
+			lines := h.answeredLines(head)
+			if len(lines) == 0 || lines[len(lines)-1]["complete"] != true {
+				t.Fatalf("the second pass left the lines %v, want its answer complete", lines)
+			}
+			if source := h.mustEvidenceOf(head); len(source.Record.Statuses) != 1 || source.Record.Statuses[0].CreatorLogin != "ci-bot" || !source.Complete {
+				t.Fatalf("the second answer left the record %+v, want the status whole in it, complete", source)
+			}
+			if h.asked(head) {
+				t.Fatal("the read request the second answer answered is still in the CI bucket")
+			}
+			answered := len(lines)
+			advance(ReadRequestInterval)
+			h.verifyPass()
+			if lines := h.answeredLines(head); len(lines) != answered {
+				t.Fatalf("a pass after the answer logged %d answers, want none more", len(lines)-answered)
+			}
+		})
+	}
+}
+
+// A source redelivery or claim that renews a covered-but-held head's request while its answer is
+// in flight needs a follow-up whole read. Count both reads and their GitHub requests.
+func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T) {
+	t.Parallel()
+	for _, claim := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unchanged source redelivery", true: "accounted claim path"}[claim], func(t *testing.T) {
+			t.Parallel()
+			h := newEvidenceHarness(t, evidenceBucket())
+			h.grant("statuses", "actions")
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			run := fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z")
+			run["app"] = object{"id": otherApp} // Neither observation nor read supplies the slug.
+			h.github.setCheckRuns(gitHubRepository, headSHA, run)
+			head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+			h.post("check_run", webhookBody("check_run", run), "first")
+			firstSeq := h.mustEvidenceOf(head).Seq
+			h.afterBoundary(func() {
+				if !claim {
+					h.post("check_run", webhookBody("check_run", run), "redelivery")
+					return
+				}
+				state := h.stateAt(gitHubRepository, 7, headSHA)
+				if state == nil {
+					t.Fatal("the claim has no pull record")
+				}
+				if _, claimed, err := h.listener.ClaimSettlement(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA),
+					state.Hash(), state.Generation, h.ciClock.Now().UnixMilli(), 0); err != nil || !claimed {
+					t.Fatalf("the accounted claim answered %t, %v; want a claim while its request renews", claimed, err)
+				}
+			})
+			advance := h.clockAt(harnessStart)
+			h.verifyPass()
+			if !h.asked(head) {
+				t.Fatal("the in-flight renewal was lost")
+			}
+			if source := h.mustEvidenceOf(head); source.Complete || len(source.Record.CheckRuns) != 1 || !source.Record.CheckRuns[0].Held ||
+				source.Seq != firstSeq+1 {
+				t.Fatalf("the covered-but-held answer left %+v, want only the answer's source change and a held run", source)
+			}
+			advance(ReadRequestInterval)
+			h.verifyPass()
+			lines := h.answeredLines(head)
+			if len(lines) != 2 || h.asked(head) {
+				t.Fatalf("the follow-up left %d answered reads, request present %t; want two reads and quiescence", len(lines), h.asked(head))
+			}
+			requests := number(t, lines[0], "requests") + number(t, lines[1], "requests")
+			t.Logf("covered-but-held renewal: %d whole reads, %d GitHub requests (%d follow-up requests)",
+				len(lines), requests, number(t, lines[1], "requests"))
+			advance(ReadRequestInterval)
+			h.verifyPass()
+			if len(h.answeredLines(head)) != 2 {
+				t.Fatal("a covered-but-held answer did not quiesce")
+			}
+		})
 	}
 }

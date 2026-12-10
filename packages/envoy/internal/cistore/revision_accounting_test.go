@@ -1192,24 +1192,60 @@ func TestTheAccountingStateTable(t *testing.T) {
 		complete bool
 		asks     bool
 		cause    string
+		follow   func(t *testing.T, r *revisionRig, listed uint64)
 	}{
-		{"an observation through the listener fold", func(t *testing.T, r *revisionRig) error { return r.store.Record(t.Context(), completed) }, false, true, ""},
+		{"an observation through the listener fold", func(t *testing.T, r *revisionRig) error { return r.store.Record(t.Context(), completed) }, false, true, "", nil},
 		{"an observation through cistore.Writer", func(t *testing.T, r *revisionRig) error {
 			_, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{completed})
 			return err
-		}, false, true, ""},
+		}, false, true, "", nil},
 		{"a readable read answer through the listener's store", func(t *testing.T, r *revisionRig) error {
 			_, _, err := r.store.RecordAnswer(t.Context(), ReadAnswerOf(head, cievidence.ReadPoint{ReadAt: time.Now()}, []contracts.CIObservation{completed}, nil))
 			return err
-		}, true, false, ""},
+		}, true, false, "", nil},
 		{"a readable read answer through cistore.Writer", func(t *testing.T, r *revisionRig) error {
 			_, _, err := r.writer.RecordAnswer(t.Context(), ReadAnswerOf(head, cievidence.ReadPoint{ReadAt: time.Now()}, []contracts.CIObservation{completed}, nil))
 			return err
-		}, true, false, ""},
+		}, true, false, "", nil},
 		{"an unreadable read answer through cistore.Writer", func(t *testing.T, r *revisionRig) error {
-			_, err := r.writer.RecordUnreadable(t.Context(), head, "GitHub answered 404 Not Found")
+			// Dispatch reads the boundary before it reads GitHub (EvidenceSeq): the due series'
+			// sequence, which the receipt the answer writes over that series does not pass.
+			boundary, err := r.writer.EvidenceSeq(t.Context(), head)
+			if err != nil {
+				return err
+			}
+			_, err = r.writer.RecordUnreadable(t.Context(), head, boundary, "GitHub answered 404 Not Found")
 			return err
-		}, false, false, "GitHub answered 404 Not Found"},
+		}, false, true, "GitHub answered 404 Not Found", func(t *testing.T, r *revisionRig, listed uint64) {
+			// The committing bridge recovered the old pull record's queued run after expiry.
+			// That new hold needs one more read; a covered unreadable answer then discharges it.
+			asks, err := r.writer.Asks(t.Context())
+			if err != nil || len(asks) != 1 || asks[0].Head != head || asks[0].Revision <= listed {
+				t.Fatalf("the late unreadable answer left the read requests %+v (%v), want its request renewed past %d", asks, err, listed)
+			}
+			boundary, err := r.writer.EvidenceSeq(t.Context(), head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			series := r.snapshot(t, head).source.Series
+			if _, err := r.writer.RecordUnreadable(t.Context(), head, boundary, "GitHub answered 404 Not Found"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.writer.DoneAsking(t.Context(), head, asks[0].Revision); err != nil {
+				t.Fatal(err)
+			}
+			snap := r.snapshot(t, head)
+			if snap.source.Series != series || snap.source.AskReason != "" || snap.source.Complete || snap.source.Unreadable != "GitHub answered 404 Not Found" {
+				t.Fatalf("the covered unreadable follow-up left series %s asking %q, complete %t, unreadable %q; want the same series %s discharged with its cause",
+					snap.source.Series, snap.source.AskReason, snap.source.Complete, snap.source.Unreadable, series)
+			}
+			if _, err := r.store.kv().GetFromLeader(t.Context(), cievidence.AskKey(head)); !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("the covered unreadable follow-up left a request at AskKey: %v", err)
+			}
+			if asks, err := r.writer.Asks(t.Context()); err != nil || len(asks) != 0 {
+				t.Fatalf("the listing after the unreadable follow-up is %+v (%v), want no request", asks, err)
+			}
+		}},
 	} {
 		t.Run("a late input: "+input.name, func(t *testing.T) {
 			r, _ := newStateRig(t, evidenceBucketConfig(), 2*time.Second)
@@ -1240,6 +1276,9 @@ func TestTheAccountingStateTable(t *testing.T) {
 			_, err = r.store.kv().Legacy().Get(cievidence.AskKey(head))
 			if asked := err == nil; asked != input.asks {
 				t.Fatalf("the late input asked a read: %t (%v), want %t", asked, err, input.asks)
+			}
+			if input.follow != nil {
+				input.follow(t, r, asks[0].Revision)
 			}
 		})
 	}
