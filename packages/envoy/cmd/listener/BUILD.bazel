@@ -444,6 +444,7 @@ go_test(
         "store_full_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stream_id_readers_test.go",
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",

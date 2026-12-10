@@ -32,6 +32,13 @@ const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 // when it read a whole batch, so the holder reads again at once, and failed when a read or a
 // record failed: the cursor stands before that notice, and the next read takes it up again.
 //
+// A pass that finds a notice takes the stream's identity again before its first record, unless its
+// start took it in this pass already (keptStreamRead.refresh): a restore (`envoy-infra store
+// restore`) or a new epoch stamps a new identity at any moment, and a notice recorded under the
+// identity taken before it would leave the cursor counting in a stream that is gone. When the
+// identity changed the pass records nothing and reports full, so the holder reads again at once and
+// the next start sets back a cursor that counts in the stream before.
+//
 // Only the publisher hold's holder records a notice: each record's transaction reads the hold's
 // row and writes nothing - no expiry, no record, no cursor move - while instance does not hold it
 // (errNotTheHolder), and a pass past the hold's deadline reads nothing. So a process the hold has
@@ -41,10 +48,12 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
+	taken := stream.at
 	after, proceed, failed := keptExpiryStart(ctx, deps, instance, stream)
 	if !proceed {
 		return false, failed
 	}
+	current := !stream.at.Equal(taken)
 	for range batchSize {
 		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -55,6 +64,21 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
 			}
 			return false, true
+		}
+		if !current {
+			current = true
+			previous := stream.id
+			if err := stream.refresh(ctx, deps.KeptLanes, true); err != nil {
+				if !lostToContextEnd(ctx, err) {
+					slog.Error("dispatch outbox: read the stream's identity for the expiry notices' cursor", "error", err)
+				}
+				return false, true
+			}
+			if stream.id != previous {
+				slog.Warn("dispatch outbox: the stream carries a new identity since the expiry notices' read last took it; the notices are read again under it",
+					"previous_stream_id", previous, "stream_id", stream.id, "sequence", stored.Sequence)
+				return true, false
+			}
 		}
 		if err := recordKeptExpiry(ctx, deps, instance, stored, stream.id); err != nil {
 			if errors.Is(err, errNotTheHolder) {
@@ -127,12 +151,12 @@ func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 }
 
 // keptStreamRead is the stream's identity as the expiry notices' read last took it
-// (keptExpiryStart), and when. The identity changes only when the stream is created again, so a
-// holder takes it once every keptExpiryReadEvery rather than on every pass: the pass after each
-// scan would otherwise send a stream info each time, which the stream's leader answers. A pass
-// that reads with an identity taken before the stream was created again records the notices it
-// finds under that identity, and the next take sets the cursor back, so those notices are read
-// again as repeats and the ones below the old cursor are read for the first time.
+// (keptExpiryStart, readKeptExpiries), and when. The identity changes only when the stream is
+// created again, restored or given a new epoch, so a holder takes it once every
+// keptExpiryReadEvery rather than on every pass, and once more before the first record of a pass
+// that finds a notice: the pass after each scan, which mostly finds none, would otherwise send a
+// stream info each time, which the stream's leader answers. So a notice is recorded under the
+// identity the stream carried when the pass that records it began to record.
 type keptStreamRead struct {
 	id string
 	at time.Time
