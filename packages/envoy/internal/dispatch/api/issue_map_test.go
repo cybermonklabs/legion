@@ -541,6 +541,52 @@ func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 	}
 }
 
+// issueMapWalkPinnedStatistics state the statistics ANALYZE leaves after the fixture's first
+// three issues, R, A and B, two of them with a parent: reltuples 3 for issues and 2 for
+// issues_parent_key. The planner reads a relation's rows as its reltuples over its relpages times
+// the pages it holds on disk (table_block_relation_estimate_size), so each relpages is stated as
+// the relation's pages on disk and the planner reads exactly those counts. Under them and
+// issueMapWalkPlanSettings, a walk the planner may flatten reads all of issues_parent_key,
+// materializes it and filters it by parent_key.
+var issueMapWalkPinnedStatistics = []string{`
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues',
+	       'relpages', greatest(pg_relation_size('public.issues') / current_setting('block_size')::bigint, 1)::integer,
+	       'reltuples', 3::real, 'relallvisible', 0::integer)`, `
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues_parent_key',
+	       'relpages', greatest(pg_relation_size('public.issues_parent_key') / current_setting('block_size')::bigint, 2)::integer,
+	       'reltuples', 2::real, 'relallvisible', 0::integer)`,
+}
+
+// Under issueMapWalkPinnedStatistics the map walk reads each walked issue's children by its key.
+func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
+	t.Parallel()
+	f := seedIssueMap(t)
+	ctx := context.Background()
+	for _, statement := range issueMapWalkPinnedStatistics {
+		if _, err := f.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("state the issues table's statistics (%s): %v", statement, err)
+		}
+	}
+	// An unconditioned scan must be visible to the probe before its clean result is trusted.
+	control := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, `select key from issues`, issueMapWalkPlanSettings)
+	if len(explaintest.ScansWithoutIndexCond(t, control)) == 0 {
+		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, issueMapWalkStatement, issueMapWalkPlanSettings,
+		f.keys["R"], 10001)
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("map walk under pinned statistics reads without an index condition: %v\n%s", unkeyed, plan)
+	}
+	explaintest.NewIndexKeys(f.database.Pool).RequireIndexKeyed(t, plan, "issues_parent_key",
+		"the map walk under pinned statistics", explaintest.CondRequired)
+	// The recursive term's lookup is keyed by the work-table row's key.
+	if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+		return scan.Index == "issues_parent_key" && scan.Cond == "(parent_key = s.key)"
+	}) {
+		t.Errorf("map walk under pinned statistics never reads issues_parent_key by the walked issue's key:\n%s", plan)
+	}
+}
+
 // A repeated walk key must keep the first, drawn node's priority and count only once.
 func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 	t.Parallel()
