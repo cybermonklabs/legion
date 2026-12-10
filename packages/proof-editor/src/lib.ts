@@ -408,9 +408,9 @@ export interface CreateProofEditorOptions {
    *  it saves as markdown. */
   proofMarks?: boolean;
   /** Where the page reports each delete its log of deliberate deletes makes of another writer's
-   *  character or pasted item, and each remote transaction the alignment's size bound skips
-   *  (./structural-carry-plugin.ts): asked first whether it is enabled, and told the case and,
-   *  for a skip, the two lengths alone. Without one, nothing is reported. */
+   *  character or pasted item, and each replaced element whose alignment the size bound sends to
+   *  the fallback (./structural-carry-plugin.ts): asked first whether it is enabled, and told the
+   *  case and, for a fallback, the two lengths alone. Without one, nothing is reported. */
   deliberateDeleteReporter?: DeliberateDeleteReporter;
 }
 

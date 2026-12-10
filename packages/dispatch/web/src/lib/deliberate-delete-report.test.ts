@@ -7,7 +7,7 @@ import { RUM_MARKS } from "./timing-contract";
 
 type Report = Parameters<DeliberateDeleteReporter["report"]>;
 const DELETES: readonly Report[] = [["fresh-character"], ["paste"]];
-const SKIP: Report = ["alignment-skip", [2_000, 2_000]];
+const FALLBACK: Report = ["alignment-fallback", [1_000, 1_000]];
 type ContextBuilder = NonNullable<Parameters<typeof createDeliberateDeleteReporter>[0]>;
 
 /**
@@ -25,7 +25,7 @@ function assertOffPath(
   });
   const context = mock<ContextBuilder>((...[kind]) => {
     calls.push("context");
-    return kind === "alignment-skip"
+    return kind === "alignment-fallback"
       ? { case: kind, element_length: 0, target_length: 0 }
       : { case: kind };
   });
@@ -69,11 +69,11 @@ test("each tracked delete sends the contract mark with the case as its only fiel
   ]);
 });
 
-test("a tracked alignment skip sends one contract mark with the case and the two lengths alone", () => {
-  expect(trackedMarks([["alignment-skip", [40, 97_560]]])).toStrictEqual([
+test("a tracked alignment fallback sends one contract mark with the case and the two lengths alone", () => {
+  expect(trackedMarks([["alignment-fallback", [100, 9_900]]])).toStrictEqual([
     [
       "dispatch.editor.deliberate-delete",
-      { case: "alignment-skip", element_length: 40, target_length: 97_560 },
+      { case: "alignment-fallback", element_length: 100, target_length: 9_900 },
     ],
   ]);
 });
@@ -93,10 +93,10 @@ test("enabled reads the current tracking state rather than the state at construc
 });
 
 test("with tracking off, the reporter checks tracking first, builds no context and sends nothing", () => {
-  assertOffPath(createDeliberateDeleteReporter, [...DELETES, SKIP]);
+  assertOffPath(createDeliberateDeleteReporter, [...DELETES, FALLBACK]);
 });
 
-test("negative control: the off-path assertion rejects building context before checking tracking, for a delete and for a skip", () => {
+test("negative control: the off-path assertion rejects building context before checking tracking, for a delete and for a fallback", () => {
   const eager = (buildContext: ContextBuilder): DeliberateDeleteReporter => ({
     enabled: () => rum.rumTracking(),
     report(...report) {
@@ -105,7 +105,7 @@ test("negative control: the off-path assertion rejects building context before c
       rum.rumMark(DELIBERATE_DELETE_MARK, context);
     },
   });
-  for (const report of [...DELETES, SKIP]) {
+  for (const report of [...DELETES, FALLBACK]) {
     expect(() => assertOffPath(eager, [report])).toThrow();
   }
 });

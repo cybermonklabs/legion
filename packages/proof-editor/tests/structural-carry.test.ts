@@ -38,7 +38,6 @@ import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure
 import {
   type CarriedNode,
   type CarryPlan,
-  type CarrySkip,
   carryWork,
   type DeletionLog,
   type PendingMoveRecord,
@@ -105,6 +104,8 @@ interface Watch {
   readonly plans: Planned[];
   /** The pending records of moves in two transactions the plans kept, which carry nothing yet. */
   readonly kept: PendingMoveRecord[];
+  /** The trimmed middles, the unit's and the target's, of the elements that took the fallback. */
+  readonly fallbacks: (readonly [number, number])[];
   readonly own: Set<number>;
   /** Whether a call of `planCarry` changed the document it read. */
   mutated: boolean;
@@ -128,7 +129,13 @@ class Books {
  * records; without, it reads an empty log and no pending record.
  */
 function watchCarry(doc: Y.Doc, books?: Books): Watch {
-  const watch: Watch = { kept: [], mutated: false, own: new Set([doc.clientID]), plans: [] };
+  const watch: Watch = {
+    fallbacks: [],
+    kept: [],
+    mutated: false,
+    own: new Set([doc.clientID]),
+    plans: [],
+  };
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
     watch.own.add(doc.clientID);
     if (transaction.local) {
@@ -139,7 +146,8 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     const log = books?.log ?? NO_LOG;
     const plan = planCarry(transaction, watch.own, log, books?.pending ?? NO_PENDING);
     if (!Buffer.from(state).equals(Buffer.from(Y.encodeStateAsUpdate(doc)))) watch.mutated = true;
-    if (plan === undefined || "skipped" in plan) return;
+    if (plan === undefined) return;
+    watch.fallbacks.push(...plan.fallbacks);
     books?.pending.settle(plan);
     watch.kept.push(...plan.pending);
     const { attributes, blocks, deletes, units } = plan;
@@ -1372,7 +1380,9 @@ describe("the cases the rules decide wrongly", () => {
     page.receive(carol.flush());
     alice.receive(page.flush()).write(tab(b));
     page.receive(alice.flush());
-    expect(resultText(page, watch, b)).toBe("Byy");
+    // The common prefix pairs the page's y with the copy's y, so the page's y is matched and not
+    // carried; Carol's y, which Alice never saw, is lost as at `main`.
+    expect(resultText(page, watch, b)).toBe("By");
   });
 
   test("case 2: a delete by the writer merged with its replacement comes back", () => {
@@ -1803,7 +1813,7 @@ describe("no work for an ordinary transaction", () => {
   /** A page that plans each remote transaction with `log`, and the transactions it planned. */
   function ordinaryPage(list: Seed, log: DeletionLog = NO_LOG) {
     const page = new Writer(PAGE, list);
-    const plans: (CarryPlan | CarrySkip | undefined)[] = [];
+    const plans: (CarryPlan | undefined)[] = [];
     page.doc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (!transaction.local) plans.push(planCarry(transaction, new Set([PAGE]), log, NO_PENDING));
     });
@@ -2870,35 +2880,179 @@ describe("the log's bound", () => {
 });
 
 describe("the alignment table's size bound", () => {
+  /**
+   * The page types K at the start of an item that reads `m - 1` a's while Alice, unseen, types
+   * q's at its end to `n` characters and Tabs it: the unit and its target share no first and no
+   * last character, so nothing trims and the middle is the whole element, m by n.
+   */
+  function untrimmed(m: number, n: number) {
+    const base = "a".repeat(m - 1);
+    const added = "q".repeat(n - base.length);
+    const list = seed(`- first\n- ${base}\n`);
+    const unit = textblockId(list.doc, base);
+    const page = new Writer(PAGE, list);
+    const alice = new Writer(ALICE, list);
+    const watch = watchCarry(page.doc);
+    page.write(typing(unit, "K", 0));
+    alice.write((state) => {
+      const typed = typing(unit, added)(state);
+      return tab(unit)(EditorState.create({ doc: typed, schema }));
+    });
+    const before = textOf(elementById(page.doc, unit));
+    const target = textOf(elementById(alice.doc, unit));
+    expect([before.length, target.length]).toEqual([m, n]);
+    expect(before[0]).not.toBe(target[0]);
+    expect(before.at(-1)).not.toBe(target.at(-1));
+    resetCarryWork();
+    const lines = warnings(() => {
+      expect(() => page.receive(alice.flush())).not.toThrow();
+    });
+    expect(lines).toEqual([]);
+    return { added, base, unit, watch };
+  }
+
   for (const [m, n, entries] of [
-    [1_999, 1_999, ALIGNMENT_BOUND],
-    [9, 399_999, ALIGNMENT_BOUND],
-    [2, 1_333_332, ALIGNMENT_BOUND - 1],
-    [1_998, 1_999, ALIGNMENT_BOUND - 2_000],
+    [999, 999, ALIGNMENT_BOUND],
+    [9, 99_999, ALIGNMENT_BOUND],
+    [2, 333_332, ALIGNMENT_BOUND - 1],
+    [998, 999, 999_000],
   ] as const) {
-    test(`${m} by ${n} characters: ${entries} entries carries`, () => {
+    test(`${m} by ${n} characters of untrimmed middle: ${entries} entries aligns`, () => {
       expect((m + 1) * (n + 1)).toBe(entries);
-      const base = "a".repeat(m - 1);
-      const added = "q".repeat(n - base.length);
-      const list = seed(`- first\n- ${base}\n`);
-      const unit = textblockId(list.doc, base);
-      const page = new Writer(PAGE, list);
-      const alice = new Writer(ALICE, list);
-      const watch = watchCarry(page.doc);
-      page.write(typing(unit, "K"));
-      alice.write((state) => {
-        const typed = typing(unit, added)(state);
-        return tab(unit)(EditorState.create({ doc: typed, schema }));
-      });
-      resetCarryWork();
-      const lines = warnings(() => {
-        expect(() => page.receive(alice.flush())).not.toThrow();
-      });
-      expect(lines).toEqual([]);
+      const { added, base, unit, watch } = untrimmed(m, n);
       expect(carryWork.alignments).toBe(1);
+      expect(watch.fallbacks).toEqual([]);
       const planned = onlyPlan(watch);
       expect(textOf(elementById(documentOf(planned.state), unit))).toBe(base + added);
-      expect(textOf(elementById(carried(planned), unit))).toBe(`${base}K${added}`);
+      expect(textOf(elementById(carried(planned), unit))).toBe(`K${base}${added}`);
     });
   }
+
+  for (const [m, n, entries] of [
+    [100, 9_900, ALIGNMENT_BOUND + 1],
+    [1_000, 1_000, 1_002_001],
+  ] as const) {
+    test(`${m} by ${n} characters of untrimmed middle: ${entries} entries takes the fallback and carries the page's K`, () => {
+      expect((m + 1) * (n + 1)).toBe(entries);
+      const { added, base, unit, watch } = untrimmed(m, n);
+      expect(carryWork.alignments).toBe(0);
+      expect(watch.fallbacks).toEqual([[m, n]]);
+      const planned = onlyPlan(watch);
+      expect(textOf(elementById(carried(planned), unit))).toBe(`K${base}${added}`);
+    });
+  }
+});
+
+describe("the fallback above the alignment's size bound", () => {
+  test("the writer saw the page's w and v, deleted w and the element's first and last characters: no evidence is left outside the middle, so w comes back and v reads twice", () => {
+    const text = `P${"a".repeat(999)}Q`;
+    const list = seed(`- A\n- ${text}\n`);
+    const v = textblockId(list.doc, text);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(v, "w", 1)).write(typing(v, "v", 2));
+    alice.receive(page.flush());
+    alice.write(deleteAt(v, 1)).write(deleteAt(v, 0)).write(deleteAt(v, 1_000)).write(tab(v));
+    page.receiveMerged(alice.flush());
+    expect(watch.fallbacks).toEqual([[1_003, 1_000]]);
+    expect(resultText(page, watch, v)).toBe(`wvv${"a".repeat(999)}`);
+  });
+
+  test("the same with v in the trimmed suffix: its match bounds the page's characters, and w stays deleted", () => {
+    const text = "a".repeat(1_000);
+    const list = seed(`- A\n- ${text}\n`);
+    const v = textblockId(list.doc, text);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(v, "w")).write(typing(v, "v"));
+    alice.receive(page.flush());
+    alice.write(
+      (state) =>
+        state.tr.insertText(
+          "b".repeat(1_000),
+          positionIn(state.doc, v, 0),
+          positionIn(state.doc, v, 1_001)
+        ).doc
+    );
+    alice.write(tab(v));
+    page.receiveMerged(alice.flush());
+    expect(watch.fallbacks).toEqual([[1_001, 1_000]]);
+    expect(watch.plans).toEqual([]);
+    expect(resultText(page, watch, v)).toBe(`${"b".repeat(1_000)}v`);
+  });
+
+  /**
+   * The page types x into a small item U, then y into an item V of `text`, at `offset` (its end
+   * by default); Alice saw both, deletes x, rewrites V as `edit` says, and Tabs V, then U, all
+   * in one merged frame. V's trimmed middle is over the bound; U aligns.
+   */
+  function mixedTransaction(text: string, offset: number | undefined, edit: (v: string) => Change) {
+    const list = seed(`- A\n- ${text}\n- C\n- small\n`);
+    const v = textblockId(list.doc, text);
+    const u = textblockId(list.doc, "small");
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(u, "x")).write(typing(v, "y", offset));
+    alice.receive(page.flush());
+    alice.write(deleteAt(u, 5)).write(edit(v)).write(tab(v)).write(tab(u));
+    page.receiveMerged(alice.flush());
+    return { page, u, v, watch };
+  }
+
+  test("the mixed transaction with y in V's trimmed suffix: y's match shows the writer held x, which stays deleted", () => {
+    const { page, u, v, watch } = mixedTransaction(
+      "a".repeat(1_000),
+      undefined,
+      (v) => (state) =>
+        state.tr.insertText(
+          "b".repeat(1_000),
+          positionIn(state.doc, v, 0),
+          positionIn(state.doc, v, 1_000)
+        ).doc
+    );
+    expect(watch.fallbacks).toEqual([[1_000, 1_000]]);
+    expect(watch.plans).toEqual([]);
+    expect(resultText(page, watch, u)).toBe("small");
+    expect(resultText(page, watch, v)).toBe(`${"b".repeat(1_000)}y`);
+  });
+
+  test("the mixed transaction with y in V's untrimmed middle: no evidence shows the writer held x, so x comes back, and y reads twice", () => {
+    const { page, u, v, watch } = mixedTransaction(`P${"a".repeat(999)}Q`, 1, (v) => (state) => {
+      const tr = state.tr;
+      const end = positionIn(state.doc, v);
+      const start = positionIn(state.doc, v, 0);
+      return tr.delete(end - 1, end).delete(start, start + 1).doc;
+    });
+    expect(watch.fallbacks).toEqual([[1_002, 1_000]]);
+    expect(resultText(page, watch, u)).toBe("smallx");
+    expect(resultText(page, watch, v)).toBe(`yy${"a".repeat(999)}`);
+  });
+
+  test("a logged delete in an element that takes the fallback explains nothing: the copy's character comes back, and another writer's equal one stays", () => {
+    const text = `P${"a".repeat(500)}z${"a".repeat(499)}Q`;
+    const list = seed(`- A\n- ${text}\n`);
+    const v = textblockId(list.doc, text);
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteAt(v, 501));
+    expect(books.log.characters(v)).toHaveLength(1);
+    page.flush();
+    // Alice, who has not seen the delete, types a z of her own and drops P and Q before her Tab.
+    alice
+      .write(typing(v, "z", 251))
+      .write(deleteAt(v, 0))
+      .write(deleteAt(v, 1_001))
+      .write(tab(v));
+    page.receiveMerged(alice.flush());
+    expect(watch.fallbacks).toEqual([[1_001, 1_001]]);
+    expect(watch.plans).toEqual([]);
+    expect(textOf(elementById(page.doc, v))).toBe(
+      `${"a".repeat(250)}z${"a".repeat(250)}z${"a".repeat(499)}`
+    );
+    const zs = liveCharacters(page.doc, v).filter(({ text: character }) => character === "z");
+    expect(zs.map(({ id }) => id.client)).toEqual([ALICE, ALICE]);
+  });
 });

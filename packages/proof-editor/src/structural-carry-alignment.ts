@@ -2,7 +2,9 @@
  * The token alignment of the structural carry (./structural-carry.ts, section "The boundary and
  * the alignment" of its plan): a replaced unit's characters as they stood before the transaction,
  * aligned with its target's after it, and the replacer's characters the page's logged deletes in
- * the unit explain. It reads no Yjs document: the planner hands it the tokens it read.
+ * the unit explain. The common prefix and suffix are trimmed first, as diff libraries do, and only
+ * the middle between them is aligned by the table. It reads no Yjs document: the planner hands it
+ * the tokens it read.
  */
 
 import type { ItemId, ItemRange } from "./item-ranges";
@@ -14,12 +16,14 @@ import type { ItemId, ItemRange } from "./item-ranges";
 export const WILDCARD = "";
 
 /**
- * The most entries one alignment's table may hold: (m+1)·(n+1) for a unit of m tokens and a target
- * of n, so 1,999 characters on each side is at the bound and 2,000 on each side (4,004,001) is
- * past it. The planner skips a remote transaction that needs a larger table before it allocates
- * any, which keeps one alignment short and the apply of an update clear of a failed allocation.
+ * The most entries one alignment's table may hold: (m+1)·(n+1) for the trimmed middle of a unit,
+ * m tokens, and of its target, n tokens (`trimTokens`), so 999 characters on each side is at the
+ * bound and 1,000 on each side (1,002,001) is past it. The planner allocates no table for an
+ * element whose middle needs a larger one: that element takes the fallback, whose matches are the
+ * trimmed pairs alone, which keeps one alignment short and the apply of an update clear of a
+ * failed allocation.
  */
-export const ALIGNMENT_BOUND = 4_000_000;
+export const ALIGNMENT_BOUND = 1_000_000;
 
 /** A character or inline node of a unit as it stood before the transaction. */
 export interface UnitToken {
@@ -131,6 +135,34 @@ function gapOf(
   return after === null ? count : undefined;
 }
 
+/**
+ * How many tokens `unit` and `target` share at their start, and then at their end, by content, a
+ * wildcard matching any key: the common prefix pairs unit token i with target token i, and the
+ * common suffix pairs them counted from the ends. The planner counts these pairs as matches and
+ * aligns only the middle between them, the part the size bound applies to.
+ */
+export function trimTokens(
+  unit: readonly UnitToken[],
+  target: readonly TargetToken[]
+): { readonly prefix: number; readonly suffix: number } {
+  const shorter = Math.min(unit.length, target.length);
+  let prefix = 0;
+  while (prefix < shorter && matchable(unit[prefix], target[prefix])) prefix++;
+  let suffix = 0;
+  while (
+    suffix < shorter - prefix &&
+    matchable(unit[unit.length - 1 - suffix], target[target.length - 1 - suffix])
+  ) {
+    suffix++;
+  }
+  return { prefix, suffix };
+}
+
+/** Whether a unit token and a target token can be matched: equal keys, or a wildcard target. */
+function matchable(token: UnitToken, matched: TargetToken): boolean {
+  return matched.key === WILDCARD || matched.key === token.key;
+}
+
 /** Which of the three moves a cell of the alignment took. */
 const UP = 1;
 const LEFT = 2;
@@ -143,7 +175,8 @@ const DIAGONAL = 3;
  * lowest clocks; then the replacer's characters matched with the lowest clocks. Among equal
  * alignments it matches each character as early in the unit as it can. Answers, for each unit
  * token, the index of the target token it is matched to, or -1. Its table holds
- * `(unit.length + 1) * (target.length + 1)` entries: the caller holds it to `ALIGNMENT_BOUND`.
+ * `(unit.length + 1) * (target.length + 1)` entries: the planner hands it the middle `trimTokens`
+ * leaves, and holds that table to `ALIGNMENT_BOUND`.
  */
 export function alignTokens(
   unit: readonly UnitToken[],
@@ -191,7 +224,7 @@ export function alignTokens(
         copy = current.copy[j - 1];
       }
       const matched = target[j - 1];
-      if (matched.key === WILDCARD || matched.key === token.key) {
+      if (matchable(token, matched)) {
         const c = previous.count[j - 1] + 1;
         const o = previous.others[j - 1] + (token.own ? 0 : 1);
         const w = previous.own[j - 1] + (token.own ? token.clock : 0);

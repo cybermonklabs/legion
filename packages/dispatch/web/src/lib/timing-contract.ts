@@ -21,9 +21,10 @@ export const TIMING_ACTION = {
 export const RUM_MARKS = Object.values(TIMING_MARK);
 export type TimingMarkName = (typeof RUM_MARKS)[number];
 
-/** This action counts the editor's deliberate deletes of another writer's content and its skips
- *  of an alignment over its size bound rather than measuring time. Keep it outside `RUM_MARKS`,
- *  which expert-path uses both to query Datadog and to project timing events. */
+/** This action counts the editor's deliberate deletes of another writer's content and the
+ *  replaced elements it aligns by the fallback above the alignment's size bound, rather than
+ *  measuring time. Keep it outside `RUM_MARKS`, which expert-path uses both to query Datadog and
+ *  to project timing events. */
 export const DELIBERATE_DELETE_MARK = "dispatch.editor.deliberate-delete";
 
 export const TIMED_WRITE_ROUTES = {
@@ -185,12 +186,12 @@ type TimingMarkContexts = Record<
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
 };
 /** The deliberate-delete mark's context, typed by the editor's own cases: the case alone, and for
- *  a skip of the alignment's size bound the characters of the element over it and of its target.
- *  No document text, no block ID and no item ID. */
+ *  a fallback above the alignment's size bound the characters of the element's trimmed middle and
+ *  of its target's. No document text, no block ID and no item ID. */
 type DeliberateDeleteContext =
-  | { case: Exclude<DeliberateDeleteCase, "alignment-skip"> }
+  | { case: Exclude<DeliberateDeleteCase, "alignment-fallback"> }
   | {
-      case: Extract<DeliberateDeleteCase, "alignment-skip">;
+      case: Extract<DeliberateDeleteCase, "alignment-fallback">;
       element_length: number;
       target_length: number;
     };

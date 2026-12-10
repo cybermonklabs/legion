@@ -1436,112 +1436,234 @@ describe("the report of a compensating delete (R8)", () => {
   }
 });
 
-describe("an alignment skip leaves the update applied", () => {
+/**
+ * The mark the editor gives what a person types: its actor is the process's current one, set by
+ * the last editor built, which is Bob's in every room here, so Alice's typing carries it too.
+ */
+const AUTHORED = { proofAuthored: { by: "human:bob", id: null } };
+
+describe("the fallback above the alignment's size bound keeps the page's typed text", () => {
+  /** A reporter whose monitoring is on, recording each call. */
+  function spyReporter() {
+    const enabled = mock(() => true);
+    const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
+    return { enabled, report, reporter: { enabled, report } satisfies DeliberateDeleteReporter };
+  }
+
+  /** Runs `deliver` with `console.warn` silenced, and answers how many lines it wrote. */
+  function warned(deliver: () => void): number {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(deliver).not.toThrow();
+      return warn.mock.calls.length;
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
   for (const [m, n, entries] of [
-    [40, 97_560, alignment.ALIGNMENT_BOUND + 1],
-    [2_000, 2_000, 4_004_001],
+    [100, 9_900, alignment.ALIGNMENT_BOUND + 1],
+    [1_000, 1_000, 1_002_001],
   ] as const) {
-    test(`${m} by ${n} characters: ${entries} entries skips and reports once`, async () => {
+    test(`${m} by ${n} characters of untrimmed middle: ${entries} entries takes the fallback, reports once and keeps the K`, async () => {
       const base = "a".repeat(m - 1);
       const added = "q".repeat(n - base.length);
-      const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
-      const enabled = mock(() => true);
+      const spy = spyReporter();
       await withRoom(
         `- first\n- ${base}\n`,
-        { bob: { reporter: { enabled, report } }, relay: "room" },
+        { bob: { reporter: spy.reporter }, relay: "room" },
         async (room) => {
           expect((m + 1) * (n + 1)).toBe(entries);
           const { alice, bob } = room;
           const unit = textblockId(bob.view.state.doc, base);
           room.disconnect(bob);
-          caretAt(bob.view, positionIn(bob.view.state.doc, unit));
+          // Bob's K opens the unit and Alice's q's close it: nothing is common to trim.
+          caretAt(bob.view, positionIn(bob.view.state.doc, unit, 0));
           typeText(bob.view, "K");
           caretAt(alice.view, positionIn(alice.view.state.doc, unit));
           typeText(alice.view, added);
           alicePresses("Tab")(room, unit);
           room.send(alice);
           carryPlanner.resetCarryWork();
-          const warn = spyOn(console, "warn").mockImplementation(() => {});
-          try {
-            expect(() => room.reconnect(bob)).not.toThrow();
-            expect(warn).toHaveBeenCalledTimes(1);
-          } finally {
-            warn.mockRestore();
-          }
+          expect(warned(() => room.reconnect(bob))).toBe(1);
           expect(carryPlanner.carryWork.alignments).toBe(0);
-          expect(enabled).toHaveBeenCalledTimes(1);
-          expect(report.mock.calls).toEqual([["alignment-skip", [m, n]]]);
+          expect(spy.enabled).toHaveBeenCalledTimes(1);
+          expect(spy.report.mock.calls).toEqual([["alignment-fallback", [m, n]]]);
           await room.settle();
           expectConverged(room);
-          expect(textOf(elementById(bob.doc, unit))).toBe(base + added);
+          for (const doc of [alice.doc, bob.doc, room.server]) {
+            expect(contentOf(elementById(doc, unit))).toEqual([
+              { marks: AUTHORED, text: "K" },
+              { marks: {}, text: base },
+              { marks: AUTHORED, text: added },
+            ]);
+          }
         }
       );
     });
   }
 
-  test("one oversized element and a small one in one transaction carry neither", async () => {
-    const base = "a".repeat(1_999);
-    const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
+  test("a long element that differs in a few places trims to a small middle and aligns, with no fallback and no report", async () => {
+    const spy = spyReporter();
+    const text = `${"a".repeat(1_000)}${"b".repeat(1_000)}`;
+    await withRoom(
+      `- first\n- ${text}\n`,
+      { bob: { reporter: spy.reporter }, relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        const unit = textblockId(bob.view.state.doc, text);
+        room.disconnect(bob);
+        caretAt(bob.view, positionIn(bob.view.state.doc, unit, 700));
+        typeText(bob.view, "K");
+        caretAt(alice.view, positionIn(alice.view.state.doc, unit, 1_300));
+        typeText(alice.view, "q");
+        alicePresses("Tab")(room, unit);
+        room.send(alice);
+        // Untrimmed, 2,001 characters each side would take the fallback; the common 700 at
+        // either end leave a middle of 601 by 601.
+        expect(2_002 * 2_002).toBeGreaterThan(alignment.ALIGNMENT_BOUND);
+        expect(602 * 602).toBeLessThanOrEqual(alignment.ALIGNMENT_BOUND);
+        carryPlanner.resetCarryWork();
+        expect(warned(() => room.reconnect(bob))).toBe(0);
+        expect(carryPlanner.carryWork.alignments).toBe(1);
+        await room.settle();
+        expectConverged(room);
+        expect(spy.enabled).not.toHaveBeenCalled();
+        expect(spy.report).not.toHaveBeenCalled();
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(contentOf(elementById(doc, unit))).toEqual([
+            { marks: {}, text: "a".repeat(700) },
+            { marks: AUTHORED, text: "K" },
+            { marks: {}, text: `${"a".repeat(300)}${"b".repeat(300)}` },
+            { marks: AUTHORED, text: "q" },
+            { marks: {}, text: "b".repeat(700) },
+          ]);
+        }
+      }
+    );
+  });
+
+  test("one oversized element and a small one in one transaction: the small one aligns, the oversized one takes the fallback, and both keep the typed text", async () => {
+    const base = "a".repeat(999);
+    const spy = spyReporter();
     await withRoom(
       `- first\n- ${base}\n- small\n`,
-      { bob: { reporter: { enabled: () => true, report } }, relay: "room" },
+      { bob: { reporter: spy.reporter }, relay: "room" },
       async (room) => {
         const { alice, bob } = room;
         const big = textblockId(bob.view.state.doc, base);
         const small = textblockId(bob.view.state.doc, "small");
         room.disconnect(bob);
-        for (const unit of [big, small]) {
-          caretAt(bob.view, positionIn(bob.view.state.doc, unit));
-          typeText(bob.view, "K");
-        }
+        caretAt(bob.view, positionIn(bob.view.state.doc, big, 0));
+        typeText(bob.view, "K");
+        caretAt(bob.view, positionIn(bob.view.state.doc, small));
+        typeText(bob.view, "K");
         caretAt(alice.view, positionIn(alice.view.state.doc, big));
         typeText(alice.view, "q");
         aliceNumbersTheList(room);
         room.send(alice);
         carryPlanner.resetCarryWork();
-        const warn = spyOn(console, "warn").mockImplementation(() => {});
-        try {
-          expect(() => room.reconnect(bob)).not.toThrow();
-          expect(warn).toHaveBeenCalledTimes(1);
-        } finally {
-          warn.mockRestore();
-        }
-        expect(carryPlanner.carryWork.alignments).toBe(0);
-        expect(report.mock.calls).toEqual([["alignment-skip", [2_000, 2_000]]]);
+        expect(warned(() => room.reconnect(bob))).toBe(1);
+        expect(carryPlanner.carryWork.alignments).toBe(1);
+        expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_000, 1_000]]]);
         await room.settle();
         expectConverged(room);
-        expect(textOf(elementById(bob.doc, big))).toBe(`${base}q`);
-        expect(textOf(elementById(bob.doc, small))).toBe("small");
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(contentOf(elementById(doc, big))).toEqual([
+            { marks: AUTHORED, text: "K" },
+            { marks: {}, text: base },
+            { marks: AUTHORED, text: "q" },
+          ]);
+          expect(contentOf(elementById(doc, small))).toEqual([
+            { marks: {}, text: "small" },
+            { marks: AUTHORED, text: "K" },
+          ]);
+        }
       }
     );
   });
 
-  test("an allocation failure below the bound skips the transaction and reports its lengths", async () => {
-    const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
+  test("an allocation failure within the bound takes the fallback, reports the middle's lengths and keeps the K", async () => {
+    const spy = spyReporter();
     await withRoom(
       "- first\n- target\n",
-      { bob: { reporter: { enabled: () => true, report } }, relay: "room" },
+      { bob: { reporter: spy.reporter }, relay: "room" },
       async (room) => {
-        const { bob } = room;
+        const { alice, bob } = room;
         const unit = textblockId(bob.view.state.doc, "target");
         caretAt(bob.view, positionIn(bob.view.state.doc, unit));
         typeText(bob.view, "K");
+        caretAt(alice.view, positionIn(alice.view.state.doc, unit));
+        typeText(alice.view, "q");
         alicePresses("Tab")(room, unit);
         const fail = spyOn(alignment, "alignTokens").mockImplementation(() => {
           throw new RangeError("allocation refused");
         });
-        const warn = spyOn(console, "warn").mockImplementation(() => {});
         try {
-          expect(() => room.send(room.alice)).not.toThrow();
-          expect(warn).toHaveBeenCalledTimes(1);
+          // One frame: the common target leaves a middle of K against q, which needs a table.
+          expect(warned(() => room.send(alice, true))).toBe(1);
         } finally {
-          warn.mockRestore();
           fail.mockRestore();
         }
-        expect(report.mock.calls).toEqual([["alignment-skip", [7, 6]]]);
+        expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1, 1]]]);
         await room.settle();
         expectConverged(room);
-        expect(textOf(elementById(bob.doc, unit))).toBe("target");
+        expect(contentOf(elementById(bob.doc, unit))).toEqual([
+          { marks: {}, text: "target" },
+          { marks: AUTHORED, text: "Kq" },
+        ]);
+      }
+    );
+  });
+
+  test("two pages promote one table at once while the other's frame takes a second table's long first body cell to the fallback: the fallback is reported, the yield keeps one copy, and the log records a delete beside it", async () => {
+    const long = "a".repeat(999);
+    const spy = spyReporter();
+    await withRoom(
+      `${TABLE}\n\n| G1 | G2 |\n| --- | --- |\n| ${long} | C2 |\n| D1 | D2 |`,
+      { bob: { reporter: spy.reporter }, relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        const carry = structuralCarryOf(bob.view);
+        if (carry === undefined) throw new Error("the editor installed no structural carry");
+        const [a1, a2, g1, cell] = ["A1", "A2", "G1", long].map((text) =>
+          textblockId(bob.view.state.doc, text)
+        );
+        room.disconnect(bob);
+        // Both pages delete the first table's header row unseen by each other.
+        placeInCell(bob.view, 0, 0);
+        expect(runTableAction(bob.view, tableContext(bob.view), "delete-row")).toBe(true);
+        alicePromotes(room);
+        // Bob types into the second table's first body cell; Alice ends it with a q and
+        // promotes that row, so the cell and its target share no first or last character.
+        caretAt(bob.view, positionIn(bob.view.state.doc, cell, 0));
+        typeText(bob.view, "K");
+        caretAt(alice.view, positionIn(alice.view.state.doc, cell));
+        typeText(alice.view, "q");
+        caretAt(alice.view, positionIn(alice.view.state.doc, g1));
+        expect(runTableAction(alice.view, tableContext(alice.view), "delete-row")).toBe(true);
+        room.send(alice);
+        const writes = recordWrites(bob.doc);
+        expect(warned(() => room.reconnect(bob))).toBe(1);
+        expect(spy.report.mock.calls).toEqual([["alignment-fallback", [1_000, 1_000]]]);
+        await room.settle();
+        expectConverged(room);
+        expect(writes.map(classOf)).toContain("promotion yield");
+        expect(writes.map(classOf)).toContain("carry");
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(textOf(elementById(doc, a1))).toBe("A1");
+          expect(textOf(elementById(doc, a2))).toBe("A2");
+          expect(contentOf(elementById(doc, cell))).toEqual([
+            { marks: AUTHORED, text: "K" },
+            { marks: {}, text: long },
+            { marks: AUTHORED, text: "q" },
+          ]);
+        }
+        expect(carry.log.size).toBe(0);
+        const at = positionIn(bob.view.state.doc, cell, 1);
+        bob.view.dispatch(bob.view.state.tr.delete(at, at + 1));
+        expect(carry.log.characters(cell).map(({ content }) => content)).toEqual(["a"]);
+        expect(carry.log.size).toBe(1);
       }
     );
   });

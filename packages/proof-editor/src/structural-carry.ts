@@ -27,6 +27,7 @@ import {
   alignTokens,
   explainLogged,
   type TargetToken,
+  trimTokens,
   type UnitToken,
   WILDCARD,
 } from "./structural-carry-alignment";
@@ -118,16 +119,12 @@ export interface CarryPlan {
   readonly pending: readonly PendingMoveRecord[];
   /** The unit block ids of the pending records this transaction's paste took. */
   readonly taken: readonly string[];
-}
-
-/**
- * A remote transaction the alignment's size bound skips: one of its replaced elements and its
- * target would need a table above `ALIGNMENT_BOUND` entries, or one the platform cannot
- * allocate, so the page aligns nothing in it and carries nothing from it, as at `main`.
- */
-export interface CarrySkip {
-  /** The characters of that element, and of its target. */
-  readonly skipped: readonly [number, number];
+  /**
+   * For each replaced element whose trimmed middle needs a table above `ALIGNMENT_BOUND` entries,
+   * or one the platform cannot allocate, the tokens of that middle, the element's and its
+   * target's: the element took the fallback, and the page reports it.
+   */
+  readonly fallbacks: readonly (readonly [number, number])[];
 }
 
 /** A list item or row the page deleted deliberately, and when. */
@@ -199,7 +196,8 @@ export interface PendingMoves {
 /**
  * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
  * its fast path, the items of the document it walked, the structs a transaction added that it
- * scanned for block ids, and the alignments it ran.
+ * scanned for block ids, and the elements it aligned, leaving out each one that took the fallback
+ * above the alignment's size bound.
  */
 export const carryWork = { alignments: 0, passed: 0, scanned: 0, walked: 0 };
 
@@ -214,16 +212,16 @@ export function resetCarryWork(): void {
  * Plans the carry of `transaction`, a remote transaction, read inside `afterTransaction` before
  * Yjs collects what it deleted. `ownClients` holds every client id the page's document has had,
  * since Yjs gives a document a new one while it stays open. Answers undefined when the
- * transaction took nothing from the page and touched none of its books, and a `CarrySkip` when
- * the alignment's size bound skips it; a plan whose `pending` or `taken` is not empty changes the
- * pending records (`PendingMoveStore.settle`) even when it carries nothing.
+ * transaction took nothing from the page, touched none of its books and sent no element to the
+ * fallback above the alignment's size bound; a plan whose `pending` or `taken` is not empty
+ * changes the pending records (`PendingMoveStore.settle`) even when it carries nothing.
  */
 export function planCarry(
   transaction: Y.Transaction,
   ownClients: ReadonlySet<number>,
   deletionLog: DeletionLog,
   pendingMoves: PendingMoves
-): CarryPlan | CarrySkip | undefined {
+): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
   for (const client of ownClients) {
@@ -389,6 +387,11 @@ interface AlignedUnit extends AlignmentInput {
   readonly copyClock: number;
   /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
   readonly deletes: readonly CarryDelete[];
+  /**
+   * For a unit that took the fallback above the alignment's size bound, the tokens of its trimmed
+   * middle and of its target's: its matches are then the trimmed pairs alone.
+   */
+  readonly fallback: readonly [number, number] | undefined;
 }
 
 /** A unit a paste of this transaction brings back, with the pending record it takes. */
@@ -427,7 +430,7 @@ class Carry {
     private readonly pending: PendingMoves
   ) {}
 
-  plan(): CarryPlan | CarrySkip | undefined {
+  plan(): CarryPlan | undefined {
     const { units, holders, blocks } = this.ownDeletions();
     for (const unit of this.loggedUnits()) units.add(unit);
     const inputs: AlignmentInput[] = [];
@@ -439,25 +442,16 @@ class Carry {
       if (record !== undefined) pending.push(record);
     }
     inputs.push(...this.pasteInputs());
-    // Every alignment's size is known before any table is allocated. One over the bound skips the
-    // whole transaction: the other units' boundaries would read evidence its alignment gives.
-    const over = inputs.find(
-      ({ targetTokens, tokens }) =>
-        (tokens.length + 1) * (targetTokens.length + 1) > ALIGNMENT_BOUND
-    );
-    if (over !== undefined) return { skipped: [over.tokens.length, over.targetTokens.length] };
-    const aligned: AlignedUnit[] = [];
-    for (const input of inputs) {
-      const unit = this.align(input);
-      if (unit === undefined) return { skipped: [input.tokens.length, input.targetTokens.length] };
-      aligned.push(unit);
-    }
+    // Each unit is aligned on its own, or takes the fallback on its own: the other units of the
+    // transaction align as ever, and every unit's matches count as evidence.
+    const aligned = inputs.map((input) => this.align(input));
     const pastes = aligned.filter((unit): unit is Paste => unit.record !== undefined);
     this.gatherEvidence(aligned, holders, blocks, pastes);
     const plan: CarryPlan = {
       attributes: [...this.attributes(holders, aligned), ...this.pastedAttributes(pastes)],
       blocks: this.blocks(blocks, aligned),
       deletes: [...aligned.flatMap(({ deletes }) => deletes), ...this.pasteDeletes()],
+      fallbacks: aligned.flatMap(({ fallback }) => (fallback === undefined ? [] : [fallback])),
       pending,
       taken: pastes.map(({ record }) => record.unitBlockId),
       units: aligned.flatMap((unit) => {
@@ -466,8 +460,8 @@ class Carry {
         return runs.length > 0 ? [{ runs, target, targetBlockId }] : [];
       }),
     };
-    const { attributes, blocks: added, deletes, taken, units: carried } = plan;
-    const lists = [carried, attributes, added, deletes, pending, taken];
+    const { attributes, blocks: added, deletes, fallbacks, taken, units: carried } = plan;
+    const lists = [carried, attributes, added, deletes, fallbacks, pending, taken];
     return lists.some((list) => list.length > 0) ? plan : undefined;
   }
 
@@ -715,18 +709,42 @@ class Carry {
   /**
    * The alignment of a unit's characters as they stood before it was replaced with its target's,
    * then of the page's logged deletes in the unit with the replacer's characters the first
-   * alignment left over (section "The boundary and the alignment"). Undefined where the platform
-   * cannot allocate the table, which the size bound let through.
+   * alignment left over (section "The boundary and the alignment"). The common prefix and suffix
+   * (`trimTokens`) are matched pair by pair, and the table aligns only the middle between them.
+   *
+   * A middle whose table would hold more than `ALIGNMENT_BOUND` entries, or one the platform
+   * cannot allocate, takes the fallback: the trimmed pairs are the unit's only matches. Its copy's
+   * clock and its evidence then come from those pairs and from the origins of the replacer's
+   * items, and `lostRuns` carries the page's own characters of the middle above the boundary
+   * after the common prefix, where a character the copy also holds reads twice. A fallback
+   * explains no logged delete: every target character within the trimmed pairs is matched, so a
+   * logged delete could explain only within a gap that spans the whole middle, where nothing
+   * places it and another writer's equal character would go in its stead.
    */
-  private align(input: AlignmentInput): AlignedUnit | undefined {
+  private align(input: AlignmentInput): AlignedUnit {
     const { logged, replacer, target, targetTokens, tokens } = input;
-    carryWork.alignments += 1;
-    let matches: Int32Array;
-    try {
-      matches = alignTokens(tokens, targetTokens, replacer);
-    } catch {
-      return undefined;
+    const { prefix, suffix } = trimTokens(tokens, targetTokens);
+    const middle = tokens.length - prefix - suffix;
+    const targetMiddle = targetTokens.length - prefix - suffix;
+    const matches = new Int32Array(tokens.length).fill(-1);
+    for (let at = 0; at < prefix; at++) matches[at] = at;
+    for (let at = 1; at <= suffix; at++) matches[tokens.length - at] = targetTokens.length - at;
+    let fallback = (middle + 1) * (targetMiddle + 1) > ALIGNMENT_BOUND;
+    if (!fallback && middle > 0 && targetMiddle > 0) {
+      try {
+        const inner = alignTokens(
+          tokens.slice(prefix, prefix + middle),
+          targetTokens.slice(prefix, prefix + targetMiddle),
+          replacer
+        );
+        inner.forEach((index, at) => {
+          if (index >= 0) matches[prefix + at] = prefix + index;
+        });
+      } catch {
+        fallback = true;
+      }
     }
+    if (!fallback) carryWork.alignments += 1;
     let copyClock = this.elementClock(target, replacer);
     for (const index of matches) {
       const matched = index < 0 ? undefined : targetTokens[index];
@@ -734,10 +752,18 @@ class Carry {
         copyClock = Math.max(copyClock, matched.clock + matched.length - 1);
       }
     }
-    const deletes = explainLogged(tokens, targetTokens, matches, replacer, logged).map(
-      ({ id, length }): CarryDelete => ({ id, kind: "fresh-character", length })
-    );
-    return { ...input, copyClock, deletes, matches };
+    const deletes = fallback
+      ? []
+      : explainLogged(tokens, targetTokens, matches, replacer, logged).map(
+          ({ id, length }): CarryDelete => ({ id, kind: "fresh-character", length })
+        );
+    return {
+      ...input,
+      copyClock,
+      deletes,
+      fallback: fallback ? [middle, targetMiddle] : undefined,
+      matches,
+    };
   }
 
   /**

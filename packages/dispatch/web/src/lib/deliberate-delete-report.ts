@@ -4,7 +4,7 @@ import { DELIBERATE_DELETE_MARK, type RumMarkContexts } from "./timing-contract"
 
 export { DELIBERATE_DELETE_MARK } from "./timing-contract";
 
-/** A report as the editor makes it: the case, and for an alignment skip the two lengths. */
+/** A report as the editor makes it: the case, and for an alignment fallback the two lengths. */
 type DeliberateDeleteReport = Parameters<DeliberateDeleteReporter["report"]>;
 type DeliberateDeleteContext = RumMarkContexts[typeof DELIBERATE_DELETE_MARK];
 
@@ -15,7 +15,7 @@ function contextOf(...[kind, lengths]: DeliberateDeleteReport): DeliberateDelete
     case "fresh-character":
     case "paste":
       return { case: kind };
-    case "alignment-skip":
+    case "alignment-fallback":
       return { case: kind, element_length: lengths[0], target_length: lengths[1] };
   }
 }
@@ -23,8 +23,8 @@ function contextOf(...[kind, lengths]: DeliberateDeleteReport): DeliberateDelete
 type ContextBuilder = (...report: DeliberateDeleteReport) => DeliberateDeleteContext;
 
 /** The log checks `enabled()` before reporting each delete of another writer's content, and each
- *  transaction the alignment's size bound skips. The context builder is a test seam for proving
- *  that disabled monitoring builds nothing. */
+ *  replaced element that takes the fallback above the alignment's size bound. The context builder
+ *  is a test seam for proving that disabled monitoring builds nothing. */
 export function createDeliberateDeleteReporter(
   buildContext: ContextBuilder = contextOf
 ): DeliberateDeleteReporter {

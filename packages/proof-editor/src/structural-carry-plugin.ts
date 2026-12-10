@@ -58,21 +58,22 @@ export const PROMOTION_TR_META = "proof-editor:promotion";
 
 /**
  * The case a report names: a fresh character of another writer or a paste that the page's log of
- * deliberate deletes deleted, or a remote transaction the alignment's size bound skipped.
+ * deliberate deletes deleted, or a replaced element whose trimmed middle took the fallback above
+ * the alignment's size bound.
  */
-export type DeliberateDeleteCase = CarryDeleteKind | "alignment-skip";
+export type DeliberateDeleteCase = CarryDeleteKind | "alignment-fallback";
 
 /**
  * The host's report of each compensating delete the page makes through its log of deliberate
- * deletes, and of each remote transaction the alignment's size bound skips. `enabled` is asked
- * first, and when it answers false nothing more is built or called. `report` is told the case
- * and, for a skip, the characters of the element over the bound and of its target: no document
- * text, no block id and no item id.
+ * deletes, and of each replaced element that takes the fallback above the alignment's size bound.
+ * `enabled` is asked first, and when it answers false nothing more is built or called. `report`
+ * is told the case and, for a fallback, the characters of the element's trimmed middle and of its
+ * target's: no document text, no block id and no item id.
  */
 export interface DeliberateDeleteReporter {
   enabled(): boolean;
   report(
-    ...report: [kind: CarryDeleteKind] | [kind: "alignment-skip", lengths: [number, number]]
+    ...report: [kind: CarryDeleteKind] | [kind: "alignment-fallback", lengths: [number, number]]
   ): void;
 }
 
@@ -291,15 +292,13 @@ export class StructuralCarry {
     this.carets.delete(transaction);
     const plan = planCarry(transaction, this.ownClients, this.log, this.pendingMoves);
     if (plan === undefined) return;
-    if ("skipped" in plan) {
-      const [element, target] = plan.skipped;
+    for (const [element, target] of plan.fallbacks) {
       console.warn(
-        `structural carry: carried nothing from a remote transaction, as at main: aligning an element of ${element} characters with its target of ${target} needs more than ${ALIGNMENT_BOUND} table entries, or a table the page could not allocate`
+        `structural carry: aligned an element by its common start and end alone: its middle of ${element} characters and its target's of ${target} need more than ${ALIGNMENT_BOUND} table entries, or a table the page could not allocate, so the page's own characters of that middle go after the common start`
       );
       if (this.reporter?.enabled() === true) {
-        this.reporter.report("alignment-skip", [element, target]);
+        this.reporter.report("alignment-fallback", [element, target]);
       }
-      return;
     }
     this.pendingMoves.settle(plan);
     const { attributes, blocks, deletes, units } = plan;
