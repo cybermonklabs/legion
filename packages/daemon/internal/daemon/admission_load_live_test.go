@@ -58,9 +58,11 @@ var loadListedFacts = []string{
 	fmt.Sprintf("%T", intake.DispatchConsumerPosition{}), fmt.Sprintf("%T", intake.ControllerTick{}),
 }
 
-// loadSettle is how long each step of c-same-decisions settles: at least the rest, one pass, one
-// rank read and its pass at INFRA's size.
-const loadSettle = 15 * time.Second
+// loadSettle is how long each step of c-same-decisions settles, on both arms alike: at least the
+// rest, one pass, one rank read and its pass at INFRA's size. The daemon's rest is twice the summed
+// passes of its cycle, never less than 2 s, so at X = 1.5 s that is about 2 × (2.3 + 2.5) + 2.3 +
+// 2.5 ≈ 14.4 s, and 30 s leaves it a margin.
+const loadSettle = 30 * time.Second
 
 // loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
 // production's pass (the round-trip delay, Y inside each live records read, X inside each pass's
@@ -343,16 +345,6 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 	return b
 }
 
-// loadListed is one listed fact the rig drove: its fact, when it was driven, the processed event
-// it applied as where it has one, and the pass lines of its fact that began after it was driven.
-type loadListed struct {
-	Fact      string     `json:"fact"`
-	Driven    time.Time  `json:"driven"`
-	EventID   string     `json:"eventId,omitempty"`
-	Processed time.Time  `json:"processed,omitzero"`
-	Passes    []loadPass `json:"passes"`
-}
-
 // awaitPass waits up to bound for a pass line of fact, not owed, that began at or after since,
 // and answers the pass lines of that fact since then. A base daemon writes none, so it waits the
 // bound out.
@@ -398,11 +390,18 @@ func (r *loadRig) driveListed() []loadListed {
 			// The base writes no pass line: its wait is a settle.
 			bound = min(bound, 10*time.Second)
 		}
-		l.Passes = r.awaitPass(fact, driven, bound)
+		// A fact with a processed event waits for a pass from its own transaction on (listedOwnPass):
+		// another fact of its type may run a pass between when it was driven and that transaction.
+		since := driven
 		if eventID != "" {
 			l.Processed, _ = r.processedAt(source, eventID)
+			if !l.Processed.IsZero() {
+				since = l.Processed
+			}
 		}
-		r.note("%s driven at %s: %d pass line(s) of it since", fact, driven.Format(time.RFC3339Nano), len(l.Passes))
+		l.Passes = r.awaitPass(fact, since, bound)
+		r.note("%s driven at %s, its transaction from %s: %d pass line(s) of it since", fact, driven.Format(time.RFC3339Nano),
+			since.Format(time.RFC3339Nano), len(l.Passes))
 		listed = append(listed, l)
 	}
 	driven := time.Now()
@@ -597,8 +596,8 @@ func (r *loadRig) plantOnce(attempt int) loadPlantedFailure {
 			failure.Rest = failure.Retry.Began.Sub(failedAt).Seconds()
 		}
 	}
-	r.note("planted failure: %d backend(s) ended, %d failure line(s), paid by %s %.3fs after the failure, the event applied %t", failure.Ended,
-		len(failure.Failures), factOf(failure.Retry), failure.Rest, failure.Applied)
+	r.note("planted failure: %d backend(s) ended, %d failure line(s), paid by %s %.3fs after the failure (the rest the timer kept), the planted read ran %.3fs, the event applied %t",
+		failure.Ended, len(failure.Failures), factOf(failure.Retry), failure.Rest, failure.FailedRead, failure.Applied)
 	return failure
 }
 
@@ -630,25 +629,30 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 // launchesSettled is whether nothing the daemon's own launches bring will pay an owe before the
 // timer: no claim of the project is mid-launch (queued, launching, launch uncertain, its shim
 // connected or its agent registered but not yet ready); every claim the seed starts, each
-// completion root's planner, has the task confirmation (TaskConfirmed, a listed fact, event id
-// task-confirmed:<claim>:...) of its launch since the last boot in processed_events; and no task
-// confirmation of any claim, such as the architect of a root a step admitted, came in the last 5 s.
+// completion root's planner, has had the task confirmation of its launch (TaskConfirmed, a listed
+// fact, event id task-confirmed:<claim>:...) since the last boot either commit, in
+// processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
+// of any claim, such as the architect of a root a step admitted, committed or failed in the last
+// 5 s. A failed confirmation is dropped for the next tick to decide (workflow.go's
+// taskConfirmed), and at INFRA's hourly wake no tick comes within the wait, so a planner whose
+// confirmation failed waits on nothing the timer's retry could be paid by.
 func (r *loadRig) launchesSettled() bool {
 	var tokens []string
 	for _, key := range r.seed.completions {
 		tokens = append(tokens, string(r.token(key, claim.RolePlanner)))
 	}
-	var midLaunch, unconfirmed, recent int
+	var midLaunch, recent int
+	var unconfirmed []string
 	if err := r.pool.QueryRow(r.t.Context(), `select
 		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered')),
-		(select count(*) from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
+		array(select t.token from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
 			where p.source = 'supervise' and p.event_id like 'task-confirmed:' || t.token || ':%' and p.processed_at >= $3)),
 		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'
 			and processed_at > now() - interval '5 seconds')`,
 		r.projectToken, tokens, r.booted).Scan(&midLaunch, &unconfirmed, &recent); err != nil {
 		r.t.Fatalf("read whether the launches settled: %v", err)
 	}
-	return midLaunch == 0 && unconfirmed == 0 && recent == 0
+	return midLaunch == 0 && recent == 0 && confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now())
 }
 
 // readUnavailable stops the arm's nats-server and reads the daemon's state route until a consumer
@@ -1440,8 +1444,10 @@ func burstCalls(b loadBurst) int64 {
 	return last.Calls - first.Calls
 }
 
-// restViolations is each owed pass of passes beginning in [from, to) that began sooner than
-// max(2 s, the last pass's duration) after the last pass of any kind before it ended.
+// restViolations is each owed pass of passes beginning in [from, to) that began sooner than R1's
+// floor, max(2 s, the last pass's duration), after the last pass of any kind before it ended. The
+// daemon's rest is longer (twice the summed passes of its cycle, never less than 2 s), so a rest
+// it keeps always holds the floor this checks.
 func restViolations(passes []loadPass, from, to time.Time) []string {
 	sorted := slices.Clone(passes)
 	sort.Slice(sorted, func(a, b int) bool { return sorted[a].Began.Before(sorted[b].Began) })
@@ -1468,35 +1474,6 @@ func countOwed(passes []loadPass, from, to time.Time) int {
 		}
 	}
 	return n
-}
-
-// ownTransaction is why l's fact did not run its pass in its own transaction, "" where it did: a
-// pass line of its fact, not owed, after it was driven, with no owed pass beginning between the
-// fact's transaction (its processed event, where it has one) and that pass's end.
-func ownTransaction(l loadListed, passes []loadPass) string {
-	var own *loadPass
-	for n := range l.Passes {
-		if !l.Passes[n].Owed {
-			own = &l.Passes[n]
-			break
-		}
-	}
-	if own == nil {
-		return l.Fact + " ran no pass of its own after it was driven"
-	}
-	from := l.Driven
-	if !l.Processed.IsZero() {
-		from = l.Processed
-		if own.Began.Before(l.Processed) {
-			return fmt.Sprintf("%s's pass began before its transaction", l.Fact)
-		}
-	}
-	for _, p := range passes {
-		if p.Owed && p.Began.After(from) && p.Began.Before(own.Ended()) {
-			return fmt.Sprintf("an owed pass began between %s's transaction and its pass", l.Fact)
-		}
-	}
-	return ""
 }
 
 // judgeSameDecisions compares the head's dump after each step with the base's, and holds both arms
@@ -1542,8 +1519,8 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 	if why := plantedRetryBroken(head.Failure); why != "" {
 		failed = append(failed, why)
 	}
-	outcome, reason := "pass", fmt.Sprintf("%d steps' dumps equal the base's; the planted failure retried by the timer's owed pass %.3fs after it (attempts before: %d); after the restart %s admitted by %s",
-		len(head.Steps), head.Failure.Rest, len(head.Failure.Attempts), head.Restart.Root, factOf(head.Restart.AdmittedBy))
+	outcome, reason := "pass", fmt.Sprintf("%d steps' dumps equal the base's; the planted failure retried by the timer's owed pass %.3fs after it, the rest the timer kept, after a planted read of %.3fs (attempts before: %d); after the restart %s admitted by %s",
+		len(head.Steps), head.Failure.Rest, head.Failure.FailedRead, len(head.Failure.Attempts), head.Restart.Root, factOf(head.Restart.AdmittedBy))
 	if len(failed) > 0 {
 		outcome, reason = "fail", strings.Join(failed, "; ")
 	}
@@ -1563,7 +1540,10 @@ func factOf(p *loadPass) string {
 // plantedRetryBroken is what of R2's retry the head's planted failure f does not show, "" where it
 // shows all of it: the owed pass's failure line, and the timer's own owed pass that paid the owe
 // the failure left, beginning at least max(2 s, the failed pass's read) after the failure. Where a
-// listed fact's own pass paid the owe first in every attempt, it names each.
+// listed fact's own pass paid the owe first in every attempt, it names each. The timer measures
+// its rest after a failure from the cycle's committed passes, and a rolled-back pass reports
+// nothing, so a planted read longer than twice those passes fails this check though the rest rule
+// holds: its message names both the rest the timer kept and the planted read's duration.
 func plantedRetryBroken(f loadPlantedFailure) string {
 	switch {
 	case len(f.Failures) == 0:
@@ -1573,7 +1553,7 @@ func plantedRetryBroken(f loadPlantedFailure) string {
 	case !f.Retry.Owed || f.Retry.Fact != loadOwedFact:
 		return fmt.Sprintf("the planted failure's owe was paid by %s, not by the timer's owed pass", f.Retry.Fact)
 	case f.Rest < max(2, f.FailedRead):
-		return fmt.Sprintf("the planted failure's owed retry began %.3fs after the failure, inside the rest of max(2 s, the failed read's %.3fs)", f.Rest, f.FailedRead)
+		return fmt.Sprintf("the planted failure's owed retry began %.3fs after the failure (the rest the timer kept), inside max(2 s, the planted read's %.3fs)", f.Rest, f.FailedRead)
 	}
 	return ""
 }

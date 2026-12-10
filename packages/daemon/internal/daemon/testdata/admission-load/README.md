@@ -107,6 +107,17 @@ grep -F "$m" "$CAPTURE/smoke/base/daemon.log" | grep -m1 -F '"event_id":"boot:AC
 grep -F "$m" "$CAPTURE/smoke/base/daemon.log" | grep -m1 -F '"event_id":"owners-acceptance-repair:ACME:1"'
 ```
 
+## confirm-lines.jsonl
+
+Two `apply the confirmation of a task` lines, each a completion planner's task confirmation that failed on its context's deadline while it waited for the fact turn, from the measured Job `admission-pass-load-8f6z2` at `8988ce4cd912513b262043a0e0a9bbe25db17ce4`: the head arm's `c-same-decisions/head/daemon.log` (object `c-same-decisions-head.tgz`), at its second boot, which started at 2026-12-10T12:25:08.692875077Z.
+No line was synthesized.
+
+```sh
+m='"msg":"apply the confirmation of a task"'
+grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"2026-12-10T12:25:51.351195454Z"'
+grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"2026-12-10T12:25:51.369703925Z"'
+```
+
 ## pg-stat-statements.csv and pg-stat-statements-base.csv
 
 The head CSV was captured at 2026-12-09T22:14:04Z; the base CSV at 22:09:53Z.

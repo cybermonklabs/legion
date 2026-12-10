@@ -48,6 +48,9 @@ const (
 	// loadTurnHolderMsg is the line of each fact that held the fact turn long, which the rig's
 	// temporary turn patch adds (scripts/e2e/admission-pass-load-turn-holder.patch).
 	loadTurnHolderMsg = "intake: a fact held the fact turn (temporary)"
+	// loadConfirmFailedMsg is the workflow runtime's line for a task confirmation whose apply failed
+	// (workflow.go's taskConfirmed), which it drops for the next tick to decide.
+	loadConfirmFailedMsg = "apply the confirmation of a task"
 	// loadWaitsMsg is admission's line naming what one issue waits on (admit's logWaits).
 	loadWaitsMsg = "admission waits for what this issue waits on"
 	// loadRankFallbackMsg opens the line a daemon writes when Dispatch serves no delivery-rank
@@ -303,6 +306,96 @@ func longestTurnHolds(holds []loadTurnHold, n int) []loadTurnHold {
 	return sorted[:min(n, len(sorted))]
 }
 
+// loadConfirmFailure is one task confirmation whose apply failed (loadConfirmFailedMsg): the
+// claim it confirmed and the error.
+type loadConfirmFailure struct {
+	At    time.Time
+	Claim string
+	Error string
+}
+
+func (l loadLine) confirmFailure() (loadConfirmFailure, error) {
+	f := loadConfirmFailure{At: l.Time}
+	err := l.fields(map[string]any{"claim": &f.Claim, "error": &f.Error})
+	return f, err
+}
+
+// confirmationsSettled is whether every claim of unconfirmed, whose task confirmation has not
+// committed since the boot at booted, had it fail since then (a loadConfirmFailedMsg line naming
+// the claim after booted), and whether no confirmation failed in the 5 s before now. The workflow
+// runtime drops a failed confirmation for the next tick to decide, so a claim whose confirmation
+// failed is as settled as one whose confirmation committed.
+func confirmationsSettled(unconfirmed []string, failures []loadConfirmFailure, booted, now time.Time) bool {
+	failed := map[string]bool{}
+	for _, f := range failures {
+		if !f.At.After(booted) {
+			continue
+		}
+		if f.At.After(now.Add(-5 * time.Second)) {
+			return false
+		}
+		failed[f.Claim] = true
+	}
+	for _, claim := range unconfirmed {
+		if !failed[claim] {
+			return false
+		}
+	}
+	return true
+}
+
+// loadListed is one listed fact the rig drove: its fact, when it was driven, the processed event
+// it applied as where it has one, and the pass lines of its fact that began after it was driven.
+type loadListed struct {
+	Fact      string     `json:"fact"`
+	Driven    time.Time  `json:"driven"`
+	EventID   string     `json:"eventId,omitempty"`
+	Processed time.Time  `json:"processed,omitzero"`
+	Passes    []loadPass `json:"passes"`
+}
+
+// listedOwnPass is l's fact's own pass, nil where none was read. A pass is matched by where it
+// stands against the fact's own transaction, never by its fact's type alone, since another fact of
+// the same type (another position fact of the same boot, say) can run its pass after l was driven
+// and before l's own. Where the fact has a processed event, its processed time is when its
+// transaction wrote its processed_events row, before its handlers ran, so its own pass is the
+// first not-owed pass of its type that began at or after that time: a pass of its type that began
+// before it is another fact's, which committed before this one's transaction began. Where it has
+// none (the P0 bound, the boot, the rank read the boot asks for), its own pass is the first
+// not-owed pass of its type after it was driven.
+func listedOwnPass(l loadListed) *loadPass {
+	for n := range l.Passes {
+		p := &l.Passes[n]
+		if !p.Owed && (l.Processed.IsZero() || !p.Began.Before(l.Processed)) {
+			return p
+		}
+	}
+	return nil
+}
+
+// ownTransaction is why l's fact did not run its pass in its own transaction, "" where it did: its
+// own pass (listedOwnPass), with no owed pass beginning between the fact's transaction (its
+// processed event, where it has one, else when it was driven) and that pass's end.
+func ownTransaction(l loadListed, passes []loadPass) string {
+	own := listedOwnPass(l)
+	if own == nil {
+		if l.Processed.IsZero() {
+			return l.Fact + " ran no pass of its own after it was driven"
+		}
+		return fmt.Sprintf("%s ran no pass of its own in its transaction, which began at %s", l.Fact, l.Processed.UTC().Format(time.RFC3339Nano))
+	}
+	from := l.Driven
+	if !l.Processed.IsZero() {
+		from = l.Processed
+	}
+	for _, p := range passes {
+		if p.Owed && p.Began.After(from) && p.Began.Before(own.Ended()) {
+			return fmt.Sprintf("an owed pass began between %s's transaction and its pass", l.Fact)
+		}
+	}
+	return ""
+}
+
 // loadWaits is one line naming what an issue waits on.
 type loadWaits struct {
 	At       time.Time
@@ -352,6 +445,7 @@ type loadLog struct {
 	ListenerOld   []loadListenerOld
 	Refreshes     []loadRefresh
 	TurnHolds     []loadTurnHold
+	ConfirmFails  []loadConfirmFailure
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
 	Repairs       []loadCutoverRepair
@@ -399,6 +493,11 @@ func (g *loadLog) add(line loadLine) error {
 		var h loadTurnHold
 		if h, err = line.turnHold(); err == nil {
 			g.TurnHolds = append(g.TurnHolds, h)
+		}
+	case loadConfirmFailedMsg:
+		var f loadConfirmFailure
+		if f, err = line.confirmFailure(); err == nil {
+			g.ConfirmFails = append(g.ConfirmFails, f)
 		}
 	case loadWaitsMsg:
 		var w loadWaits
@@ -598,7 +697,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Refreshes) + len(log.TurnHolds) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
+		len(log.Refreshes) + len(log.TurnHolds) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -607,8 +706,8 @@ func readEveryLine(t *testing.T, name string) loadLog {
 
 // The rig's readers read each line its fixtures hold, every field each check reads, from a
 // production daemon's log, the head arm's log of the rig's smoke, a base daemon's boot, both arms'
-// turn-holder lines of a smoke, and the state route's consumers, and the event mix the Dispatch
-// publisher draws by.
+// turn-holder lines of a smoke, a measured head's failed task confirmations, and the state route's
+// consumers, and the event mix the Dispatch publisher draws by.
 func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 	t.Parallel()
 	t.Run("production-lines.jsonl", func(t *testing.T) {
@@ -713,6 +812,19 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 			t.Errorf("the ten longest of five holds = %d, want all five", len(all))
 		}
 	})
+	t.Run("confirm-lines.jsonl", func(t *testing.T) {
+		t.Parallel()
+		log := readEveryLine(t, "confirm-lines.jsonl")
+		if len(log.ConfirmFails) != 2 {
+			t.Fatalf("confirmation failures = %+v, want the fixture's two", log.ConfirmFails)
+		}
+		for n, claim := range []string{"legion-acme-acme-243-planner", "legion-acme-acme-242-planner"} {
+			f := log.ConfirmFails[n]
+			if f.Claim != claim || f.At.IsZero() || !strings.HasSuffix(f.Error, "context deadline exceeded") {
+				t.Errorf("confirmation failure %d = %+v, want %s's, at its time, failed on its context's deadline", n, f, claim)
+			}
+		}
+	})
 	t.Run("state-consumers.json", func(t *testing.T) {
 		t.Parallel()
 		consumers, err := readLoadConsumers(loadFixture(t, "state-consumers.json"))
@@ -776,6 +888,82 @@ func TestTheLoadRigFindsTheLiveIssuesStatement(t *testing.T) {
 			}
 			if _, err := liveIssuesStatement(append(slices.Clone(rows), found)); err == nil {
 				t.Error("a reading with the live records read twice found one")
+			}
+		})
+	}
+}
+
+// A completion planner whose task confirmation failed after the boot is as settled as one whose
+// confirmation committed, over the two failures of the measured c-same-decisions head's second
+// boot (confirm-lines.jsonl), which started at 12:25:08.692875077Z by that log's
+// `legion daemon started` line; a planner neither committed nor failed, a failure before the boot,
+// and a failure in the last 5 s are not.
+func TestTheLoadRigCountsAFailedConfirmationAsSettled(t *testing.T) {
+	t.Parallel()
+	log := readEveryLine(t, "confirm-lines.jsonl")
+	booted := time.Date(2026, 12, 10, 12, 25, 8, 692875077, time.UTC)
+	last := log.ConfirmFails[len(log.ConfirmFails)-1].At
+	for _, row := range []struct {
+		name        string
+		unconfirmed []string
+		booted, now time.Time
+		settled     bool
+	}{
+		{"each unconfirmed planner failed after the boot", []string{"legion-acme-acme-243-planner", "legion-acme-acme-242-planner"}, booted, last.Add(10 * time.Second), true},
+		{"every planner committed", nil, booted, last.Add(10 * time.Second), true},
+		{"a planner neither committed nor failed", []string{"legion-acme-acme-243-planner", "legion-acme-acme-246-planner"}, booted, last.Add(10 * time.Second), false},
+		{"the failures came before the boot", []string{"legion-acme-acme-243-planner"}, last.Add(time.Second), last.Add(10 * time.Second), false},
+		{"a failure in the last 5 s", []string{"legion-acme-acme-243-planner", "legion-acme-acme-242-planner"}, booted, last.Add(3 * time.Second), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := confirmationsSettled(row.unconfirmed, log.ConfirmFails, row.booted, row.now); got != row.settled {
+				t.Errorf("confirmationsSettled = %t, want %t", got, row.settled)
+			}
+		})
+	}
+}
+
+// The judge matches a listed fact's pass by where it stands against the fact's own transaction,
+// never by its type alone: the measured c-coalesce head's listed DispatchConsumerPosition
+// (dispatch-ACME-4006-1, driven at 12:06:20.767986051Z, its transaction from 12:08:31.914798Z)
+// recorded only another position fact's pass, which began at 12:07:25.131295396Z, and its own
+// pass began at 12:08:32.120533Z for 2.052 s, by that daemon's log.
+func TestTheLoadRigJudgesAListedFactByItsOwnPass(t *testing.T) {
+	t.Parallel()
+	at := func(clock string) time.Time {
+		parsed, err := time.Parse(time.RFC3339Nano, "2026-12-10T"+clock+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	fact := "intake.DispatchConsumerPosition"
+	another := loadPass{Fact: fact, Began: at("12:07:25.131295396"), Duration: 2363017232}
+	own := loadPass{Fact: fact, Began: at("12:08:32.120533"), Duration: 2052000000}
+	position := func(passes ...loadPass) loadListed {
+		return loadListed{Fact: fact, Driven: at("12:06:20.767986051"), EventID: "dispatch-ACME-4006-1", Processed: at("12:08:31.914798"), Passes: passes}
+	}
+	owed := loadPass{Fact: "intake.OwedPass", Owed: true, Began: at("12:08:33"), Duration: time.Second}
+	booted := loadListed{Fact: "intake.DaemonBooted", Driven: at("12:06:20.767986051"),
+		Passes: []loadPass{{Fact: "intake.DaemonBooted", Began: at("12:08:27"), Duration: 2 * time.Second}}}
+	for _, row := range []struct {
+		name   string
+		listed loadListed
+		passes []loadPass
+		why    string
+	}{
+		{"another fact's pass of the same type before the transaction, and its own", position(another, own), []loadPass{another, own}, ""},
+		{"only another fact's pass of the same type, as the failed run recorded", position(another), []loadPass{another},
+			"intake.DispatchConsumerPosition ran no pass of its own in its transaction, which began at 2026-12-10T12:08:31.914798Z"},
+		{"an owed pass between its transaction and its own pass's end", position(another, own), []loadPass{another, owed, own},
+			"an owed pass began between intake.DispatchConsumerPosition's transaction and its pass"},
+		{"a fact with no processed event, by its first pass after it was driven", booted, booted.Passes, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if why := ownTransaction(row.listed, row.passes); why != row.why {
+				t.Errorf("ownTransaction = %q, want %q", why, row.why)
 			}
 		})
 	}
