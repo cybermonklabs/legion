@@ -62,6 +62,63 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	}
 }
 
+// 20261203093000 applies whether or not outbox_kinds stands. On the first store the table stands,
+// as on a store that applies the migrations in version order, and the migration inserts
+// agent_message. On the second, outbox_kinds and outbox_kind_fkey were dropped first, as
+// 20261207062440_drop_outbox_kinds drops them: Migrate applies every migration a store has not
+// recorded, so such a store applies this one after the drop. The migration applies there with no
+// error, records its version and changes no column or constraint, and the outbox queues an
+// agent_message row, since no table holds outbox.kind any more.
+func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
+	t.Parallel()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	index := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == agentMessageKindVersion })
+	if index < 0 {
+		t.Fatalf("no embedded migration has version %d", agentMessageKindVersion)
+	}
+	migration := all[index]
+	// schema is every column and every constraint of the store's schema, which a migration that
+	// changes nothing leaves as it found them.
+	const schema = `select table_name || '.' || column_name from information_schema.columns where table_schema = current_schema()
+		union all select conrelid::regclass::text || ' ' || conname from pg_constraint where connamespace = current_schema()::regnamespace
+		order by 1`
+
+	t.Run("the table stands", func(t *testing.T) {
+		t.Parallel()
+		store := emptyStore(t)
+		migrateThrough(t, store, agentMessageKindVersion-1)
+		if _, err := store.apply(t.Context(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+		if got := rowsAsText(t, store, `select count(*)::text from outbox_kinds where kind = 'agent_message'`); !slices.Equal(got, []string{"1"}) {
+			t.Errorf("agent_message rows of outbox_kinds after the migration: %v, want 1", got)
+		}
+	})
+
+	t.Run("the table was dropped", func(t *testing.T) {
+		t.Parallel()
+		store := emptyStore(t)
+		migrateThrough(t, store, agentMessageKindVersion-1)
+		execAll(t, store, `alter table outbox drop constraint outbox_kind_fkey`, `drop table outbox_kinds`)
+		before := rowsAsText(t, store, schema)
+		if _, err := store.apply(t.Context(), migration); err != nil {
+			t.Fatalf("apply %s over a store without outbox_kinds: %v; want its insert skipped", migration.Name, err)
+		}
+		if got := rowsAsText(t, store, schema); !slices.Equal(got, before) {
+			t.Errorf("the columns and constraints after the migration differ from those before it:\nbefore %v\nafter  %v", before, got)
+		}
+		if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, agentMessageKindVersion); !slices.Equal(got, []string{"1"}) {
+			t.Errorf("schema_version rows of %d after the migration: %v, want 1", agentMessageKindVersion, got)
+		}
+		if err := queueRowOfKind(store, "agent_message"); err != nil {
+			t.Errorf("an agent_message row after the migration: %v; want it queued", err)
+		}
+	})
+}
+
 // A rollback past 20261126164240_run_retros starts with the ways back of
 // 20261206031656_next_change_follows_repo and 20261204192929_pull_requests_by_repository_and_number,
 // newest first, the second of which removes the queued rows of its two kinds, deletes them from

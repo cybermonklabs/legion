@@ -9,8 +9,12 @@
 -- 20261203030347_outbox_kinds put the outbox's kinds in the table outbox_kinds and held
 -- outbox.kind to it by a foreign key in place of outbox_kind_check, so this migration inserts its
 -- one row into that table and rewrites no list of kinds. This version stands above 20261203030347,
--- so outbox_kinds already stands when Migrate applies it, and on conflict do nothing lets it run
--- again over a table that already holds the row.
+-- so a store that applies the migrations in version order holds outbox_kinds when Migrate applies
+-- this one, and on conflict do nothing lets it run again over a table that already holds the row.
+-- Migrate applies every migration a store has not recorded, so a store that already ran
+-- 20261207062440_drop_outbox_kinds, which drops outbox_kinds and outbox_kind_fkey, applies this
+-- one after that drop. The insert is skipped there, since record.OutboxKindAgentMessage then
+-- admits the kind alone: the migration records its version and changes nothing else.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
@@ -39,4 +43,8 @@
 -- end $$;
 -- delete from schema_version where version = 20261203093000;
 -- commit;
-insert into outbox_kinds (kind) values ('agent_message') on conflict do nothing;
+do $$ begin
+  if to_regclass('outbox_kinds') is not null then
+    insert into outbox_kinds (kind) values ('agent_message') on conflict do nothing;
+  end if;
+end $$;
