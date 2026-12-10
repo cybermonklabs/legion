@@ -208,24 +208,38 @@ arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep give
 attempts. Here is what those reads apply and what still needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
-  request has its own branch, `legion/<KEY>`, looked up. A pull request on that branch that the
-  daemon does not record open is applied as its opened webhook would be. This holds only for the
+  request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
+  that branch that the daemon does not record open is applied as its opened webhook would be,
+  and none replaces another. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
   completed moves on to its task's next step, or to its merge and its retro where that step is the
   task's last (toward its retro, before its merge, on a run from before the retro moved beside the
-  merge).
+  merge). Each open pull request the record holds is read too, each in its own repository.
 
-- **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
+- **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
+  Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
+  in its own repository: a link that went while the daemon was down is removed, a link that came
+  is recorded, and a linked pull request that merged meanwhile is applied as its merge. An issue
+  already done is not read, so its links reopen nothing.
+
+- **A close or a merge.** These reads apply neither for the task's own pull request; the read of
+  the links above applies a linked pull request's merge. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
   architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying`, where its close
-  waits for its checks and for the issues beneath it
-  ([the close](/legion/legion/concepts/#the-close)), and tells the architect `pr-merged` if the
-  issue is not yet waiting on the merge. A close without merging tells the architect
-  `pr-closed-unmerged`.
+  any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
+  request of the issue holds its close, where its close waits for its checks and for the issues
+  beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
+  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
+  request the issue links that is still open. A close without merging tells the architect
+  `pr-closed-others-open` while another pull request of the issue that holds the close is open:
+  one the issue links, or the task's own. Another open pull request on the task's branch that the
+  issue does not link holds nothing. The close of the last one that holds the close first reads
+  the task's branch on GitHub again, judges the wait of the merge again, and tells
+  `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
+  moves the issue on.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
@@ -813,6 +827,10 @@ What each part is for:
         - acme/widgets/release.yml
   ```
 
+  The controller's Oh My Pi plugin suppresses role-owned watched runs whose JSON object payload explicitly sets `conclusion: "success"`.
+  It acknowledges them without a card or model turn.
+  Other conclusions and missing or unreadable payloads retain ordinary delivery.
+
   An entry is `<owner>/<repo>/<file>`: a repository, and the name of a file in its
   `.github/workflows/`, of letters, digits, `.`, `_` and `-`, ending in `.yml` or `.yaml`.
   It can end with `@` and the trigger events whose runs count, comma-separated, each written as a
@@ -1156,18 +1174,53 @@ What each part is for:
   logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. A launch that
-  begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
-  queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
+  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
+  priority gives no wake a preference.
+
+  When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
+  and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
+  returns its next launch before later joins of that queue. A kept first-queue place survives
+  clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
+  second-queue place.
+  A let-out that wins the race with the suspension or stop spends the place.
+
+  The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
+  launches in owed-work order instead. The operator's direct retry of a launch that still waits
+  runs immediately, without a paced turn.
+
+  A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
+  Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
+  while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
+  interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
+  and `turnsWaited` count from the original join.
+
+  The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
+  sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
+  rank goes first there.
+
+  A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`,
+  with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
-  turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
-  later than that its work started (`laterThanDue`, read as the work starts rather than at the
-  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
-  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a wake of the first
-  queue also names its `reason` (`sign-off`, `message` or `death`). A `catch-up` names the same
-  fields, its work starting when the outbox publishes it. The line is a warning with
-  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
-  it. The arithmetic behind the defaults: 8
+  turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
+  also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
+  A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
+  one stands; a restored first-queue position whose old reason cleared names none.
+
+  For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
+  `laterThanDue` measures how much later than that the work started, read as the work starts rather than at the pacing's let-out.
+  `passedBy` counts wakes that went ahead after that join.
+  `leftAhead` counts wakes ahead that gave their place up.
+  For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+  A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+  `joinedAt` and `turnsWaited` still describe the original join.
+
+  A waiting launch an operator runs before its turn names a negative `laterThanDue`.
+  A `catch-up` that waited names the same wait fields, its work starting when the outbox publishes it.
+  It names `letOutAt` but no `joinedAt`, since its notice records no join.
+  The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
+
+  The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
@@ -2016,7 +2069,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   setting names.
 
   The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
-  state and names the oldest head: its issue, its pull request, the head, and what the record holds
+  state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
+  when it is in another repository than the issue's own pull request), the head, and what the record holds
   of the daemon's last read of that head (`merge waits: none` when no round waits). The part after
   the head reads one of four ways, each saying what the record holds; only a reading with a state
   on record says `GitHub said`. `GitHub said blocked, read 2026-10-19T09:00:00Z` is the state GitHub
@@ -2065,7 +2119,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   holds a place and no moment of its own. A change to the queues or to the pace can move that
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later.
+  moves it later. A returned kept place can also move the estimate. A controller's or operator's
+  suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of
+  its queue.
   Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
@@ -2153,12 +2209,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.
   `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
   `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
-  in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head its last pull request merged; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
+  in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
   holds in the workflow that stands in none of the three lists — and a `reason` sentence; an
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
-  head its last pull request merged: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose
+  head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its

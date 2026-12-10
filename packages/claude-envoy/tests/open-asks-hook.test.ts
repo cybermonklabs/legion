@@ -8,6 +8,7 @@ import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
@@ -401,19 +402,20 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
 
 test("reports an unreachable Dispatch as unavailable, still exits 0, and still records the session id", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-down-"))
-  const closed = Bun.serve({ port: 0, fetch: () => new Response() })
-  const port = closed.port
-  closed.stop(true)
+  // A port this row holds bound and never listens on (`refusingOrigin`), so the hook's request is
+  // refused, and no other process can bind it to give an answer of its own.
   try {
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${port}`,
+      DISPATCH_URL: refusingOrigin(),
       DISPATCH_TOKEN,
     })
 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toStartWith("Dispatch authored-ask summary unavailable: ")
+    // The refusal itself, so any other failure to answer reads as a failure here.
+    expect(result.stdout).toContain("ECONNREFUSED")
     expect(
       await readFile(
         join(scratch, "plugin-data", "sessions", String(process.pid), "session-id"),
@@ -2276,8 +2278,20 @@ const REVIEWED_WAIT_SITES: readonly {
     text: 'fetchImpl(input, { ...init, redirect: "manual" })',
     count: 1,
     bound:
-      "the fetch behind the client's #fetch, whose every request is made in #sendOnce or #attempt with a " +
-      "signal this scan traces to AbortSignal.timeout; `init` is that request's own",
+      "the fetch behind the client's #fetch, whose every request is made in #sendOnce with a signal " +
+      "this scan traces to AbortSignal.timeout, or in #attempt, reviewed below; `init` is that " +
+      "request's own",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "this.#fetch(url, { method, signal: AbortSignal.any([limit, cut.signal])",
+    count: 1,
+    bound:
+      "#attempt's fetch of one write attempt, under the `limit` #sendWrite passes it: the client's " +
+      "#signal (requestSignal's AbortSignal.timeout of the client's deadline), taken again after " +
+      "#extendOnce, so a `let` this scan does not trace. #extendOnce returns at once for a client " +
+      "whose maker named a deadline, and the hook's DispatchClient names OPEN_ASKS_TIMEOUT_MS, so " +
+      "#signal stays AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS); openAsks makes no write in any case",
   },
   {
     file: "packages/envoy-client/src/process-group.ts",
@@ -2338,7 +2352,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce or #attempt under a signal this scan traces to AbortSignal.timeout",
+      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
   },
   {
     file: "packages/envoy-client/src/dispatch-http.ts",

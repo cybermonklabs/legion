@@ -22,6 +22,13 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import { lineFeedText, lineNumber } from "./line-feeds.js";
+import {
+  minutesAttributeText,
+  parseMinutesAttribute,
+  validateMinutesAttribute,
+} from "./minutes-attribute.js";
+import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -61,7 +68,7 @@ export function creatableValue(
  * The manifest's numbers of the node or mark `name` of the Proof schema (a typed block is a
  * node), or undefined when the manifest names none.
  */
-function elementVersions(
+export function elementVersions(
   schema: BlockSchema,
   kind: "node" | "mark",
   name: string
@@ -131,6 +138,8 @@ type MarkdownNode = {
   name?: string;
   attributes?: Record<string, string>;
   children?: MarkdownNode[];
+  /** A list item's task state: a boolean where it holds a checkbox. */
+  checked?: boolean | null;
   position?: {
     start?: { line?: number; offset?: number };
     end?: { offset?: number };
@@ -178,6 +187,9 @@ export function validateBlockSchema(schema: BlockSchema): void {
         throw new Error(
           `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
         );
+      }
+      if (attribute.kind === "minutes" && attribute.default !== undefined) {
+        validateMinutesAttribute(type.name, name, attribute.default);
       }
       if (attribute.targets !== undefined && attribute.kind !== "block[]") {
         throw new Error(
@@ -233,7 +245,7 @@ function parseAttribute(
   name: string,
   attribute: BlockAttributeSchema,
   value: string
-): string | boolean | string[] {
+): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
     case "actor":
@@ -253,6 +265,8 @@ function parseAttribute(
           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be true or false`
         );
       return value === "true";
+    case "minutes":
+      return parseMinutesAttribute(typeName, name, value);
     case "enum":
       if (!attribute.choices?.includes(value)) {
         throw new Error(
@@ -281,7 +295,7 @@ function parseAttribute(
   }
 }
 
-type TypedAttributeValue = string | boolean | readonly string[] | null | undefined;
+type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 
 /**
  * The value a block that names none holds for `attribute`, in an editor of schema version
@@ -348,7 +362,13 @@ function directiveAttrs(
   return parsed;
 }
 
-function attributeText(attribute: BlockAttributeSchema, value: unknown): string {
+function attributeText(
+  typeName: string,
+  name: string,
+  attribute: BlockAttributeSchema,
+  value: unknown
+): string {
+  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
   if (attribute.kind === "string[]") return JSON.stringify(value);
   if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);
@@ -363,7 +383,7 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
     if (value === undefined || value === null || definition.markdown === false) continue;
-    attributes[name] = attributeText(definition, value);
+    attributes[name] = attributeText(type.name, name, definition, value);
   }
   return attributes;
 }
@@ -387,7 +407,7 @@ function domAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, 
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
     if (definition.server || value === undefined || value === null) continue;
-    attributes[domAttributeName(name)] = attributeText(definition, value);
+    attributes[domAttributeName(name)] = attributeText(type.name, name, definition, value);
   }
   return attributes;
 }
@@ -544,7 +564,7 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  *  parse here as text the server then refuses on settlement. `directives` is how many container
  *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
  *  does not open (./directive-container) and is read as text, which the server refuses. */
-function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
+export function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
   if (line.startsWith(":::")) {
     if (line === ":::") return undefined;
     if (/^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) {
@@ -560,22 +580,44 @@ function unsupportedDirectiveReason(line: string, directives: number): string | 
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
-  const reject = (node: MarkdownNode, directives: number): void => {
+  const ancestors: MarkdownNode[] = [];
+  const source = lineFeedText(markdown);
+  const { text } = source;
+  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        for (const [index, line] of markdown
-          .slice(start.offset, end.offset)
+        const taskLine = opensWithCheckbox
+          ? taskContinuationLine(source, start.offset, ancestors)
+          : undefined;
+        let lineOffset = source.at(start.offset);
+        for (const [index, line] of text
+          .slice(lineOffset, source.at(end.offset))
           .split("\n")
           .entries()) {
+          const offset = lineOffset;
+          lineOffset += line.length + 1;
+          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
-          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
+          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
+        }
+        if (taskLine?.line !== undefined) {
+          const reason = unsupportedDirectiveReason(taskLine.line, directives);
+          if (reason !== undefined)
+            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
         }
       }
     }
     const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    for (const child of node.children ?? []) reject(child, inner);
+    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
+    const checkboxParagraph =
+      typeof node.checked === "boolean"
+        ? node.children?.find((child) => child.type === "paragraph")
+        : undefined;
+    ancestors.push(node);
+    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
+    ancestors.pop();
   };
   reject(tree, 0);
 }

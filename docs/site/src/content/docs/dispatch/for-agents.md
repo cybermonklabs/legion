@@ -194,6 +194,37 @@ EOF
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
 `--body-file -`.
 
+## Reading delivery rank
+
+`dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
+It sends no `Idempotency-Key` because Dispatch neither stores nor replays this read-only answer.
+Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are read failures, never possible writes.
+Its JSON body requires `returned` and `starting`, each an array of strings.
+`holding` and `waiting` are optional arrays of strings.
+Dispatch checks key validity, duplicates, waiting membership and bounds.
+The command prints the complete JSON answer, including `unread` and fields a later server adds.
+It works with block-mode AskGate without a review or marker.
+A Dispatch refusal prints its code and exits 1.
+Malformed JSON or an invalid body shape exits 2 before any request.
+
+Before the worker image includes this command, run the source entry from the checkout root.
+Use the agent's existing Dispatch session and install the checkout's dependencies first.
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json '{"returned":["CORE-1"],"starting":["CORE-2"],"holding":[],"waiting":["CORE-2"]}'
+```
+
+Save the JSON object in `delivery-rank.json` to read it from a file:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json-file ./delivery-rank.json
+```
+
+`--body-json-file -` reads the same object from stdin.
+After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
+
 ## What AskGate reviews
 
 In an Oh My Pi session with the Envoy plugin, one model call reviews these writes of the main
@@ -529,77 +560,109 @@ answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, a
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
-Every `POST` and `PATCH` an agent makes through a named `dispatch` command is keyed: each write
-that a command other than `dispatch proxy` makes carries an `Idempotency-Key` header of its own,
-and the command asks again under that key when an attempt fails on the way, gets no answer for 20
+Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
+The `dispatch delivery-rank` POST is an unkeyed read, not a write that can remain unsettled.
+Raw `dispatch api` requests also carry no key.
+Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
+The command asks again under that key when an attempt fails on the way, gets no answer for 20
 seconds while none of its body is going out, Dispatch answers 5xx, 408 or 429, or Dispatch is still
 running an earlier attempt
-(`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first, and
-the whole command within 60. Once an attempt got no answer for 20 seconds or was told
-`409 KEY_IN_FLIGHT`, Dispatch may still be running the write, and it finishes it whatever the
-command does, so the command keeps asking every 3 seconds or less (longer only when Dispatch's
-`Retry-After` asks), starting no ask in the last 5 seconds of its 60, to collect the answer; an
-upload of a megabyte or more, whose every ask sends the whole file again, keeps the five attempts.
-Every Dispatch that carries `b1c42d1d7d` judges the key on every `POST` and `PATCH` route, so the
-command asks nothing before it asks again. Dispatch makes the write once per key, so the command
-never makes a write twice. A repeat of a comment's or an issue message's create, a broadcast or a
+(`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
+Once an attempt got no answer for 20 seconds or was told `409 KEY_IN_FLIGHT`, Dispatch may still
+be running the write, and it finishes it whatever the command does, so the command keeps asking
+under the same key to collect the answer: every 3 seconds or less (longer only when Dispatch's
+`Retry-After` asks) until 55 seconds after the command started, then every 10 seconds until
+Dispatch's run limit and one lease (10 minutes and 60 seconds) after the attempt that could have
+started the run.
+The command's 60-second deadline gives way to that wait once, and the command's later requests
+share that one deadline.
+The command prints one line on stderr for each write that waits, naming its key and the longest it
+waits; it says the write is still running after `409 KEY_IN_FLIGHT`, and that it may still be
+running after silence alone.
+A caller that names a deadline of its own, such as a delivery reply or an AskGate record inside an
+agent's process, ends such a write at that deadline as still running on Dispatch under its key,
+and the same request under that key collects the outcome once Dispatch's run ends.
+An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
+attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
+check an upload runs first of a text near a megabyte given inline, in `--content-file` or on stdin.
+A call that writes nothing with a request under a megabyte (`dispatch related`,
+`dispatch result --dry-run`, and the check an upload runs first of text given inline, in
+`--content-file` or on stdin) keeps only the in-flight asking once an attempt may still be
+running: every 3 seconds or less until 55 seconds, with no run window, no deadline extension and
+no run-wait notice.
+The check an upload runs first of a Markdown `--path` file has its own bound, whatever the file's
+size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
+answer.
+Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
+except read-only computations declared `NoRequestKey`, such as delivery rank.
+The command asks nothing before it repeats a keyed call.
+Dispatch makes the write once per key, so the command never makes a write twice.
+A repeat of a comment's or an issue message's create, a broadcast or a
 message to a session is answered with what the write made, read now; a repeat of a comment's edit,
 resolve, reopen, accept, reject or reply, or of an issue message's edit or reply, with that post as
-it stands now. Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
+it stands now.
+Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
 answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
 a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
-2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it. A
-call that writes nothing (`dispatch related`, `dispatch result --dry-run`, the check an upload runs
-first) whose repeat reads `ANSWER_NOT_KEPT` is asked once more under a new key. If Dispatch keeps no
-answer again, `dispatch related` and `dispatch result --dry-run` exit 1. An upload of text that is
-not blank, given inline, in `--content-file` or on stdin, is refused, and the refusal says to send
-it again. Blank text given any of those ways, and a Markdown `--path` file, go up unchecked. When an
-attempt may have landed, the command settles only on a 2xx Dispatch wrote, read whole (not an empty,
+2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
+A call that writes nothing (`dispatch related`, `dispatch result --dry-run`, the check an upload runs
+first) whose repeat reads `ANSWER_NOT_KEPT` is asked once more under a new key.
+If Dispatch keeps no answer again, `dispatch related` and `dispatch result --dry-run` exit 1.
+An upload of text that is not blank, given inline, in `--content-file` or on stdin, is refused, and the refusal says to send
+it again.
+Blank text given any of those ways, and a Markdown `--path` file, go up unchecked.
+When an attempt may have landed, the command settles only on a 2xx Dispatch wrote, read whole (not an empty,
 untyped or non-JSON one; a bodiless 204 or 205 is one; not one without exactly its request key,
 which Dispatch names back on every answer to a write), or on a final refusal that echoes exactly its
 request key: `Idempotency-Replayed: ?1` (also a recovery replay), `422 KEY_REUSED` (every attempt of
 one command sends the same bytes, so a key held for another request was never claimed by this one),
 or a fresh answer that has a stored 4xx other than 401, 408 or 429, and is none of `KEY_IN_FLIGHT`,
-`KEY_COMMITTED` or `KEY_REUSED`. This holds once every Dispatch replica runs `b1c42d1d7d`. Every
-other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
+`KEY_COMMITTED` or `KEY_REUSED`.
+This holds once every Dispatch replica runs `b1c42d1d7d`.
+Apart from a running ending at a deadline, every other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
 and can send after the write committed), says the write may or may not have taken effect: read it
-back before you run the command again, since a new command is a new key. A refusal Dispatch
-decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
-prints that refusal and none of those words: the write did not take effect. Reads, the `PUT` of
+back before you run the command again, since a new command is a new key.
+A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
+prints that refusal and none of those words: the write did not take effect.
+Reads, including `dispatch delivery-rank`'s POST, the `PUT` of
 `dispatch follow`, the `PUT` and `DELETE` of `dispatch project-update`, the `DELETE` of
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment` and `dispatch delete-message`, carry no key. Each is sent again after
-`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
+`dispatch delete-comment` and `dispatch delete-message`, carry no key.
+Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
-passes, at most three sends within the command's deadline. Otherwise each goes again only where
-Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
-old build's "no route" during a rolling release. Such a `PUT` or `DELETE` may or
-may not have taken effect too when it failed in transport after it went out, its answer's body
+passes, at most three sends within the command's deadline.
+Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
+old build's "no route" during a rolling release.
+Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
 before retrying it.
+The read-only delivery-rank POST returns 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline, and otherwise once more only after
-Dispatch calls the token it presented dead. Its write (any method but `GET`) may or may not have
-taken effect too when it failed in transport after it went out, its answer's body broke off after
+Dispatch calls the token it presented dead.
+Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
 `503 BROKER_UNAVAILABLE`, and the
-command says so: read what the write would have changed before you send it again. Its `GET` never
-ends that way. The markdown round trip `dispatch artifact` asks before
+command says so: read what the write would have changed before you send it again.
+Its `GET` never ends that way.
+The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they
 are keyed and asked again like a write, but a failure of either is told as a read's, with none of
-those words. A script that calls the API directly can send its own key on any `POST`, `PATCH`, `PUT`
+those words.
+A script that calls the API directly can send its own key on any `POST`, `PATCH`, `PUT`
 or `DELETE` of `/api/v2` but the `PUT` and `DELETE` of the exceptions above, and on any `POST` or
 `PATCH` of `/api/v1`: 1 to 128 letters, digits, `.`, `_`, `:` and `-`, the same on every retry of
-one write and new for every new write. Dispatch keeps
-each key's answer for 24 hours; the same key with a different request is refused `422 KEY_REUSED`,
+one write and new for every new write.
+The delivery-rank POST at either version stores and replays no answer, even if the caller sends a key.
+For keyed routes, Dispatch keeps each key's answer for 24 hours; the same key with a different request is refused `422 KEY_REUSED`,
 and so is one key sent to a `/api/v1` route and then to its `/api/v2` route, which are two routes
-and so two requests. On `/api/v2` a repeat of a comment's or an issue message's edit or delete, or
-of a comment's state, is answered with that post as it stands now. On `/api/v1` a repeat of an edit
-or of a comment's state is answered the same way, but a delete carries no key, so a repeated delete
+and so two requests.
+On `/api/v2` a repeat of a comment's or an issue message's edit or delete, or of a comment's state, is answered with that post as it stands now.
+On `/api/v1` a repeat of an edit or of a comment's state is answered the same way, but a delete carries no key, so a repeated delete
 runs again and is refused `409 POST_DELETED`.
 
 ## The proxy

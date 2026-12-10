@@ -824,6 +824,8 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				continue
 			}
 			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
+		case time.Time:
+			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
 		default:
 			t.Fatalf("write a %T as a literal: no literal is written for it", argument)
 		}
