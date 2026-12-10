@@ -144,6 +144,8 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 `e2e/task-form.e2e.ts` reads the task-form corpus and near set through the stored-version test
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
+The tree assertions, browser reads, stored reads and evidence helpers live under `e2e/task-form/`.
+The DisplayVersion record's `display_version.tree` is read from the version editor's DOM, including each task's child blocks in order.
 Run it against one head-built server and web app in Chromium, after the contracts and web builds:
 
 ```bash
@@ -493,7 +495,7 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 ## The concurrent-edit witness
 
 `e2e/witness/` drives a concurrent edit of a document on the real stack and records what each surface a person reads keeps.
-`runWitness` (`e2e/witness/run.ts`) takes a case of the table in `e2e/witness/cases.ts`, its topology (`topologyOf`), one of the case's orders (`ordersOf`) and each writer's step prepared with a producer, a gesture on the writer's page or a write through the API.
+`runWitness` (`e2e/witness/run.ts`) takes a case of the table in `e2e/witness/cases.ts`, its topology (`topologyOf`, `e2e/witness/run-plan.ts`), one of the case's orders (`ordersOf`) and each writer's step prepared with a producer, a gesture on the writer's page or a write through the API.
 It seeds the case's corpus fixture as an agent and opens a raw room observer on each process (`e2e/witness/room-probe.ts`).
 It opens each writer's page in a context pinned to the writer's process, with its document socket on a wire that holds and logs both directions (`e2e/witness/doc-wire.ts`).
 It holds every writer's frames, makes each step, and requires the writer's own tree to show it.
@@ -505,6 +507,8 @@ A run that reaches the end judges every surface by the fixture's words, marks an
 It writes the record under the row's `testInfo.outputPath()` and attaches it before it returns (`e2e/witness/record.ts`).
 Every read is made inside the row, before the next row's reset quiesces the rooms.
 A run that met an error, such as a producer that did not make its step, an order whose precondition failed, a malformed frame or a surface it could not read, throws `WitnessError` once its record is attached, so an error never reads as a loss or as no loss.
+`e2e/witness/run-plan.ts` defines the prepared steps, writer placement and release orders.
+`e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
 The witness reads only the routes, test hooks and tables the server already has and adds no hook of its own, so it measures a build's server and web unchanged.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
@@ -626,13 +630,16 @@ The helpers are `e2e/task-drawing/`:
 
 - `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and pinned main's captured cut (`main.json`).
 
-- `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update or, for the near set, the generator's tree written as y-prosemirror writes it.
+- `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update for either the corpus or the near set.
+  The stored-version and block-cut hooks use the process-local client in `e2e/witness/surfaces.ts`.
 
 - `paint-probes.ts`: the tree each drawing function was handed in the built page.
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
   A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
 
-- `excerpts.ts`: the graph excerpt seeds, the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
+- `excerpt-seeds.ts`: the graph excerpt sources and their stored cuts, and the wait for each edge to be indexed.
+
+- `excerpts.ts`: the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 

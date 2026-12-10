@@ -58,6 +58,18 @@ const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
 
+/** Encode both fixture sets through the editor's own tree-to-Yjs conversion. */
+function yjsUpdateOf(doc: ProseMirrorNode): string {
+  const ydoc = new Y.Doc();
+  try {
+    ydoc.clientID = 1;
+    prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
+    return Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
+  } finally {
+    ydoc.destroy();
+  }
+}
+
 const fixtures = [];
 for (const file of readdirSync(corpus)
   .filter((f) => f.endsWith(".md"))
@@ -66,14 +78,11 @@ for (const file of readdirSync(corpus)
   const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
   const markdown = readFileSync(join(corpus, file), "utf8");
   const doc = engine.parseMarkdown(markdown);
-  const ydoc = new Y.Doc();
-  ydoc.clientID = 1;
-  prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
   fixtures.push({
     name: file.replace(/\.md$/, ""),
     markdown,
     pm_json: doc.toJSON(),
-    yjs_update_v1_b64: Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64"),
+    yjs_update_v1_b64: yjsUpdateOf(doc),
     rendered_by_milkdown: engine.serializeMarkdown(doc),
     reading: readDocument(doc, domDocument),
   });
@@ -101,6 +110,7 @@ for (const file of readdirSync(taskFormNear)
     name: file.replace(/\.md$/, ""),
     markdown,
     pm_json: doc.toJSON(),
+    yjs_update_v1_b64: yjsUpdateOf(doc),
     rendered_by_milkdown: engine.serializeMarkdown(doc),
   });
 }

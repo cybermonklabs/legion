@@ -50,6 +50,7 @@ import {
   type ReferenceTarget,
   serveReference,
 } from "./task-drawing/builds";
+import { seedKeptExcerpts, seedReferencedExcerpts } from "./task-drawing/excerpt-seeds";
 import {
   answerHead,
   answerPreview,
@@ -67,8 +68,6 @@ import {
   openedExcerpt,
   pickerParts,
   referencedByPanel,
-  seedKeptExcerpts,
-  seedReferencedExcerpts,
 } from "./task-drawing/excerpts";
 import {
   type DrawingFixture,

@@ -27,8 +27,8 @@ export interface DrawingFixture {
   readonly markdown: string;
   /** The tree pmdoc's generator read the file into, with its block ids. */
   readonly tree: DocumentJSON;
-  /** The Yjs update the generator recorded for a corpus file; the near set records none. */
-  readonly yjs: string | undefined;
+  /** The parsed document's whole Yjs state, recorded by the generator for either fixture set. */
+  readonly yjs_update_v1_b64: string;
   /** The file's `html` nodes, each with whether the predicate takes it. */
   readonly occurrences: readonly HtmlOccurrence[];
 }
@@ -41,7 +41,7 @@ function corpus(name: string): DrawingFixture {
     name,
     occurrences: htmlOccurrences(entry.pm_json),
     tree: entry.pm_json,
-    yjs: entry.yjs_update_v1_b64,
+    yjs_update_v1_b64: entry.yjs_update_v1_b64,
   };
 }
 
@@ -55,7 +55,7 @@ function near(name: string): DrawingFixture {
     name,
     occurrences: htmlOccurrences(tree),
     tree,
-    yjs: undefined,
+    yjs_update_v1_b64: entry.yjs_update_v1_b64,
   };
 }
 

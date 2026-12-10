@@ -18,7 +18,7 @@ import { type Browser, expect, type TestInfo } from "../test";
 import type { RealStackControl } from "./cases";
 import { expectationOf, holdsWord } from "./judge";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
-import { writerLogins } from "./run";
+import { writerLogins } from "./run-plan";
 import { readStored, sameStored, storedForRecord } from "./shadow";
 import { holdDocumentLock, type StoreGate } from "./store-gate";
 import {

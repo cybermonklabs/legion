@@ -11,24 +11,18 @@
  *    test hook `POST /api/v1/artifacts/{id}/_test/stored-version` (`api/stored_version_hook.go`,
  *    mounted only under `DISPATCH_TEST_HOOKS=1`) stores the file's exact bytes as a version of an
  *    issue created with no spec, with the Yjs update the generator recorded as the document's live
- *    tree. The near set records no update, so its tree is written into one here, element by
- *    element as y-prosemirror writes a ProseMirror node (`prosemirrorToYXmlFragment`). A version
- *    the hook stores is fixture provenance and says nothing of what a writer accepts.
+ *    tree. Both the corpus and the near set carry that update. A version the hook stores is
+ *    fixture provenance and says nothing of what a writer accepts.
  *
  *  The hook runs on Dispatch A alone: the round-robin proxy sends every `/_test/` request to both
  *  processes (`e2e/round-robin-proxy.ts`), which would store the version twice, and the pinned
  *  build B has no such hook. So it is called on A's own port with the dashboard's `Host`, as
  *  `e2e/witness/surfaces.ts` calls a process's hooks. */
 
-import { request } from "node:http";
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { Y } from "@legion/proof-editor/sync-wire";
 
-import { baseUrl, createIssue, e2eAgentToken, getArtifactText, getArtifactVersion } from "../api";
-import { harnessPorts } from "../harness-ports";
-import { harnessProcessCount } from "../harness-processes";
-import { FRAGMENT } from "../witness/shadow";
+import { createIssue, getArtifactText, getArtifactVersion } from "../api";
+import { processHook } from "../witness/surfaces";
 import type { DrawingFixture } from "./fixtures";
 
 /** The header that asks Dispatch for the display tree of every stored text it answers with. */
@@ -71,7 +65,6 @@ export interface SeededDocument {
     | {
         readonly via: "hook";
         readonly published: PublishedWrite;
-        readonly yjs: "generator update" | "written from the generator's tree";
       };
 }
 
@@ -93,8 +86,11 @@ export async function seedDocument(
     };
   }
   const issue = await createIssue({ force: true, project, title: `Seeded ${fixture.name}` });
-  const yjs = fixture.yjs ?? yjsUpdateOf(fixture.tree);
-  const version = await storeVersion(issue.primary_artifact_id, fixture.markdown, yjs);
+  const stored = await storeVersion(
+    issue.primary_artifact_id,
+    fixture.markdown,
+    fixture.yjs_update_v1_b64
+  );
   return {
     artifactId: issue.primary_artifact_id,
     fixture,
@@ -102,120 +98,27 @@ export async function seedDocument(
     provenance: {
       published,
       via: "hook",
-      yjs: fixture.yjs === undefined ? "written from the generator's tree" : "generator update",
     },
-    version,
+    version: stored.version.number,
   };
 }
 
-/** Stores `markdown` byte for byte as a version of the document `artifactId`, with `yjs`, a
- *  document's whole state in base64, as its live tree where one is given; answers the version's
- *  number. Called on Dispatch A's own port (the head of this file). */
+/** Store fixture bytes and, where given, the generator's whole Yjs state on Dispatch A alone. */
 export async function storeVersion(
   artifactId: string,
   markdown: string,
-  yjs?: string
-): Promise<number> {
+  yjsUpdate?: string
+): Promise<{ readonly version: { readonly number: number } }> {
   const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
-  const answer = await postHookOnA(
-    path,
-    yjs === undefined ? { markdown } : { markdown, yjs_update_v1_b64: yjs }
-  );
-  const stored = JSON.parse(answer) as { version?: { number?: unknown } };
-  const number = stored.version?.number;
-  if (typeof number !== "number") throw new Error(`POST ${path} answered no version: ${answer}`);
-  return number;
-}
-
-/** POSTs `body` as JSON, authenticated as the suite's agent, to the test hook at `path` on
- *  Dispatch A's own port with the dashboard's `Host` (the head of this file), and answers the
- *  text of its 200 answer; any other status throws, naming the path and the answer. */
-export async function postHookOnA(path: string, body: object): Promise<string> {
-  const ports = harnessPorts();
-  const port = harnessProcessCount === 1 ? ports.dispatch.port : ports.dispatchA.port;
-  const sent = JSON.stringify(body);
-  const { promise, reject, resolve } = Promise.withResolvers<{ status: number; text: string }>();
-  const call = request(
-    {
-      headers: {
-        Authorization: `Bearer ${e2eAgentToken}`,
-        "Content-Length": Buffer.byteLength(sent),
-        "Content-Type": "application/json",
-        Host: new URL(baseUrl).host,
-      },
-      host: "127.0.0.1",
-      method: "POST",
-      path,
-      port,
-      timeout: 30_000,
-    },
-    (response) => {
-      let text = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => {
-        text += chunk;
-      });
-      response.on("end", () => resolve({ status: response.statusCode ?? 0, text }));
-      response.on("error", reject);
-    }
-  );
-  call.on("timeout", () => call.destroy(new Error(`POST ${path} timed out`)));
-  call.on("error", reject);
-  call.end(sent);
-  const answer = await promise;
-  if (answer.status !== 200) {
-    throw new Error(`POST ${path} answered ${answer.status}: ${answer.text}`);
+  const answer = await processHook("a", "POST", path, {
+    markdown,
+    ...(yjsUpdate === undefined ? {} : { yjs_update_v1_b64: yjsUpdate }),
+  });
+  const stored = answer.body as { version?: { number?: unknown } } | null;
+  if (answer.status !== 200 || typeof stored?.version?.number !== "number") {
+    throw new Error(`POST ${path} answered ${answer.status}: ${JSON.stringify(answer.body)}`);
   }
-  return answer.text;
-}
-
-/** The whole state, in base64, of a Yjs document whose `prosemirror` fragment holds `tree`, each
- *  node written as y-prosemirror writes one (`prosemirrorToYXmlFragment`): an element named by
- *  the node's type with each attribute that is not null, and each run of text nodes as one text
- *  whose formatting is its marks. */
-function yjsUpdateOf(tree: DocumentJSON): string {
-  const elementOf = (node: DocumentJSON): Y.XmlElement => {
-    const element = new Y.XmlElement(node.type);
-    // y-prosemirror stores an attribute's value as it is - a boolean `checked` included - which
-    // the generic of `Y.XmlElement` does not spell.
-    const attributes = element as unknown as { setAttribute(name: string, value: unknown): void };
-    for (const [key, value] of Object.entries(node.attrs ?? {})) {
-      if (value !== null && value !== undefined) attributes.setAttribute(key, value);
-    }
-    element.insert(0, childrenOf(node.content ?? []));
-    return element;
-  };
-  const childrenOf = (nodes: readonly DocumentJSON[]): (Y.XmlElement | Y.XmlText)[] => {
-    const children: (Y.XmlElement | Y.XmlText)[] = [];
-    let run: DocumentJSON[] = [];
-    const endRun = (): void => {
-      if (run.length === 0) return;
-      const text = new Y.XmlText();
-      text.applyDelta(
-        run.map((node) => ({
-          attributes: Object.fromEntries(
-            (node.marks ?? []).map((mark) => [mark.type, mark.attrs ?? {}])
-          ),
-          insert: node.text ?? "",
-        }))
-      );
-      children.push(text);
-      run = [];
-    };
-    for (const node of nodes) {
-      if (node.type === "text") {
-        run.push(node);
-        continue;
-      }
-      endRun();
-      children.push(elementOf(node));
-    }
-    endRun();
-    return children;
-  };
-  const doc = new Y.Doc();
-  doc.getXmlFragment(FRAGMENT).insert(0, childrenOf(tree.content ?? []));
-  return Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
+  return stored as { version: { number: number } };
 }
 
 /** The document's live text as the dashboard reads it, with its display tree (`DisplayLatest`). */

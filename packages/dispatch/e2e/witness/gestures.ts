@@ -30,7 +30,7 @@ import {
 } from "./cases";
 import { cellCannotSplit } from "./judge";
 import type { ProducerTrial } from "./record";
-import { type PreparedStep, type StepPlace, type Topology, writerLogins } from "./run";
+import { type PreparedStep, type StepPlace, type Topology, writerLogins } from "./run-plan";
 import { readStored } from "./shadow";
 import {
   apiEditShown,

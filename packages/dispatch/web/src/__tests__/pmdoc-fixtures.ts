@@ -64,7 +64,7 @@ export function fixture(name: string): PmdocFixture {
 /** The near set records readings, not the corpus's promise that every writer accepts them. */
 export type TaskFormNearFixture = Pick<
   PmdocFixture,
-  "name" | "markdown" | "pm_json" | "rendered_by_milkdown"
+  "name" | "markdown" | "pm_json" | "rendered_by_milkdown" | "yjs_update_v1_b64"
 >;
 
 /** Read the near set beside the corpus table, without copying its Markdown into a row. */

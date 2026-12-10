@@ -5,13 +5,13 @@
 import { harnessProcessCount } from "./harness-processes";
 import { test } from "./test";
 import {
-  knownLoss,
   oneShapeControls,
   ordersOf,
   realStackControls,
   witnessCases,
   witnessControls,
 } from "./witness/cases";
+import { knownLoss } from "./witness/known-losses";
 import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
 import { runStackControl } from "./witness/stack-controls";
 

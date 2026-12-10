@@ -44,20 +44,20 @@ import {
   webDistOf,
 } from "../harness-processes";
 import { liveWindowSeconds } from "../seed";
-import { type Browser, type BrowserContext, expect, type Page, type TestInfo } from "../test";
-import { type OrderId, ordersOf, type WitnessCase, type WitnessStep, type Writer } from "./cases";
+import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
+import { ordersOf, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
 import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
 import {
   emptyRecord,
   type PageRead,
   type ProcessVerdict,
-  type ProducerTrial,
   type VerdictRead,
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
+import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
 import {
   applyAndRead,
   containsUpdate,
@@ -93,73 +93,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-/** How each order makes its sequence, as "Two-process orders" says it. */
-export const orderHow: Readonly<Record<OrderId, string>> = {
-  "a-first": "release A's held frames, wait for A's process's append, then release B's",
-  alone: "release the one writer's held frames and wait for its append, or make the API write",
-  "api-while-held":
-    "the page's frames held both ways, the API write applied on its process, then the page's frames released",
-  "b-first": "release B's held frames, wait for B's process's append, then release A's",
-  "both-local":
-    "take the document's advisory lock on a dedicated database session, release both outgoing frame queues, observe each room's own update and absence of the other's update, assert the stored head is unchanged, then commit the lock-holder transaction and release incoming frames",
-  "page-before-api":
-    "arm the API process's after-first-append pause, start the API write and await its parked state, release the page's outgoing frames and observe its room update, then release the pause and the incoming frames",
-};
-
-/** Where a writer's step runs: the document, the writer's process, and a page step's page. */
-export interface StepPlace {
-  readonly artifactId: string;
-  readonly issueKey: string;
-  readonly process: DispatchProcess;
-  readonly page?: Page;
-}
-
-/** One writer's step as a row prepared it: the producer `gestures.ts` chose for the case's step,
- *  whether it is a fallback and whether it is programmatic, the candidates it tried, and how to
- *  run it. */
-export interface PreparedStep {
-  readonly step: WitnessStep;
-  readonly producer: string;
-  readonly programmatic: boolean;
-  readonly fallback: boolean;
-  /** Each producer candidate tried for the step, which the record keeps with its producer. */
-  readonly trials?: readonly ProducerTrial[];
-  /** Makes the step: on the writer's page for a page's step, through the API for the API's. An
-   *  API step that Dispatch refuses throws, which makes the case unexercised. */
-  run(place: StepPlace): Promise<void>;
-  /** Why `tree`, the writer's own tree once the step is made, does not show the step, or
-   *  undefined where it does. Without it the step's deletions and additions are read; a step
-   *  that deletes and adds no word (an Enter, a Tab) must say how its tree shows it. */
-  shows?(tree: DocumentJSON): string | undefined;
-}
-
-/** Each writer's process: one process holds them all, two put page A on a, page B on b and the
- *  API on a. */
-export interface Topology {
-  readonly processes: 1 | 2;
-  readonly writers: Partial<Record<Writer, DispatchProcess>>;
-}
-
-/** The topology `witnessCase` runs in on `processes` processes, the run's own by default. */
-export function topologyOf(
-  witnessCase: WitnessCase,
-  processes: 1 | 2 = harnessProcessCount
-): Topology {
-  const placed: Record<Writer, DispatchProcess> =
-    processes === 1 ? { A: "a", B: "a", api: "a" } : { A: "a", B: "b", api: "a" };
-  const writers: Partial<Record<Writer, DispatchProcess>> = {};
-  for (const step of witnessCase.steps) writers[step.writer] = placed[step.writer];
-  return { processes, writers };
-}
-
-/** One run: a case, its topology, one of its orders, and each of its steps prepared. */
-export interface WitnessRun {
-  readonly case: WitnessCase;
-  readonly topology: Topology;
-  readonly order: OrderId;
-  readonly steps: readonly PreparedStep[];
-}
-
 /** A run that met an error: an unexercised producer or order, a malformed frame, a surface it
  *  could not read, a timeout. Its record is written and attached; it is no loss and no no-loss. */
 export class WitnessError extends Error {
@@ -182,9 +115,6 @@ const QUIET_MS = 1_500;
 /** How long past a schema-admission re-check a run waits for one to have run: the re-check runs
  *  every live window of the registry (`RunSchemaAdmission`, `processes.LiveWindow`). */
 const RECHECK_MS = (liveWindowSeconds + 2) * 1_000;
-
-/** The login each page writer signs in as. */
-export const writerLogins: Readonly<Record<"A" | "B", string>> = { A: "alice", B: "bob" };
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

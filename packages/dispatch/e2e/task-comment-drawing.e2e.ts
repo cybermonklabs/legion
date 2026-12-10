@@ -54,6 +54,7 @@ import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-c
 import { searchPath } from "./search";
 import { settledValue } from "./settled";
 import { serveWithoutDisplayTrees } from "./strip-trees";
+import { seedKeptExcerpts, seedReferencedExcerpts } from "./task-drawing/excerpt-seeds";
 import {
   answerHead,
   answerPreview,
@@ -72,8 +73,6 @@ import {
   openedExcerpt,
   pickerParts,
   referencedByPanel,
-  seedKeptExcerpts,
-  seedReferencedExcerpts,
 } from "./task-drawing/excerpts";
 import {
   documentSource,

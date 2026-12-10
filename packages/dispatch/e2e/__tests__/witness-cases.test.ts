@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
-  knownLoss,
   oneShapeControls,
   ordersOf,
   type ProducerSpec,
@@ -16,6 +15,7 @@ import {
   witnessControls,
 } from "../witness/cases";
 import { expectationOf } from "../witness/judge";
+import { knownLoss } from "../witness/known-losses";
 
 // The witness's case table (e2e/witness/cases.ts) against the plan's "Witness cases", one row for
 // each of its six lines: the ids each line names are written out here, from the line's own words,

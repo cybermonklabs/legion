@@ -1475,19 +1475,6 @@ export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
   return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
 }
 
-/** Store fixture bytes as a version, optionally seeding its whole tree into an empty document. */
-export function seedStoredVersion(
-  id: string,
-  input: Body<"/api/v1/artifacts/{id}/_test/stored-version", "post">,
-  options: ApiOptions = {}
-) {
-  return post(
-    "/api/v1/artifacts/{id}/_test/stored-version",
-    { body: input, params: { id } },
-    options
-  );
-}
-
 /**
  * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
  * the server: once Dispatch has claimed its key, the run waits that long on the handler's own

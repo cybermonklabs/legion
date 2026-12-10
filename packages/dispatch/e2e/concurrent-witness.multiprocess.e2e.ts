@@ -9,7 +9,6 @@ import { harnessProcessCount } from "./harness-processes";
 import { expect, test } from "./test";
 import {
   type CaseOrder,
-  knownLoss,
   ordersOf,
   realStackControls,
   twoProcessCiCases,
@@ -17,6 +16,7 @@ import {
   witnessCases,
   witnessControls,
 } from "./witness/cases";
+import { knownLoss } from "./witness/known-losses";
 import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
 import { runStackControl } from "./witness/stack-controls";
 

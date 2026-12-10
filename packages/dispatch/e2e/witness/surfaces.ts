@@ -60,18 +60,21 @@ function directPort(process: DispatchProcess): number {
 }
 
 /** Calls the test hook at `path` on `process` alone, as the agent the harness seeds as, within
- *  `timeoutMs`. */
+ *  `timeoutMs`, sending `body` as JSON where it is given. */
 export function processHook(
   process: DispatchProcess,
   method: "GET" | "PUT" | "DELETE" | "POST",
   path: string,
+  body?: object,
   timeoutMs = 30_000
 ): Promise<Answer> {
+  const sent = body === undefined ? undefined : JSON.stringify(body);
   const { promise, reject, resolve } = Promise.withResolvers<Answer>();
   const call = request(
     {
       headers: {
         Authorization: `Bearer ${e2eAgentToken}`,
+        ...(sent === undefined ? {} : { "Content-Length": Buffer.byteLength(sent) }),
         "Content-Type": "application/json",
         Host: new URL(baseUrl).host,
       },
@@ -93,7 +96,7 @@ export function processHook(
   );
   call.on("timeout", () => call.destroy(new Error(`${method} ${path} on ${process} timed out`)));
   call.on("error", reject);
-  call.end();
+  call.end(sent);
   return promise;
 }
 
@@ -127,7 +130,7 @@ export async function appendParked(
   wait: string
 ): Promise<boolean> {
   const path = `${pausePath(artifactId)}?wait=${wait}`;
-  const answer = await processHook(process, "GET", path, 60_000);
+  const answer = await processHook(process, "GET", path, undefined, 60_000);
   return parkedOf(answer, `the wait for ${process}'s append pause`);
 }
 

@@ -5,7 +5,8 @@
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
 import { prepareSteps } from "./gestures";
-import { runWitness, topologyOf } from "./run";
+import { runWitness } from "./run";
+import { topologyOf } from "./run-plan";
 
 export const witnessMode = process.env.DISPATCH_E2E_WITNESS === "1";
 
