@@ -2348,9 +2348,9 @@ answers) reads as any other. At a cut before the retirement the document is in i
 and reads as it stood then.
 
 For issue documents, every other command resolves among the documents the issue lists, as before:
-`doc-edit`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
+`doc-edit`, `artifact-rename`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
 These callers refuse a retired issue document's slug or id as one the issue does not hold.
-Project documents still use the existing slug route, which can resolve a retired document and let Dispatch refuse the write.
+Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
 An upload under a retired document's name also reaches Dispatch, which refuses it.
 
 ### `dispatch proxy`
@@ -2724,10 +2724,11 @@ Dispatch recorded, and says when the review also answered an open request. A ref
 Dispatch's code.
 
 `dispatch artifact-rename --issue <KEY> --artifact <document> --name <name>` (or `--project
-<KEY>` in place of `--issue`) corrects a document's name: it resolves the document as
-`dispatch doc-read` resolves it and sends `PATCH /api/v1/artifacts/{id}` with `{name, actor}`
-(`DispatchClient.renameArtifact`). The document keeps its slug, its `dispatch://` reference and
-the part it plays, and the output names the old name, the new one and the slug. `dispatch
+<KEY>` in place of `--issue`) corrects a document's name: it resolves the document among the
+documents its owner lists, as a document write does, and sends `PATCH /api/v1/artifacts/{id}`
+with `{name, actor}` (`DispatchClient.renameArtifact`). The document keeps its slug, its
+`dispatch://` reference and the part it plays, and the output names the old name, the new one
+and the slug. `dispatch
 reopen-comment --comment <comment>`, `dispatch accept-suggestion --comment <comment>` and
 `dispatch reject-suggestion --comment <comment>` read `--comment` as `dispatch resolve-comment`
 reads it and send `POST /api/v1/comments/{id}/reopen`, `/accept` and `/reject` with `{actor}`

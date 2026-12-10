@@ -10526,7 +10526,8 @@ Each item below names a path with its method and identity, then its purpose.
   the bytes it stores, a file's or an image's bytes or a document's markdown, read from the row's own length without rendering the document or loading its history.
   A retired document (`docs.RetireDocument`) answers as any other, with `Dispatch-Document-Retired: ?1` (`contracts.DispatchDocumentRetiredHeader`) beside the same body, which `model.Artifact.Retired` decides from its retirement record, at a cut from that record as it stood then (`getArtifact`).
   No list of its owner's documents names it, it takes no new text, and each of its versions stays readable.
-  Writes remain refused: `409 DECISIONS_ARE_NODES` for an issue's decisions document and `409 DOCUMENT_RETIRED` for other retired documents.
+  Writes of its text (an upload, a create, an edit, a new version and a rebuild) remain refused: `409 DECISIONS_ARE_NODES` for an issue's decisions document and `409 DOCUMENT_RETIRED` for other retired documents.
+  A rename (`PATCH /api/v1/artifacts/{id}`, `PATCH /api/v2/artifacts/{id}`) writes only its name, and Dispatch takes it (`renameArtifactTo`).
   Any other answer, and every refusal, carries no such header.
   A document's `approval` holds its latest review's `carries_version` (`/api/v1/artifacts/{id}/reviews`, below), null where that review is no carry or no review stands.
 
