@@ -460,7 +460,7 @@ func TestRunEagerFromMakesTheFromTemplateBeforeTheTests(t *testing.T) {
 	if !ok {
 		t.Fatal("the database is ready but the eager runner has no server")
 	}
-	makeEagerly(raw, []From{from}, []Filled{filled})
+	makeEagerly(raw, []From{from}, []Filled{filled}, nil)
 	if migrations != 1 || fills != 1 {
 		t.Fatalf("before run: From migrated %d times and Filled filled %d times, want 1 each", migrations, fills)
 	}
@@ -478,7 +478,7 @@ func TestRunEagerFromMakesTheFromTemplateBeforeTheTests(t *testing.T) {
 		}
 	}
 	OpenFilled(t, filled)
-	makeEagerly(raw, []From{from}, []Filled{filled})
+	makeEagerly(raw, []From{from}, []Filled{filled}, nil)
 	if migrations != 1 || fills != 1 {
 		t.Errorf("after reuse: From migrated %d times and Filled filled %d times, want 1 each", migrations, fills)
 	}
