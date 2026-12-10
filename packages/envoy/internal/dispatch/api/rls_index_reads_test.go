@@ -570,30 +570,38 @@ func groupDMyAnswers(filters historyFilters, candidates string) *indexExplain {
 	return groupDOwnWords(statement, arguments, candidates, groupDPerson)
 }
 
+// groupDSessionsPerIssue is how many sessions write on each issue of groupDSessionWritesFixture,
+// and so on how many issues each of its sessions writes.
+const groupDSessionsPerIssue = 10
+
 // The count of a session's writes on an issue since its newest event by a person
 // (sessionWritesSinceHumanQuery, computeWriteAdvice), through its lookup (F2): groupCFixture's
 // project and issues, a person's comment first on each issue and, after it, six writes on it of
-// each of three sessions, the session of the issue's own number and the next two, of the three
-// types the count names. So groupDSession's writes on groupCTextEnd are six entries of
-// events_issue_session_writes among groupCRows times eighteen, and the person's comment on it one
-// entry of events_issue_person_events among groupCRows. groupDSession writes eighteen times more on
-// each of the first groupCRead/5 issues, as a session writes on many issues: its key then holds
-// thousands of entries of events_session_actor_created_at_idx, which keys every event a session
-// wrote, against six of events_issue_session_writes under groupCTextEnd. With its eighteen writes
-// alone the two indexes cost the walk alike, and the lookup's plan took either.
+// each of groupDSessionsPerIssue sessions, the session of the issue's own number and the ones
+// after it, of the three types the count names: groupCRows times 1 + 6*groupDSessionsPerIssue
+// events, 122,000, many sessions' writes on many issues. So groupDSession's writes on
+// groupCTextEnd are six entries of events_issue_session_writes, and the person's comment on it one
+// entry of events_issue_person_events among groupCRows.
+//
+// The number of events moves the walk's plan; the writes of one session do not. Every index of
+// events on actor->>'id' is partial, the planner takes no statistics of an expression from a
+// partial index (examine_variable in PostgreSQL's selfuncs.c), and no statistics object names the
+// expression, so the planner prices actor->>'id' = $2, and actor->>'kind' = 'session', the
+// predicate of events_session_actor_created_at_idx, at the default equality selectivity, 1/200
+// each, whatever the fixture writes for the session. It takes that index to hold one 40,000th of
+// the table's events under the session, three here, and charges heap pages for them, about 16 in
+// all, against one entry of events_issue_session_writes under the issue and the session, its floor
+// of one index page and one heap page, about 8.4. With 41,600 events both were priced at that
+// floor, within a fraction of a unit of each other, and the lookup's plan took either.
 var (
 	groupDSessionWritesFixture = append(slices.Clone(groupCFixture[:2]),
 		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
 			select '%[1]s-' || n, 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false
 			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
 		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
-			select '%[1]s-' || n, 1 + w, (array['message.created', 'comment.created', 'ask.opened'])[1 + (w / 3) %% 3],
-			       jsonb_build_object('kind', 'session', 'id', 'agent-' || (1 + (n + w %% 3 - 1) %% %[2]d)), '{}', false
-			from generate_series(1, %[2]d) n cross join generate_series(1, 18) w`, groupCProject, groupCRows),
-		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
-			select '%[1]s-' || n, 100 + w, (array['message.created', 'comment.created', 'ask.opened'])[1 + w %% 3],
-			       jsonb_build_object('kind', 'session', 'id', '%[2]s'), '{}', false
-			from generate_series(1, %[3]d) n cross join generate_series(1, 18) w`, groupCProject, groupDSession, groupCRead/5),
+			select '%[1]s-' || n, 1 + w, (array['message.created', 'comment.created', 'ask.opened'])[1 + (w / %[3]d) %% 3],
+			       jsonb_build_object('kind', 'session', 'id', 'agent-' || (1 + (n + w %% %[3]d - 1) %% %[2]d)), '{}', false
+			from generate_series(1, %[2]d) n cross join generate_series(1, %[4]d) w`, groupCProject, groupCRows, groupDSessionsPerIssue, 6*groupDSessionsPerIssue),
 		`analyze projects, issues, events`)
 	// groupDSessionWrites is the EXPLAIN of the count of groupDSession's writes on groupCTextEnd,
 	// over groupDSessionWritesFixture, whose lookup the count binds to the same two.
