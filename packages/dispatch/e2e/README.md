@@ -422,8 +422,8 @@ At the deadline it reports the cause the newest probe with a full window measure
 The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
 A click that finishes inside that bound passes even if its renderer was busy for several seconds.
 `clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
-It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s.
-After each window that misses the state, it probes the renderer again, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
+It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
+After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
 
 `setExpanded` clicks only when the control does not already show the requested state.
 Its first read of that state uses the same windows and silence bound as the trial click.

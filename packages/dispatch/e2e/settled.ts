@@ -258,8 +258,8 @@ export async function clickExpandedControl(
       performance.now() + (beforeDispatch ? 0 : expectTimeout)
     );
     do {
-      // A state read measures what it reads in any time, so it takes whatever time is left. One
-      // reading of the clock gives both its timeout and its watchdog.
+      // Unlike a probe, a state read is right however short its window, so it has no 1 s floor.
+      // Its timeout and watchdog come from one clock reading, so the watchdog is never shorter.
       const leftMs = Math.floor(deadline - performance.now());
       if (leftMs < 1) break;
       const reached = await settlesWithin(
