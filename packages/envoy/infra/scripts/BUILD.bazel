@@ -29,6 +29,7 @@ exports_files(
         "quoted-path-control.jq",
         "quoted-path-control.sh",
         "race-unit.sh",
+        "writer-hold-check.sh",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )

@@ -6,10 +6,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/infra/writerhold/heldcmd",
     ],
 )
 

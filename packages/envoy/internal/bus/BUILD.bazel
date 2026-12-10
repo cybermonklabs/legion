@@ -25,6 +25,7 @@ go_library(
         "kv_refusals.go",
         "kv_stored_keys.go",
         "nats.go",
+        "operator.go",
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
@@ -149,6 +150,7 @@ go_test(
         "narrowed_filter_cluster_test.go",
         "nkey_refusal_test.go",
         "norace_test.go",
+        "operator_made_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -245,6 +247,9 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # envoy-infra-go's operator-made streams proof runs this package's tests with the host go
+    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
+    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

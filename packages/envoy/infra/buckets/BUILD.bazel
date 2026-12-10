@@ -2,12 +2,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "buckets",
-    srcs = ["buckets.go"],
+    srcs = [
+        "break_glass.go",
+        "buckets.go",
+        "restore.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/buckets",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/writerhold",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/holdrecord",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -17,14 +25,38 @@ go_test(
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",
-        "restore_test.go",
+        "delete_bound_test.go",
+        "delete_readback_test.go",
+        "hold_test.go",
+        "manifest_read_test.go",
+        "placement_test.go",
+        "recreate_signed_test.go",
+        "startrefused_test.go",
+        "usage_test.go",
     ],
     embed = [":buckets"],
+    # envoy-infra-go's writer hold steps (the whole-package race run and the locked proof) run this
+    # package's tests with the host go (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
+    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/infra/writerhold/holdtest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/holdrecord/holdrecordtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

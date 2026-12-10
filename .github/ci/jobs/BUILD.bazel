@@ -901,7 +901,12 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml.
+# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. Its writer hold proof steps run
+# the locked writer-hold-check.sh, the operator-made streams proof's named go test runs and
+# forced-order.sh with the host go under the root Go workspace, and build the runtime exclusion
+# bundle (scripts/e2e/envoy-writer-hold-bundle.sh, its helpers and fault patches, the hooks of
+# internal/testnats/testdata/hooked, and the sources of every command it builds), so each Go
+# package those runs compile reaches this target through //packages/envoy:writer_hold_proof_go_srcs.
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [
@@ -912,18 +917,27 @@ job_steps_test(
         ":action_pull_test_images",
         ":action_setup_bazel",
         ":postgres_service_settings",
+        "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
         "//.github/scripts:go-tagged-tests.sh",
+        "//:go_work",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
+        "//packages/envoy:writer_hold_proof_go_srcs",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
         "//packages/envoy/infra/scripts:race-unit.sh",
+        "//packages/envoy/infra/scripts:writer-hold-check.sh",
+        "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy/internal/testpg:testpg.go",
         "//packages/envoy/scripts:forced-order.sh",
+        "//scripts:e2e/envoy-writer-hold-bundle.sh",
+        "//scripts:envoy_writer_hold_files",
+        "//scripts/e2e/lib:built-from.sh",
+        "//scripts/e2e/lib:nats-image.sh",
         "//tools:go.mod",
         "//tools:go.sum",
     ],

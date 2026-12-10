@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "holddriver_lib",
+    srcs = [
+        "cases_exclusion.go",
+        "cases_safety.go",
+        "hooked_queued_work.go",
+        "main.go",
+        "probes.go",
+        "stack.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/writerhold/holdnative/holddriver",
+    visibility = ["//visibility:private"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/infra/core",
+            "//packages/envoy/infra/streams",
+            "//packages/envoy/infra/writerhold",
+            "//packages/envoy/infra/writerhold/heldcmd",
+            "//packages/envoy/infra/writerhold/holdnative",
+            "//packages/envoy/internal/buildversion",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/streamset",
+            "//packages/envoy/natscred",
+            "//packages/envoy/natsgrant",
+            "@com_github_jackc_pgx_v5//:pgx",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_nats_io_nuid//:nuid",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/infra/core",
+            "//packages/envoy/infra/streams",
+            "//packages/envoy/infra/writerhold",
+            "//packages/envoy/infra/writerhold/heldcmd",
+            "//packages/envoy/infra/writerhold/holdnative",
+            "//packages/envoy/internal/buildversion",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/streamset",
+            "//packages/envoy/natscred",
+            "//packages/envoy/natsgrant",
+            "@com_github_jackc_pgx_v5//:pgx",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_nats_io_nuid//:nuid",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_binary(
+    name = "holddriver",
+    embed = [":holddriver_lib"],
+    visibility = ["//visibility:public"],
+)

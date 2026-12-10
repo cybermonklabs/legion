@@ -53,6 +53,7 @@ go_test(
         "pyfmt_test.go",
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
