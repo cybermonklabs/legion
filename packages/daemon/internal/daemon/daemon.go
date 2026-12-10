@@ -4947,6 +4947,15 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if hold, standing := holds[key]; standing {
 		view.PodHold = api.PodHoldViewOf(hold)
 	}
+	// The records of key's pods that no path could read, from their two tables in the same
+	// snapshot, as State reads the project's: an issue with none carries none.
+	releases, err := store.WorkspaceReleaseRecordsTx(ctx, tx, s.projectToken, key)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
+		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
+	}
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)
 	if err != nil {

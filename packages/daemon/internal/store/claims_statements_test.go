@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -325,6 +326,25 @@ func fixtureRows() []planRow {
 	release := byIssueScan(2)
 	// A release mark names at most the issue's two fixture claims (readReleaseMark).
 	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
+	// noReader is a decline of planIssue's pod pod that no path can read, with the two notices the
+	// daemon writes for it, as noReaderDeclineOf builds one.
+	const pod = "pod-plan"
+	noReader := func() (IdleReleaseDecline, error) {
+		reason := "The daemon keeps the pod " + pod + " of " + planIssue + ". No path of the pod can read its workspace."
+		architect, err := record.NewOutboxRow(planIssue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, at)
+		if err != nil {
+			return IdleReleaseDecline{}, err
+		}
+		controller, err := record.NewOutboxRow(planIssue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, at)
+		if err != nil {
+			return IdleReleaseDecline{}, err
+		}
+		return IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceNoReader, PodUID: pod,
+			NoReader: &WorkspaceNoReader{Operation: PodReleaseLeftPodClose,
+				Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
+				Architect:  IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+				Controller: IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
+	}
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -584,16 +604,41 @@ func fixtureRows() []planRow {
 				return err
 			}),
 		},
+		// The decline of planIssue's pod that no path can read writes the observation that a person's
+		// confirmation of that pod needs, so the confirmation's rows follow it, before the failed read
+		// of recordDecline 2 replaces the decline's reason.
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			decline, err := noReader()
+			if err != nil {
+				return err
+			}
+			_, err = recordDecline(ctx, tx, "legion", planIssue, decline)
+			return err
+		})),
+		// A claim of planIssue in a turn refuses the confirmation (ErrPodReleaseInTurn) after its one
+		// read of the issue's claims, the statement this row holds.
+		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
+			if errors.Is(err, ErrPodReleaseInTurn) {
+				return nil
+			}
+			return err
+		}),
+		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := confirmationHolds(ctx, tx, "legion", planIssue, pod, PodReleaseConfirmation{PodUID: pod})
+			return err
+		})),
+		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", planIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer, Reason: pods.DeclineWorkspaceUnread})
 			return err
 		})),
-		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 4", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
-		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
