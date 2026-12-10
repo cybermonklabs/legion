@@ -169,7 +169,10 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 // the sentinel, is the shared listeners' sweeps' work. The edge's work at each interval, the retry
 // by name, over a bucket in replay mode whose orphans are all gone keeps the sentinel as it was and
 // sends no write the server would refuse it. The control is a shared listener's pass over the same
-// bucket, which ends replay mode.
+// bucket, which ends replay mode. A shared listener's sweep keeps that work after its first pass
+// settled with no cause: its first pass lists an orphan, which keeps replay mode, and its next
+// pass, with no cause armed, ends replay mode once that orphan is gone, since in the fresh mode
+// every trusted pass lists (sessionConsumerSweep.pass).
 func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) {
 	t.Parallel()
 	for _, edge := range []bool{true, false} {
@@ -206,4 +209,74 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			}
 		})
 	}
+	t.Run("the next pass of a settled shared sweep once its orphan is gone", func(t *testing.T) {
+		uri, admin := selectionHub(t)
+		delivery, register := freshDelivery(t, uri)
+		ctx := context.Background()
+		const sessionID = "ses_fresh_sweep_orphan_gone"
+		current := registerFresh(t, admin, register, sessionID)
+		js, err := jetstream.New(admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The orphan is a consumer of the session's own make that its record does not select, as a
+		// recovery after a lost store lists the consumers no record selects.
+		consumer, err := js.Consumer(ctx, bus.Stream, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := consumer.CachedInfo().Config
+		config.Name = consumernames.FreshName(consumernames.SessionPrefix)
+		config.Durable = config.Name
+		if _, err := js.CreateConsumer(ctx, bus.Stream, config); err != nil {
+			t.Fatal(err)
+		}
+		bucket, err := js.KeyValue(ctx, consumernames.SessionBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sentinel, err := bucket.Get(ctx, consumernames.SentinelKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin})
+		state, err := store.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.ReplayFrom, state.Orphans = 4, []string{config.Name}
+		if _, err := store.WriteSentinel(ctx, state, sentinel.Revision()); err != nil {
+			t.Fatal(err)
+		}
+		replayFrom := func() uint64 {
+			t.Helper()
+			state, err := store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return state.ReplayFrom
+		}
+		relays := &sessionRelays{}
+		relays.owned.Store(true)
+		sweep := newSessionConsumerSweep(nil, delivery, liveSessions{}, nil, relays, logging.NewWithWriter("test", io.Discard))
+		sweep.pass(ctx)
+		sweep.mu.Lock()
+		pending := sweep.pendingLocked()
+		sweep.mu.Unlock()
+		if got := replayFrom(); got != 4 || pending {
+			t.Fatalf("precondition: after the first pass replay_from is %d and a cause stands: %v; want 4, its orphan listed, and no cause", got, pending)
+		}
+		if err := js.DeleteConsumer(ctx, bus.Stream, config.Name); err != nil {
+			t.Fatal(err)
+		}
+
+		sweep.pass(ctx)
+
+		if got := replayFrom(); got != 0 {
+			t.Fatalf("after the next pass, with no cause and the orphan gone, the sentinel's replay_from is %d, want 0: every trusted pass of the fresh mode lists", got)
+		}
+		if held := consumersOf(t, admin, sessionID); !slices.Equal(held, []string{current}) {
+			t.Fatalf("after the passes the stream holds %v of %s; want its current %s alone", held, sessionID, current)
+		}
+	})
 }

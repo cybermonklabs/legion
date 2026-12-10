@@ -3,10 +3,10 @@
 // (deleteAfterAnswer), the shutdown's wait for those goroutines (awaitDeletes), and the names of
 // the consumers the next interval deletes by name (failedDeletes, retryFailedDeletes). Two kinds
 // of name are kept: one whose delete failed, on every listener (tryDelete), and, on a listener
-// that runs the sweep's passes, one whose session's record another listener deleted, as this
-// listener's session copy observed (keepObserved). The fields that wait counts and holds off
-// (deleteMu, deletes, deletesOff) and the names (failed) stay where the type they belong to is
-// declared (sessionDelivery, session_delivery.go).
+// that runs the sweep's passes and has held the session consumers' grant, one whose session's
+// record another listener deleted, as this listener's session copy observed (keepObserved). The
+// fields that wait counts and holds off (deleteMu, deletes, deletesOff) and the names (failed)
+// stay where the type they belong to is declared (sessionDelivery, session_delivery.go).
 //
 // Four callers reach the delete, and each gives it the consumer's info when it holds one:
 //   - the deregistration, through deleteAfterAnswer, off the goroutine that answered the client
@@ -70,10 +70,13 @@ const (
 // those names (retryFailedDeletes), with no list of the stream's consumers, on every listener, the
 // edge included, which runs no sweep pass and keeps names of the first kind alone: a consumer no
 // delete reached would otherwise wait for the server's inactive threshold, which records no resume
-// floor. A delete the server refused for want of a grant keeps no name, and nor does an observed
-// delete while a refusal episode stands: a listener whose user may not delete session consumers
-// would hold every such name for good, and the refusal episode's one warning says that such a
-// consumer waits out the threshold.
+// floor. A delete the server refused for want of a grant keeps no name. An observed delete keeps
+// one only on a listener that has shown it holds the grant, by a session consumer call that
+// succeeded (consumerGrantHeld), and not while a refusal episode stands (grantRefused). A listener
+// whose user may not manage session consumers, Dispatch's or a host's, observes every record
+// delete of the fleet, and its retry drops at most one name each episode, since the server
+// refuses the first try and the episode that refusal starts stops the rest: the names it kept
+// would grow for the life of the process. The listeners that hold the grant try those consumers.
 type failedDeletes struct {
 	mu  sync.Mutex
 	ids map[string]struct{}
@@ -152,14 +155,19 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 // made it may have deleted no consumer - one whose user may not manage session consumers has that
 // delete refused, which keeps no name - and the record's end arms no list of the sweep, so without
 // this the consumer would wait out the server's inactive threshold and go with no resume floor.
-// A listener that runs the sweep's passes hooks it (startSessionConsumerSweep). It keeps nothing on
-// a listener with no session-consumer connection, whose retry makes no call, nor while a refusal
-// episode stands (grantRefused), as failedDeletes says.
+// A listener that runs the sweep's passes hooks it (startSessionConsumerSweep). It keeps a name
+// only once a session consumer call of this listener has succeeded (consumerGrantHeld), and not
+// while a refusal episode stands (grantRefused), as failedDeletes says: a listener with no
+// session-consumer connection, or whose user may not manage session consumers, keeps none.
 func (m *sessionDelivery) keepObserved(sessionID string) {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return
 	}
-	m.failed.keep(sessionID)
+	select {
+	case <-m.consumerGrantHeld():
+		m.failed.keep(sessionID)
+	default:
+	}
 }
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
@@ -167,8 +175,12 @@ func (m *sessionDelivery) keepObserved(sessionID string) {
 // stopped and before it drains the session-consumer connection those deletes run on, so a
 // deregistration that answered a moment before the stop still frees its session's slot of the
 // stream's consumer cap. A delete still running when ctx ends is left where it is and said so:
-// the connection's drain ends it, and a consumer it did not delete waits for the server's
-// inactive threshold, since the name a failed delete keeps (failedDeletes) ends with this process.
+// the connection's drain ends it, and nothing on this listener reaches again a consumer it did not
+// delete, since the name a failed delete keeps (failedDeletes) ends with this process. The
+// deregistration deleted the session's record already, so a listener that runs the sweep's passes
+// and holds the session consumers' grant observed that delete and deletes the consumer by name at
+// its next interval (keepObserved, retryFailedDeletes), and the server's inactive threshold
+// removes it where no such listener runs.
 func (m *sessionDelivery) awaitDeletes(ctx context.Context) {
 	if m == nil {
 		return
@@ -177,7 +189,7 @@ func (m *sessionDelivery) awaitDeletes(ctx context.Context) {
 	m.deletesOff = true
 	m.deleteMu.Unlock()
 	if !m.deletes.wait(ctx) {
-		m.logger.Warn("a session consumer delete was still running at shutdown; a consumer it did not delete waits for the server's inactive threshold")
+		m.logger.Warn("a session consumer delete was still running at shutdown; another listener's sweep deletes by name a consumer it did not delete, or the server's inactive threshold removes it")
 	}
 }
 
@@ -192,8 +204,11 @@ func (m *sessionDelivery) awaitDeletes(ctx context.Context) {
 //
 // The shutdown waits for every delete started here before it drains the connection they run on
 // (awaitDeletes). One that is not started because the listener is stopping is logged rather
-// than lost silently: nothing on this listener reaches that consumer again, and the server
-// removes it at its inactive threshold.
+// than lost silently: nothing on this listener reaches that consumer again. The registration's
+// record is deleted already, so a listener that runs the sweep's passes and holds the session
+// consumers' grant observed that delete and deletes the consumer by name at its next interval
+// (keepObserved, retryFailedDeletes), and the server's inactive threshold removes it where no such
+// listener runs.
 func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps, sessionID string) {
 	if m == nil || m.consumers == nil {
 		return
@@ -201,7 +216,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 	m.deleteMu.Lock()
 	if m.deletesOff {
 		m.deleteMu.Unlock()
-		m.logger.Warn("session consumer delete not started: the listener is stopping; the server removes that consumer at its inactive threshold",
+		m.logger.Warn("session consumer delete not started: the listener is stopping; another listener's sweep deletes that consumer by name, or the server's inactive threshold removes it",
 			slog.String("session_id", sessionID))
 		return
 	}

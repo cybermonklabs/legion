@@ -942,6 +942,119 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 	}
 }
 
+// A listener whose NATS user may not manage session consumers - the listener beside envoy-dispatch,
+// which shares Dispatch's user, and one connecting as a host user (natsgrant.Host) - runs the
+// sweep's passes over the shared session bucket, so its session copy observes every record delete
+// another listener makes. It keeps the name of none of them for its retry by name: not before its
+// first refusal, not while a refusal episode stands, and not once that episode ended. Its retry
+// then makes no call. A name it kept would be tried once an episode and refused, which starts the
+// next episode and leaves the rest untried, so the names would grow for the life of the process;
+// the listeners that hold the grant try those consumers instead
+// (TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped). The control is the
+// same listener once a session consumer call of its own succeeded, as a registration's create
+// does: the next record delete it observes keeps the session's name.
+func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	// The bucket keeps its records for an hour, so a record leaves only by a delete.
+	registering := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	observing := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	// The refusal episode runs on the observing delivery's clock of the no-grant backoff.
+	episodes := clocktest.New(time.Now())
+	observing.deps.consumers.now = episodes.Now
+	// The server refuses each consumer call of the observing listener's user as it refuses every
+	// call a grant leaves out (bus.ErrPublishDenied), and calls counts each one the listener makes.
+	var calls atomic.Int32
+	refused := func(string) error {
+		calls.Add(1)
+		return fmt.Errorf("the grant leaves the call out: %w", bus.ErrPublishDenied)
+	}
+	observing.deps.consumers.consumers.SetInfoFault(refused)
+	observing.deps.consumers.consumers.SetDeleteSendFault(refused)
+	// The hook a listener that runs the sweep's passes sets on its session copy
+	// (startSessionConsumerSweep). For the work of one delivery OnChange's functions run after
+	// OnDelete's, so a record the observing copy reports gone here is one keepObserved was told of.
+	t.Cleanup(observing.harness.sessions.OnDelete(observing.deps.consumers.keepObserved))
+	ended := make(chan string, 16)
+	t.Cleanup(observing.harness.sessions.OnChange(func(sessionID string) {
+		if _, state := observing.harness.sessions.Lookup(sessionID); state == session.Gone {
+			select {
+			case ended <- sessionID:
+			default:
+			}
+		}
+	}))
+	const before, during, after = "ses_sweep_no_grant_before", "ses_sweep_no_grant_during", "ses_sweep_no_grant_after"
+	for _, sessionID := range []string{before, during, after} {
+		registering.register(t, sessionID)
+		testwait.Until(t, "the observing listener's copy to hold the record of "+sessionID, func() (session.State, bool) {
+			_, state := observing.harness.sessions.Lookup(sessionID)
+			return state, state == session.Live
+		})
+	}
+	select {
+	case <-observing.deps.consumers.consumerGrantHeld():
+		t.Fatal("precondition: the observing listener made a session consumer call that succeeded")
+	default:
+	}
+	// observe deletes sessionID's record on the registering listener and returns once the
+	// observing listener's copy reads it gone.
+	observe := func(sessionID string) {
+		t.Helper()
+		if err := registering.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
+			t.Fatalf("delete %s's record: %v", sessionID, err)
+		}
+		for {
+			if testwait.Receive(t, "the observing listener's copy to read "+sessionID+" gone", ended) == sessionID {
+				return
+			}
+		}
+	}
+	// kept is every name the observing listener holds for its retry by name (failedDeletes).
+	kept := func() []string {
+		failed := &observing.deps.consumers.failed
+		failed.mu.Lock()
+		defer failed.mu.Unlock()
+		var names []string
+		for sessionID := range failed.ids {
+			names = append(names, sessionID)
+		}
+		return names
+	}
+
+	observe(before)
+	observing.deps.consumers.grantRefusal("delete a session consumer", "", bus.ErrPublishDenied)
+	observe(during)
+	episodes.Advance(noGrantBackoff)
+	if observing.deps.consumers.grantRefused() {
+		t.Fatal("the refusal episode stands past noGrantBackoff")
+	}
+	observe(after)
+
+	if names := kept(); len(names) != 0 {
+		t.Fatalf("the listener that never held the grant kept %v for its retry by name, want none", names)
+	}
+	observing.deps.consumers.retryFailedDeletes(testwait.Context(t), observing.deps)
+	if made := calls.Load(); made != 0 {
+		t.Fatalf("the retry by name of the listener that never held the grant made %d consumer calls, want none", made)
+	}
+
+	// The control. The observing listener's own registration creates the session's consumer, a
+	// session consumer call that succeeds, and the registering listener then deletes its record.
+	observing.deps.consumers.consumers.SetInfoFault(nil)
+	observing.deps.consumers.consumers.SetDeleteSendFault(nil)
+	const control = "ses_sweep_no_grant_control"
+	observing.register(t, control)
+	testwait.Until(t, "the registering listener's copy to hold the record of "+control, func() (session.State, bool) {
+		_, state := registering.harness.sessions.Lookup(control)
+		return state, state == session.Live
+	})
+	observe(control)
+	if names := kept(); !slices.Equal(names, []string{control}) {
+		t.Fatalf("once a session consumer call of its own succeeded, the listener kept %v for its retry by name, want %s", names, control)
+	}
+}
+
 // An edge listener runs no sweep pass: over ten intervals it lists nothing, and the consumer of a
 // session whose record left the bucket with no delete stands, for a shared listener's pass to
 // delete.

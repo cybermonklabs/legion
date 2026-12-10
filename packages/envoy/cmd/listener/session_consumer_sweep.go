@@ -4,14 +4,15 @@
 // pass lists the stream's consumers only for a cause: the first pass after this task gains its
 // machine's durable binding reads the list the relays made then, and every other list is armed by
 // a session record that lapsed with no delete, or by a pass that could not finish. In the fresh
-// naming mode every trusted pass lists, because that list is also what ends the selection
-// bucket's replay mode (endReplay) and deletes each session's retired consumer names
-// (cleanRetired). The same loop deletes by name, with no list, the consumer of each session whose
-// delete failed (sessionDelivery.retryFailedDeletes), on every listener, and, on a listener that
-// runs the passes, of each session whose record's delete its session copy observed and it did not
-// make (sessionDelivery.keepObserved); an edge listener runs that retry and no pass. The sweep is
-// the bound behind the deregistration's and the reaper's own deletes (session_consumer_delete.go),
-// which reach only a record that a delete took.
+// naming mode every trusted pass makes a list of its own, with a cause or none, once the list of
+// the binding's gain has come, because that list is also what ends the selection bucket's replay
+// mode (endReplay) and deletes each session's retired consumer names (cleanRetired). The same
+// loop deletes by name, with no list, the consumer of each session whose delete failed
+// (sessionDelivery.retryFailedDeletes), on every listener, and, on a listener that runs the passes
+// and has held the session consumers' grant, of each session whose record's delete its session
+// copy observed and it did not make (sessionDelivery.keepObserved); an edge listener runs that
+// retry and no pass. The sweep is the bound behind the deregistration's and the reaper's own
+// deletes (session_consumer_delete.go), which reach only a record that a delete took.
 
 package main
 
@@ -33,16 +34,17 @@ import (
 // ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL names no other period. A record the session reaper deletes
 // takes a consumer-delete attempt with it, or leaves its name for the next interval's retry when
 // that delete failed. A delete of a record that another listener made leaves the session's name,
-// on every listener that runs the passes, for one try by name at the next interval
-// (session.SessionRegistry.OnDelete): the listener that made it may have deleted no consumer, as
-// one whose user may not manage session consumers does not. A record the bucket's own maximum age
-// drops lapses in the session cache with no delete, found at its deadline or absent from a
-// completed read after recovery; either arms the next pass's list (session.SessionRegistry.OnLapse).
-// The pass deletes only where the bucket answers nats.ErrKeyNotFound; its cap and any failed
-// prerequisite leave work for later intervals. The server's inactive threshold includes one
-// sweep interval and a margin for those later attempts (inactiveThresholdFor, main.go), and
-// removes consumers no listener delete reaches without recording a resume floor. Five minutes
-// is the cadence the listener's other backstop loops run at; a pass with no cause costs no list.
+// on every listener that runs the passes and has held the session consumers' grant, for one try
+// by name at the next interval (session.SessionRegistry.OnDelete): the listener that made it may
+// have deleted no consumer, as one whose user may not manage session consumers does not. A record
+// the bucket's own maximum age drops lapses in the session cache with no delete, found at its
+// deadline or absent from a completed read after recovery; either arms the next pass's list
+// (session.SessionRegistry.OnLapse). The pass deletes only where the bucket answers
+// nats.ErrKeyNotFound; its cap and any failed prerequisite leave work for later intervals. The
+// server's inactive threshold includes one sweep interval and a margin for those later attempts
+// (inactiveThresholdFor, main.go), and removes consumers no listener delete reaches without
+// recording a resume floor. Five minutes is the cadence the listener's other backstop loops run
+// at; in the fixed naming mode a pass with no cause costs no list.
 const defaultSessionConsumerSweepInterval = 5 * time.Minute
 
 // sessionConsumerSweepCap is how many consumers one pass deletes, and how many names one retry
@@ -76,8 +78,9 @@ type sweptSessions interface {
 
 // sessionRecordEnds is the session cache's report of the records that left it with no delete this
 // listener made (session.SessionRegistry): each that lapsed with no delete at all (OnLapse), which
-// arms the sweep's next list, and each another listener deleted (OnDelete), whose consumer name
-// the next interval's retry by name tries (sessionDelivery.keepObserved).
+// arms the sweep's next list, and each another listener deleted (OnDelete), whose consumer name a
+// listener that has held the session consumers' grant keeps for the next interval's retry by name
+// (sessionDelivery.keepObserved).
 type sessionRecordEnds interface {
 	OnLapse(lapsed func(sessionID string)) (stop func())
 	OnDelete(deleted func(sessionID string)) (stop func())
@@ -93,11 +96,12 @@ type sessionRecordEnds interface {
 // hub, left there by every session that ended before this sweep existed: the first pass after
 // the gain of the binding judges every consumer the stream holds.
 //
-// The sweep holds its causes, and a pass lists the stream's consumers only while one stands
-// (pendingLocked): the sweep has not settled since it was made, a record lapsed with no delete
-// (lapsed), or a pass could not finish, including one skipped over an untrusted session copy.
-// So a fleet whose sessions all live, whose copies stay trusted and whose ends all go through
-// a delete costs no list at all after the start's.
+// The sweep holds its causes, and in the fixed naming mode a pass lists the stream's consumers
+// only while one stands (pendingLocked): the sweep has not settled since it was made, a record
+// lapsed with no delete (lapsed), or a pass could not finish, including one skipped over an
+// untrusted session copy. So a fleet whose sessions all live, whose copies stay trusted and whose
+// ends all go through a delete costs no list at all after the start's. In the fresh naming mode
+// every trusted pass lists, with a cause or none (pass).
 type sessionConsumerSweep struct {
 	// delivery owns the session-consumer connection the pass lists and deletes through, and the
 	// per-session lock its delete takes (sessionDelivery.deleteConsumer).
@@ -242,12 +246,14 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 // while the binding's list is still on its way.
 //
 // That holds in the fixed naming mode, the mode a listener runs with ENVOY_CONSUMER_NAMES unset or
-// fixed. In the fresh mode every trusted pass makes a list of its own, whatever its causes: its
-// list is also what ends the selection bucket's replay mode once no orphan its sentinel names is
-// listed (endReplay), and what each session's retired consumer names are deleted from
-// (cleanRetired), and listing for those only on a cause would need causes of their own (a standing
-// replay mode, a retirement) that the fresh mode's record does not report. Every list a pass makes
-// runs endReplay, which does nothing in the fixed mode.
+// fixed. In the fresh mode every trusted pass makes a list of its own, with a cause or none, and
+// never reads the binding's list, whose sets of consumers no relay keeps; only a pass while the
+// binding's list is on its way does nothing, as in the fixed mode. Its list is also what ends the
+// selection bucket's replay mode once no orphan its sentinel names is listed (endReplay), and what
+// each session's retired consumer names are deleted from (cleanRetired), and listing for those
+// only on a cause would need causes of their own (a standing replay mode, a retirement) that the
+// fresh mode's record does not report. Its causes, kept as in the fixed mode, decide nothing of
+// its list. Every list a pass makes runs endReplay, which does nothing in the fixed mode.
 //
 // The pass settles its causes only when it listed and deleted the consumer of every gone session
 // it found, or handed it to the retry by name: a delete whose call failed keeps the consumer's
@@ -307,26 +313,23 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
-	pending, armedAt, listed := s.pendingLocked(), s.arms, s.bound
+	// In the fresh naming mode every trusted pass lists (the doc above), so it never reads the
+	// binding's list, whose sets of consumers no relay keeps.
+	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.bound
 	s.bound = nil
 	s.mu.Unlock()
-	if !pending && listed == nil {
+	if !list && listed == nil {
 		return
 	}
 	started := time.Now()
-	// In the fresh naming mode every trusted pass lists (the doc above), so it never reads the
-	// binding's list, whose sets of consumers no relay keeps.
-	if s.delivery.consumers.Fresh() {
-		pending = true
-	}
 	// The list of the binding is as old as the gain, up to an interval or more, so the delete reads
 	// each consumer it takes from that list itself (bus.SessionConsumers.Delete with no info):
 	// the consumer's floor may have moved since, and the floor the delete records is the one a
 	// session that comes back starts from. A list this pass made hands the delete the info it
 	// answered: a session the delete confirms gone has nobody left to move that floor.
-	fromBinding := !pending
+	fromBinding := !list
 	var sets map[string][]*jetstream.ConsumerInfo
-	if pending {
+	if list {
 		listCtx, cancel := clock.WithShownTimeout(s.delivery.clk(), ctx, sessionConsumerCallTimeout)
 		var err error
 		sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
