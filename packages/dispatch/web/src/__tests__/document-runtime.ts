@@ -18,14 +18,14 @@ import type {
 
 import { installTypedBlocks } from "../features/doc/ask-block";
 import type { ConnectDocument } from "../features/doc/connection";
-import {
-  type CreateEditor,
-  type EditorConstruction,
-  type EditorHandle,
-  type EditorOptions,
-  editorAttributes,
-  type StoredMark,
+import type {
+  CreateEditor,
+  EditorConstruction,
+  EditorHandle,
+  EditorOptions,
+  StoredMark,
 } from "../features/doc/editor";
+import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
 export interface FakeEditor {

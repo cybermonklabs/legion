@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Bound decision records and delivery replies by their own minute, report writes still running on
+  Dispatch under their keys, and post no replacement error reply over a reply that may still finish.
+time: 2026-12-08T23:11:37Z
+custom:
+    Issue: pr8233

@@ -109,6 +109,9 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 	if _, err := zero.Splice(Range{}, &Node{Type: "doc"}); err == nil || !isSchemaRefusal(err, "invalid splice") {
 		t.Fatalf("the zero ValidDocument's Splice = %v, want the invalid-splice refusal", err)
 	}
+	if out, cut, err := zero.SpliceCut(Range{}, &Node{Type: "doc"}); out != nil || cut != (CutRows{}) || !isSchemaRefusal(err, "invalid splice") {
+		t.Fatalf("the zero ValidDocument's SpliceCut = %v, %v, %v, want no tree or rows and the invalid-splice refusal", out, cut, err)
+	}
 	// The zero value's quote finder answers FindQuote's refusal for a nil document.
 	_, wantErr := FindQuote(nil, "x", nil, nil)
 	_, gotErr := zero.QuoteFinder().Find("x", nil, nil)

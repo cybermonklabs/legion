@@ -620,7 +620,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -1112,7 +1115,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch"
         },
@@ -1398,7 +1401,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-listener"
         },
@@ -2284,7 +2287,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
         },
@@ -2321,7 +2324,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve"
         },
@@ -2371,7 +2374,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
         },
@@ -2417,7 +2420,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
         },
@@ -2463,7 +2466,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-auth-key"
         },
@@ -2503,7 +2506,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls"
         },
@@ -2547,7 +2550,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch"
         },
@@ -2591,7 +2594,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch-listener"
         },
@@ -2623,7 +2626,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
         },
@@ -2655,7 +2658,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
         },
@@ -2687,7 +2690,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet"
         },
@@ -2807,7 +2810,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch"
         },
@@ -2876,7 +2879,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-listener"
         },
@@ -2928,7 +2931,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
         },
@@ -2977,7 +2980,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch"
         },
@@ -3026,7 +3029,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-listener"
         },
@@ -3075,7 +3078,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-tailnet"
         },
@@ -3139,7 +3142,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:Role",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:Role::example-dispatch-tailnet-tls"
         },
@@ -3204,7 +3207,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:RoleBinding::example-dispatch-tailnet-tls"
         },
@@ -3323,7 +3326,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
         },
@@ -4156,7 +4159,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -4657,7 +4663,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch"
         },
@@ -4943,7 +4949,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-listener"
         },
@@ -5829,7 +5835,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
         },
@@ -5866,7 +5872,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve"
         },
@@ -5916,7 +5922,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
         },
@@ -5962,7 +5968,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
         },
@@ -6008,7 +6014,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-auth-key"
         },
@@ -6048,7 +6054,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls"
         },
@@ -6092,7 +6098,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch"
         },
@@ -6136,7 +6142,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch-listener"
         },
@@ -6168,7 +6174,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
         },
@@ -6200,7 +6206,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
         },
@@ -6232,7 +6238,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet"
         },
@@ -6352,7 +6358,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch"
         },
@@ -6421,7 +6427,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-listener"
         },
@@ -6473,7 +6479,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
         },
@@ -6522,7 +6528,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch"
         },
@@ -6571,7 +6577,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-listener"
         },
@@ -6620,7 +6626,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-tailnet"
         },
@@ -6684,7 +6690,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:Role",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:Role::example-dispatch-tailnet-tls"
         },
@@ -6749,7 +6755,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:RoleBinding::example-dispatch-tailnet-tls"
         },
@@ -6868,7 +6874,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
         },
@@ -7301,7 +7307,7 @@
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
         },
@@ -7515,7 +7521,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
         },
@@ -7557,7 +7563,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
         },
@@ -7863,7 +7869,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-listener"
         },
@@ -8392,7 +8398,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-tailnet"
         },
@@ -8425,7 +8431,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ConfigMap::example-nats-tailnet"
         },
@@ -8470,7 +8476,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Secret::example-nats-tailnet-authkey"
         },
@@ -8513,7 +8519,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Service::example-nats-listener"
         },
@@ -8544,7 +8550,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-listener"
         },
@@ -8575,7 +8581,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-tailnet"
         },
@@ -8796,7 +8802,7 @@
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
         },
@@ -9046,7 +9052,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
         },
@@ -9116,7 +9122,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats-listener"
         },
@@ -9164,7 +9170,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-listener"
         },
@@ -9212,7 +9218,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-tailnet"
         },
@@ -9254,7 +9260,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
         },
@@ -10272,7 +10278,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-listener"
         },
@@ -10799,7 +10805,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-tailnet"
         },
@@ -10832,7 +10838,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ConfigMap::example-nats-tailnet"
         },
@@ -10875,7 +10881,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Service::example-nats-listener"
         },
@@ -10906,7 +10912,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-listener"
         },
@@ -10940,7 +10946,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-tailnet"
         },
@@ -11161,7 +11167,7 @@
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
         },
@@ -11411,7 +11417,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
         },
@@ -11481,7 +11487,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats-listener"
         },
@@ -11529,7 +11535,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-listener"
         },
@@ -11577,7 +11583,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-tailnet"
         },
@@ -11619,7 +11625,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
         },
@@ -12274,7 +12280,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -12766,7 +12775,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch"
         },
@@ -13052,7 +13061,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-listener"
         },
@@ -13931,7 +13940,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
         },
@@ -13968,7 +13977,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve"
         },
@@ -14018,7 +14027,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
         },
@@ -14064,7 +14073,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
         },
@@ -14104,7 +14113,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls"
         },
@@ -14148,7 +14157,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch"
         },
@@ -14192,7 +14201,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch-listener"
         },
@@ -14224,7 +14233,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
         },
@@ -14256,7 +14265,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
         },
@@ -14291,7 +14300,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet"
         },
@@ -14411,7 +14420,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch"
         },
@@ -14480,7 +14489,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-listener"
         },
@@ -14532,7 +14541,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
         },
@@ -14581,7 +14590,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch"
         },
@@ -14630,7 +14639,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-listener"
         },
@@ -14679,7 +14688,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-tailnet"
         },
@@ -14743,7 +14752,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:Role",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:Role::example-dispatch-tailnet-tls"
         },
@@ -14808,7 +14817,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:RoleBinding::example-dispatch-tailnet-tls"
         },
@@ -14927,7 +14936,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
         },
