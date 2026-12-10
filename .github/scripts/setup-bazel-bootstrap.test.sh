@@ -278,7 +278,7 @@ check_install
 check 'optional bazel-diff has the selected bytes and is executable' \
   "$(cmp -s "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
 check 'the primary served the pinned fixture bytes' "$(contains "$out" 'bazel: github-release served the bytes')"
-check 'chmod gives the published metadata file 0644, readable by every user like the cache'"'"'s other files' \
+check 'the published metadata file is 0644, as bazelisk writes it' \
   "$(is "$(stat -c %a "$dest/bazelisk/downloads/metadata/bazelbuild/bazel-9.9.9-linux-x86_64")" 644)"
 
 # Keep the same cache, remove an executable bit, and make every network request fail.
