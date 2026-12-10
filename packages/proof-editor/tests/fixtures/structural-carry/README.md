@@ -41,6 +41,18 @@ The fixtures take every record of the classes `T-menu-delete-type`, `T-api-delet
 | `T-two-header-deletes-b-first-2-processes.json` | `witness-tables-two-processes-2-md` | `T-two-header-deletes b-first, 2 process(es)` |
 | `T-two-header-deletes-both-local-2-processes.json` | `witness-tables-two-processes-2-md` | `T-two-header-deletes both-local, 2 process(es)` |
 
+The reconnect row saves one more capture once it has run:
+
+| File | Run | Heading |
+| --- | --- | --- |
+| `K-tab-b-offline-1-process.json` | The next one-process witness run, `--grep 'witness K-tab b-offline'`; not captured yet | `K-tab b-offline, 1 process(es)` |
+
+This file is required by `carries through a captured SyncStep2` in `tests/structural-carry.test.ts`.
+Until a run produces it the row fails naming that file; no synthetic SyncStep2 stands in for the room's bytes.
+The witness's order event `B's reconnect queued the room's SyncStep2` names this capture path.
+Take the record's frames with the filter below, retaining their `step` so the row requires an incoming `step2`, and keep the `never sent` frames of the severed connection.
+The replay test still requires all 28 original records and also replays the reconnect capture when it exists.
+
 ## What a file holds
 
 Every value is the record's own: each number and tree is unchanged, and each base64 value of the record is stored as lower-case hex of the same bytes.
@@ -52,7 +64,7 @@ Hex is used instead of base64 because a scan of added lines for private names re
 | `heading` | the record's heading, without `## ` |
 | `seed` | `.stored.seed.state`, re-encoded as lower-case hex |
 | `pages.<P>.client` | `[.held[] \| select(.page == P and .direction == "out" and .frame.kind == "sync" and (.frame.step == "update" or .frame.step == "step2")) \| .frame.payload.inserts[].client] \| unique`, one client for every page |
-| `pages.<P>.frames` | `.held[] \| select(.page == P and .frame.kind == "sync" and (.frame.step == "update" or .frame.step == "step2")) \| {direction, at, fate, base64: .frame.payload.base64}`, both directions in the record's order, with each frame's `base64` replaced by `hex`, the lower-case hex of the same bytes |
+| `pages.<P>.frames` | `.held[] \| select(.page == P and .frame.kind == "sync" and (.frame.step == "update" or .frame.step == "step2")) \| {direction, at, fate, step: .frame.step, base64: .frame.payload.base64}`, both directions in the record's order, with each frame's `base64` replaced by `hex`, the lower-case hex of the same bytes; the original 28 files predate the `step` field |
 | `events` | `.order.events`, whole |
 | `tree` | `.merged.tree` |
 
@@ -80,9 +92,13 @@ No SyncStep1 (a state vector) and no awareness frame is taken.
 Each page of a record is replayed on a bare `Y.Doc`, with no editor and so no carry, given the page's client.
 The document applies the seed, then the page's frames in the order the page applied them:
 
-- an outgoing frame at its own `at`, since the page applied its edit as it sent the frame and the hold delayed only the wire;
+- an outgoing frame at its own `at`, since the page applied its edit as it sent the frame and the hold delayed only the wire, even if a sever left it `never sent`;
 
-- an incoming frame at the first `released <P>'s incoming frames` event at or after its `at`, when the harness let it reach the page.
+- an incoming `released` frame at the first `released <P>'s incoming frames` event at or after its `at`, when the harness let it reach the page.
+
+An incoming frame that a sever left `never sent` never reached the page and is not applied.
+A `never sent` frame is accepted only beside the order's event `severed <P>'s connections while its step was held`.
+No queued frame is accepted as applied.
 
 `released <P>'s outgoing frames` and `the API write answered` place frames for the room and the other page, not for P's own replay: P's copy of another writer's edit is among P's incoming frames.
 
@@ -111,7 +127,7 @@ With the six documents saved as `<document>.md` in the working directory, this f
         client: ([$sync[] | select(.page == $page and .direction == "out") | .frame.payload.inserts[].client]
           | unique
           | if length == 1 then .[0] else error("page \($page) sent the inserts of \(length) clients") end),
-        frames: [$sync[] | select(.page == $page) | {direction, at, fate, base64: .frame.payload.base64}]
+        frames: [$sync[] | select(.page == $page) | {direction, at, fate, step: .frame.step, base64: .frame.payload.base64}]
       }
     }) | from_entries),
     events: .order.events,
@@ -139,8 +155,8 @@ OUT="$out" bun -e '
     const path = join(process.env.OUT!, file);
     const data = JSON.parse(readFileSync(path, "utf8"));
     data.seed = hex(data.seed);
-    for (const page of Object.values(data.pages) as { frames: { direction: string; at: number; fate: string; base64: string }[] }[]) {
-      page.frames = page.frames.map(({ direction, at, fate, base64 }) => ({ direction, at, fate, hex: hex(base64) }));
+    for (const page of Object.values(data.pages) as { frames: { direction: string; at: number; fate: string; step: string; base64: string }[] }[]) {
+      page.frames = page.frames.map(({ direction, at, fate, step, base64 }) => ({ direction, at, fate, step, hex: hex(base64) }));
     }
     writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`);
   }

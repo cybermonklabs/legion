@@ -498,12 +498,16 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 `runWitness` (`e2e/witness/run.ts`) takes a case of the table in `e2e/witness/cases.ts`, its topology (`topologyOf`, `e2e/witness/run-plan.ts`), one of the case's orders (`ordersOf`) and each writer's step prepared with a producer, a gesture on the writer's page or a write through the API.
 It seeds the case's corpus fixture as an agent and opens a raw room observer on each process (`e2e/witness/room-probe.ts`).
 It opens each writer's page in a context pinned to the writer's process, with its document socket on a wire that holds and logs both directions (`e2e/witness/doc-wire.ts`).
-It holds every writer's frames, makes each step, and requires the writer's own tree to show it.
+A case can make unheld steps before its held steps and after the run has settled (`before`, `after`), each checked on its writer's own tree and settled before the next.
+The record keeps these in `sequence`, with the phase, edit, producer and checked tree.
+The seed state stored for frame replay is the state after the `before` steps.
+It then holds every writer's frames, makes each held step, and requires the writer's own tree to show it.
 Before releasing a writer, the harness waits for a content-changing update relative to the stored seed, not merely any queued sync reply or derived-attribute update.
 Yjs formatting cleanup can emit further empty transactions after that update; those transactions do not erase the update's content classification.
 A derived prerequisite is retained when later content depends on its client clocks.
 It then releases the frames in the order the case names.
-A run that reaches the end judges every surface by the fixture's words, marks and box states, less what each writer deleted on purpose (`e2e/witness/judge.ts`).
+A run that reaches the end judges every surface by the fixture's words, marks and box states, less what each writer deleted on purpose, with what the writers added and each box they deliberately toggled flipped (`e2e/witness/judge.ts`).
+It counts the steps' net words (`netChange`): typing undone is not still expected, and Redo brings it back once.
 It writes the record under the row's `testInfo.outputPath()` and attaches it before it returns (`e2e/witness/record.ts`).
 Every read is made inside the row, before the next row's reset quiesces the rooms.
 A run that met an error, such as a producer that did not make its step, an order whose precondition failed, a malformed frame or a surface it could not read, throws `WitnessError` once its record is attached, so an error never reads as a loss or as no loss.
@@ -562,7 +566,8 @@ The judge finds each word wherever a surface holds it, so a word carried into th
 A case whose step replaces the block a word is typed in (a header-row delete, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
 `placementOf` (`e2e/witness/placement.ts`) reads one tree against one placement.
 A placement names its target, a table cell by its row and column or a list item by the text its first paragraph starts with, which no step changes.
-It requires the target to stand once, to read exactly the expected text, to carry on each character of each of its words exactly the marks that word names, and, for an item, to hold the expected box.
+It requires the target to stand once, to read exactly the expected text, to carry on each character of each of its words exactly the formatting marks that word names, and, for an item, to hold the expected box.
+The editor's authorship mark (`proofAuthored`), which it puts on what a person types, is not compared: the stored Markdown does not write it, so the Markdown surfaces never carry it (`PROVENANCE_MARKS`).
 It requires the table's header rows and every other cell's text, or the list's type, items, boxes and nesting with the target in its place, to be as named.
 No word it names may stand in the tree more often than its table or list holds it, inside the target or outside it, and no word the order deletes on purpose may stand anywhere.
 Each failure names its kind (`missing target`, `duplicated target`, `wrong target`, `order`, `text`, `mark`, `checked`, `header rows`, `table shape`, `list shape`, `duplicate` or `deleted word kept`) and what the tree holds instead.
@@ -571,6 +576,44 @@ The room observers keep frames and not a tree, and a writer's page is read only 
 T-two-header-deletes requires its header cells to read exactly `A1` and `A2`, with `A1` strong.
 K-markdown-replace's fixture producer writes item 2 as `KTARGET` alone: while the API's write is held the page's `KEPT` is carried into the replaced item, and in `page-before-api` the replace rewrites the item after `KEPT` reached the room, so that order's placement names `KEPT` as deleted on purpose.
 Its row expects the judge to lose `KEPT` on every surface it judged and nothing else, and its placement to find `KEPT` nowhere.
+
+The variants of the structural and ordinary cases run in witness mode on one process and two, each with its writer-alone controls:
+
+| Cases | What the row requires |
+| --- | --- |
+| `T-menu-delete-type-strong`, `T-api-delete-row-strong`, `K-tab-strong`, `K-shift-tab-strong`, `K-markdown-markers-strong` | KEPT typed after A1 or KTARGET inside a strong run that continues through STRONGTAIL, carried in that cell or item, strong on every character |
+| `K-tab-checked`, `K-tab-unchecked`, `K-shift-tab-checked`, `K-shift-tab-unchecked` | The target task moved with its checked state; the items beside it have the opposite state |
+| `K-markdown-markers`, `K-markdown-markers-checked`, `K-markdown-markers-unchecked` | The list retyped to ordered and back, KEPT and each box kept, including in `page-before-api` |
+| `K-markdown-replace-delete-item`, `K-markdown-replace-rewrite` | A corpus fixture replaces the list with one missing item 2 or rewriting it as KREWRITTEN; the item's KEPT stays deleted in both orders |
+| `T-two-header-deletes-api` | The API deletes row 0 beside the page's header-row delete; one A1 and one A2 in the header, A1 strong |
+| `K-tab-delete-word`, `K-tab-delete-item`, `K-tab-toggle` | A Tab replaces item 2 while the other page cuts KDROP, deletes the item or checks its box; the delete or toggle holds in the replacement |
+| `K-tab-undo`, `K-tab-redo` | One Undo after the carry removes KEPT without undoing the Tab; Redo puts KEPT back once |
+| `K-undo-delete-tab`, `K-undo-delete-drag`, `K-undo-delete-retype` | A page deliberately deletes item 2 and undoes it before a peer moves or retypes it; the item stays once |
+| `K-redo-delete-tab`, `K-redo-delete-drag`, `K-redo-delete-retype` | The same delete and Undo before the hold, then the page's Redo beside the peer's move; the peer's copy is deleted |
+| `K-drag`, `K-move-up`, `K-move-down`, `K-api-move` | The outliner's handle drag, its platform up and down chords and the API's move, beside the typist; each move also runs as a single-writer `alone` control |
+| `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
+| `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
+
+`K-markdown-markers` uses `api-markdown-markers`, not the fixture producer.
+Before each replace it reads the text and token on the API's process, changes only the list's markers and writes with that token as its precondition.
+Its `list-retyped-in-turn` edit names both types and the producer reads back each write's type, so a final bullet list alone cannot qualify an omitted ordered write.
+The fixture producer remains `K-markdown-replace`, whose `page-before-api` row requires KEPT deleted as described above.
+Each Markdown shape is a corpus file; adding a seed requires regenerating the shared fixtures with the pmdoc generator, not writing a shape into a spec.
+
+The outliner spec and witness share the handle drag and platform chords in `e2e/outliner.ts`.
+The move chord is Alt+Shift+ArrowUp/Down on Linux, Meta+Shift+ArrowUp/Down on macOS (`outliner-keys.ts`), not Alt+Arrow alone.
+The Undo-only deliberate-delete cases have one held step, the peer's move.
+They run `a-first` on both process counts: the other page's outgoing queue has no held edit, so reversing its empty release is the same schedule.
+The Redo cases have two held steps and run all three page schedules where two processes permit `both-local`.
+
+`K-tab` also runs `b-offline` on one process and two.
+B types while held, and `DocWire.sever()` closes its open links with code 1012 while leaving the holds in force on the reconnect.
+Each close is recorded as `by: "harness"` in `logs.severed`, never as a server refusal in `refusals.closes`, and each queued frame on the old link becomes `never sent`.
+After A's Tab reaches the room, the harness releases B's outgoing frames, waits for the reconnect's incoming SyncStep2 and then releases B's incoming frames.
+The room's SyncStep1 lets B send its unsent text back; the room's SyncStep2 brings the replacement to B, where it must be carried.
+The new captured frame belongs at `packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json`.
+That directory's README gives the capture filter; keep its `step` field and never-sent frames.
+The row `carries through a captured SyncStep2` fails naming that file until a browser run produces it.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
 The record keeps each attempted producer's tree and the reason it did not make the step.

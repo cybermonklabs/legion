@@ -235,11 +235,12 @@ export interface WireFrame {
   readonly place?: number;
 }
 
-/** One close of a connection, by the side that closed it, with its code and reason. */
+/** One close of a connection: by the side that closed it, or the harness's sever, which is never
+ *  a server refusal, with its code and reason. */
 export interface WireClose {
   readonly page: string;
   readonly connection: string;
-  readonly by: "server" | "page";
+  readonly by: "server" | "page" | "harness";
   readonly at: number;
   readonly code?: number;
   readonly reason?: string;
@@ -352,6 +353,19 @@ export class DocWire {
     this.state[direction] = "holding";
   }
 
+  /** Closes each open link with 1012 on the page side and records it as a harness close, never a
+   *  server refusal. The server end is a real browser WebSocket, which cannot send 1012, so it is
+   *  closed without a code (as `sendable` requires). Marking the link closed before either end is
+   *  closed keeps the callbacks from relabelling it. Its queues become never sent and its holds
+   *  stay in force for the reconnect. Answers how many links were severed. */
+  async sever(): Promise<number> {
+    const links = this.links.filter((link) => link.open);
+    const options = { code: 1012, reason: "witness transport blip" };
+    for (const link of links) this.closed(link, "harness", options.code, options.reason);
+    await Promise.all(links.flatMap((link) => [link.page.close(options), link.server.close({})]));
+    return links.length;
+  }
+
   /** Sends what `direction`'s hold queued, in order, each logged `released` with its place, and
    *  forwards that direction from then on. A frame of a connection that closed meanwhile was
    *  recorded as never sent at the close. Answers how many frames it sent. */
@@ -458,7 +472,7 @@ export class DocWire {
 
   private closed(
     link: Link,
-    by: "server" | "page",
+    by: WireClose["by"],
     code: number | undefined,
     reason: string | undefined
   ): void {
@@ -488,7 +502,7 @@ export class DocWire {
     });
     if (by === "server") {
       void link.page.close({ ...coded, ...why });
-    } else {
+    } else if (by === "page") {
       void link.server.close(sendable(code) ? { code, ...why } : {});
     }
   }

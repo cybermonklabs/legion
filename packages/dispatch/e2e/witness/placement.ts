@@ -18,8 +18,8 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { isTextBlock, type TextBlock, textBlockOf } from "./judge";
 
-/** A word of the target's text, with the marks each of its characters carries: no more, no
- *  fewer. */
+/** A word of the target's text, with the formatting marks each of its characters carries: no
+ *  more, no fewer (`PROVENANCE_MARKS` are not compared). */
 export interface PlacedWord {
   readonly word: string;
   readonly marks: readonly string[];
@@ -360,9 +360,18 @@ function textFailures(
     : [failure("text", read)];
 }
 
-/** The marks of a character as one name, `em+strong` for two. */
+/** Marks that record who wrote a character, not how it reads: the editor puts `proofAuthored` on
+ *  what a person types, and the stored Markdown does not write it
+ *  (`web/src/features/issue-page/own-act.ts`), so the Markdown surfaces never carry it. A
+ *  placement compares formatting marks alone. */
+const PROVENANCE_MARKS: Readonly<Partial<Record<string, true>>> = { proofAuthored: true };
+
+/** The formatting marks of a character as one name, `em+strong` for two. */
 function markSet(marks: readonly string[]): string {
-  return [...new Set(marks)].sort().join("+");
+  return [...new Set(marks)]
+    .filter((mark) => !Object.hasOwn(PROVENANCE_MARKS, mark))
+    .sort()
+    .join("+");
 }
 
 function markFailures(

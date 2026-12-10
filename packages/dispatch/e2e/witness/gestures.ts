@@ -15,8 +15,10 @@ import {
   documentBase,
   editArtifact,
   getArtifact,
+  getArtifactText,
 } from "../api";
 import { documentEditor, paste, placeCaret, selectTextIn } from "../editor";
+import { dragBlock, outlinerKeys } from "../outliner";
 import { settledValue } from "../settled";
 import { type Browser, expect, type Locator, type Page, type TestInfo } from "../test";
 import { keepDocumentView } from "../unread-caret";
@@ -30,15 +32,23 @@ import {
 } from "./cases";
 import { cellCannotSplit } from "./judge";
 import type { ProducerTrial } from "./record";
-import { type PreparedStep, type StepPlace, type Topology, writerLogins } from "./run-plan";
+import {
+  type PreparedRun,
+  type PreparedStep,
+  type StepPlace,
+  type Topology,
+  writerLogins,
+} from "./run-plan";
 import { readStored } from "./shadow";
 import {
   apiEditShown,
   blockIdOf,
   editShown,
   itemReading,
+  listTypeHolding,
   paragraphReading,
   tableHolding,
+  withListMarkers,
 } from "./step-edits";
 import {
   awaitAdmission,
@@ -266,6 +276,101 @@ async function transaction(input: Input): Promise<void> {
   }, input.step.edit);
 }
 
+/** What a page's list does that Milkdown's list-order plugin (`syncListOrderPlugin`) retypes, as
+ *  a programmatic transaction of the page's own view: the first item of the list holding the
+ *  edit's text reads `listType: "ordered"`, and every item takes the label the plugin would write.
+ *  The plugin's appended transaction then retypes the list, which the edit's check reads. */
+async function listOrderTransaction(input: Input): Promise<void> {
+  const { text } = editOf(input.step, "list-retyped");
+  await pageOf(input.place).evaluate((within) => {
+    const view = window.__unreadCaretView as unknown as EditorView | undefined;
+    if (view === undefined) throw new Error("the writer page holds no document view");
+    const found: { node?: ProseMirrorNode; pos: number } = { pos: -1 };
+    view.state.doc.descendants((node, pos) => {
+      if (found.node !== undefined) return false;
+      const list = node.type.name === "bullet_list" || node.type.name === "ordered_list";
+      if (list && node.textContent.includes(within)) {
+        found.node = node;
+        found.pos = pos;
+      }
+      return found.node === undefined;
+    });
+    if (found.node === undefined) throw new Error(`no list holds ${within}`);
+    const { tr } = view.state;
+    let pos = found.pos + 1;
+    found.node.forEach((item, _offset, index) => {
+      tr.setNodeMarkup(pos, undefined, {
+        ...item.attrs,
+        label: `${index + 1}.`,
+        listType: index === 0 ? "ordered" : item.attrs.listType,
+      });
+      pos += item.nodeSize;
+    });
+    view.dispatch(tr);
+  }, text);
+}
+
+/** For each type of the edit in turn, the document's text and token read on the API's process,
+ *  that text written back with only the list's markers changed (`withListMarkers`) and the token as
+ *  the write's precondition, and the stored list read back, which must be of that type. Each read
+ *  takes in what any page's released frames put in the room since the write before it. */
+const apiMarkdownMarkers: Gesture = async ({ place, step }) => {
+  const { text, types } = editOf(step, "list-retyped-in-turn");
+  const options = { as: "agent" as const, process: place.process };
+  const artifact = await getArtifact(place.artifactId, options);
+  for (const type of types) {
+    const read = await getArtifactText(place.artifactId, options);
+    if (read.token === undefined) {
+      throw new Error(`document ${place.artifactId} answers no document token`);
+    }
+    await createIssueArtifact(
+      place.issueKey,
+      {
+        content: withListMarkers(read.markdown, text, type),
+        name: artifact.name,
+        precondition: { document: read.token },
+      },
+      options
+    );
+    const stored = await readStored(place.artifactId);
+    const now = listTypeHolding(stored.tree, text);
+    stored.doc.destroy();
+    if (now !== type) {
+      throw new Error(`the write that retypes the list holding ${text} left a ${now ?? "no list"}`);
+    }
+  }
+};
+
+/** The API's move of the item reading the edit's text beside its sibling, both named by the block
+ *  ids of the stored seed's items. */
+const apiMove: Gesture = async ({ before, place, step }) => {
+  const { edge, of, text } = editOf(step, "item-moved");
+  const block = blockIdOf(itemReading(before, text), text);
+  const anchor = `block:${blockIdOf(itemReading(before, of), of)}`;
+  await editArtifact(
+    place.artifactId,
+    {
+      ops: [
+        edge === "after"
+          ? { after: anchor, block, op: "move" }
+          : { before: anchor, block, op: "move" },
+      ],
+    },
+    { as: "agent", process: place.process }
+  );
+};
+
+/** The outliner's move chord, Shift with an arrow and the platform's move key, with the caret in
+ *  the item that reads the edit's text. */
+const keyboardMove =
+  (arrow: "ArrowUp" | "ArrowDown"): Gesture =>
+  async ({ place, step }) => {
+    const { text } = editOf(step, "item-moved");
+    const page = pageOf(place);
+    await placeCaret(page, "after", text);
+    await page.keyboard.press(`${(await outlinerKeys(page)).move}+${arrow}`);
+  };
+
 /** The API addresses the stored seed's node id. Page frames are held, so no page's pending
  *  gesture can become the target of an agent's block lookup. */
 const apiBlockDelete: Gesture = async ({ before, place, step }) => {
@@ -339,6 +444,7 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
       { as: "agent", process: place.process }
     );
   },
+  "api-markdown-markers": apiMarkdownMarkers,
   "api-markdown-replace": async ({ place, step }) => {
     const edit = editOf(step, "document-replaced");
     const options = { as: "agent" as const, process: place.process };
@@ -355,6 +461,7 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
       );
     }
   },
+  "api-move": apiMove,
   "cell-selection-cut": async ({ place, step }) => {
     const { from, to } = editOf(step, "cells-cut");
     const page = pageOf(place);
@@ -390,6 +497,11 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     await placeCaret(page, "after", text);
     await page.keyboard.press("Enter");
   },
+  "keyboard-move-down": keyboardMove("ArrowDown"),
+  "keyboard-move-up": keyboardMove("ArrowUp"),
+  "keyboard-redo": async ({ place }) => {
+    await pageOf(place).keyboard.press("ControlOrMeta+Shift+z");
+  },
   "keyboard-shift-tab": async ({ place, step }) => {
     const { text } = editOf(step, "item-lifted");
     const page = pageOf(place);
@@ -408,6 +520,9 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     await placeCaret(page, edge, quote);
     await page.keyboard.type(text);
   },
+  "keyboard-undo": async ({ place }) => {
+    await pageOf(place).keyboard.press("ControlOrMeta+z");
+  },
   "list-selection-delete": async ({ place, step }) => {
     const { text } = editOf(step, "list-removed");
     const page = pageOf(place);
@@ -421,7 +536,17 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     await selectNode(page, text, 1);
     await page.keyboard.press("Delete");
   },
+  "outliner-drag": async ({ place, step }) => {
+    const { edge, of, text } = editOf(step, "item-moved");
+    const page = pageOf(place);
+    const item = (reading: string) =>
+      documentEditor(page).locator("li > p").filter({ hasText: reading });
+    await expect(item(text)).toHaveCount(1);
+    await expect(item(of)).toHaveCount(1);
+    await dragBlock(page, item(text), item(of), edge);
+  },
   "programmatic-delete": transaction,
+  "programmatic-list-order": listOrderTransaction,
   "programmatic-set-node-markup": transaction,
   "programmatic-two-paragraphs": async ({ place, step }) => {
     editOf(step, "cell-split");
@@ -434,6 +559,12 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
   },
   "table-menu-delete-row": deleteRowFromMenu(false),
   "table-node-selection-delete": tableNodeSelectionDelete,
+  "task-toggle": async ({ place, step }) => {
+    const { text } = editOf(step, "task-toggled");
+    const page = pageOf(place);
+    await placeCaret(page, "after", text);
+    await page.keyboard.press("ControlOrMeta+Enter");
+  },
   "text-drag": dragText,
 };
 
@@ -474,14 +605,27 @@ function preparedStep(
   };
 }
 
+/** A step made before the held steps or after the run, with the one producer it names: such a
+ *  step is an Undo, a Redo or the deliberate delete before them, each of one gesture, and no trial
+ *  chooses among producers for it. */
+function sequenceStep(step: WitnessStep): PreparedStep {
+  const [producer, ...others] = step.producers;
+  if (producer === undefined || others.length > 0) {
+    const named = step.producers.length;
+    throw new Error(`a step before or after the hold names one producer, not ${named}`);
+  }
+  return preparedStep(step, producer);
+}
+
 /** Selects the producer in the same order for a case and its single-writer controls. An exception
  *  is a run error, not permission to fall through: only a settled tree that lacks the intended
- *  edit admits the next candidate. Every candidate gets its own seed and context. */
+ *  edit admits the next candidate. Every candidate gets its own seed and context. The steps before
+ *  and after the held ones each run their one producer. */
 export async function prepareSteps(
   { browser, testInfo }: { readonly browser: Browser; readonly testInfo: TestInfo },
   witnessCase: WitnessCase,
   topology: Topology
-): Promise<readonly PreparedStep[]> {
+): Promise<PreparedRun> {
   const out: PreparedStep[] = [];
   let madeProject = false;
   for (const step of witnessCase.steps) {
@@ -588,9 +732,20 @@ export async function prepareSteps(
   // different producer order. This keeps selection tied to the concurrent case it controls.
   if (witnessCase.control?.id.endsWith("-alone")) {
     const original = witnessCases.find((entry) => entry.id === witnessCase.control?.of);
-    if (!original?.steps.includes(witnessCase.steps[0])) {
-      throw new Error(`the alone control ${witnessCase.id} no longer shares its case's step`);
+    const sequenced = (entry: WitnessCase | undefined) => [
+      ...(entry?.steps ?? []),
+      ...(entry?.before ?? []),
+      ...(entry?.after ?? []),
+    ];
+    const shared = sequenced(original);
+    const all = sequenced(witnessCase);
+    if (original === undefined || all.some((step) => !shared.includes(step))) {
+      throw new Error(`the alone control ${witnessCase.id} no longer shares its case's steps`);
     }
   }
-  return out;
+  return {
+    after: (witnessCase.after ?? []).map(sequenceStep),
+    before: (witnessCase.before ?? []).map(sequenceStep),
+    steps: out,
+  };
 }

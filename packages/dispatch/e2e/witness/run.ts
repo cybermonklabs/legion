@@ -47,7 +47,14 @@ import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
-import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
+import {
+  expectationOf,
+  holdsWord,
+  judge,
+  judgeNotProducible,
+  netChange,
+  type SurfaceRead,
+} from "./judge";
 import {
   emptyRecord,
   type PageRead,
@@ -275,6 +282,9 @@ async function releaseInOrder(driving: Driving): Promise<void> {
       release(driving, second, "in");
       return;
     }
+    case "b-offline":
+      await offlineTypist(driving);
+      return;
     case "both-local":
       await bothLocal(driving);
       return;
@@ -287,8 +297,9 @@ async function releaseInOrder(driving: Driving): Promise<void> {
       await pageBeforeApi(driving);
       return;
     case "alone": {
-      const [writer] = [...driving.pages.keys()];
-      if (writer === undefined) {
+      if (driving.run.steps.length === 0) return;
+      const writer = driving.run.steps.find(({ step }) => step.writer !== "api")?.step.writer;
+      if (writer === undefined || writer === "api") {
         await apiStep(driving);
         return;
       }
@@ -297,6 +308,62 @@ async function releaseInOrder(driving: Driving): Promise<void> {
       return;
     }
   }
+}
+
+/** B's held typing is never sent on its first connection. Its reconnect is still held while A's
+ *  replacement reaches the room; releasing B out lets the handshake begin, then the room's
+ *  SyncStep2 carrying that replacement must be queued on B's new connection before B takes it.
+ *  B answers the room's SyncStep1 only once its incoming frames are released, so its append is
+ *  awaited after that release, not before it. */
+async function offlineTypist(driving: Driving): Promise<void> {
+  const page = driving.pages.get("B");
+  if (page === undefined) throw new Error("the offline order needs page B");
+  const previous = page.wire.current();
+  const severed = await page.wire.sever();
+  if (severed === 0) throw new Error("the offline order severed no open connection of B");
+  note(driving, "severed B's connections while its step was held", { previous, severed });
+  await expect
+    .poll(() => page.wire.current(), {
+      message: "B reconnected while its frames stayed held both ways",
+      timeout: remaining(driving, 30_000),
+    })
+    .not.toBe(previous);
+  if (!page.wire.holding("out") || !page.wire.holding("in")) {
+    throw new Error("B's reconnect was not held both ways");
+  }
+  if (driving.run.steps.some(({ step }) => step.writer === "api")) await apiStep(driving);
+  else {
+    await releaseAndAppend(driving, "A");
+    release(driving, "A", "in");
+  }
+  release(driving, "B", "out");
+  await expect
+    .poll(
+      () =>
+        page.wire
+          .queued("in")
+          .some(
+            (entry) =>
+              entry.connection === page.wire.current() &&
+              entry.frame.kind === "sync" &&
+              entry.frame.step === "step2"
+          ),
+      {
+        message: "the room's SyncStep2 was held on B's reconnect after the other writer's append",
+        timeout: remaining(driving, 30_000),
+      }
+    )
+    .toBe(true);
+  note(driving, "B's reconnect queued the room's SyncStep2", {
+    connection: page.wire.current(),
+    capture: "packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json",
+  });
+  release(driving, "B", "in");
+  note(
+    driving,
+    "B's reconnect append",
+    await appended(driving, driving.held.get("B") ?? [], page.wire, "B")
+  );
 }
 
 /** `both-local`: under the document's lock, both outgoing queues released, each room must hold
@@ -358,15 +425,20 @@ async function bothLocal(driving: Driving): Promise<void> {
   release(driving, "B", "in");
 }
 
-/** What the page's room shows of the API's step while its write is parked: `present` where a word
- *  the step deletes is gone or a word it adds is there, `absent` where neither, and `no word`
- *  for a step of no word, whose parked write alone holds it back. */
-function apiEffect(step: WitnessStep, tree: DocumentJSON): "present" | "absent" | "no word" {
-  if (step.deletes.words.length === 0 && step.adds.length === 0) return "no word";
+/** What the page's room shows of the API's step while its write is parked: read only from words
+ *  the page's own step does not also delete or add. Two header deletes both remove H1 and H2:
+ *  the page's deletion of them says nothing about whether it saw the API's. */
+function apiEffect(
+  step: WitnessStep,
+  page: WitnessStep,
+  tree: DocumentJSON
+): "present" | "absent" | "no word" {
+  const deleted = step.deletes.words.filter((word) => !page.deletes.words.includes(word));
+  const added = step.adds.filter((word) => !page.adds.includes(word));
+  if (deleted.length === 0 && added.length === 0) return "no word";
   const { words } = expectationOf(tree);
   const shown =
-    step.deletes.words.some((word) => !holdsWord(words, word)) ||
-    step.adds.some((word) => holdsWord(words, word));
+    deleted.some((word) => !holdsWord(words, word)) || added.some((word) => holdsWord(words, word));
   return shown ? "present" : "absent";
 }
 
@@ -400,7 +472,7 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
       timeout: remaining(driving, 30_000),
     })
     .toBe(true);
-  const effect = apiEffect(prepared.step, room.tree());
+  const effect = apiEffect(prepared.step, stepOf(driving, "B").step, room.tree());
   note(driving, "observed the page's room before the API write", { apiStep: effect });
   note(driving, "released the API process's pause", {
     parked: await releaseAppendPause(driving.artifactId, api),
@@ -544,6 +616,15 @@ async function prepare(driving: Driving): Promise<void> {
       throw new Error(`the run prepared ${prepared.length} step(s) for ${step.writer}, not one`);
     }
   }
+  for (const phase of ["before", "after"] as const) {
+    const steps = run.case[phase] ?? [];
+    if (
+      steps.length !== run[phase].length ||
+      steps.some((step, index) => run[phase][index]?.step !== step)
+    ) {
+      throw new Error(`the run prepared different ${phase} steps than its case names`);
+    }
+  }
   const builds: WitnessRecord["topology"]["builds"] = {};
   for (const target of driving.processes) {
     const webDist = webDistOf(target);
@@ -616,15 +697,15 @@ async function seedAndOpen(driving: Driving): Promise<void> {
     if (failed !== undefined) throw new Error(`the observer on ${probe.process} failed: ${failed}`);
   }
 
-  for (const { step } of run.steps) {
-    if (step.writer === "api") continue;
+  for (const writer of ["A", "B"] as const) {
+    if (run.topology.writers[writer] === undefined) continue;
     const page = await openDocumentPage(browser, {
       issueKey: driving.issueKey,
-      label: step.writer,
-      login: writerLogins[step.writer],
-      process: processOf(driving, step.writer),
+      label: writer,
+      login: writerLogins[writer],
+      process: processOf(driving, writer),
     });
-    driving.pages.set(step.writer, page);
+    driving.pages.set(writer, page);
     driving.contexts.push(page.context);
   }
   for (const [writer, page] of driving.pages) {
@@ -642,11 +723,49 @@ async function seedAndOpen(driving: Driving): Promise<void> {
   }
 
   await settle(driving, "the seed");
+  await sequenceSteps(driving, "before");
   const seed = await readStored(driving.artifactId);
   driving.seed = seed;
   driving.seededAt = Date.now();
   record.stored.seed = storedForRecord(seed);
   note(driving, "stored the seed", { head: seed.head, rows: seed.rows.length });
+}
+
+/** Makes a sequence's steps with no frames held, each checked on its writer's own tree and then
+ *  settled before the next. These steps can use the writer's history (Undo, Redo), and their
+ *  reads and selected producers are kept in the record separately from the held step. */
+async function sequenceSteps(driving: Driving, phase: "before" | "after"): Promise<void> {
+  for (const prepared of driving.run[phase]) {
+    const { step } = prepared;
+    const page = step.writer === "api" ? undefined : driving.pages.get(step.writer);
+    if (step.writer !== "api" && page === undefined) {
+      throw new Error(`no page stands for ${step.writer}'s ${phase} step`);
+    }
+    await prepared.run({
+      artifactId: driving.artifactId,
+      issueKey: driving.issueKey,
+      ...(page === undefined ? {} : { page: page.page }),
+      process: processOf(driving, step.writer),
+    });
+    const tree = page === undefined ? undefined : await pageTree(page.page);
+    if (tree !== undefined) {
+      const why = prepared.shows === undefined ? wordsShow(step, tree) : prepared.shows(tree);
+      if (why !== undefined) {
+        throw new Error(`${step.writer}'s ${phase} producer did not make its step: ${why}`);
+      }
+    }
+    driving.record.sequence.push({
+      at: Date.now(),
+      does: step.does,
+      edit: step.edit,
+      phase,
+      producer: prepared.producer,
+      tree: tree ?? null,
+      writer: step.writer,
+    });
+    note(driving, `${step.writer} made a ${phase} step`, { producer: prepared.producer });
+    await settle(driving, `${step.writer}'s ${phase} step`);
+  }
 }
 
 /** Holds every writer page's frames both ways and makes each page writer's step, which its own
@@ -795,8 +914,7 @@ async function observe(driving: Driving): Promise<void> {
     if (read !== undefined) surfaces.push(pageSurface(`reader:${target}`, read));
   }
   record.judgement = judge({
-    added: run.steps.flatMap((prepared) => prepared.step.adds),
-    deleted: run.steps.map((prepared) => prepared.step.deletes),
+    ...netChange([...run.before, ...run.steps, ...run.after].map(({ step }) => step)),
     fixture: run.case.fixture,
     surfaces,
   });
@@ -834,6 +952,7 @@ async function drive(driving: Driving): Promise<void> {
   }
   await settle(driving, "the run");
   recordMerge(driving, baseline);
+  await sequenceSteps(driving, "after");
   await observe(driving);
 }
 
@@ -849,10 +968,14 @@ async function collectLogs(driving: Driving): Promise<void> {
     frames,
     gate: driving.gate?.events ?? [],
     navigations: wires.flatMap((wire) => wire.navigations),
+    severed: wires.flatMap((wire) => wire.closes.filter((close) => close.by === "harness")),
     sockets,
   };
   record.refusals = {
-    closes: [...wires.flatMap((wire) => wire.closes), ...probes.flatMap((probe) => probe.closes)],
+    closes: [
+      ...wires.flatMap((wire) => wire.closes.filter((close) => close.by !== "harness")),
+      ...probes.flatMap((probe) => probe.closes),
+    ],
     reloads: wires.flatMap((wire) => wire.navigations.filter((visit) => visit.by === "page")),
   };
   for (const probe of probes) {

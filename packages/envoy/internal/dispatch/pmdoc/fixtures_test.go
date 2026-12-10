@@ -234,7 +234,11 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"typed-block-list-ending-in-a-line-of-spaces", "typed-block-opening-a-list-item-then-blank-lines",
 		"typed-block-with-a-server-attribute", "typed-blocks-nested-32-deep", "typed-blocks-of-every-type",
 		"unclosed-fences-before-the-next-block", "unicode",
-		"witness-K-bullet", "witness-K-nested", "witness-K-ordered",
+		"witness-K-bullet", "witness-K-drop", "witness-K-nested", "witness-K-ordered",
+		"witness-K-ordered-rewritten", "witness-K-ordered-without-target",
+		"witness-K-strong-run", "witness-K-strong-run-nested",
+		"witness-K-task-checked", "witness-K-task-checked-nested",
+		"witness-K-task-unchecked", "witness-K-task-unchecked-nested",
 		"witness-L-checked-bullet-list-only", "witness-L-checked-bullet-list-siblings",
 		"witness-L-checked-callout-only", "witness-L-checked-callout-siblings",
 		"witness-L-checked-code-only", "witness-L-checked-code-siblings",
@@ -262,7 +266,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"witness-L-unchecked-quote-only", "witness-L-unchecked-quote-siblings",
 		"witness-L-unchecked-rule-only", "witness-L-unchecked-rule-siblings",
 		"witness-L-unchecked-table-only", "witness-L-unchecked-table-siblings",
-		"witness-T-header-delete-type", "witness-control-observer", "witness-control-store-gate",
+		"witness-T-header-delete-type", "witness-T-strong-run",
+		"witness-control-observer", "witness-control-store-gate",
 		"writer-spells-a-flanked-letter-after-a-backslash",
 	}
 	if len(fixtures) != len(wantNames) {

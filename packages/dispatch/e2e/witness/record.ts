@@ -128,6 +128,19 @@ export interface MarkdownRead {
   readonly newest: VersionRead | null;
 }
 
+/** A step the run makes before the held steps or after it has settled: which edit, which producer
+ *  made it, and the writer's tree once it was checked (null for an API step, whose producer reads
+ *  back the store). Each entry is made only once the producer's own-tree check holds. */
+export interface SequenceRecord {
+  readonly at: number;
+  readonly phase: "before" | "after";
+  readonly writer: Writer;
+  readonly edit: StepEdit;
+  readonly producer: string;
+  readonly does: string;
+  readonly tree: DocumentJSON | null;
+}
+
 export interface WitnessRecord {
   readonly witness: 1;
   readonly startedAt: number;
@@ -142,6 +155,8 @@ export interface WitnessRecord {
     readonly expected: WitnessCase["expected"];
     /** The edit each writer's step names (`StepEdit`, `cases.ts`). */
     readonly edits: Partial<Record<Writer, StepEdit>>;
+    readonly before: readonly { readonly writer: Writer; readonly edit: StepEdit }[];
+    readonly after: readonly { readonly writer: Writer; readonly edit: StepEdit }[];
   };
   topology: {
     readonly processes: 1 | 2;
@@ -166,6 +181,7 @@ export interface WitnessRecord {
   held: readonly WireFrame[];
   merged: { readonly tree: DocumentJSON | null; readonly updates: number };
   afterMerge: readonly AfterMergeFrame[];
+  readonly sequence: SequenceRecord[];
   verdict: { settled: VerdictRead | null; rechecked: VerdictRead | null };
   refusals: { readonly closes: readonly WireClose[]; readonly reloads: readonly WireNavigation[] };
   stored: { seed: StoredState | null; final: StoredState | null };
@@ -182,6 +198,7 @@ export interface WitnessRecord {
     frames: readonly WireFrame[];
     navigations: readonly WireNavigation[];
     gate: readonly GateEvent[];
+    readonly severed: readonly WireClose[];
     sockets: readonly unknown[];
   };
   judgement: Judgement | null;
@@ -192,7 +209,7 @@ export interface WitnessRecord {
 export const recordFields: Readonly<Record<string, readonly string[]>> = {
   admitted: [],
   afterMerge: [],
-  case: ["id", "className", "seed"],
+  case: ["id", "className", "seed", "before", "after"],
   commits: ["source", "harness", "processes"],
   fixture: ["markdown", "words", "marks", "boxes"],
   held: [],
@@ -203,6 +220,7 @@ export const recordFields: Readonly<Record<string, readonly string[]>> = {
   producer: [],
   refusals: ["closes", "reloads"],
   reloaded: ["pages", "readers"],
+  sequence: [],
   stored: ["seed", "final"],
   topology: ["processes", "writers"],
   verdict: ["settled", "rechecked"],
@@ -228,6 +246,8 @@ export function emptyRecord(
       expected: witnessCase.expected,
       id: witnessCase.id,
       line: witnessCase.line,
+      before: (witnessCase.before ?? []).map(({ edit, writer }) => ({ edit, writer })),
+      after: (witnessCase.after ?? []).map(({ edit, writer }) => ({ edit, writer })),
       seed: witnessCase.seed,
     },
     commits: { harness: null, processes: {}, source: null },
@@ -236,7 +256,7 @@ export function emptyRecord(
     fixture: { ...witnessCase.fixture, markdown, seed: witnessCase.seed },
     held: [],
     judgement: null,
-    logs: { frames: [], gate: [], navigations: [], sockets: [] },
+    logs: { frames: [], gate: [], navigations: [], severed: [], sockets: [] },
     markdown: {},
     merged: { tree: null, updates: 0 },
     observers: {},
@@ -244,6 +264,7 @@ export function emptyRecord(
     producer: {},
     refusals: { closes: [], reloads: [] },
     reloaded: { pages: {}, readers: {} },
+    sequence: [],
     startedAt: Date.now(),
     stored: { final: null, seed: null },
     topology: { builds: {}, processes: 1, writers: {} },

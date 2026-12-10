@@ -27,11 +27,17 @@
  *  the item's box, and the table's or list's shape (`placement`, `placement.ts`). Each of its
  *  writer-alone controls names the same of its writer alone.
  *
+ *  A case may also make steps before its held steps and after its run has settled, with no frame
+ *  held (`before`, `after`): a deliberate delete undone before a peer moves the item, the typist's
+ *  Undo and Redo after a carry. The judge holds every surface to the words all the steps leave in
+ *  sum, so a word typed and then undone is neither added nor deleted (`netChange`, `judge.ts`),
+ *  and to each task box a step flips flipped (`WitnessStep.toggles`).
+ *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
 
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
-import type { ItemShape, ListShape, PlacedWord, PlacementExpectation } from "./placement";
+import type { ItemShape, ListShape, ListType, PlacedWord, PlacementExpectation } from "./placement";
 
 /** The class a case belongs to; `report.ts` groups records by class and process count. */
 export type WitnessClass =
@@ -52,14 +58,19 @@ export type Writer = "A" | "B" | "api";
  *  - `api-while-held`: the API writes on its process while the page holds its frames both ways;
  *  - `page-before-api`: the page's frames apply on its process before the API's write, parked
  *    after its first append, is seen;
- *  - `alone`: one writer, for a control. */
+ *  - `alone`: one writer, for a control;
+ *  - `b-offline`: B steps with its frames held both ways, its connections are severed so those
+ *    frames are never sent, and it reconnects still held; the other writer's step reaches the
+ *    room; then B's frames are released, so B's text reaches the room in its reconnect's
+ *    SyncStep2 and the other writer's step reaches B in the room's. */
 export type OrderId =
   | "a-first"
   | "b-first"
   | "both-local"
   | "api-while-held"
   | "page-before-api"
-  | "alone";
+  | "alone"
+  | "b-offline";
 
 /** The edit a step makes, which a page writer's own tree must show once a producer ran before the
  *  run takes that producer (`editShown`, `step-edits.ts`), and which names what an agent's write
@@ -86,7 +97,7 @@ export type StepEdit =
   | { readonly kind: "enter"; readonly text: string }
   /** The step's added words pasted at the end of `text`, the first of them into its cell. */
   | { readonly kind: "pasted"; readonly text: string }
-  /** The text `text` cut from its cell, every cell of the table kept. */
+  /** The text `text` cut from its cell or item, every block of the tree kept. */
   | { readonly kind: "text-cut"; readonly text: string }
   /** The cells from the one reading `from` to the one reading `to` cut, every cell kept. */
   | { readonly kind: "cells-cut"; readonly from: string; readonly to: string }
@@ -100,10 +111,38 @@ export type StepEdit =
   | { readonly kind: "cell-split"; readonly text: string }
   /** The list holding the item that reads `text` changed to a list of type `type`. */
   | { readonly kind: "list-retyped"; readonly text: string; readonly type: string }
+  /** The list holding the item that reads `text` retyped to each of `types` in turn, one write
+   *  each, so the tree shows the last: `list-retyped` reads only the type a tree ends with, which
+   *  a retype and a retype back leave as it was. */
+  | {
+      readonly kind: "list-retyped-in-turn";
+      readonly text: string;
+      readonly types: readonly ListType[];
+    }
   /** The item that reads `text` nested one level deeper. */
   | { readonly kind: "item-sunk"; readonly text: string }
   /** The item that reads `text` one level shallower. */
   | { readonly kind: "item-lifted"; readonly text: string }
+  /** The item that reads `text` moved to stand directly `edge` its sibling that reads `of`, every
+   *  other item of its list kept in its order, at the depth it had. */
+  | {
+      readonly kind: "item-moved";
+      readonly text: string;
+      readonly edge: "before" | "after";
+      readonly of: string;
+    }
+  /** The box of the task item that reads `text` flipped, and nothing else changed. */
+  | { readonly kind: "task-toggled"; readonly text: string }
+  /** `text`, which stood directly `edge` the text `quote`, gone, as an Undo of its typing takes
+   *  it out, and nothing else changed. */
+  | {
+      readonly kind: "untyped";
+      readonly text: string;
+      readonly quote: string;
+      readonly edge: "before" | "after";
+    }
+  /** The list item whose first paragraph reads `text`, which an earlier step deleted, back once. */
+  | { readonly kind: "item-restored"; readonly text: string }
   /** A paragraph of the step's added words inserted after the paragraph that reads `after`. */
   | { readonly kind: "paragraph-inserted"; readonly after: string }
   /** The whole document replaced by each corpus fixture of `with`, in order. */
@@ -129,7 +168,9 @@ export const producers = {
     programmatic: false,
   },
   "api-delete-row": { by: "api", makes: ["row-removed"], programmatic: false },
+  "api-markdown-markers": { by: "api", makes: ["list-retyped-in-turn"], programmatic: false },
   "api-markdown-replace": { by: "api", makes: ["document-replaced"], programmatic: false },
+  "api-move": { by: "api", makes: ["item-moved"], programmatic: false },
   "cell-selection-cut": { by: "page", makes: ["cells-cut"], programmatic: false },
   "clipboard-paste": { by: "page", makes: ["pasted"], programmatic: false },
   "drag-across-cells-backspace": { by: "page", makes: ["cells-cut"], programmatic: false },
@@ -137,17 +178,24 @@ export const producers = {
   "item-node-selection-delete": { by: "page", makes: ["item-removed"], programmatic: false },
   "keyboard-cut": { by: "page", makes: ["text-cut"], programmatic: false },
   "keyboard-enter": { by: "page", makes: ["enter"], programmatic: false },
+  "keyboard-move-down": { by: "page", makes: ["item-moved"], programmatic: false },
+  "keyboard-move-up": { by: "page", makes: ["item-moved"], programmatic: false },
+  "keyboard-redo": { by: "page", makes: ["typed", "item-removed"], programmatic: false },
   "keyboard-shift-tab": { by: "page", makes: ["item-lifted"], programmatic: false },
   "keyboard-tab": { by: "page", makes: ["item-sunk"], programmatic: false },
   "keyboard-type": { by: "page", makes: ["typed"], programmatic: false },
+  "keyboard-undo": { by: "page", makes: ["untyped", "item-restored"], programmatic: false },
   "list-selection-delete": { by: "page", makes: ["list-removed"], programmatic: false },
   "mod-slash-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
   "node-selection-delete": { by: "page", makes: ["paragraph-removed"], programmatic: false },
+  "outliner-drag": { by: "page", makes: ["item-moved"], programmatic: false },
   "programmatic-delete": { by: "page", makes: ["paragraph-removed"], programmatic: true },
+  "programmatic-list-order": { by: "page", makes: ["list-retyped"], programmatic: true },
   "programmatic-set-node-markup": { by: "page", makes: ["list-retyped"], programmatic: true },
   "programmatic-two-paragraphs": { by: "page", makes: ["cell-split"], programmatic: true },
   "table-node-selection-delete": { by: "page", makes: ["table-removed"], programmatic: false },
   "table-menu-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
+  "task-toggle": { by: "page", makes: ["task-toggled"], programmatic: false },
   "text-drag": { by: "page", makes: ["dragged-to-new-cell"], programmatic: false },
 } as const satisfies Readonly<Record<string, ProducerSpec>>;
 
@@ -165,6 +213,9 @@ export interface WitnessStep {
   readonly edit: StepEdit;
   readonly deletes: Deletion;
   readonly adds: readonly string[];
+  /** Each task box the step flips, as it stood before the step: the judge then holds every
+   *  surface to the flipped state rather than reading the box as lost. */
+  readonly toggles?: readonly BoxExpectation[];
 }
 
 /** One case, or one control of a case (`control` set). */
@@ -184,6 +235,13 @@ export interface WitnessCase {
   readonly block?: ListBlock;
   readonly fixture: FixtureExpectation;
   readonly steps: readonly WitnessStep[];
+  /** Steps made before the held steps, in order, with no frame held, each settled before the
+   *  next: every writer has seen them when the held steps are made. A writer may have steps here
+   *  and no held step. */
+  readonly before?: readonly WitnessStep[];
+  /** Steps made once the run has settled, in order, with no frame held, each settled before the
+   *  next, such as the typist's Undo of what a carry put back. */
+  readonly after?: readonly WitnessStep[];
   readonly orders: {
     readonly oneProcess: readonly OrderId[];
     readonly twoProcesses: readonly OrderId[];
@@ -245,6 +303,15 @@ const apiOrders = {
   twoProcesses: ["api-while-held", "page-before-api"],
 } as const;
 const aloneOrders = { oneProcess: ["alone"], twoProcesses: ["alone"] } as const;
+/** The page orders with the typist offline while the other page's step reaches the room. */
+const offlineOrders = {
+  oneProcess: [...pageOrders.oneProcess, "b-offline"],
+  twoProcesses: [...pageOrders.twoProcesses, "b-offline"],
+} as const;
+/** The order of a run of two pages of which only A makes a held step: B made its steps before the
+ *  hold, and its queue holds no step, so the page orders that differ only in when that empty queue
+ *  is released are one schedule. */
+const oneHeldOrders = { oneProcess: ["a-first"], twoProcesses: ["a-first"] } as const;
 
 function deleting(words: readonly string[], more: Partial<Deletion> = {}): Deletion {
   return { boxes: more.boxes ?? [], marks: more.marks ?? [], words };
@@ -423,15 +490,18 @@ const strongA1: readonly PlacedWord[] = [placed("A1", "strong")];
 const keptA1: readonly PlacedWord[] = [placed(KEPT, "strong"), ...strongA1];
 
 /** The table once its header row is deleted, which promotes the first body row into the header:
- *  its first header cell, the one the placement names, holds `first`'s words with no space
- *  between them, and it holds every other cell once. */
-function promotedHeader(first: readonly PlacedWord[]): PlacementExpectation {
+ *  its first header cell, the one the placement names, holds `first`'s words, which read `text`,
+ *  with no space between them where it names none, and it holds every other cell once. */
+function promotedHeader(
+  first: readonly PlacedWord[],
+  text = first.map(({ word }) => word).join("")
+): PlacementExpectation {
   return {
     cell: { column: 0, row: 0 },
     table: {
       headerRows: 1,
       rows: [
-        [first.map(({ word }) => word).join(""), "A2"],
+        [text, "A2"],
         ["B1", "B2"],
       ],
     },
@@ -478,6 +548,15 @@ function tableCase(
   };
 }
 
+const apiDeleteHeaderRow: WitnessStep = {
+  adds: [],
+  deletes: headerRow,
+  does: 'deletes row 0, the header row, with {"op":"delete_row","index":0} as an agent',
+  edit: { kind: "row-removed", text: "H1" },
+  producers: ["api-delete-row"],
+  writer: "api",
+};
+
 const tableCases: WitnessCase[] = [
   tableCase(
     "T-menu-delete-type",
@@ -509,19 +588,191 @@ const tableCases: WitnessCase[] = [
   ),
   tableCase(
     "T-api-delete-row",
-    [
-      {
-        adds: [],
-        deletes: headerRow,
-        does: 'deletes row 0, the header row, with {"op":"delete_row","index":0} as an agent',
-        edit: { kind: "row-removed", text: "H1" },
-        producers: ["api-delete-row"],
-        writer: "api",
-      },
-      typeKeptInFirstBodyCell,
-    ],
+    [apiDeleteHeaderRow, typeKeptInFirstBodyCell],
     true,
     promotedHeader(keptA1)
+  ),
+];
+
+/** A variant of a case of lines 3 and 5 that the structural edits' checks name, with where each of
+ *  its writers alone leaves its text, for that writer's control (`alonePlacements`). */
+interface Scenario {
+  readonly case: WitnessCase;
+  readonly alone: WriterPlacements;
+}
+
+/** A seed and what it holds as the judge reads it. */
+interface Seed {
+  readonly name: string;
+  readonly fixture: FixtureExpectation;
+}
+
+/** The word the strong run of a strong-run seed holds after the word a page types beside, so a
+ *  word typed right after that one is typed inside the run and takes its mark: `typed` puts text
+ *  at the edge of a word, and at the edge of a run it may not. */
+const STRONG_TAIL = "STRONGTAIL";
+
+/** The text a strong run of a strong-run seed reads, `words` with no space between them and then
+ *  its tail, and those words, each strong. */
+function inRun(words: readonly string[]): {
+  readonly text: string;
+  readonly words: readonly PlacedWord[];
+} {
+  return {
+    text: `${words.join("")} ${STRONG_TAIL}`,
+    words: [...words, STRONG_TAIL].map((word) => placed(word, "strong")),
+  };
+}
+
+const tableSeed: Seed = { fixture: tableFixture, name: TABLE_SEED };
+
+/** The table seed whose first body cell is one strong run past A1: `**A1 STRONGTAIL**`. */
+const strongTableSeed: Seed = {
+  fixture: {
+    boxes: [],
+    marks: [
+      { mark: "strong", word: "A1" },
+      { mark: "strong", word: STRONG_TAIL },
+    ],
+    words: ["Intro", "H1", "H2", "A1", STRONG_TAIL, "A2", "B1", "B2"],
+  },
+  name: "witness-T-strong-run",
+};
+
+const typeKeptInsideStrongCell: WitnessStep = {
+  adds: [KEPT],
+  deletes: deleting([]),
+  does: `types ${KEPT} right after A1, inside the strong run **A1 ${STRONG_TAIL}**`,
+  edit: { edge: "after", kind: "typed", quote: "A1", text: KEPT },
+  producers: ["keyboard-type"],
+  writer: "B",
+};
+
+const strongCell = inRun(["A1"]);
+const keptInStrongCell = inRun(["A1", KEPT]);
+
+/** The table with its header row kept, its first body cell holding `words`, which read `text`. */
+function belowHeader(words: readonly PlacedWord[], text: string): PlacementExpectation {
+  return {
+    cell: { column: 0, row: 1 },
+    table: {
+      headerRows: 1,
+      rows: [
+        ["H1", "H2"],
+        [text, "A2"],
+        ["B1", "B2"],
+      ],
+    },
+    words,
+  };
+}
+
+/** The table once its last body row, `B1 | B2`, is deleted, its first body cell holding `words`
+ *  with no space between them. */
+function withoutLastRow(words: readonly PlacedWord[]): PlacementExpectation {
+  return {
+    cell: { column: 0, row: 1 },
+    table: {
+      headerRows: 1,
+      rows: [
+        ["H1", "H2"],
+        [words.map(({ word }) => word).join(""), "A2"],
+      ],
+    },
+    words,
+  };
+}
+
+const menuDeleteLastRow: WitnessStep = {
+  adds: [],
+  deletes: deleting(["B1", "B2"]),
+  does: "deletes the last body row, B1 | B2, through the table menu (Edit table, then Delete row) with the caret in B1",
+  edit: { kind: "row-removed", text: "B1" },
+  producers: ["table-menu-delete-row"],
+  writer: "A",
+};
+
+const apiDeleteLastRow: WitnessStep = {
+  adds: [],
+  deletes: deleting(["B1", "B2"]),
+  does: 'deletes row 2, the last body row B1 | B2, with {"op":"delete_row","index":2} as an agent',
+  edit: { kind: "row-removed", text: "B1" },
+  producers: ["api-delete-row"],
+  writer: "api",
+};
+
+/** One table variant, held in every order it runs in, the API's where it writes and the pages'
+ *  otherwise, to `placement`. */
+function tableScenario(
+  id: string,
+  seed: Seed,
+  steps: readonly WitnessStep[],
+  placement: PlacementExpectation,
+  alone: WriterPlacements
+): Scenario {
+  const orders = steps.some((step) => step.writer === "api") ? apiOrders : pageOrders;
+  return {
+    alone,
+    case: {
+      className: "tables",
+      expected: "no loss",
+      fixture: seed.fixture,
+      id,
+      line: 3,
+      orders,
+      placement: inEveryOrder(orders, placement),
+      seed: seed.name,
+      steps,
+      uses: [],
+    },
+  };
+}
+
+/** The table variants: KEPT typed inside a strong run beside each header-row delete; the API as
+ *  one of two header-row deletes; and a deliberate delete of the last body row, by a page and by
+ *  the API, beside a page typing in the first body row. */
+const tableScenarios: readonly Scenario[] = [
+  tableScenario(
+    "T-menu-delete-type-strong",
+    strongTableSeed,
+    [headerMenuDelete("A"), typeKeptInsideStrongCell],
+    promotedHeader(keptInStrongCell.words, keptInStrongCell.text),
+    {
+      A: promotedHeader(strongCell.words, strongCell.text),
+      B: belowHeader(keptInStrongCell.words, keptInStrongCell.text),
+    }
+  ),
+  tableScenario(
+    "T-api-delete-row-strong",
+    strongTableSeed,
+    [apiDeleteHeaderRow, typeKeptInsideStrongCell],
+    promotedHeader(keptInStrongCell.words, keptInStrongCell.text),
+    {
+      api: promotedHeader(strongCell.words, strongCell.text),
+      B: belowHeader(keptInStrongCell.words, keptInStrongCell.text),
+    }
+  ),
+  // The API's promotion and the page's each write the row they promote; one copy of each cell.
+  tableScenario(
+    "T-two-header-deletes-api",
+    tableSeed,
+    [apiDeleteHeaderRow, headerMenuDelete("B")],
+    promotedHeader(strongA1),
+    { api: promotedHeader(strongA1), B: promotedHeader(strongA1) }
+  ),
+  tableScenario(
+    "T-menu-delete-last-row",
+    tableSeed,
+    [menuDeleteLastRow, typeKeptInFirstBodyCell],
+    withoutLastRow(keptA1),
+    { A: withoutLastRow(strongA1), B: typedBelowHeader }
+  ),
+  tableScenario(
+    "T-api-delete-last-row",
+    tableSeed,
+    [apiDeleteLastRow, typeKeptInFirstBodyCell],
+    withoutLastRow(keptA1),
+    { api: withoutLastRow(strongA1), B: typedBelowHeader }
   ),
 ];
 
@@ -652,34 +903,80 @@ const typeKeptInTarget: WitnessStep = {
   writer: "B",
 };
 
-/** A plain item of a list's shape, with the list nested in it where it holds one. */
-function item(text: string, list?: ListShape): ItemShape {
-  return list === undefined ? { checked: null, text } : { checked: null, list, text };
+/** The box of item 2 and the box of each item beside it, `null` for a plain item. */
+interface Boxes {
+  readonly target: boolean | null;
+  readonly others: boolean | null;
+}
+
+const PLAIN: Boxes = { others: null, target: null };
+
+/** Item 2's box `own`, and each other item's the opposite, as the task seeds hold them. */
+function tasksOf(own: boolean): Boxes {
+  return { others: !own, target: own };
+}
+
+/** An item of a list's shape, its box `checked`, with the list nested in it where it holds one. */
+function item(text: string, checked: boolean | null = null, list?: ListShape): ItemShape {
+  return list === undefined ? { checked, text } : { checked, list, text };
 }
 
 /** The seed's list as a bullet list, its item 2 reading `target`: KFIRST, `target`, KLAST. */
-function bulletList(target: string): ListShape {
-  return { items: [item("KFIRST"), item(target), item("KLAST")], type: "bullet_list" };
+function bulletList(target: string, boxes: Boxes = PLAIN): ListShape {
+  return {
+    items: [item("KFIRST", boxes.others), item(target, boxes.target), item("KLAST", boxes.others)],
+    type: "bullet_list",
+  };
 }
 
 /** The same list retyped to an ordered list. */
-function orderedList(target: string): ListShape {
-  return { ...bulletList(target), type: "ordered_list" };
+function orderedList(target: string, boxes: Boxes = PLAIN): ListShape {
+  return { ...bulletList(target, boxes), type: "ordered_list" };
 }
 
 /** The bullet list with item 2, reading `target`, nested in item 1 (`witness-K-nested`). */
-function nestedList(target: string): ListShape {
-  const nested: ListShape = { items: [item(target)], type: "bullet_list" };
-  return { items: [item("KFIRST", nested), item("KLAST")], type: "bullet_list" };
+function nestedList(target: string, boxes: Boxes = PLAIN): ListShape {
+  const nested: ListShape = { items: [item(target, boxes.target)], type: "bullet_list" };
+  return {
+    items: [item("KFIRST", boxes.others, nested), item("KLAST", boxes.others)],
+    type: "bullet_list",
+  };
 }
 
-/** Item 2 as a placement's target: `words` its text, KTARGET alone or with KEPT typed at its end,
- *  in the list `shape` makes of that text. */
+/** The bullet list with item 2, reading `target`, moved before KFIRST. */
+function movedUp(target: string): ListShape {
+  return { items: [item(target), item("KFIRST"), item("KLAST")], type: "bullet_list" };
+}
+
+/** The bullet list with item 2, reading `target`, moved after KLAST. */
+function movedDown(target: string): ListShape {
+  return { items: [item("KFIRST"), item("KLAST"), item(target)], type: "bullet_list" };
+}
+
+/** The bullet list once its last item, KLAST, is gone, item 2 reading `target`. */
+function withoutLast(target: string): ListShape {
+  return { items: [item("KFIRST"), item(target)], type: "bullet_list" };
+}
+
+/** Item 2 as a placement's target: its words `words`, which read `text`, with no space between
+ *  them where it names none (KTARGET alone, or with KEPT typed at its end), in the list `shape`
+ *  makes of that text. */
 function itemTwo(
   shape: (target: string) => ListShape,
-  words: readonly PlacedWord[]
+  words: readonly PlacedWord[],
+  text = words.map(({ word }) => word).join("")
 ): PlacementExpectation {
-  return { item: "KTARGET", list: shape(words.map(({ word }) => word).join("")), words };
+  return { item: "KTARGET", list: shape(text), words };
+}
+
+/** The seed's list once item 2 is gone, as a list of `type`, held by its first item, KFIRST, whose
+ *  text no step changes. */
+function withoutItemTwo(type: ListType = "bullet_list"): PlacementExpectation {
+  return {
+    item: "KFIRST",
+    list: { items: [item("KFIRST"), item("KLAST")], type },
+    words: [placed("KFIRST")],
+  };
 }
 
 const typedTarget: readonly PlacedWord[] = [placed("KTARGET"), placed(KEPT)];
@@ -691,7 +988,8 @@ function listCase(
   seed: string,
   step: WitnessStep,
   placement: Readonly<Partial<Record<OrderId, PlacementExpectation>>>,
-  uses: readonly string[] = []
+  uses: readonly string[] = [],
+  orders: WitnessCase["orders"] = step.writer === "api" ? apiOrders : pageOrders
 ): WitnessCase {
   return {
     className: "list-kind-and-tab",
@@ -699,7 +997,7 @@ function listCase(
     fixture: listFixture,
     id,
     line: 5,
-    orders: step.writer === "api" ? apiOrders : pageOrders,
+    orders,
     placement,
     seed,
     steps: [step, typeKeptInTarget],
@@ -707,18 +1005,47 @@ function listCase(
   };
 }
 
+const markdownReplace: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "replaces the whole document with the ordered list (witness-K-ordered), then with the bullet list again (witness-K-bullet), as an agent",
+  edit: { kind: "document-replaced", with: ["witness-K-ordered", "witness-K-bullet"] },
+  producers: ["api-markdown-replace"],
+  writer: "api",
+};
+
+const setMarkupRetype: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "changes the list to an ordered list with a programmatic setNodeMarkup, since no command changes a list's type in place",
+  edit: { kind: "list-retyped", text: "KTARGET", type: "ordered_list" },
+  producers: ["programmatic-set-node-markup"],
+  writer: "A",
+};
+
+const tabTarget: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "presses Tab in item 2, KTARGET (list-tab.ts)",
+  edit: { kind: "item-sunk", text: "KTARGET" },
+  producers: ["keyboard-tab"],
+  writer: "A",
+};
+
+const shiftTabTarget: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "presses Shift-Tab in the nested item, KTARGET",
+  edit: { kind: "item-lifted", text: "KTARGET" },
+  producers: ["keyboard-shift-tab"],
+  writer: "A",
+};
+
 const listKindCases: WitnessCase[] = [
   listCase(
     "K-markdown-replace",
     "witness-K-bullet",
-    {
-      adds: [],
-      deletes: deleting([]),
-      does: "replaces the whole document with the ordered list (witness-K-ordered), then with the bullet list again (witness-K-bullet), as an agent",
-      edit: { kind: "document-replaced", with: ["witness-K-ordered", "witness-K-bullet"] },
-      producers: ["api-markdown-replace"],
-      writer: "api",
-    },
+    markdownReplace,
     {
       "api-while-held": itemTwo(bulletList, typedTarget),
       // The page's KEPT reaches the room before the replace is seen, and the fixture's Markdown
@@ -731,65 +1058,519 @@ const listKindCases: WitnessCase[] = [
   listCase(
     "K-set-markup",
     "witness-K-bullet",
-    {
-      adds: [],
-      deletes: deleting([]),
-      does: "changes the list to an ordered list with a programmatic setNodeMarkup, since no command changes a list's type in place",
-      edit: { kind: "list-retyped", text: "KTARGET", type: "ordered_list" },
-      producers: ["programmatic-set-node-markup"],
-      writer: "A",
-    },
+    setMarkupRetype,
     inEveryOrder(pageOrders, itemTwo(orderedList, typedTarget))
   ),
+  // Also with the typist offline while the Tab reaches the room: its text and the Tab cross in
+  // the two SyncStep2 frames of its reconnect.
   listCase(
     "K-tab",
     "witness-K-bullet",
-    {
-      adds: [],
-      deletes: deleting([]),
-      does: "presses Tab in item 2, KTARGET (list-tab.ts)",
-      edit: { kind: "item-sunk", text: "KTARGET" },
-      producers: ["keyboard-tab"],
-      writer: "A",
-    },
-    inEveryOrder(pageOrders, itemTwo(nestedList, typedTarget))
+    tabTarget,
+    inEveryOrder(offlineOrders, itemTwo(nestedList, typedTarget)),
+    [],
+    offlineOrders
   ),
   listCase(
     "K-shift-tab",
     "witness-K-nested",
-    {
-      adds: [],
-      deletes: deleting([]),
-      does: "presses Shift-Tab in the nested item, KTARGET",
-      edit: { kind: "item-lifted", text: "KTARGET" },
-      producers: ["keyboard-shift-tab"],
-      writer: "A",
-    },
+    shiftTabTarget,
     inEveryOrder(pageOrders, itemTwo(bulletList, typedTarget))
   ),
 ];
 
-/** The cases of lines 1 to 5. */
+const bulletSeed: Seed = { fixture: listFixture, name: "witness-K-bullet" };
+
+const strongListFixture: FixtureExpectation = {
+  boxes: [],
+  marks: [
+    { mark: "strong", word: "KTARGET" },
+    { mark: "strong", word: STRONG_TAIL },
+  ],
+  words: ["Intro", "KFIRST", "KTARGET", STRONG_TAIL, "KLAST"],
+};
+
+/** The list seeds whose item 2 is one strong run past KTARGET, `**KTARGET STRONGTAIL**`: in the
+ *  bullet list, and nested in item 1. */
+const strongListSeed: Seed = { fixture: strongListFixture, name: "witness-K-strong-run" };
+const strongNestedSeed: Seed = { fixture: strongListFixture, name: "witness-K-strong-run-nested" };
+
+/** The task seeds: item 2 checked (`own`) or unchecked and the items beside it the opposite, in the
+ *  bullet list, or nested in item 1, whose box then counts item 2's words among its own. */
+function taskSeed(own: boolean, nested: boolean): Seed {
+  const others = !own;
+  return {
+    fixture: {
+      boxes: [
+        { checked: others, words: nested ? ["KFIRST", "KTARGET"] : ["KFIRST"] },
+        { checked: own, words: ["KTARGET"] },
+        { checked: others, words: ["KLAST"] },
+      ],
+      marks: [],
+      words: listFixture.words,
+    },
+    name: `witness-K-task-${own ? "checked" : "unchecked"}${nested ? "-nested" : ""}`,
+  };
+}
+
+/** The list seed whose item 2 reads `KTARGET KDROP`, the word a page deletes from it. */
+const dropSeed: Seed = {
+  fixture: { boxes: [], marks: [], words: ["Intro", "KFIRST", "KTARGET", "KDROP", "KLAST"] },
+  name: "witness-K-drop",
+};
+
+const typeKeptInsideStrongItem: WitnessStep = {
+  adds: [KEPT],
+  deletes: deleting([]),
+  does: `types ${KEPT} right after KTARGET, inside the strong run **KTARGET ${STRONG_TAIL}**`,
+  edit: { edge: "after", kind: "typed", quote: "KTARGET", text: KEPT },
+  producers: ["keyboard-type"],
+  writer: "B",
+};
+
+const strongItem = inRun(["KTARGET"]);
+const keptInStrongItem = inRun(["KTARGET", KEPT]);
+
+const markersRetypeAndBack: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "reads the document's text and token, writes that text back with only the list's markers changed to an ordered list's, then reads and writes it again with a bullet list's markers, each write naming the token it read, as an agent",
+  edit: { kind: "list-retyped-in-turn", text: "KTARGET", types: ["ordered_list", "bullet_list"] },
+  producers: ["api-markdown-markers"],
+  writer: "api",
+};
+
+const replaceDeletingTarget: WitnessStep = {
+  adds: [],
+  deletes: deleting(["KTARGET"]),
+  does: "replaces the whole document with the ordered list without item 2 (witness-K-ordered-without-target), as an agent",
+  edit: { kind: "document-replaced", with: ["witness-K-ordered-without-target"] },
+  producers: ["api-markdown-replace"],
+  writer: "api",
+};
+
+const replaceRewritingTarget: WitnessStep = {
+  adds: ["KREWRITTEN"],
+  deletes: deleting(["KTARGET"]),
+  does: "replaces the whole document with the ordered list whose item 2 reads KREWRITTEN (witness-K-ordered-rewritten), as an agent",
+  edit: { kind: "document-replaced", with: ["witness-K-ordered-rewritten"] },
+  producers: ["api-markdown-replace"],
+  writer: "api",
+};
+
+/** The ordered list a replace leaves with item 2 rewritten to KREWRITTEN, held by KFIRST. */
+const rewrittenList: PlacementExpectation = {
+  item: "KFIRST",
+  list: { items: [item("KFIRST"), item("KREWRITTEN"), item("KLAST")], type: "ordered_list" },
+  words: [placed("KFIRST")],
+};
+
+const cutDropWord: WitnessStep = {
+  adds: [],
+  deletes: deleting(["KDROP"]),
+  does: "selects the space and the word KDROP after KTARGET in item 2 and cuts them",
+  edit: { kind: "text-cut", text: " KDROP" },
+  producers: ["keyboard-cut"],
+  writer: "B",
+};
+
+const deleteTargetItem: WitnessStep = {
+  adds: [],
+  deletes: deleting(["KTARGET"]),
+  does: "selects item 2, KTARGET, as a node and presses Delete",
+  edit: { kind: "item-removed", text: "KTARGET" },
+  producers: ["item-node-selection-delete"],
+  writer: "B",
+};
+
+const toggleTargetBox: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "presses Mod-Enter in item 2, KTARGET, which checks its unchecked box",
+  edit: { kind: "task-toggled", text: "KTARGET" },
+  producers: ["task-toggle"],
+  toggles: [{ checked: false, words: ["KTARGET"] }],
+  writer: "B",
+};
+
+const undoTyping: WitnessStep = {
+  adds: [],
+  deletes: deleting([KEPT]),
+  does: `presses Mod-z once, which takes out the ${KEPT} the page last put in item 2: the carry's, which is an Undo step of its own`,
+  edit: { edge: "after", kind: "untyped", quote: "KTARGET", text: KEPT },
+  producers: ["keyboard-undo"],
+  writer: "B",
+};
+
+const redoTyping: WitnessStep = {
+  adds: [KEPT],
+  deletes: deleting([]),
+  does: `presses Mod-Shift-z once, which puts that ${KEPT} back`,
+  edit: { edge: "after", kind: "typed", quote: "KTARGET", text: KEPT },
+  producers: ["keyboard-redo"],
+  writer: "B",
+};
+
+const undoItemDelete: WitnessStep = {
+  adds: ["KTARGET"],
+  deletes: deleting([]),
+  does: "presses Mod-z once, which brings item 2, KTARGET, back",
+  edit: { kind: "item-restored", text: "KTARGET" },
+  producers: ["keyboard-undo"],
+  writer: "B",
+};
+
+const redoItemDelete: WitnessStep = {
+  adds: [],
+  deletes: deleting(["KTARGET"]),
+  does: "presses Mod-Shift-z once, which deletes item 2, KTARGET, again",
+  edit: { kind: "item-removed", text: "KTARGET" },
+  producers: ["keyboard-redo"],
+  writer: "B",
+};
+
+const dragTargetUp: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "drags item 2, KTARGET, by its outliner handle to before KFIRST",
+  edit: { edge: "before", kind: "item-moved", of: "KFIRST", text: "KTARGET" },
+  producers: ["outliner-drag"],
+  writer: "A",
+};
+
+const keyTargetUp: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "moves item 2, KTARGET, up with Alt-Shift-ArrowUp (Meta-Shift on macOS, outliner-keys.ts)",
+  edit: { edge: "before", kind: "item-moved", of: "KFIRST", text: "KTARGET" },
+  producers: ["keyboard-move-up"],
+  writer: "A",
+};
+
+const keyTargetDown: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "moves item 2, KTARGET, down with Alt-Shift-ArrowDown (Meta-Shift on macOS, outliner-keys.ts)",
+  edit: { edge: "after", kind: "item-moved", of: "KLAST", text: "KTARGET" },
+  producers: ["keyboard-move-down"],
+  writer: "A",
+};
+
+const apiMoveTarget: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: 'moves item 2, KTARGET, after KLAST with {"op":"move","block":…,"after":"block:…"} as an agent',
+  edit: { edge: "after", kind: "item-moved", of: "KLAST", text: "KTARGET" },
+  producers: ["api-move"],
+  writer: "api",
+};
+
+const listOrderRetype: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "writes the first item's listType as ordered and each item's label in a programmatic transaction, as a list Milkdown's syncListOrderPlugin reads as ordered, whose appended transaction then retypes the list",
+  edit: { kind: "list-retyped", text: "KTARGET", type: "ordered_list" },
+  producers: ["programmatic-list-order"],
+  writer: "A",
+};
+
+const deleteLastItem: WitnessStep = {
+  adds: [],
+  deletes: deleting(["KLAST"]),
+  does: "selects the last item, KLAST, as a node and presses Delete",
+  edit: { kind: "item-removed", text: "KLAST" },
+  producers: ["item-node-selection-delete"],
+  writer: "A",
+};
+
+const apiDeleteLastItem: WitnessStep = {
+  adds: [],
+  deletes: deleting(["KLAST"]),
+  does: "deletes the last item's block, KLAST, by its id as an agent",
+  edit: { kind: "item-removed", text: "KLAST" },
+  producers: ["api-block-delete"],
+  writer: "api",
+};
+
+/** One list variant: its seed (`witness-K-bullet` unless named), its held steps and the steps
+ *  before and after them, the orders it runs in (the API's where it writes and the pages'
+ *  otherwise, unless named), held in each to `placement`. */
+function listScenario(spec: {
+  readonly id: string;
+  readonly seed?: Seed;
+  readonly before?: readonly WitnessStep[];
+  readonly steps: readonly WitnessStep[];
+  readonly after?: readonly WitnessStep[];
+  readonly orders?: WitnessCase["orders"];
+  readonly uses?: readonly string[];
+  readonly placement: PlacementExpectation;
+  readonly alone: WriterPlacements;
+}): Scenario {
+  const api = spec.steps.some((step) => step.writer === "api");
+  const orders = spec.orders ?? (api ? apiOrders : pageOrders);
+  const seed = spec.seed ?? bulletSeed;
+  return {
+    alone: spec.alone,
+    case: {
+      ...(spec.after === undefined ? {} : { after: spec.after }),
+      ...(spec.before === undefined ? {} : { before: spec.before }),
+      className: "list-kind-and-tab",
+      expected: "no loss",
+      fixture: seed.fixture,
+      id: spec.id,
+      line: 5,
+      orders,
+      placement: inEveryOrder(orders, spec.placement),
+      seed: seed.name,
+      steps: spec.steps,
+      uses: spec.uses ?? [],
+    },
+  };
+}
+
+/** A page that deliberately deletes item 2 and undoes it before `move` is made, beside it alone
+ *  (the item stays, once) or beside the page's Redo of that delete (the mover's copy of the item
+ *  is deleted, as the Redo deletes the item again). */
+function deleteUndoScenarios(
+  name: string,
+  move: WitnessStep,
+  moved: PlacementExpectation,
+  type: ListType
+): Scenario[] {
+  const before = [deleteTargetItem, undoItemDelete];
+  return [
+    listScenario({
+      alone: { A: moved, B: itemTwo(bulletList, untouchedTarget) },
+      before,
+      id: `K-undo-delete-${name}`,
+      orders: oneHeldOrders,
+      placement: moved,
+      steps: [move],
+    }),
+    listScenario({
+      alone: { A: moved, B: withoutItemTwo() },
+      before,
+      id: `K-redo-delete-${name}`,
+      placement: withoutItemTwo(type),
+      steps: [move, redoItemDelete],
+    }),
+  ];
+}
+
+/** The list variants: KEPT inside a strong run, and a checked and an unchecked task item, beside a
+ *  Tab, a Shift-Tab and the API's retype and retype back that changes only the list's markers; the
+ *  marker-only retype on the plain list; replaces that delete or rewrite the typed item; a word,
+ *  the item or its box changed by the other page while a Tab replaces the item; the typist's Undo
+ *  and Redo of a carry; a deliberate delete undone, and redone, beside a Tab, a drag or a retype;
+ *  the outliner's drag, Alt-Shift-Up and Alt-Shift-Down and the API's move of an item; the
+ *  list-order plugin's retype; and a deliberate delete of the last item, by a page and by the
+ *  API, beside a page typing in item 2. */
+const listScenarios: readonly Scenario[] = [
+  listScenario({
+    alone: {
+      A: itemTwo(nestedList, strongItem.words, strongItem.text),
+      B: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+    },
+    id: "K-tab-strong",
+    placement: itemTwo(nestedList, keptInStrongItem.words, keptInStrongItem.text),
+    seed: strongListSeed,
+    steps: [tabTarget, typeKeptInsideStrongItem],
+  }),
+  listScenario({
+    alone: {
+      A: itemTwo(bulletList, strongItem.words, strongItem.text),
+      B: itemTwo(nestedList, keptInStrongItem.words, keptInStrongItem.text),
+    },
+    id: "K-shift-tab-strong",
+    placement: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+    seed: strongNestedSeed,
+    steps: [shiftTabTarget, typeKeptInsideStrongItem],
+  }),
+  listScenario({
+    alone: {
+      api: itemTwo(bulletList, strongItem.words, strongItem.text),
+      B: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+    },
+    id: "K-markdown-markers-strong",
+    placement: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+    seed: strongListSeed,
+    steps: [markersRetypeAndBack, typeKeptInsideStrongItem],
+  }),
+  ...[true, false].flatMap((own): Scenario[] => {
+    const box = own ? "checked" : "unchecked";
+    const flat = (target: string) => bulletList(target, tasksOf(own));
+    const nested = (target: string) => nestedList(target, tasksOf(own));
+    return [
+      listScenario({
+        alone: { A: itemTwo(nested, untouchedTarget), B: itemTwo(flat, typedTarget) },
+        id: `K-tab-${box}`,
+        placement: itemTwo(nested, typedTarget),
+        seed: taskSeed(own, false),
+        steps: [tabTarget, typeKeptInTarget],
+      }),
+      listScenario({
+        alone: { A: itemTwo(flat, untouchedTarget), B: itemTwo(nested, typedTarget) },
+        id: `K-shift-tab-${box}`,
+        placement: itemTwo(flat, typedTarget),
+        seed: taskSeed(own, true),
+        steps: [shiftTabTarget, typeKeptInTarget],
+      }),
+      listScenario({
+        alone: { api: itemTwo(flat, untouchedTarget), B: itemTwo(flat, typedTarget) },
+        id: `K-markdown-markers-${box}`,
+        placement: itemTwo(flat, typedTarget),
+        seed: taskSeed(own, false),
+        steps: [markersRetypeAndBack, typeKeptInTarget],
+      }),
+    ];
+  }),
+  listScenario({
+    alone: { api: itemTwo(bulletList, untouchedTarget), B: itemTwo(bulletList, typedTarget) },
+    id: "K-markdown-markers",
+    placement: itemTwo(bulletList, typedTarget),
+    steps: [markersRetypeAndBack, typeKeptInTarget],
+  }),
+  // The replace deletes, or rewrites, the item the page types into: in both orders the typed word
+  // stays deleted with it (R4's second sentence).
+  listScenario({
+    alone: { api: withoutItemTwo("ordered_list"), B: itemTwo(bulletList, typedTarget) },
+    id: "K-markdown-replace-delete-item",
+    placement: { ...withoutItemTwo("ordered_list"), deleted: [KEPT] },
+    steps: [replaceDeletingTarget, typeKeptInTarget],
+    uses: ["witness-K-ordered-without-target"],
+  }),
+  listScenario({
+    alone: { api: rewrittenList, B: itemTwo(bulletList, typedTarget) },
+    id: "K-markdown-replace-rewrite",
+    placement: { ...rewrittenList, deleted: [KEPT] },
+    steps: [replaceRewritingTarget, typeKeptInTarget],
+    uses: ["witness-K-ordered-rewritten"],
+  }),
+  // R7: the other page's delete of a word or of the item, and its toggle of the item's box, hold
+  // in the item the Tab writes.
+  listScenario({
+    alone: {
+      A: itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP"),
+      B: itemTwo(bulletList, untouchedTarget),
+    },
+    id: "K-tab-delete-word",
+    placement: itemTwo(nestedList, untouchedTarget),
+    seed: dropSeed,
+    steps: [tabTarget, cutDropWord],
+  }),
+  listScenario({
+    alone: { A: itemTwo(nestedList, untouchedTarget), B: withoutItemTwo() },
+    id: "K-tab-delete-item",
+    placement: withoutItemTwo(),
+    steps: [tabTarget, deleteTargetItem],
+  }),
+  listScenario({
+    alone: {
+      A: itemTwo((target) => nestedList(target, tasksOf(false)), untouchedTarget),
+      B: itemTwo((target) => bulletList(target, { others: true, target: true }), untouchedTarget),
+    },
+    id: "K-tab-toggle",
+    placement: itemTwo(
+      (target) => nestedList(target, { others: true, target: true }),
+      untouchedTarget
+    ),
+    seed: taskSeed(false, false),
+    steps: [tabTarget, toggleTargetBox],
+  }),
+  listScenario({
+    after: [undoTyping],
+    alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },
+    id: "K-tab-undo",
+    placement: itemTwo(nestedList, untouchedTarget),
+    steps: [tabTarget, typeKeptInTarget],
+  }),
+  listScenario({
+    after: [undoTyping, redoTyping],
+    alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, typedTarget) },
+    id: "K-tab-redo",
+    placement: itemTwo(nestedList, typedTarget),
+    steps: [tabTarget, typeKeptInTarget],
+  }),
+  ...deleteUndoScenarios("tab", tabTarget, itemTwo(nestedList, untouchedTarget), "bullet_list"),
+  ...deleteUndoScenarios("drag", dragTargetUp, itemTwo(movedUp, untouchedTarget), "bullet_list"),
+  ...deleteUndoScenarios(
+    "retype",
+    setMarkupRetype,
+    itemTwo(orderedList, untouchedTarget),
+    "ordered_list"
+  ),
+  ...(
+    [
+      ["K-drag", dragTargetUp, movedUp],
+      ["K-move-up", keyTargetUp, movedUp],
+      ["K-move-down", keyTargetDown, movedDown],
+      ["K-api-move", apiMoveTarget, movedDown],
+    ] as const
+  ).map(([id, move, shape]) =>
+    listScenario({
+      alone: {
+        [move.writer]: itemTwo(shape, untouchedTarget),
+        B: itemTwo(bulletList, typedTarget),
+      },
+      id,
+      placement: itemTwo(shape, typedTarget),
+      steps: [move, typeKeptInTarget],
+    })
+  ),
+  listScenario({
+    alone: { A: itemTwo(orderedList, untouchedTarget), B: itemTwo(bulletList, typedTarget) },
+    id: "K-list-order",
+    placement: itemTwo(orderedList, typedTarget),
+    steps: [listOrderRetype, typeKeptInTarget],
+  }),
+  ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
+    listScenario({
+      alone: {
+        [remove.writer]: itemTwo(withoutLast, untouchedTarget),
+        B: itemTwo(bulletList, typedTarget),
+      },
+      id: remove.writer === "api" ? "K-api-delete-last-item" : "K-delete-last-item",
+      placement: itemTwo(withoutLast, typedTarget),
+      steps: [remove, typeKeptInTarget],
+    })
+  ),
+];
+
+/** The variants of lines 3 and 5. */
+const scenarios: readonly Scenario[] = [...tableScenarios, ...listScenarios];
+
+/** The cases of lines 1 to 5, the variants of lines 3 and 5 last. */
 export const witnessCases: readonly WitnessCase[] = [
   ...listItemCases,
   ...apiDeleteCases,
   ...tableCases,
   ...cellCases,
   ...listKindCases,
+  ...scenarios.map((scenario) => scenario.case),
 ];
 
-/** A control of `of`, `id` among its controls, making `steps` alone and held to the placement
+/** A control of `of`, `id` among its controls, making `steps` alone, after and before the steps
+ *  `of` makes before and after its held steps with the same writers, and held to the placement
  *  `alone` where it names one. It runs in none of its case's orders, so it takes none of the
  *  case's placements. */
 function control(
   of: WitnessCase,
   id: string,
   steps: readonly WitnessStep[],
-  alone?: PlacementExpectation
+  alone?: PlacementExpectation,
+  sequenceWriter?: Writer
 ): WitnessCase {
-  const { placement: _ofTheCase, ...shape } = of;
+  const { after: _after, before: _before, placement: _ofTheCase, ...shape } = of;
+  const own = (sequence: readonly WitnessStep[] = []) =>
+    sequence.filter(
+      (step) => step.writer === sequenceWriter || steps.some((made) => made.writer === step.writer)
+    );
+  const before = own(of.before);
+  const after = own(of.after);
   return {
     ...shape,
+    ...(after.length === 0 ? {} : { after }),
+    ...(before.length === 0 ? {} : { before }),
     control: { id, of: of.id },
     id: `control:${of.id}:${id}`,
     line: 6,
@@ -804,7 +1585,8 @@ type WriterPlacements = Partial<Record<Writer, PlacementExpectation>>;
 /** Where each writer's step of a case that names a placement leaves the case's text alone, for
  *  that writer's control: a header-row delete promotes A1 and A2, A1 strong; KEPT typed alone
  *  stands at the start of `**A1**` below the header row it kept, or at the end of KTARGET in the
- *  seed's list; and each list step moves or retypes KTARGET as it is. */
+ *  seed's list; and each list step moves or retypes KTARGET as it is. Each variant names its own
+ *  (`Scenario.alone`). */
 const alonePlacements: Readonly<Partial<Record<string, WriterPlacements>>> = {
   "K-markdown-replace": {
     api: itemTwo(bulletList, untouchedTarget),
@@ -825,14 +1607,23 @@ const alonePlacements: Readonly<Partial<Record<string, WriterPlacements>>> = {
   "T-api-delete-row": { api: promotedHeader(strongA1), B: typedBelowHeader },
   "T-menu-delete-type": { A: promotedHeader(strongA1), B: typedBelowHeader },
   "T-two-header-deletes": { A: promotedHeader(strongA1), B: promotedHeader(strongA1) },
+  ...Object.fromEntries(scenarios.map((scenario) => [scenario.case.id, scenario.alone])),
 };
 
 /** Each writer of `of` alone, with the producer its case selected, held to the placement its
  *  writer leaves alone where the case names one (`alonePlacements`). */
 function aloneControls(of: WitnessCase): WitnessCase[] {
   const placements = alonePlacements[of.id];
-  return of.steps.map((step) =>
-    control(of, `${step.writer}-alone`, [step], placements?.[step.writer])
+  const all = [...of.steps, ...(of.before ?? []), ...(of.after ?? [])];
+  const writers = [...new Set(all.map(({ writer }) => writer))];
+  return writers.map((writer) =>
+    control(
+      of,
+      `${writer}-alone`,
+      of.steps.filter((step) => step.writer === writer),
+      placements?.[writer],
+      writer
+    )
   );
 }
 
@@ -892,7 +1683,9 @@ const deleteWholeList: WitnessStep = {
  *  deliberate delete of the whole container the case edits. A list item's shape is each block
  *  type as a checked item alone, and each kind of the item before a bullet list the API deletes
  *  from; the table's is the seed both the table and the cell cases share; a list's is the bullet
- *  list and the nested list. */
+ *  list and the nested list. Each variant of lines 3 and 5 has each of its writers alone, the
+ *  single-writer controls of the outliner's drag, its Alt-Shift moves and the API's move among
+ *  them. */
 export const witnessControls: readonly WitnessCase[] = [
   ...listBlocks.flatMap((block) => {
     const shape = caseNamed(`L-checked-${block}-only`);
@@ -909,6 +1702,7 @@ export const witnessControls: readonly WitnessCase[] = [
   ...listKindCases.flatMap(aloneControls),
   control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
+  ...scenarios.flatMap((scenario) => aloneControls(scenario.case)),
 ];
 
 /** The controls the one-process file runs outside witness mode (`DISPATCH_E2E_WITNESS` unset):
