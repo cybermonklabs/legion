@@ -1882,7 +1882,7 @@ The database is the one `DISPATCH_BENCH_DATABASE_URL` names, which the copy Job 
 | `--out DIR` | Where the run's files go. In the copy Job it is `{out}`. Each run makes its own directory under it, `embed-harness.<random>`. `fusion-control` needs none: it then uses a temporary directory and removes it. |
 | `--candidate SPEC` | One candidate. Give it once for each candidate. |
 | `--spec-runes LIST` | The candidate lengths of an issue's spec in its version-2 text (RC2), in runes, comma-separated. The default is the one length the head's migration cuts that text at (`embedding_issue_spec_runes()`). |
-| `--sample N` | The size S of the random sample, in items. The default is 50,000. |
+| `--sample N` | The size S of the random sample, in items, drawn before the sample keeps the kinds that search ranks by meaning (step 1), so the sample keeps fewer random items than S; its test log gives how many. The default is 50,000. |
 | `--seed TEXT` | The seed of the random sample. The default is `1`. |
 | `--limit N` | How many results a saved run keeps for a query. The default is 50, the limit of `score_set.py run`. |
 | `--keywords RUN` | `main`'s keyword-only saved run. In the copy Job it is `{out}/../build-<n>/keywords_only.jsonl.gz`, where `main` is the Job's build number `<n>`, counted from 1. |
@@ -1921,7 +1921,7 @@ A model that Dispatch has no client for gets a measurement client in that packag
    It keeps the items of the kinds whose meaning arm `main`'s meaning statement of the present holds, read from that statement's golden (`internal/dispatch/api/testdata/main_meaning_statements`), and counts the others in its log.
    Until comments and documents have vector indexes of their own, that statement has no comment or document arm, so the sample holds issues, asks and messages, and search of the present finds comments and documents by their words alone (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window").
 2. It reads each sample item's text with the head's own code.
-   For a document, a comment, an ask or a message it registers two vector sets under the identity `embed-harness:texts`, one at each text version, marks the sample's owners as owed their windows, and runs the block-index tick until no mark is left.
+   For each windowed item the sample keeps (a document, a comment, an ask or a message, of the kinds step 1 keeps) it registers two vector sets under the identity `embed-harness:texts`, one at each text version, marks the sample's owners as owed their windows, and runs the block-index tick until no mark is left.
    It then reads the windows' text from those two sets and records both sets dropped.
    No embedder has that identity, so those sets get no vector, and the `embeddings` table is not written.
    For an issue it calls `issue_embedding_text` for version 1 and `embedding_issue_text_at` for version 2 at each length of `--spec-runes`.
