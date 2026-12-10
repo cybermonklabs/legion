@@ -121,7 +121,7 @@ func opensBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 			return true
 		}
 	}
-	return flankingNeutral(firstRune(nodes[index+1].Text))
+	return edgeNeutral(firstRune(nodes[index+1].Text))
 }
 
 // opensLabel reports whether a `[` is written right after a text written under marks, the node

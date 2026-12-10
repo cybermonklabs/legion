@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch's Markdown writers keep a strong, emphasis or strikethrough mark beside punctuation or
+  whitespace. The browser editor's writer, which saves a priority's description, wrote a strong
+  run that opens on punctuation right after a letter (`see a**!Zed** here`), a mark whose words
+  start or end with a no-break space, an ideographic space or a byte-order mark, and spaces that
+  open a paragraph before a mark as they are, so a reader took literal delimiters for the mark or
+  dropped the spaces. Go's writer, which stores a document, and the browser's strikethrough wrote
+  the same marks beside such whitespace. Each now writes the character that would keep the run
+  from opening or closing as a numeric character reference, and every shape that read back before
+  keeps its reading. The renderer version is now 8, so Dispatch renders a stored rendering of an
+  earlier version again when it reads it.
+time: 2026-12-10T23:40:36Z
+custom:
+  Issue: LINUX-3461

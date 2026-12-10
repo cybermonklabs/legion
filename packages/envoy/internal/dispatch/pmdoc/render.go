@@ -25,6 +25,10 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 8 writes whitespace outside ASCII that stands right inside a strong, emphasis or
+// strikethrough run, such as a no-break space, as its numeric reference, and the letter outside
+// the run as one where the run would otherwise not open or close.
+//
 // Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
@@ -39,7 +43,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 7
+const RendererVersion = 8
 
 type renderer struct {
 	b                bytes.Buffer

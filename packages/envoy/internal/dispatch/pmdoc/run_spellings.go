@@ -579,8 +579,8 @@ func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true)) {
 			continue
 		}
-		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||
-			index+1 < len(nodes) && nodes[index+1].Type == "text" && flankingNeutral(lastRune(node.Text)) {
+		if index > 0 && nodes[index-1].Type == "text" && edgeNeutral(firstRune(node.Text)) ||
+			index+1 < len(nodes) && nodes[index+1].Type == "text" && edgeNeutral(lastRune(node.Text)) {
 			return true
 		}
 	}
@@ -602,7 +602,7 @@ func letterBesideDelimiter(nodes []*Node) bool {
 			return true
 		}
 		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !flankingNeutral(lastRune(node.Text)) &&
-			(flankingNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
+			(edgeNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
 	}
@@ -637,6 +637,15 @@ func hasDelimiterMark(marks []Mark) bool {
 // parser classifies it: a delimiter run beside it inside needs another such character outside.
 func flankingNeutral(char rune) bool {
 	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+}
+
+// edgeNeutral reports whether char, the first or last character of a text written right inside a
+// delimiter run, is whitespace or punctuation to the flanking rules as the writer writes it there:
+// whitespace outside ASCII stands there as its numeric reference (markEdgeSpace), punctuation to
+// both readers, though goldmark reads a raw byte-order mark as a letter. Outside the run such a
+// character is written as it is, so a run beside it there takes flankingNeutral.
+func edgeNeutral(char rune) bool {
+	return flankingNeutral(char) || markEdgeSpace(char)
 }
 
 func firstRune(text string) rune {

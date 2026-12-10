@@ -955,3 +955,30 @@ func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 		readsBackInBothParsers(t, writer.what, names, writer.writings, readings[from:from+count], trees)
 	}
 }
+
+// Outside a delimiter run the writer writes a byte-order mark as it is, which goldmark reads as a
+// letter and the browser editor's engine as whitespace, so a run that opens on punctuation right
+// after one, or closes on punctuation right before one, opens or closes for the engine alone. The
+// writer writes the mark there as a reference, punctuation to both, as it writes a letter; inside
+// the run it is whitespace to the writer, which writes it as a reference too
+// (TestRenderInlineUnicodeBoundaryFixtures). Each markdown reads in both parsers as a byte-order
+// mark beside strong or strikethrough on punctuation, and its rendering must read back as it.
+func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) {
+	t.Parallel()
+	markdowns := []string{
+		"a&#xFEFF;**.b**\n",
+		"**b.**&#xFEFF;c\n",
+		"a&#xFEFF;~~.b~~\n",
+		"~~b.~~&#xFEFF;c\n",
+	}
+	trees := parseAsTheEngine(t, markdowns)
+	var names []string
+	var read []*Node
+	for index, doc := range trees {
+		if doc != nil {
+			names = append(names, "the reading of "+markdowns[index])
+			read = append(read, doc)
+		}
+	}
+	rendersBackInBothParsers(t, names, read)
+}

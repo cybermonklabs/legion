@@ -314,25 +314,23 @@ const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
     : { type: "html", attrs: { value }, marks: [mark] };
 
 /**
- * Each row: its name, the paragraph's content, what the headless engine writes at the top level,
- * the HTML value the engine reads that back with, and what the live editor writes where that is
- * otherwise. Each holds the text `x`, a hard break and, on the line it opens, inline HTML whose
- * second line is a table's delimiter row, which goes four columns in where it would make a table
- * of the line above as written, the text and the marks before the HTML included: under emphasis,
- * strong, strikethrough, a link or inline code that stands before the HTML, and after a pipe that
- * stands as it is or opens the line. The headless engine escapes a pipe opening the line and the
- * live editor writes it as it is, and a pipe opening a head row divides no cells either way. Where a
- * mark holds the HTML after other text on its line, the writers are not shown that line, so the
- * delimiter row right after the value's first line goes four columns in whatever stands before the
- * HTML. And where a mark holds the text `x`, the hard break and the HTML, the HTML's first line ends
- * a head row of two cells.
+ * Each row: its name, the paragraph's content, what both writers write at the top level, and the
+ * HTML value the engine reads that back with. Each holds the text `x`, a hard break and, on the
+ * line it opens, inline HTML whose second line is a table's delimiter row, which goes four columns
+ * in where it would make a table of the line above as written, the text and the marks before the
+ * HTML included: under emphasis, strong, strikethrough, a link or inline code that stands before
+ * the HTML, and after a pipe that stands as it is or opens the line. Both writers escape a pipe
+ * opening the line, and a pipe opening a head row divides no cells either way. Where a mark holds
+ * the HTML after other text on its line, the writers are not shown that line, so the delimiter row
+ * right after the value's first line goes four columns in whatever stands before the HTML. And
+ * where a mark holds the text `x`, the hard break and the HTML, the HTML's first line ends a head
+ * row of two cells.
  */
 const markRows: (readonly [
   name: string,
   content: readonly DocumentJSON[],
   written: string,
   read: string,
-  live?: string,
 ])[] = [];
 for (const [mark, a] of marks) {
   markRows.push(
@@ -362,14 +360,12 @@ markRows.push(
     [textNode("x"), breakNode, textNode("| b "), htmlNode(delimiterHtml)],
     'x\\\n\\| b <span a="b\n|-|-|\nc">\n',
     delimiterHtml,
-    'x\\\n| b <span a="b\n|-|-|\nc">\n',
   ],
   [
     "after a pipe opening the line, on a head row of two cells",
     [textNode("x"), breakNode, textNode("| a | b "), htmlNode(delimiterHtml)],
     'x\\\n\\| a | b <span a="b\n    |-|-|\nc">\n',
     '<span a="b\n |-|-|\nc">',
-    'x\\\n| a | b <span a="b\n    |-|-|\nc">\n',
   ]
 );
 for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
@@ -400,24 +396,22 @@ for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
   );
 }
 
-for (const [name, content, written, read, liveWritten = written] of markRows) {
+for (const [name, content, written, read] of markRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
     test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
       const engine = await createHeadlessProof();
       const tree = rowTree(engine, where, content);
       const [headless, live] = await bothWritings(engine, tree);
       expect(headless).toBe(writtenIn(where, written));
-      expect(live).toBe(writtenIn(where, liveWritten));
+      expect(live).toBe(writtenIn(where, written));
       const wanted = withoutBlockIds(
         withoutLeafMarks(
           documentFromJSON(engine.schema, withHtml(tree, read))
         ).toJSON() as DocumentJSON
       );
-      for (const markdown of new Set([written, liveWritten])) {
-        expect(
-          withoutBlockIds(engine.parseMarkdown(writtenIn(where, markdown)).toJSON() as DocumentJSON)
-        ).toEqual(wanted);
-      }
+      expect(
+        withoutBlockIds(engine.parseMarkdown(writtenIn(where, written)).toJSON() as DocumentJSON)
+      ).toEqual(wanted);
     });
   }
 }

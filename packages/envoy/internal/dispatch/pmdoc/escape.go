@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -87,11 +89,12 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '\\':
 		// Before whitespace written as a reference, a backslash would escape its `&`; before a
 		// line ending it would be a hard break.
+		next := firstRune(value[offset+1:])
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
-				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
+			offset+1 < len(value) && (next == ' ' || next == '\t' || markEdgeSpace(next)) &&
+				needsInlineEscape(value, offset+1, next, context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
@@ -144,8 +147,22 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
-		return false
+		// Whitespace outside ASCII keeps a delimiter beside it from opening or closing as a space
+		// does, so at a mark's edge it is written as the reference too.
+		return markEdgeSpace(char) &&
+			(offset == 0 && context.opener != 0 || offset+utf8.RuneLen(char) == len(value) && context.closer != 0)
 	}
+}
+
+// markEdgeSpace reports whether char is whitespace outside ASCII to the browser editor's flanking
+// rules (literalEnd, JavaScript's `\s`): a no-break space, an ideographic space, the byte-order mark
+// and the other Unicode space separators. A delimiter run beside one inside a mark opens or closes
+// no mark there - nor in Go's reader, but for the byte-order mark, which goldmark reads as a letter
+// - and its numeric reference, which both decode back to it, is punctuation to those rules. ASCII
+// whitespace is not among them: a space and a tab have the rule above, a line ending ends a line,
+// and a reference to a vertical tab decodes as U+FFFD.
+func markEdgeSpace(char rune) bool {
+	return char > unicode.MaxASCII && literalEnd(char)
 }
 
 // escaped is how an escaped character is written: `&` as the `&amp;` reference; whitespace, which
@@ -153,10 +170,10 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 // trims nor reads as the indentation that opens indented code; and anything else behind a
 // backslash.
 func escaped(char rune) string {
-	switch char {
-	case '&':
+	switch {
+	case char == '&':
 		return "&amp;"
-	case ' ', '\t':
+	case char == ' ' || char == '\t' || markEdgeSpace(char):
 		return numericEntity(char)
 	default:
 		return "\\" + string(char)

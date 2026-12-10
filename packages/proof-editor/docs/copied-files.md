@@ -273,6 +273,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 76. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
 
+79. The writers' text and the marks written as a delimiter run, through legion's own `./inline-attention`.
+    `src/lib.ts` spreads that module's `liveInlineHandlers` into `remarkStringifyOptionsCtx`'s `handlers` after `@milkdown/core`'s, with a comment naming the module: its writer takes mdast-util-to-markdown's own `text`, `strong` and `emphasis` handlers in place of Milkdown's, and the module's `strikethroughHandler` as its `delete` handler in place of remark-gfm's.
+    `src/lib-headless.ts` gives `serializeProcessor`'s remark-stringify `handlers` the module's `strikethroughHandler` as its `delete` handler, with a comment naming the module; its `text`, `strong` and `emphasis` handlers are mdast-util-to-markdown's already.
+    So both writers write a character beside a delimiter run that would keep the run from opening or closing as a character reference, which the flanking rules read as punctuation, and the live editor writes a text's leading or trailing space where a reader trims it as `&#x20;`, as the headless engine does.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
