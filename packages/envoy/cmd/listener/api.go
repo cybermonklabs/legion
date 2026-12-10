@@ -2352,7 +2352,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
 						State:        sessionStateStopped,
-						LastSeen:     known.LastSeen,
+						LastSeen:     stoppedLastSeen(d.sessions, sessionID, entry, known),
 						Title:        known.Title,
 						Capabilities: append([]string{}, known.Capabilities...),
 						Topics:       append([]string{}, known.Topics...),
@@ -4300,7 +4300,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
-				logger.LogEvent(registrationLogLevel(unchanged), "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",
+				logger.LogEvent(slog.LevelInfo, "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",
 					slog.String("session_id", body.SessionID), slog.String("reason", hold.scanCause.Error()))
 			}
 		}()
