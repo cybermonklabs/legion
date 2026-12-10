@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +49,7 @@ func newTestRelayLog(t *testing.T) (*relayLog, *cmdtest.LockedBuffer) {
 			t.Logf("relay log records:\n%s", lines.String())
 		}
 	})
-	return newRelayLog(true, logging.NewWithWriter(relayLogMachine, lines)), lines
+	return newRelayLog(true, logging.NewWithWriter(relayLogMachine, lines), metrics.NewProcessIdentity()), lines
 }
 
 // relayRecordsIn is the relay log records of event in logs, in the order they were written, each
@@ -106,11 +108,16 @@ func recordSeqs(t *testing.T, record map[string]any) []uint64 {
 	return seqs
 }
 
-// requireRecordIdentity fails the test unless record carries the writer's machine and process.
+// processIDForm is a process lifetime's id as a record names it: 32 hexadecimal digits
+// (metrics.ProcessStamp.Lifetime).
+var processIDForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// requireRecordIdentity fails the test unless record carries the writer's machine and process,
+// the process's lifetime id.
 func requireRecordIdentity(t *testing.T, log *relayLog, record map[string]any) {
 	t.Helper()
-	if record["machine_id"] != relayLogMachine || record["process_id"] != log.processID {
-		t.Fatalf("record %v names machine %v and process %v, want %s and %s", record, record["machine_id"], record["process_id"], relayLogMachine, log.processID)
+	if record["machine_id"] != relayLogMachine || record["process_id"] != log.processID || !processIDForm.MatchString(log.processID) {
+		t.Fatalf("record %v names machine %v and process %v, want %s and the lifetime id %s", record, record["machine_id"], record["process_id"], relayLogMachine, log.processID)
 	}
 }
 
@@ -128,10 +135,11 @@ func serverNow(t *testing.T, client *bus.Client) time.Time {
 // machine, the process, the session, the relay and the run, its cause and its payload, and a
 // reconnect's new pass writes none. Two sessions' events interleave and split by their ids. The
 // causes of a relay start (binding, registration, cache) and of a run replacement (new_epoch,
-// resumed_after_end) each write theirs, a gain's start with its bind's id and its judgment. Each
-// relay end of the run-end inventory writes one relay_end, with its cause and the open receipts
-// its counts agree with, and a run end that leaves the relay writes none; a pull that itself
-// ended forgets its frames as pull_end.
+// resumed_after_end, returning) each write theirs, a gain's start with its bind's id and its
+// judgment. Each relay end of the run-end inventory writes one relay_end, with its cause and the
+// open receipts its counts agree with, and a run end that leaves the relay writes none; a pull
+// that itself ended forgets its frames as pull_end; and a cause outside an event's fixed list is
+// written as other.
 func TestEachRelayEventWritesItsRecordWhenTheSettingIsOn(t *testing.T) {
 	t.Parallel()
 	t.Run("two sessions' relays interleaved", func(t *testing.T) {
@@ -149,6 +157,14 @@ func TestEachRelayEventWritesItsRecordWhenTheSettingIsOn(t *testing.T) {
 	t.Run("a pull that itself ended forgets its frames as pull_end", func(t *testing.T) {
 		t.Parallel()
 		pullEndForgetRecord(t)
+	})
+	t.Run("a registration heard while the run returns on its own replaces it as returning", func(t *testing.T) {
+		t.Parallel()
+		returningRecord(t)
+	})
+	t.Run("a cause outside each fixed list is written as other", func(t *testing.T) {
+		t.Parallel()
+		otherCauseRecords(t)
 	})
 }
 
@@ -470,6 +486,73 @@ func pullEndForgetRecord(t *testing.T) {
 	requireRecordIdentity(t, log, forget)
 	if forget["relay_id"] != view.id || forget["run_id"] != view.owner || !slices.Equal(recordSeqs(t, forget), []uint64{open.seq}) {
 		t.Fatalf("the ended pull's forget %v, want relay %s, run %s and the open frame's sequence %d", forget, view.id, view.owner, open.seq)
+	}
+}
+
+// returningRecord makes the window a run's own return opens between its exit's mark (relayRun.exit)
+// and its goroutine's end, in which a registration's wake is refused and apply starts a run in its
+// place. The window lasts an instant in a run that returns, so the row holds the relay loop at its
+// drain gate, marks the live run returning as its exit does, under the run's exitMu, and lets the
+// loop apply a registration: the new run joins the relay with run_replaced naming returning, and
+// waits for the marked run, which the relays' stop ends.
+func returningRecord(t *testing.T) {
+	rig := newOutcomeRig(t)
+	log, lines := withRelayLog(t, rig)
+	gate := newLoopGate(t, rig.relays)
+	rig.relays.setOwned(true)
+	const sessionID = "ses_log_returning"
+	rig.openReceipt(t, sessionID)
+	view, _ := rig.relayOf(sessionID)
+	run := rig.ownerOf(t, sessionID)
+	gate.holdLoop(t, rig.relays)
+	run.exitMu.Lock()
+	run.exiting = true
+	run.exitMu.Unlock()
+	rig.register(t, sessionID)
+	gate.release()
+	replaced := awaitRelayRecords(t, lines, relayEventRunReplaced, map[string]any{"session_id": sessionID}, 1)[0]
+	requireRecordIdentity(t, log, replaced)
+	if replaced["relay_id"] != view.id || replaced["run_id"] == view.owner || replaced["cause"] != string(runReplacedReturning) {
+		t.Fatalf("the replacement of a returning run %v, want relay %s, a run other than %s, and returning", replaced, view.id, view.owner)
+	}
+	if starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID}); len(starts) != 1 {
+		t.Fatalf("%s's relay starts %v, want its one: the new run joined the relay", sessionID, starts)
+	}
+	if ends := relayRecordsIn(lines.String(), relayEventEnd, map[string]any{"relay_id": view.id}); len(ends) != 0 {
+		t.Fatalf("a run replaced as returning ended its relay: %v", ends)
+	}
+}
+
+// otherCauseRecords writes each event whose cause takes a fixed list with a cause outside it, as
+// a later change might pass one, and a relay end for a reason that ends no relay: each record
+// names other, the cause the docs list for that case, and the listed causes pass as they are.
+func otherCauseRecords(t *testing.T) {
+	log, lines := newTestRelayLog(t)
+	log.relayStart(relayStartRecord{sessionID: "ses_log_other", relayID: "relay-other", runID: "run-other", cause: "unlisted", lastSeq: 7})
+	log.runReplaced("ses_log_other", "relay-other", "run-other", "unlisted")
+	log.forget("ses_log_other", "relay-other", "run-other", "unlisted", map[string]*relayFrame{"token": {streamSeq: 7}})
+	log.forget("ses_log_other", "relay-other", "run-other", relayForgetOther, map[string]*relayFrame{"token": {streamSeq: 8}})
+	log.relayEnd("ses_log_other", "relay-other", "run-other", relayCancelUnknown, 0)
+	log.relayEnd("ses_log_other", "relay-other", "run-other", relayCancelNewEpoch, 0)
+	for _, event := range []string{relayEventStart, relayEventRunReplaced, relayEventForget, relayEventEnd} {
+		records := relayRecordsIn(lines.String(), event, nil)
+		if len(records) == 0 {
+			t.Fatalf("no %s record was written", event)
+		}
+		for _, record := range records {
+			requireRecordIdentity(t, log, record)
+			if record["cause"] != relayCauseOther {
+				t.Errorf("the %s record %v names %v, want other", event, record, record["cause"])
+			}
+		}
+	}
+	log.relayStart(relayStartRecord{sessionID: "ses_log_listed", relayID: "relay-listed", runID: "run-listed", cause: relayStartCache})
+	log.runReplaced("ses_log_listed", "relay-listed", "run-listed", runReplacedReturning)
+	log.forget("ses_log_listed", "relay-listed", "run-listed", relayForgetPullEnd, map[string]*relayFrame{"token": {streamSeq: 9}})
+	for event, cause := range map[string]string{relayEventStart: string(relayStartCache), relayEventRunReplaced: string(runReplacedReturning), relayEventForget: string(relayForgetPullEnd)} {
+		if records := relayRecordsIn(lines.String(), event, map[string]any{"session_id": "ses_log_listed"}); len(records) != 1 || records[0]["cause"] != cause {
+			t.Errorf("the listed %s records %v, want one naming %s", event, records, cause)
+		}
 	}
 }
 
@@ -805,7 +888,7 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	t.Parallel()
 	off := &cmdtest.LockedBuffer{}
-	log := newRelayLog(false, logging.NewWithWriter(relayLogMachine, off))
+	log := newRelayLog(false, logging.NewWithWriter(relayLogMachine, off), metrics.NewProcessIdentity())
 	if log != nil {
 		t.Fatalf("the setting off made a writer: %+v", log)
 	}

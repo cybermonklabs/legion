@@ -1325,6 +1325,9 @@ func main() {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	// The process's one lifetime, made at its start: the relay log names it as every record's
+	// process id (newRelayLog), so two processes of one machine id write two.
+	process := metrics.NewProcessIdentity()
 	// The first lines of the log belong to the settings a deployment still carries and this
 	// listener does not read, before it does any other work, so an operator reading from the top
 	// meets them.
@@ -1649,7 +1652,7 @@ func main() {
 	// before it (bindEvidence.countsMove). No local time stands in for the server's. Each
 	// successful bind writes its record through the relay log, as the relays write theirs (nil,
 	// writing none, unless ENVOY_RELAY_LOG=1).
-	relayLog := newRelayLog(cfg.RelayLog, logger)
+	relayLog := newRelayLog(cfg.RelayLog, logger, process)
 	bindings := &bindEvidenceHolder{log: relayLog}
 	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
 		log.Fatalf("read the server's time at the listener's start: %v", err)

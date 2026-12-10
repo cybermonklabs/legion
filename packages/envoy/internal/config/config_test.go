@@ -229,6 +229,7 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 // ENVOY_RELAY_LOG is 1 for the relay log records and unset, empty or 0 for none, the default; any
 // other value refuses the start, naming the variable and the value.
 func TestARelayLogSettingOutsideItsValuesRefusesStart(t *testing.T) {
+	// Not parallel: loadWith changes the process environment with t.Setenv.
 	for _, tc := range []struct {
 		name   string
 		values map[string]string

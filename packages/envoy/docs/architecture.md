@@ -793,7 +793,7 @@ The normal and observation builds write the same records with the same writer.
 
 Each record is one INFO line whose `msg` is `session relay record`, with an `event` field.
 A relay record carries `machine_id`, `process_id`, `session_id`, `relay_id` and `run_id`, and a bind record carries `machine_id`, `process_id` and `bind_id`.
-The process id is drawn once, at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind.
+The process id is the id of the process's lifetime (`metrics.ProcessIdentity`, 32 hexadecimal digits), made once at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind.
 So the records of sessions whose events interleave split by listener, process, relay and run.
 
 | `event` | Written when | Payload |

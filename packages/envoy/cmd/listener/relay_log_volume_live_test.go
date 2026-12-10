@@ -28,6 +28,9 @@ import (
 // held. Neither build may fail or retry the rebuild, merge whole and failed hand-over lines, or
 // write a relay log record with the setting off.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
+	// Not parallel: each window counts every line inside one minute of the legacy-subjects
+	// reading, its reconnect must beat a 2 s pause backoff, and the gate holds main's create inside
+	// a 5 s share of the 10 s request budget; a loaded machine moves those counts, not the code.
 	mainBinary := os.Getenv("ENVOY_LOG_VOLUME_MAIN_LISTENER")
 	if mainBinary == "" {
 		t.Skip("ENVOY_LOG_VOLUME_MAIN_LISTENER is required: the normal listener built at the merge base")
