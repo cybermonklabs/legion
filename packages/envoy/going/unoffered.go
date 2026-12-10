@@ -14,4 +14,5 @@ var UnofferedTools = map[string]string{
 	"dispatch_api":                 "sends generic requests by path; the command bar uses the tool for each route instead",
 	"dispatch_spec_source":         "names, lists or removes a project's spec sources by an action; the command bar uses the tool for each route instead",
 	"dispatch_architecture_source": "names, lists or removes a project's architecture sources by an action; the command bar uses the tool for each route instead",
+	"dispatch_delivery_rank":       "reads a project's delivery rank with the route's whole body as one argument; the command bar uses dispatch_read_delivery_rank, the tool for that route, instead",
 }
