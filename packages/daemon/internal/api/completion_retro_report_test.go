@@ -11,24 +11,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// completionRecordSource supplies only the record's base issue view. Its values and complete
-// claims come from the harness database through the route's transaction, not from a selection
-// result. The actual record producer reads the task and retro beside them through that transaction.
+// completionRecordSource supplies only the record's base issue view. Its values and the stored
+// claim the request names come from the harness database through the route's transaction, not
+// from a selection result. The actual record producer reads the task and retro beside them through
+// that transaction.
 type completionRecordSource struct {
 	fakeSource
 	claims *store.Store
 	key    string
 }
 
-func (s completionRecordSource) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := s.claims.ClaimsTx(ctx, tx)
-	if err != nil {
-		return State{}, nil, err
-	}
+// Record answers the base issue view and no placing claim: each request states its contract.
+func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	issue, err := record.NewStore().Issue(ctx, tx, s.key)
 	if err != nil {
 		return State{}, nil, err
@@ -37,7 +36,12 @@ func (s completionRecordSource) State(ctx context.Context, tx pgx.Tx) (State, []
 	if issue != nil {
 		state.Issues[s.key] = Issue{Key: issue.Key, Tree: issue.Tree, Generation: issue.Generation, Phase: issue.Phase}
 	}
-	return state, claims, nil
+	return state, nil, nil
+}
+
+// Claim is the project's stored claim of token, read through the route's transaction.
+func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	return s.claims.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
 
 func completionMetadataHandler(h *harness, key string) http.Handler {

@@ -2853,10 +2853,14 @@ const legionPodUpdateRounds = z.object({
 
 /** `api.OperatorClaims`, the body of `GET /legion/v1/operator/claims`, in token order, with what
  * the daemon's last pod-update sweep decided beside the claims. The Go CLI reads this answer and
- * the plugin's client parses it nowhere, so its fields stay required. */
+ * the plugin's client parses it nowhere, so its fields stay required. `next` (contract entry
+ * 20261205113131 operator-claims-page) is the token of a page's last claim where more claims
+ * follow, the `after` of the next page's request; the last page, and every answer that is no page,
+ * carry none. */
 export const LegionOperatorClaimsResponse = z.object({
   claims: z.array(LegionOperatorClaimResponse),
   pod_update_rounds: legionPodUpdateRounds,
+  next: nonEmptyString.optional(),
 });
 
 export const LegionGrantResponse = z.object({

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -146,12 +147,14 @@ type Options struct {
 	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
 	// what a deployment that configures no `worker_backends` runs.
 	Backend func(role claim.Role) runtime.Backend
-	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
-	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
-	CallerPod func(addr netip.Addr) (string, bool)
+	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
+	// with its uid and the issue or the controller whose claims can name it, and false for an
+	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
+	// authenticates nobody, so this is how it knows which claims' plugin asked (contractsFor), and
+	// the issue is what a writer with no snapshot of its own reads those claims by
+	// (placingClaims). Nil is a runtime that runs no pods, whose every caller is served the state
+	// as this contract writes it.
+	CallerPod func(addr netip.Addr) (runtime.CallerPod, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
 	// true from that moment on, and never again false of itself (the daemon's servingLatch). It
@@ -391,7 +394,7 @@ type server struct {
 	stateBound  time.Duration
 	consumerLag func(ctx context.Context) []intake.ConsumerLag
 	giveUps     GiveUps
-	callerPod   func(addr netip.Addr) (string, bool)
+	callerPod   func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)
@@ -953,61 +956,48 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // `issues.<key>`, for any issue the caller names and not the caller's own alone. It
 // authenticates nobody and places its caller by its address, as the state route does.
 //
-// It builds the project's state exactly as the state route does (projectState) and answers
-// `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,
-// because an unclaimed record must equal that issue's record inside the whole-project body:
-// `waitingLine` and `slot` come from the project's admission, `check` from its open
-// production checks, `gatedSteps` from the tree's steps (record.TreeSteps: the deployment's, and a
-// criteria row its root registered beside them) and the three memory fields from the tree's draw.
-// None of the six is a fact of the issue's own row. Building the answer from the same value the
-// whole-project body is built from makes that equality hold by construction, and a test holds a
-// later change to it.
+// It builds the record through the state's own projection (StateSource.Record) and answers
+// `state.Issues[key]` out of it, because an unclaimed record must equal the record of that issue
+// inside the whole-project body field for field: `waitingLine` and `slot` come from the project's
+// admission, `check` from its open production checks, `gatedSteps` from the tree's steps
+// (record.TreeSteps: the deployment's, and a criteria row its root registered beside them) and the
+// three memory fields from the tree's draw. None of the six is a fact of the issue's own row.
+// Building the answer through the projection the whole-project body is built through makes that
+// equality hold by construction, and a test holds a later change to it. What it reads of the
+// claims is only what that entry needs: the project's live claims, the issue's own and its live
+// tree's members'.
+//
+// A caller that states no contract is placed by its pod, from the claims that can name the pod
+// (placingClaims), read in the record's own snapshot; one that states its contract is placed by
+// its header and reads none.
 //
 // A request naming a stored claim of this issue in the daemon's project (`?claim=<token>`) receives
 // completion metadata (selectCompletion). completionPhase describes the stored role's completion
 // at its task standing. completionRetroReport says whether servedRetroRun identifies a no-phase
 // retro, including a rated replay after its report while the claim keeps its ServingRetro marker.
 // False is explicit for a valid claim serving none. Neither field authorizes completion. The
-// claim, issue, phase rows, plan and newest after-close retro (completionStanding) share the
-// state's snapshot (projectState's inSnapshot). Unknown, foreign and no-issue claims add neither
-// field. An unclaimed record still equals the issue in the whole-project body.
+// claim (StateSource.Claim), issue, phase rows, plan and newest after-close retro
+// (completionStanding) share the record's snapshot (recordState). Unknown, foreign and no-issue
+// claims add neither field. The named claim places no caller. An unclaimed record still equals the
+// issue in the whole-project body.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
-// found the record missing.
+// found the record missing. A key the store's text rule would change (a percent-encoded NUL, or
+// bytes UTF-8 cannot read) names no issue the store can hold, and is answered that 404 with no
+// read: the store's codec would send it as another key.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	var issue Issue
-	var recorded bool
-	_, claims, ok := s.projectState(w, r, func(ctx context.Context, tx pgx.Tx, state State, claims []supervise.Claim) error {
-		issue, recorded = state.Issues[key]
-		token := claim.Token(r.URL.Query().Get("claim"))
-		if !recorded || token == "" {
-			return nil
-		}
-		for _, c := range claims {
-			if c.Token != token || c.Project != s.project || c.Issue != key || !claim.IsRole(c.Role) {
-				continue
-			}
-			stored, err := s.records.Issue(ctx, tx, key)
-			if err != nil || stored == nil {
-				return err
-			}
-			position, err := s.completionStanding(ctx, tx, stored, c.Token)
-			if err != nil {
-				return err
-			}
-			of, run := selectCompletion(c.Role, position.issue.Phase, &c, c.Token, position.retro)
-			retroReport := run > 0
-			issue.CompletionRetroReport = &retroReport
-			if !position.noStep {
-				issue.CompletionPhase = of
-			}
-			return nil
-		}
-		return nil
-	})
+	if storetext.Changes(key) {
+		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
+		return
+	}
+	var caller *runtime.CallerPod
+	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
+		caller = &pod
+	}
+	issue, recorded, claims, ok := s.recordState(w, r, key, caller, claim.Token(r.URL.Query().Get("claim")))
 	if !ok {
 		return
 	}
@@ -1016,6 +1006,34 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
+}
+
+// describeCompletion sets issue's completion metadata (issueRecordRoute) for the claim named,
+// read through tx, the record's own snapshot: the stored claim of named in this daemon's project
+// (StateSource.Claim), and, only where that claim is of key in this project on an issue's role,
+// key's issue record and its completion standing (completionStanding). A token the project holds
+// no claim for, a claim of another issue or project, and a claim on no issue's role set nothing
+// and are no failure. issue is the route's own copy of key's record, never the source's state.
+func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {
+	c, found, err := s.state.Claim(ctx, tx, named)
+	if err != nil || !found || c.Project != s.project || c.Issue != key || !claim.IsRole(c.Role) {
+		return err
+	}
+	stored, err := s.records.Issue(ctx, tx, key)
+	if err != nil || stored == nil {
+		return err
+	}
+	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	if err != nil {
+		return err
+	}
+	of, run := selectCompletion(c.Role, position.issue.Phase, &c, c.Token, position.retro)
+	retroReport := run > 0
+	issue.CompletionRetroReport = &retroReport
+	if !position.noStep {
+		issue.CompletionPhase = of
+	}
+	return nil
 }
 
 // Health is the body of `GET /healthz`: that the daemon answered, and the project it serves, so

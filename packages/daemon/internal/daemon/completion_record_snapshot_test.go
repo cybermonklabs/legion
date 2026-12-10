@@ -15,13 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// completionHeldSource pauses once after the real source reads the claim and state.
+// completionHeldSource pauses once after the real source reads the record (StateSource.Record).
 // A second transaction commits while that read transaction is still open. The route
-// must read its issue, phase rows and plan from the original snapshot afterwards.
+// must read its claim, issue, phase rows, plan and retro from the original snapshot afterwards.
 type completionHeldSource struct {
 	api.StateSource
 	once    sync.Once
@@ -29,8 +30,8 @@ type completionHeldSource struct {
 	release chan struct{}
 }
 
-func (s *completionHeldSource) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	state, claims, err := s.StateSource.State(ctx, tx)
+func (s *completionHeldSource) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	state, claims, err := s.StateSource.Record(ctx, tx, key, caller)
 	if err != nil {
 		return api.State{}, nil, err
 	}

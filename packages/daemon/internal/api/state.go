@@ -1123,11 +1123,12 @@ type Issue struct {
 	// CompletionPhase is the phase a completion by the claim the caller of the issue record names
 	// (`GET /legion/v1/issues/{key}/record?claim=<token>`) is of: the completion route's rule
 	// (selectCompletion) for the role that claim is stored with, where its task stands
-	// (completionStanding), read in the state's own snapshot. It describes the completion and
-	// grants no right to complete it. Only that route writes it, and only for a stored claim of the
-	// issue in this daemon's project on an issue's role, so it is absent from every issue of the
-	// state and from a record whose caller names no such claim. Absent from every issue of the body
-	// the route serves a caller below completionPhaseContract (shapeIssue, withoutCompletionMetadata).
+	// (completionStanding), read in the record's own snapshot (recordState). It describes the
+	// completion and grants no right to complete it. Only that route writes it, and only for a
+	// stored claim of the issue in this daemon's project on an issue's role, so it is absent from
+	// every issue of the state and from a record whose caller names no such claim. Absent from every
+	// issue of the body the route serves a caller below completionPhaseContract (shapeIssue,
+	// withoutCompletionMetadata).
 	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
 	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
 	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
@@ -2661,7 +2662,20 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // what it reads and what it leaves empty). The route serves the observed view of that State
 // (shaping.go's observedFor). It answers the project's claims beside it for the same reason as
 // State, so the view is cut to the caller's contract from the claims of the snapshot it serves.
+//
+// Record answers, through the same kind of transaction, the state one issue's record route serves
+// key's entry out of (issueRecordRoute), built from only the claims that entry needs, so the entry
+// equals key's entry in State. The claims it answers beside it are the ones that place caller, the
+// pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
+// read in the same transaction; caller nil answers none.
+//
+// Claim answers, through the record's transaction, the stored claim of token in this daemon's
+// project in any state, and false where the project holds none: the claim a record request names
+// (`?claim=<token>`), whose completion metadata the record route reads in the same snapshot as the
+// record (issueRecordRoute). It places no caller.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
+	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
+	Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error)
 }
