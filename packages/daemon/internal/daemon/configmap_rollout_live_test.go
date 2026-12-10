@@ -5,13 +5,20 @@
 // The daemon is no part of this binary: the script runs `legion start` from the daemon image, in a
 // container of its own, on a stage's legion.yaml, and stops it and starts another on the next
 // stage's file as a Recreate deployment does. This binary makes the acts around it, one act a run,
-// the one LEGION_E2E_PHASE names, each in a container that shares the services' network namespace
-// on the kind network, so every act reaches each service at the run's one address:
+// the one LEGION_E2E_PHASE names, each but bundle in a container that shares the services' network
+// namespace on the kind network, so every act reaches each service at the run's one address:
 //
 //   - stage writes a stage's legion.yaml, ConfigMaps and the project's own bundle
 //     (configmap_rollout_kind_test.go), and holds them to the loader, configdigest.Records,
 //     configdigest.ReadBundle, the proof's coverage and its change rules before the script applies
-//     them;
+//     them; in a published run on a producer's bundle (LEGION_E2E_BUNDLE) it derives the run's
+//     fixture from that bundle instead (deriveConfigMapRolloutBundle) and keeps its substitution
+//     record;
+//   - bundle, a published run's first act, before any cluster or service exists, validates the
+//     producer's bundle whole with configdigest.ReadBundle, naming a refusal's sentinel errors, and
+//     reproduces both canonical vectors;
+//   - control writes the stale-digest control of one after case once the bundle it is written over
+//     has been validated (writeConfigMapRolloutControl);
 //   - seed writes what the daemon's first boot finds: the issue record, its experiment draws, its
 //     admission slot, its tree's lifecycle, its implementer's claim mid-launch with the start's
 //     task pending (rig_live_test.go's rig.seed holds the same shape), the role's prompt, and the
@@ -115,7 +122,8 @@ var (
 // project's (run.Project), the stage it reads or writes, the case its results are kept under, and,
 // for a check that reads a rollout, the result whose pods it starts from (from, "<case>/<check>"),
 // the stage those pods were built under (fromStage) and the log of the daemon that runs now
-// (daemonLog), which the script follows into the evidence.
+// (daemonLog), which the script follows into the evidence. bundle is the manifest of the
+// producer's bundle a published run deploys (--config-bundle), "" for the proof's own stages.
 type configMapRolloutLive struct {
 	t         *testing.T
 	ctx       context.Context
@@ -126,15 +134,18 @@ type configMapRolloutLive struct {
 	from      string
 	fromStage string
 	daemonLog string
+	bundle    string
 }
 
-// TestTheConfigMapRolloutLive makes the one act LEGION_E2E_PHASE names: stage, seed, stand-ins or
-// observe (the file's header says what each does). LEGION_E2E_PROJECT names the project an act
-// reads or writes, LEGION_E2E_STAGE the stage and LEGION_E2E_CASE the case its results are kept
-// under: CMROLL, before and baseline when unset. A check that reads a rollout reads
-// LEGION_E2E_FROM, the result whose pods it starts from (<case>/pods-ready when unset),
-// LEGION_E2E_FROM_STAGE, the stage they were built under (before when unset), and
-// LEGION_E2E_DAEMON_LOG, the log of the daemon that runs now.
+// TestTheConfigMapRolloutLive makes the one act LEGION_E2E_PHASE names: stage, seed, stand-ins,
+// observe, and for the published mode bundle and control (the file's header says what each does).
+// LEGION_E2E_PROJECT names the project an act reads or writes, LEGION_E2E_STAGE the stage and
+// LEGION_E2E_CASE the case its results are kept under: CMROLL, before and baseline when unset. A
+// check that reads a rollout reads LEGION_E2E_FROM, the result whose pods it starts from
+// (<case>/pods-ready when unset), LEGION_E2E_FROM_STAGE, the stage they were built under (before
+// when unset), and LEGION_E2E_DAEMON_LOG, the log of the daemon that runs now. LEGION_E2E_BUNDLE
+// names the manifest of a producer's bundle, whose project is then the one the act deploys and
+// whose families are its stages after before.
 func TestTheConfigMapRolloutLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -148,28 +159,51 @@ func TestTheConfigMapRolloutLive(t *testing.T) {
 		}
 		return values
 	}
-	common := env("LEGION_E2E_PHASE", "LEGION_E2E_WORK", "LEGION_E2E_EVIDENCE", "LEGION_E2E_SERVICES_HOST")
+	common := env("LEGION_E2E_PHASE", "LEGION_E2E_WORK", "LEGION_E2E_EVIDENCE")
+	act := common["LEGION_E2E_PHASE"]
 	r := &configMapRolloutLive{
-		t: t, ctx: t.Context(), evidence: common["LEGION_E2E_EVIDENCE"],
+		t: t, ctx: t.Context(), evidence: common["LEGION_E2E_EVIDENCE"], bundle: os.Getenv("LEGION_E2E_BUNDLE"),
 		stage: cmp.Or(os.Getenv("LEGION_E2E_STAGE"), "before"), caseName: cmp.Or(os.Getenv("LEGION_E2E_CASE"), "baseline"),
-		run: configMapRolloutRun{Work: common["LEGION_E2E_WORK"], Host: common["LEGION_E2E_SERVICES_HOST"],
-			Project: cmp.Or(os.Getenv("LEGION_E2E_PROJECT"), configMapRolloutProject)},
+		run:       configMapRolloutRun{Work: common["LEGION_E2E_WORK"], Project: cmp.Or(os.Getenv("LEGION_E2E_PROJECT"), configMapRolloutProject)},
 		fromStage: cmp.Or(os.Getenv("LEGION_E2E_FROM_STAGE"), "before"), daemonLog: os.Getenv("LEGION_E2E_DAEMON_LOG"),
 	}
 	r.from = cmp.Or(os.Getenv("LEGION_E2E_FROM"), r.caseName+"/pods-ready")
-	if !slices.Contains(configMapRolloutProjects, r.run.Project) {
+	if act == "bundle" {
+		// The genuine bundle, validated whole before the run makes any cluster: no service is up yet.
+		r.validateBundle()
+		return
+	}
+	r.run.Host = env("LEGION_E2E_SERVICES_HOST")["LEGION_E2E_SERVICES_HOST"]
+	stages := configMapRolloutStages
+	if r.bundle != "" {
+		manifest := r.genuineManifest()
+		if r.run.Project != manifest.Project {
+			t.Fatalf("LEGION_E2E_PROJECT is %q, and the bundle %s is project %s", r.run.Project, r.bundle, manifest.Project)
+		}
+		stages = []string{"before"}
+		for _, after := range manifest.After {
+			stages = append(stages, after.Family)
+		}
+	} else if !slices.Contains(configMapRolloutProjects, r.run.Project) {
 		t.Fatalf("LEGION_E2E_PROJECT is %q, want one of %v", r.run.Project, configMapRolloutProjects)
 	}
-	if _, ok := configMapRolloutEditions[r.stage]; !ok {
-		t.Fatalf("LEGION_E2E_STAGE is %q, want one of %v", r.stage, configMapRolloutStages)
+	if !slices.Contains(stages, r.stage) {
+		t.Fatalf("LEGION_E2E_STAGE is %q, want one of %v", r.stage, stages)
 	}
-	switch act := common["LEGION_E2E_PHASE"]; act {
-	case "stage":
+	switch act {
+	case "stage", "control":
 		values := env("LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_KIND_NODE",
 			"LEGION_E2E_COMMIT", "LEGION_E2E_STORE_DSN")
 		r.run.Image, r.run.Kubeconfig, r.run.KubeContext = values["LEGION_E2E_IMAGE"], values["LEGION_E2E_KUBECONFIG"], values["LEGION_E2E_KUBE_CONTEXT"]
 		r.run.KindNode, r.run.Commit, r.run.StoreDSN = values["LEGION_E2E_KIND_NODE"], values["LEGION_E2E_COMMIT"], values["LEGION_E2E_STORE_DSN"]
-		r.writeStage()
+		switch {
+		case act == "control":
+			r.writeControl()
+		case r.bundle != "":
+			r.deriveStage()
+		default:
+			r.writeStage()
+		}
 	case "seed":
 		values := env("LEGION_E2E_STORE_DSN", "LEGION_E2E_SESSION_DSN")
 		r.run.StoreDSN = values["LEGION_E2E_STORE_DSN"]
@@ -190,7 +224,7 @@ func TestTheConfigMapRolloutLive(t *testing.T) {
 		}
 		check()
 	default:
-		t.Fatalf("LEGION_E2E_PHASE is %q, want stage, seed, stand-ins or observe", act)
+		t.Fatalf("LEGION_E2E_PHASE is %q, want stage, control, bundle, seed, stand-ins or observe", act)
 	}
 }
 
@@ -384,6 +418,168 @@ func configMapRolloutPayload(bundle configdigest.Bundle, stage string) (configdi
 		}
 	}
 	return configdigest.Payload{}, fmt.Errorf("the run's bundle holds no stage %s", stage)
+}
+
+// ---- the published mode: the producer's bundle and the stale-digest control ---------------------
+
+// genuineManifest is the manifest of the producer's bundle (LEGION_E2E_BUNDLE) as its file holds
+// it, read for its project and its families alone: the bundle act validated the bundle whole.
+func (r *configMapRolloutLive) genuineManifest() configdigest.Manifest {
+	r.t.Helper()
+	raw, err := os.ReadFile(r.bundle)
+	if err != nil {
+		r.t.Fatalf("the producer's bundle: %v", err)
+	}
+	var manifest configdigest.Manifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		r.t.Fatalf("decode the manifest of the producer's bundle %s: %v", r.bundle, err)
+	}
+	return manifest
+}
+
+// validateBundle is the bundle act: before the run makes any cluster, configdigest.ReadBundle
+// validates the producer's bundle whole, as it stands, and each family must name a stage
+// (configMapRolloutFamilyRefused). A refused bundle ends the run here, its result naming the
+// sentinel errors it is refused with (configMapRolloutSentinels). Both canonical vectors come out of
+// configdigest.Digest. The result keeps names and digests alone, never a value: the bundle's
+// project, producer commit and namespace, and each payload's digest and record count.
+func (r *configMapRolloutLive) validateBundle() {
+	t := r.t
+	if r.bundle == "" {
+		t.Fatal("LEGION_E2E_BUNDLE is unset; scripts/e2e/configmap-rollout-kind.sh sets it to --config-bundle")
+	}
+	bundle, err := configdigest.ReadBundle(r.bundle)
+	if err != nil {
+		sentinels := configMapRolloutSentinels(err)
+		r.report("bundle", map[string]any{"manifest": r.bundle, "refused": true, "sentinels": sentinels, "error": err.Error()})
+		t.Fatalf("configdigest.ReadBundle refuses the bundle %s with %v: %v", r.bundle, sentinels, err)
+	}
+	manifest := bundle.Manifest
+	var refusals []string
+	type payload struct {
+		Family  string `json:"family,omitempty"`
+		Digest  string `json:"digest"`
+		Records int    `json:"records"`
+	}
+	after := []payload{}
+	for i, files := range manifest.After {
+		if err := configMapRolloutFamilyRefused(files.Family); err != nil {
+			refusals = append(refusals, err.Error())
+		}
+		after = append(after, payload{Family: files.Family, Digest: bundle.After[i].Digest, Records: len(bundle.After[i].Records)})
+		r.note("after case %s: config_digest %s over %d consumed inputs", files.Family, bundle.After[i].Digest, len(bundle.After[i].Records))
+	}
+	block, err := config.ReadKubernetesFile(filepath.Join(filepath.Dir(r.bundle), filepath.FromSlash(manifest.Before.LegionYAML)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vectors := configMapRolloutVectors()
+	for _, vector := range vectors {
+		r.note("configdigest.Digest over the %d-record canonical vector: %s, want %s %s", vector.Records, vector.Digest, vector.Want, vector.Error)
+		if vector.Error != "" || vector.Digest != vector.Want {
+			refusals = append(refusals, fmt.Sprintf("the %d-record vector is not reproduced", vector.Records))
+		}
+	}
+	r.note("configdigest.ReadBundle accepts the bundle of project %s, producer commit %s, namespace %s: before config_digest %s over %d consumed inputs and %d after cases",
+		manifest.Project, manifest.ProducerCommit, block.Namespace, bundle.Before.Digest, len(bundle.Before.Records), len(after))
+	r.report("bundle", map[string]any{
+		"manifest": r.bundle, "refused": false, "project": manifest.Project, "producerCommit": manifest.ProducerCommit, "namespace": block.Namespace,
+		"before": payload{Digest: bundle.Before.Digest, Records: len(bundle.Before.Records)}, "after": after, "vectors": vectors, "failed": refusals,
+	})
+	if len(refusals) > 0 {
+		t.Fatalf("the bundle %s cannot be run: %v", r.bundle, refusals)
+	}
+}
+
+// deriveStage is the stage act of a published run on a producer's bundle: it writes the project's
+// daemon environment, derives the run's fixture from the bundle (deriveConfigMapRolloutBundle),
+// loads each payload's fixture with the daemon's loader and the run's environment and holds it to
+// the fixture it set (configMapRolloutFixtureHolds). Its result keeps the substitution record, each
+// payload's consumed inputs by name and digest and the setup hook, never a value of the bundle.
+func (r *configMapRolloutLive) deriveStage() {
+	t := r.t
+	for _, name := range configMapRolloutTokens {
+		if _, err := os.Stat(filepath.Join(r.run.secretsDir(), name)); err != nil {
+			t.Fatalf("the token file %s: %v; scripts/e2e/configmap-rollout-kind.sh writes it before the listener starts", name, err)
+		}
+	}
+	if err := writeConfigMapRolloutDaemonEnv(r.run); err != nil {
+		t.Fatal(err)
+	}
+	derivation, err := deriveConfigMapRolloutBundle(r.run, r.bundle)
+	if err != nil {
+		t.Fatalf("derive the run's fixture from the bundle %s: %v", r.bundle, err)
+	}
+	bundle, err := configdigest.ReadBundle(r.run.manifest())
+	if err != nil {
+		t.Fatalf("the derived fixture's bundle: %v", err)
+	}
+	setup := configMapRolloutHashSetup(bundle)
+	env, err := configMapRolloutEnvLookup(r.run.daemonEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	type input struct {
+		configdigest.Input
+		SHA256 string `json:"sha256"`
+		Bytes  int    `json:"bytes"`
+	}
+	inputs := map[string][]input{}
+	namespace := ""
+	stages := []string{"before"}
+	for _, after := range bundle.Manifest.After {
+		stages = append(stages, after.Family)
+	}
+	for _, stage := range stages {
+		cfg, err := config.Load(r.run.legionYAML(stage), env)
+		if err != nil {
+			t.Fatalf("load the fixture of the %s payload: %v", stage, err)
+		}
+		if err := configMapRolloutFixtureHolds(r.run, cfg, setup); err != nil {
+			t.Fatalf("the fixture of the %s payload:\n%v", stage, err)
+		}
+		namespace = cfg.Runtime.Kubernetes.Namespace
+		payload, err := configMapRolloutPayload(bundle, stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range payload.Records {
+			inputs[stage] = append(inputs[stage], input{Input: record.Input, SHA256: configMapRolloutSHA256(record.Value), Bytes: len(record.Value)})
+		}
+		r.note("the %s payload's fixture loads as project %s, config_digest %s over %d consumed inputs", stage, cfg.Project, payload.Digest, len(payload.Records))
+	}
+	for _, substitution := range derivation.Substitutions {
+		r.note("substituted %s: %s, the producer's value sha256 %s", substitution.Key, substitution.Action, cmp.Or(substitution.ProducerSHA256, "(none)"))
+	}
+	r.note("kept as the producer wrote them: %v; every payload's binding is the producer's (configdigest.ReadBundle reads the fixture at the producer's digests)", derivation.Kept)
+	r.report("stage-files", map[string]any{
+		"manifest": r.run.manifest(), "producerBundle": r.bundle, "namespace": namespace, "derivation": derivation, "setup": setup, "inputs": inputs,
+	})
+}
+
+// writeControl is the control act: the stale-digest control of the after case LEGION_E2E_STAGE
+// names (writeConfigMapRolloutControl), loaded with the daemon's loader and the run's environment
+// at the before payload's digest.
+func (r *configMapRolloutLive) writeControl() {
+	t := r.t
+	control, err := writeConfigMapRolloutControl(r.run, r.stage)
+	if err != nil {
+		t.Fatalf("the stale-digest control of %s: %v", r.stage, err)
+	}
+	env, err := configMapRolloutEnvLookup(r.run.daemonEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(control.LegionYAML, env)
+	if err != nil {
+		t.Fatalf("load the stale-digest control %s: %v", control.LegionYAML, err)
+	}
+	if got := cfg.Runtime.Kubernetes.Pod.ConfigDigest; got != control.BeforeDigest {
+		t.Fatalf("the stale-digest control %s loads at config_digest %s, not the before payload's %s", control.LegionYAML, got, control.BeforeDigest)
+	}
+	r.note("the stale-digest control of %s: %s, the after case's legion.yaml with line %d alone changed, config_digest %s (the before payload's) where the after case's is %s; it deploys %s",
+		r.stage, control.LegionYAML, control.Line, control.BeforeDigest, control.AfterDigest, control.ConfigMaps)
+	r.report("control-files", control)
 }
 
 // ---- seed --------------------------------------------------------------------------------------
@@ -651,18 +847,23 @@ func recordedBy(recorder *configMapRolloutRecorder, model bool, next http.Handle
 // test at the board's default arm. answered counts each route the front answered, for the act's
 // result. Each project a run deploys has a board and a front of its own (project, whose one issue
 // the reads name), on a port of its own, since a board answers one project's boot
-// (servedBootCall).
+// (servedBootCall). A published run deploys its one project afresh for each of its cases, and each
+// fresh deployment's daemon finds a fresh board (reset): resets counts them.
 type configMapRolloutDispatch struct {
 	board    *liveDispatch
 	project  string
 	mu       sync.Mutex
 	answered map[string]int
+	resets   int
 }
 
 func (d *configMapRolloutDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	d.mu.Lock()
+	board := d.board
+	d.mu.Unlock()
 	route, answer := d.pluginAnswer(req)
 	if route == "" {
-		d.board.ServeHTTP(w, req)
+		board.ServeHTTP(w, req)
 		return
 	}
 	d.mu.Lock()
@@ -670,8 +871,25 @@ func (d *configMapRolloutDispatch) ServeHTTP(w http.ResponseWriter, req *http.Re
 	d.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
-		d.board.t.Errorf("write the Dispatch answer to %s: %v", route, err)
+		board.t.Errorf("write the Dispatch answer to %s: %v", route, err)
 	}
+}
+
+// reset puts board in the front's place, holding the project's issue in progress, as the board of
+// a project Dispatch holds before any daemon of it has written anything.
+func (d *configMapRolloutDispatch) reset(board *liveDispatch) {
+	board.show(configMapRolloutRun{Project: d.project}.issue(), "in_progress")
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.board = board
+	d.resets++
+}
+
+// resetCount is how many fresh boards the front has been given.
+func (d *configMapRolloutDispatch) resetCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.resets
 }
 
 // reads is how many requests of each route the front has answered.
@@ -746,7 +964,10 @@ func (d *configMapRolloutDispatch) pluginAnswer(req *http.Request) (string, any)
 // arm), so the script's read of this act's --- PASS line is a check that one of them answered
 // every Dispatch request the daemons and the pods made; the result names each front's reads
 // apart, by project and each route with its count (dispatchPluginReads), from the requests no
-// board models (dispatchUnmodeled).
+// board models (dispatchUnmodeled). The projects are the proof's own and, in a published run on a
+// producer's bundle, that bundle's (LEGION_E2E_BUNDLE_PROJECT). While it serves, the script's
+// reset-<project> file gives that project's front a fresh board, which the act answers with
+// reset-<project>.done: a published run's fresh deployment of its project.
 func (r *configMapRolloutLive) standIns() {
 	t := r.t
 	dir := filepath.Dir(r.run.gitHubCA())
@@ -770,7 +991,11 @@ func (r *configMapRolloutLive) standIns() {
 	}
 	fronts := map[string]*configMapRolloutDispatch{}
 	var served []string
-	for _, project := range configMapRolloutProjects {
+	projects := configMapRolloutProjects
+	if named := os.Getenv("LEGION_E2E_BUNDLE_PROJECT"); named != "" && !slices.Contains(projects, named) {
+		projects = append(slices.Clone(projects), named)
+	}
+	for _, project := range projects {
 		run := configMapRolloutRun{Host: r.run.Host, Project: project}
 		board := newLiveDispatch(t, project)
 		board.show(run.issue(), "in_progress")
@@ -813,6 +1038,20 @@ func (r *configMapRolloutLive) standIns() {
 		if time.Now().After(deadline) {
 			t.Fatalf("no stop file %s before the act's deadline", stop)
 		}
+		for project, front := range fronts {
+			reset := filepath.Join(dir, "reset-"+project)
+			if _, err := os.Stat(reset); err != nil {
+				continue
+			}
+			front.reset(newLiveDispatch(t, project))
+			if err := os.Remove(reset); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(reset+".done", []byte("reset\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r.note("the Dispatch of %s: a fresh board, its issue %s in progress (fresh board %d)", project, configMapRolloutRun{Project: project}.issue(), front.resetCount())
+		}
 		time.Sleep(time.Second)
 	}
 	for _, server := range servers {
@@ -822,14 +1061,16 @@ func (r *configMapRolloutLive) standIns() {
 	}
 	unmodeled := dispatchLog.answered(http.StatusServiceUnavailable)
 	pluginReads := map[string]map[string]int{}
+	resets := map[string]int{}
 	for project, front := range fronts {
 		pluginReads[project] = front.reads()
+		resets[project] = front.resetCount()
 	}
 	missing := githubLog.answered(http.StatusNotFound)
-	r.note("Dispatch answered %d requests (the pods' plugin reads the front answered: %v; %d the board does not model: %v), the model %d, GitHub and its proxy %d (%d it does not serve: %v)",
-		dispatchLog.count(), pluginReads, len(unmodeled), unmodeled, modelLog.count(), githubLog.count(), len(missing), missing)
+	r.note("Dispatch answered %d requests (the pods' plugin reads the front answered: %v; %d the board does not model: %v; fresh boards %v), the model %d, GitHub and its proxy %d (%d it does not serve: %v)",
+		dispatchLog.count(), pluginReads, len(unmodeled), unmodeled, resets, modelLog.count(), githubLog.count(), len(missing), missing)
 	r.report("stand-ins", map[string]any{
-		"dispatchRequests": dispatchLog.count(), "dispatchPluginReads": pluginReads, "dispatchUnmodeled": unmodeled,
+		"dispatchRequests": dispatchLog.count(), "dispatchPluginReads": pluginReads, "dispatchUnmodeled": unmodeled, "dispatchBoardResets": resets,
 		"modelRequests": modelLog.count(), "githubRequests": githubLog.count(), "githubUnserved": missing,
 	})
 }
@@ -1254,12 +1495,12 @@ func (r *configMapRolloutLive) keptPods(name string) []configMapRolloutReadyPod 
 }
 
 // configMapRolloutOverlays is the overlays role is wired to name in PI_CONFIG_FILES: the pod
-// environment's (the operator's and the project's), the role's own role_config_files, and, for an
-// issue role, the files of the arm each experiment that reaches it gives every unit under mode on,
-// the memory group's among them (config.Config.ExperimentsDeclared). The controller runs in no
-// experiment.
+// environment's (the operator's and the project's, none where a producer's bundle sets none), the
+// role's own role_config_files, and, for an issue role, the files of the arm each experiment that
+// reaches it gives every unit under mode on, the memory group's among them
+// (config.Config.ExperimentsDeclared). The controller runs in no experiment.
 func configMapRolloutOverlays(cfg config.Config, role claim.Role) []string {
-	files := strings.Split(cfg.Runtime.Kubernetes.Pod.Env["PI_CONFIG_FILES"], ":")
+	files := slices.DeleteFunc(strings.Split(cfg.Runtime.Kubernetes.Pod.Env["PI_CONFIG_FILES"], ":"), func(file string) bool { return file == "" })
 	files = append(files, cfg.RoleConfigFiles[role]...)
 	if role == claim.RoleController {
 		return files
@@ -1340,6 +1581,15 @@ func (r *configMapRolloutLive) startupReceipts() {
 		r.note("%s in pod %s (uid %s) read all %d consumed inputs as the stage holds them; PI_CONFIG_FILES %s",
 			pod.Role, pod.Pod, pod.UID, len(pod.Reads), strings.Join(pod.PIConfigFiles, ":"))
 	}
+	if r.bundle != "" {
+		// The producer's operator route names its own provider and models, which the run does not
+		// serve: no Messages request reaches the scripted model under a model the run can name.
+		r.note("the producer's operator route names its own provider, which the run does not serve, so no model is required here")
+		r.report("startup-receipts", map[string]any{
+			"pods": observed, "model": map[string]any{"required": false, "why": "the producer's operator route names its own provider"},
+		})
+		return
+	}
 	var models map[string]int
 	var turns int
 	last = ""
@@ -1401,7 +1651,8 @@ func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.In
 				if receipt.Destination != record.Destination {
 					continue
 				}
-				if receipt.SHA256 != read.SHA256 || !bytes.Equal(receipt.Bytes, record.Value) {
+				// On a producer's bundle the hook prints hashes alone (configMapRolloutHashSetupScript).
+				if receipt.SHA256 != read.SHA256 || (r.bundle == "" && !bytes.Equal(receipt.Bytes, record.Value)) {
 					return observed, fmt.Sprintf("%s in pod %s read %s at generation %s as sha256 %s (%d bytes); the stage holds %s/%s key %s there as sha256 %s (%d bytes)",
 						pod.Role, pod.Pod, record.Destination, receipt.Generation, receipt.SHA256, len(receipt.Bytes),
 						record.Namespace, record.ConfigMap, record.Key, read.SHA256, read.Bytes), true
@@ -1829,10 +2080,13 @@ func (r *configMapRolloutLive) readRollout(cfg config.Config, clients kubernetes
 	lines := r.daemonLines()
 	assertions = append(assertions, r.issueRound(lines, from[claim.RoleImplementer].UID))
 	assertions = append(assertions, r.controllerRepoint(lines, from[claim.RoleController].Claim, from[claim.RoleController].UID, fromDigest, payload.Digest))
-	models, turns, modelWhy := r.modelReached(r.run.model(r.stage))
-	assertions = append(assertions, configMapRolloutAssertion{Name: configMapRolloutModelHeld, Held: modelWhy == "", Observed: map[string]any{
-		"model": configMapRolloutModelProvider + "/" + r.run.model(r.stage), "messagesRequests": turns, "byModel": models, "why": modelWhy,
-	}})
+	if r.bundle == "" {
+		// A producer's operator route names its own provider, which the run does not serve.
+		models, turns, modelWhy := r.modelReached(r.run.model(r.stage))
+		assertions = append(assertions, configMapRolloutAssertion{Name: configMapRolloutModelHeld, Held: modelWhy == "", Observed: map[string]any{
+			"model": configMapRolloutModelProvider + "/" + r.run.model(r.stage), "messagesRequests": turns, "byModel": models, "why": modelWhy,
+		}})
+	}
 	if fresh < 2 {
 		return assertions, nil
 	}
@@ -1880,13 +2134,23 @@ func (r *configMapRolloutLive) reconciling(cfg config.Config, start, now int64) 
 
 // awaitRollout reads the rollout of the stage over the pods the result r.from kept, built under
 // r.fromStage, every 10 seconds (readRollout) until every assertion of required holds, or until
-// configMapRolloutRolloutBound has passed, and answers the last reading as the check's result,
-// with the daemon's reconciliation over the window. It fails the act only where something the
-// check needs cannot be read: an assertion that does not hold is the result's to name.
+// the bound has passed, and answers the last reading as the check's result, with the daemon's
+// reconciliation over the window. The bound is configMapRolloutRolloutBound, which counts a round's
+// grace (pod_update_grace_minutes) as one minute, the proof's own stages' grace, and longer by
+// twice the rest of a grace the configuration sets above a minute, as a producer's bundle may. On a
+// producer's bundle the model assertion is neither read nor required: its operator route names its
+// own provider, which the run does not serve. It fails the act only where something the check needs
+// cannot be read: an assertion that does not hold is the result's to name.
 func (r *configMapRolloutLive) awaitRollout(cfg config.Config, required []string) configMapRolloutRollout {
 	t := r.t
+	bound := configMapRolloutRolloutBound + 2*max(0, cfg.PodUpdateGrace-time.Minute)
+	model := configMapRolloutModelProvider + "/" + r.run.model(r.stage)
+	if r.bundle != "" {
+		required = slices.DeleteFunc(slices.Clone(required), func(name string) bool { return name == configMapRolloutModelHeld })
+		model = "the producer's operator route's, which the run does not serve"
+	}
 	result := configMapRolloutRollout{From: r.from, FromStage: r.fromStage, FromPods: map[string]string{},
-		Model: configMapRolloutModelProvider + "/" + r.run.model(r.stage), DaemonLog: r.daemonLog, Bound: configMapRolloutRolloutBound.String(),
+		Model: model, DaemonLog: r.daemonLog, Bound: bound.String(),
 		Required: required, ValueAssertions: configMapRolloutValueAssertions}
 	from := map[claim.Role]configMapRolloutReadyPod{}
 	for _, pod := range r.keptPods(r.from) {
@@ -1912,7 +2176,7 @@ func (r *configMapRolloutLive) awaitRollout(cfg config.Config, required []string
 	reads, closeStore := r.passWitness()
 	defer closeStore()
 	start, began := reads(), time.Now()
-	deadline := began.Add(configMapRolloutRolloutBound)
+	deadline := began.Add(bound)
 	last := ""
 	for {
 		assertions, pods := r.readRollout(cfg, clients, dyn, from, payload, fromPayload.Digest)

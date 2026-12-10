@@ -29,6 +29,12 @@ name: E2E proofs
 # starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh).
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
+# configmap-rollout-published-kind runs published images instead, and builds none: a dispatch of it
+# takes release_commit, the commit whose Legion release is its pair (the checkout's HEAD when
+# empty), or daemon_image and worker_image, both by digest, and control. The run step hands them to
+# it as CONFIGMAP_ROLLOUT_RELEASE_COMMIT, CONFIGMAP_ROLLOUT_DAEMON_IMAGE,
+# CONFIGMAP_ROLLOUT_WORKER_IMAGE and CONFIGMAP_ROLLOUT_CONTROL, which no other proof reads.
+#
 # No hosted proof here needs a secret, and none may: no API key goes into
 # cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on
 # workload identity federation.
@@ -46,6 +52,23 @@ on:
         description: The scripts/e2e proof to run, with or without its .sh (child-adoption, say)
         type: string
         required: true
+      release_commit:
+        description: configmap-rollout-published-kind alone, the 40-hex commit whose Legion release is its pair; empty for the checkout's HEAD
+        type: string
+        required: false
+      daemon_image:
+        description: configmap-rollout-published-kind alone, the daemon image by digest, given with worker_image in place of a release
+        type: string
+        required: false
+      worker_image:
+        description: configmap-rollout-published-kind alone, the worker image by digest, given with daemon_image in place of a release
+        type: string
+        required: false
+      control:
+        description: configmap-rollout-published-kind alone, its negative control
+        type: choice
+        options: [stale-digest, none]
+        default: stale-digest
   pull_request:
     types: [labeled]
   schedule:
@@ -233,6 +256,10 @@ jobs:
         env:
           SCRIPT: ${{ matrix.script }}
           EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+          CONFIGMAP_ROLLOUT_RELEASE_COMMIT: ${{ inputs.release_commit }}
+          CONFIGMAP_ROLLOUT_DAEMON_IMAGE: ${{ inputs.daemon_image }}
+          CONFIGMAP_ROLLOUT_WORKER_IMAGE: ${{ inputs.worker_image }}
+          CONFIGMAP_ROLLOUT_CONTROL: ${{ inputs.control }}
         run: |
           set -o pipefail
           mkdir -p "$EVIDENCE_DIR"

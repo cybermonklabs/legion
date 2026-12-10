@@ -521,12 +521,28 @@ rows = {row["script"]: row for row in json.loads(pathlib.Path(sys.argv[1]).read_
 print(json.dumps(rows.get(sys.argv[2], {}).get("head_worker_image")))' "$script_dir/../e2e-scripts.json" "$name")
   check "the hosted row $name carries head_worker_image true" "$(is "$carried" true)"
 done
-# Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
-# a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
-readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
+# readers_of DIR prints, in name order, each DIR/*.sh that calls kind_sandbox_worker_image outside a
+# comment, or that execs such a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh
+# --small). One exec line is no read: a line that selects the reader's published mode, by
+# --release-commit or by both --daemon-image and --worker-image on that same line
+# (configmap-rollout-published-kind.sh's of configmap-rollout-kind.sh). Such a line runs the reader
+# on given images, and builds or reads no head image, so its script needs no head_worker_image.
+# Every other exec of a reader, one that names --daemon-image or --worker-image alone among them,
+# still makes its script a reader.
+readers_of() {
+  python3 - "$1" <<'PY'
 import pathlib
 import re
 import sys
+
+
+def names(flag, line):
+    return re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", line) is not None
+
+
+def selects_published(line):
+    return names("--release-commit", line) or (names("--daemon-image", line) and names("--worker-image", line))
+
 
 code = {
     path.name: [line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
@@ -537,13 +553,38 @@ readers = {name for name, lines in code.items()
 while True:
     named = [re.compile(rf"(?<![\w.-]){re.escape(reader)}(?![\w.-])") for reader in readers]
     more = {name for name, lines in code.items() if name not in readers
-            and any(re.search(r"\bexec\b", line) and any(n.search(line) for n in named) for line in lines)}
+            and any(re.search(r"\bexec\b", line) and not selects_published(line) and any(n.search(line) for n in named)
+                    for line in lines)}
     if not more:
         break
     readers |= more
 print(" ".join(sorted(readers)))
 PY
-)
+}
+
+echo "case: the scan for head-image readers skips an exec line that selects published mode, and that line alone"
+scan=$work/readers
+mkdir -p "$scan"
+# shellcheck disable=SC2016  # the fixtures' own text, written as it stands
+{
+  printf '#!/usr/bin/env bash\nworker_image=$(kind_sandbox_worker_image "$head")\n' >"$scan/reader-kind.sh"
+  printf '#!/usr/bin/env bash\nexec bash "$(dirname "$0")/reader-kind.sh" --release-commit "$commit"\n' >"$scan/published-release-kind.sh"
+  printf '#!/usr/bin/env bash\nexec bash "$(dirname "$0")/reader-kind.sh" --daemon-image "$d" --worker-image "$w"\n' >"$scan/published-images-kind.sh"
+  printf '#!/usr/bin/env bash\nexec bash "$(dirname "$0")/reader-kind.sh" --small\n' >"$scan/plain-wrapper-kind.sh"
+  printf '#!/usr/bin/env bash\nexec bash "$(dirname "$0")/reader-kind.sh" --daemon-image "$d"\n' >"$scan/daemon-only-kind.sh"
+  printf '#!/usr/bin/env bash\nexec bash "$(dirname "$0")/reader-kind.sh" --worker-image "$w"\n' >"$scan/worker-only-kind.sh"
+  printf '#!/usr/bin/env bash\n[ -n "$commit" ] && exec bash "$(dirname "$0")/reader-kind.sh" --release-commit "$commit"\nexec bash "$(dirname "$0")/reader-kind.sh"\n' >"$scan/mixed-kind.sh"
+}
+scanned=" $(readers_of "$scan") "
+check "a reader's own kind_sandbox_worker_image call makes it a reader" "$(contains "$scanned" ' reader-kind.sh ')"
+check "a wrapper whose exec of the reader names --release-commit is no reader" "$(is "$(contains "$scanned" ' published-release-kind.sh ')" false)"
+check "a wrapper whose exec of the reader names both --daemon-image and --worker-image is no reader" "$(is "$(contains "$scanned" ' published-images-kind.sh ')" false)"
+check "a wrapper whose exec of the reader names neither flag is still a reader" "$(contains "$scanned" ' plain-wrapper-kind.sh ')"
+check "a wrapper whose exec of the reader names --daemon-image alone is still a reader" "$(contains "$scanned" ' daemon-only-kind.sh ')"
+check "a wrapper whose exec of the reader names --worker-image alone is still a reader" "$(contains "$scanned" ' worker-only-kind.sh ')"
+check "a wrapper with one published exec line and one plain exec line of the reader is still a reader" "$(contains "$scanned" ' mixed-kind.sh ')"
+
+readers=$(readers_of "$script_dir/../../scripts/e2e")
 for name in $readers; do
   case " $head_image_rows " in
     *" $name "*) listed=true ;;

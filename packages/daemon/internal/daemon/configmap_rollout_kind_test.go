@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -33,10 +34,12 @@ import (
 // is made of with the functions here: the daemon's legion.yaml, the ConfigMaps its pods mount, the
 // run's own startup configuration bundle (configdigest.ReadBundle's manifest and payloads) and the
 // environment the daemon's container starts with. It builds the invalid bundles its bundle-refusals
-// check holds configdigest.ReadBundle to here too, from that genuine bundle. They are untagged so
-// `go test` holds those files to the loader, to configdigest and to the proof's coverage and change
-// rules on every run: a change that refuses a stage's file, moves its digest off its data, drops a
-// consumed input, changes a stage beyond its data or lets an invalid bundle through fails this
+// check holds configdigest.ReadBundle to here too, from that genuine bundle, and, for the published
+// mode, the stale-digest control of an after case and the fixture derived from a producer's bundle
+// with its substitution record. They are untagged so `go test` holds those files to the loader, to
+// configdigest and to the proof's coverage and change rules on every run: a change that refuses a
+// stage's file, moves its digest off its data, drops a consumed input, changes a stage beyond its
+// data, lets an invalid bundle through or lets the derivation touch the producer binding fails this
 // package's tests, not the live proof the next time a kind cluster runs it.
 
 // configMapRolloutProject is the proof's project, and configMapRolloutMutantProject the fresh
@@ -67,6 +70,7 @@ const (
 	configMapRolloutPostgresPort       = "5432"
 	configMapRolloutDispatchPort       = "8090"
 	configMapRolloutMutantDispatchPort = "8092"
+	configMapRolloutBundleDispatchPort = "8093"
 	configMapRolloutModelPort          = "8091"
 	configMapRolloutProxyPort          = "3128"
 )
@@ -252,12 +256,17 @@ func (run configMapRolloutRun) model(stage string) string {
 	return run.key() + "-" + configMapRolloutEditions[stage].model
 }
 
-// dispatchPort is the port of the project's Dispatch stand-in.
+// dispatchPort is the port of the project's Dispatch stand-in: the proof's own projects' each, and
+// configMapRolloutBundleDispatchPort for the project of a producer's bundle, which a published run
+// deploys alone.
 func (run configMapRolloutRun) dispatchPort() string {
-	if run.Project == configMapRolloutMutantProject {
+	switch run.Project {
+	case configMapRolloutProject:
+		return configMapRolloutDispatchPort
+	case configMapRolloutMutantProject:
 		return configMapRolloutMutantDispatchPort
 	}
-	return configMapRolloutDispatchPort
+	return configMapRolloutBundleDispatchPort
 }
 
 // stagesDir is where the project's stages and its bundle are written, stateDir its daemon's
@@ -1205,6 +1214,590 @@ func configMapRolloutRefusals(run configMapRolloutRun, dir string) ([]configMapR
 	return append(refusals, duplicate), nil
 }
 
+// configMapRolloutSentinels is the name of every sentinel error of configdigest's that err carries
+// (errors.Is), in a fixed order: what a refused bundle is refused for, as the run names it.
+func configMapRolloutSentinels(err error) []string {
+	names := []string{}
+	for _, sentinel := range []struct {
+		name string
+		err  error
+	}{
+		{"ErrMalformedJSON", configdigest.ErrMalformedJSON}, {"ErrSchemaVersion", configdigest.ErrSchemaVersion},
+		{"ErrMissingField", configdigest.ErrMissingField}, {"ErrDuplicateFamily", configdigest.ErrDuplicateFamily},
+		{"ErrPayloadPath", configdigest.ErrPayloadPath}, {"ErrOmittedInput", configdigest.ErrOmittedInput},
+		{"ErrUnconsumedInput", configdigest.ErrUnconsumedInput}, {"ErrDuplicateReference", configdigest.ErrDuplicateReference},
+		{"ErrDigestMismatch", configdigest.ErrDigestMismatch}, {"ErrDuplicateRecord", configdigest.ErrDuplicateRecord},
+		{"ErrDestinationKind", configdigest.ErrDestinationKind}, {"ErrConfigMapIdentity", configdigest.ErrConfigMapIdentity},
+		{"ErrDuplicateConfigMap", configdigest.ErrDuplicateConfigMap}, {"ErrDataAndBinaryData", configdigest.ErrDataAndBinaryData},
+		{"ErrMissingConfigMap", configdigest.ErrMissingConfigMap}, {"ErrMissingKey", configdigest.ErrMissingKey},
+		{"ErrUncoveredRoute", configdigest.ErrUncoveredRoute},
+	} {
+		if errors.Is(err, sentinel.err) {
+			names = append(names, "configdigest."+sentinel.name)
+		}
+	}
+	return names
+}
+
+// ---- the published mode's stale-digest control --------------------------------------------------
+
+// configMapRolloutControlStage is the directory, beside the project's stages, of the stale-digest
+// control of the after case family: the published mode's --control stale-digest.
+func configMapRolloutControlStage(family string) string { return "stale-digest-" + family }
+
+// configMapRolloutControl is the stale-digest control of one after case as its write left it: its
+// legion.yaml, the after case's ConfigMaps it deploys, the before payload's digest, which its
+// legion.yaml configures, the after payload's, which it does not, and the one line, counted from
+// 1, where its legion.yaml differs from the after case's.
+type configMapRolloutControl struct {
+	Family       string `json:"family"`
+	LegionYAML   string `json:"legionYaml"`
+	ConfigMaps   string `json:"configMaps"`
+	BeforeDigest string `json:"beforeDigest"`
+	AfterDigest  string `json:"afterDigest"`
+	Line         int    `json:"line"`
+}
+
+// writeConfigMapRolloutControl writes the stale-digest control of the after case family of the
+// project's bundle, once configdigest.ReadBundle has accepted that bundle whole: the after case's
+// legion.yaml with its runtime.kubernetes.pod.config_digest line alone set to the before payload's
+// digest, so the after case's data deploys under the before digest. The control is never part of
+// a bundle and never goes through ReadBundle, which would refuse it (ErrDigestMismatch): it is the
+// deliberate mismatch of the approved negative control, made only from inputs already validated.
+// It holds the file to that one change, read back with the daemon's own reader.
+func writeConfigMapRolloutControl(run configMapRolloutRun, family string) (configMapRolloutControl, error) {
+	bundle, err := configdigest.ReadBundle(run.manifest())
+	if err != nil {
+		return configMapRolloutControl{}, fmt.Errorf("the run's bundle, which a control is written over only once it is valid: %w", err)
+	}
+	at := slices.IndexFunc(bundle.Manifest.After, func(after configdigest.AfterFiles) bool { return after.Family == family })
+	if at < 0 {
+		return configMapRolloutControl{}, fmt.Errorf("the run's bundle holds no after case %s", family)
+	}
+	files := bundle.Manifest.After[at].Files
+	source := filepath.Join(run.stagesDir(), filepath.FromSlash(files.LegionYAML))
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		return configMapRolloutControl{}, err
+	}
+	lines := strings.Split(string(raw), "\n")
+	node, depth, err := configMapRolloutYAMLFind(lines, []string{"runtime", "kubernetes", "pod", "config_digest"})
+	switch {
+	case err != nil:
+		return configMapRolloutControl{}, fmt.Errorf("%s: %w", source, err)
+	case depth != 4 || node.End != node.Start+1:
+		return configMapRolloutControl{}, fmt.Errorf("%s holds no one line of runtime.kubernetes.pod.config_digest", source)
+	}
+	control := configMapRolloutControl{
+		Family: family, ConfigMaps: filepath.Join(run.stagesDir(), filepath.FromSlash(files.ConfigMaps)),
+		BeforeDigest: bundle.Before.Digest, AfterDigest: bundle.After[at].Digest, Line: node.Start + 1,
+	}
+	if control.BeforeDigest == control.AfterDigest {
+		return configMapRolloutControl{}, fmt.Errorf("the after case %s has the before payload's digest %s, so it leaves no stale digest to hold", family, control.BeforeDigest)
+	}
+	lines[node.Start] = strings.Repeat(" ", node.Indent) + "config_digest: " + control.BeforeDigest
+	dir := filepath.Join(run.stagesDir(), configMapRolloutControlStage(family))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return configMapRolloutControl{}, err
+	}
+	control.LegionYAML = filepath.Join(dir, "legion.yaml")
+	if err := os.WriteFile(control.LegionYAML, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		return configMapRolloutControl{}, err
+	}
+	after, err := config.ReadKubernetesFile(source)
+	if err != nil {
+		return configMapRolloutControl{}, err
+	}
+	held, err := config.ReadKubernetesFile(control.LegionYAML)
+	if err != nil {
+		return configMapRolloutControl{}, err
+	}
+	if held.Pod.ConfigDigest != control.BeforeDigest {
+		return configMapRolloutControl{}, fmt.Errorf("%s configures config_digest %s, not the before payload's %s", control.LegionYAML, held.Pod.ConfigDigest, control.BeforeDigest)
+	}
+	held.Pod.ConfigDigest = after.Pod.ConfigDigest
+	want, err := configMapRolloutBinding(after)
+	if err != nil {
+		return configMapRolloutControl{}, err
+	}
+	got, err := configMapRolloutBinding(held)
+	if err != nil {
+		return configMapRolloutControl{}, err
+	}
+	if !bytes.Equal(got, want) {
+		return configMapRolloutControl{}, fmt.Errorf("%s reads other volumes, mounts or namespace than the after case %s's %s", control.LegionYAML, family, source)
+	}
+	return control, nil
+}
+
+// configMapRolloutBinding is the producer binding of a payload's legion.yaml as the daemon's own
+// reader holds it (config.ReadKubernetesFile), as JSON: runtime.kubernetes.namespace, which every
+// record names, and runtime.kubernetes.pod's volumes, mounts and config_digest.
+func configMapRolloutBinding(block *config.Kubernetes) ([]byte, error) {
+	return json.Marshal(struct {
+		Namespace    string               `json:"namespace"`
+		Volumes      []corev1.Volume      `json:"volumes"`
+		VolumeMounts []corev1.VolumeMount `json:"volumeMounts"`
+		ConfigDigest string               `json:"configDigest"`
+	}{block.Namespace, block.Pod.Volumes, block.Pod.VolumeMounts, block.Pod.ConfigDigest})
+}
+
+// ---- the published mode's producer bundle ------------------------------------------------------
+
+// configMapRolloutHashSetupScript is configMapRolloutSetupScript printing no bytes: each receipt
+// names the sha256 of what the role read and "-" where the bytes would be. A run on a producer's
+// bundle names it as its setup hook, since that bundle's values are private and a pod's container
+// log reaches the evidence on a failure (lib/kind-sandbox.sh's teardown).
+const configMapRolloutHashSetupScript = `for f do ` +
+	`if [ -f "$f" ]; then sum=$(sha256sum <"$f" | cut -c1-64); else sum=missing; fi; ` +
+	`printf '%s %s %s %s %s %s -\n' ` + configMapRolloutReceiptMark + ` "${POD_UID:--}" "${LEGION_ROLE:--}" "${LEGION_GENERATION:--}" "$f" "$sum"; ` +
+	`done; ` +
+	`files=$(printf %s "${PI_CONFIG_FILES:-}" | base64 -w0); ` +
+	`printf '%s %s %s %s %s\n' ` + configMapRolloutConfigMark + ` "${POD_UID:--}" "${LEGION_ROLE:--}" "${LEGION_GENERATION:--}" "${files:--}"; ` +
+	`exit 0`
+
+// configMapRolloutFamilyName is the shape of an after case's family the run names a stage by, a
+// directory beside the project's stages: lowercase words of letters and digits joined by dashes.
+var configMapRolloutFamilyName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// configMapRolloutFamilyRefused is why the run cannot name a stage by family, nil where it can:
+// the family is no directory name of configMapRolloutFamilyName's shape, it is the before stage's,
+// or it would name another family's stale-digest control.
+func configMapRolloutFamilyRefused(family string) error {
+	switch {
+	case !configMapRolloutFamilyName.MatchString(family):
+		return fmt.Errorf("the after case's family %q is no stage name the run can give a directory: lowercase letters and digits in words joined by dashes", family)
+	case family == "before":
+		return errors.New("an after case's family is before, the name of the before payload's stage")
+	case strings.HasPrefix(family, configMapRolloutControlStage("")):
+		return fmt.Errorf("the after case's family %q starts as a stale-digest control's directory does", family)
+	}
+	return nil
+}
+
+// configMapRolloutEnvironmentKeys are the settings of a producer's legion.yaml that name its real
+// deployment's environment, which a kind run cannot reach: its daemon's state directory, store,
+// ports and addresses, the token files, Dispatch and its broker, the listener, NATS and its
+// credentials, its private-name rules file and its leak check's repository, both on its own hosts,
+// its GitHub Apps, and in runtime.kubernetes its worker image, storage class, cluster credentials,
+// scheduling, resources (the kind node's capacity), session store, agent secrets, repository
+// cache, setup hook (the proof's reader), Sandbox runtime and its pods' service accounts. The
+// derivation sets each of them as the run's own legion.yaml for the project sets it, or removes it
+// where that file sets none. Nothing else is touched: runtime.kubernetes.namespace and
+// runtime.kubernetes.pod's volumes, mounts, environment and config_digest, the projects, the role
+// files, every timing and every other key stay as the producer wrote them.
+var configMapRolloutEnvironmentKeys = []string{
+	"state_dir", "postgres_dsn", "port", "worker_stream_port", "bind", "advertise_host", "daemon_url",
+	"operator_token_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker", "dispatch_token_transition_file",
+	"envoy_url", "envoy_token_file", "nats_urls", "nats_nkey_seed_file", "nats_daemon_nkey_seed_file",
+	"nats_daemon_service_token_file", "private_name_rules_file", "leak_check", "github_apps",
+	"runtime.kubernetes.image", "runtime.kubernetes.storage_class", "runtime.kubernetes.kubeconfig", "runtime.kubernetes.context",
+	"runtime.kubernetes.scheduling", "runtime.kubernetes.resources", "runtime.kubernetes.session_store",
+	"runtime.kubernetes.session_dsn_secret", "runtime.kubernetes.session_database", "runtime.kubernetes.agent_secrets",
+	"runtime.kubernetes.repository_cache", "runtime.kubernetes.setup", "runtime.kubernetes.sandbox",
+	"runtime.kubernetes.pod.service_account", "runtime.kubernetes.pod.controller_service_account",
+}
+
+// configMapRolloutSubstitution is one environment setting the derivation substituted, as the
+// substitution record keeps it: the key, what the derivation did (replaced, removed or added), the
+// sha256 of the producer's value as its legion.yaml writes it, never the value ("" where the
+// producer sets none), and the fixture's value as the run's own legion.yaml writes it ("" where
+// removed).
+type configMapRolloutSubstitution struct {
+	Key            string `json:"key"`
+	Action         string `json:"action"`
+	ProducerSHA256 string `json:"producerSha256,omitempty"`
+	Fixture        string `json:"fixture,omitempty"`
+}
+
+// configMapRolloutDerivedPayload is one payload of a producer's bundle as the derivation holds it:
+// its case (before or the family), its digest and its records' count, the sha256 of the producer's
+// legion.yaml and of the fixture's, of its ConfigMaps file and its inputs file, each copied byte for
+// byte, and of its binding (configMapRolloutBinding), the same in the producer's file and the
+// fixture's.
+type configMapRolloutDerivedPayload struct {
+	Case             string `json:"case"`
+	Digest           string `json:"digest"`
+	Records          int    `json:"records"`
+	ProducerYAML     string `json:"producerLegionYamlSha256"`
+	FixtureYAML      string `json:"fixtureLegionYamlSha256"`
+	ConfigMaps       string `json:"configMapsSha256"`
+	Inputs           string `json:"inputsSha256"`
+	Binding          string `json:"bindingSha256"`
+	BindingIdentical bool   `json:"bindingIdentical"`
+}
+
+// configMapRolloutDerivation is the substitution record of a fixture derived from a producer's
+// bundle: its project and producer commit, each payload (configMapRolloutDerivedPayload), the
+// substitutions, the same for every payload, and the producer's top-level keys kept as written.
+type configMapRolloutDerivation struct {
+	Project        string                           `json:"project"`
+	ProducerCommit string                           `json:"producerCommit"`
+	Payloads       []configMapRolloutDerivedPayload `json:"payloads"`
+	Substitutions  []configMapRolloutSubstitution   `json:"substitutions"`
+	Kept           []string                         `json:"kept"`
+}
+
+// configMapRolloutSHA256 is the sha256 of value, in lowercase hex.
+func configMapRolloutSHA256(value []byte) string {
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:])
+}
+
+// configMapRolloutHashSetup is the setup hook a run on a producer's bundle names: the hash-only
+// reader (configMapRolloutHashSetupScript) of every destination any payload of bundle consumes,
+// sorted, so every stage's file names one hook.
+func configMapRolloutHashSetup(bundle configdigest.Bundle) []string {
+	var destinations []string
+	for _, payload := range append([]configdigest.Payload{bundle.Before}, bundle.After...) {
+		for _, record := range payload.Records {
+			destinations = append(destinations, record.Destination)
+		}
+	}
+	slices.Sort(destinations)
+	return append([]string{"/bin/sh", "-c", configMapRolloutHashSetupScript, configMapRolloutReceiptMark}, slices.Compact(destinations)...)
+}
+
+// deriveConfigMapRolloutBundle derives the run's fixture from the producer's bundle whose manifest
+// is at genuine, which configdigest.ReadBundle must accept whole first: under the project's stages
+// directory, one directory a payload (before and each family), each holding the producer's
+// legion.yaml with every environment setting (configMapRolloutEnvironmentKeys) set as the run's
+// own legion.yaml for the project sets it (configMapRolloutSubstitute), and the producer's
+// ConfigMaps and inputs files copied byte for byte, and a manifest naming them. It then holds the
+// producer binding to what it was, with the run's own readers: each payload's binding
+// (configMapRolloutBinding) is byte for byte the producer's, and ReadBundle reads the derived
+// bundle at the producer's digests and records. It answers the substitution record.
+func deriveConfigMapRolloutBundle(run configMapRolloutRun, genuine string) (configMapRolloutDerivation, error) {
+	bundle, err := configdigest.ReadBundle(genuine)
+	if err != nil {
+		return configMapRolloutDerivation{}, fmt.Errorf("the producer's bundle: %w", err)
+	}
+	manifest := bundle.Manifest
+	if manifest.Project != run.Project {
+		return configMapRolloutDerivation{}, fmt.Errorf("the producer's bundle is project %s, and the run derives project %s", manifest.Project, run.Project)
+	}
+	fixture, err := configMapRolloutLegionYAML(run, configMapRolloutHashSetup(bundle), "")
+	if err != nil {
+		return configMapRolloutDerivation{}, err
+	}
+	type payload struct {
+		name  string
+		files configdigest.Files
+		read  configdigest.Payload
+	}
+	payloads := []payload{{"before", manifest.Before, bundle.Before}}
+	for i, after := range manifest.After {
+		if err := configMapRolloutFamilyRefused(after.Family); err != nil {
+			return configMapRolloutDerivation{}, err
+		}
+		payloads = append(payloads, payload{after.Family, after.Files, bundle.After[i]})
+	}
+	record := configMapRolloutDerivation{Project: manifest.Project, ProducerCommit: manifest.ProducerCommit}
+	derived := configdigest.Manifest{SchemaVersion: 1, Project: manifest.Project, ProducerCommit: manifest.ProducerCommit, After: []configdigest.AfterFiles{}}
+	directory := filepath.Dir(genuine)
+	for _, p := range payloads {
+		dir := filepath.Join(run.stagesDir(), p.name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return configMapRolloutDerivation{}, err
+		}
+		files := configdigest.Files{LegionYAML: path.Join(p.name, "legion.yaml"), ConfigMaps: path.Join(p.name, "configmaps.json"), Inputs: path.Join(p.name, "inputs.json")}
+		held := configMapRolloutDerivedPayload{Case: p.name, Digest: p.read.Digest, Records: len(p.read.Records)}
+		producer := filepath.Join(directory, filepath.FromSlash(p.files.LegionYAML))
+		raw, err := os.ReadFile(producer)
+		if err != nil {
+			return configMapRolloutDerivation{}, err
+		}
+		text, substitutions, kept, err := configMapRolloutSubstitute(string(raw), fixture)
+		if err != nil {
+			return configMapRolloutDerivation{}, fmt.Errorf("the %s payload's legion.yaml: %w", p.name, err)
+		}
+		if p.name == "before" {
+			record.Substitutions, record.Kept = substitutions, kept
+		} else if !slices.Equal(substitutions, record.Substitutions) || !slices.Equal(kept, record.Kept) {
+			return configMapRolloutDerivation{}, fmt.Errorf("the %s payload's legion.yaml sets other environment settings or other keys than the before payload's, where a payload differs from before in its startup data and its config_digest alone", p.name)
+		}
+		held.ProducerYAML, held.FixtureYAML = configMapRolloutSHA256(raw), configMapRolloutSHA256([]byte(text))
+		if err := os.WriteFile(filepath.Join(run.stagesDir(), filepath.FromSlash(files.LegionYAML)), []byte(text), 0o644); err != nil {
+			return configMapRolloutDerivation{}, err
+		}
+		for _, copied := range []struct {
+			from, to string
+			sum      *string
+		}{{p.files.ConfigMaps, files.ConfigMaps, &held.ConfigMaps}, {p.files.Inputs, files.Inputs, &held.Inputs}} {
+			value, err := os.ReadFile(filepath.Join(directory, filepath.FromSlash(copied.from)))
+			if err != nil {
+				return configMapRolloutDerivation{}, err
+			}
+			*copied.sum = configMapRolloutSHA256(value)
+			if err := os.WriteFile(filepath.Join(run.stagesDir(), filepath.FromSlash(copied.to)), value, 0o644); err != nil {
+				return configMapRolloutDerivation{}, err
+			}
+		}
+		bindings := make([][]byte, 2)
+		for i, file := range []string{producer, filepath.Join(run.stagesDir(), filepath.FromSlash(files.LegionYAML))} {
+			block, err := config.ReadKubernetesFile(file)
+			if err != nil {
+				return configMapRolloutDerivation{}, err
+			}
+			if bindings[i], err = configMapRolloutBinding(block); err != nil {
+				return configMapRolloutDerivation{}, err
+			}
+		}
+		held.Binding, held.BindingIdentical = configMapRolloutSHA256(bindings[0]), bytes.Equal(bindings[0], bindings[1])
+		if !held.BindingIdentical {
+			return configMapRolloutDerivation{}, fmt.Errorf("the fixture of the %s payload reads another runtime.kubernetes.namespace or other pod volumes, mounts or config_digest than the producer's legion.yaml: the substitution changed the producer binding", p.name)
+		}
+		record.Payloads = append(record.Payloads, held)
+		if p.name == "before" {
+			derived.Before = files
+		} else {
+			derived.After = append(derived.After, configdigest.AfterFiles{Family: p.name, Files: files})
+		}
+	}
+	encoded, err := json.MarshalIndent(derived, "", "  ")
+	if err != nil {
+		return configMapRolloutDerivation{}, err
+	}
+	if err := os.WriteFile(run.manifest(), append(encoded, '\n'), 0o644); err != nil {
+		return configMapRolloutDerivation{}, err
+	}
+	check, err := configdigest.ReadBundle(run.manifest())
+	if err != nil {
+		return configMapRolloutDerivation{}, fmt.Errorf("the derived fixture's bundle: %w", err)
+	}
+	same := func(a, b configdigest.Payload) bool {
+		return a.Digest == b.Digest && slices.EqualFunc(a.Records, b.Records, func(x, y configdigest.Record) bool {
+			return x.Input == y.Input && bytes.Equal(x.Value, y.Value)
+		})
+	}
+	if !same(check.Before, bundle.Before) || !slices.EqualFunc(check.After, bundle.After, same) {
+		return configMapRolloutDerivation{}, errors.New("configdigest.ReadBundle reads the derived fixture at other digests or records than the producer's bundle")
+	}
+	return record, nil
+}
+
+// configMapRolloutFixtureHolds is every way the configuration cfg, loaded from a payload the
+// derivation wrote for run, is not the fixture it set, joined: another project than run's, a
+// controller the daemon does not launch, which the proof's controller case needs, or a substituted
+// address, file, image, cluster or setup hook other than the run's own.
+func configMapRolloutFixtureHolds(run configMapRolloutRun, cfg config.Config, setup []string) error {
+	var refusals []error
+	if cfg.Project != run.Project {
+		refusals = append(refusals, fmt.Errorf("the fixture is project %s, not %s", cfg.Project, run.Project))
+	}
+	if cfg.ControllerLaunch != config.ControllerLaunchDaemon {
+		refusals = append(refusals, fmt.Errorf("the producer's legion.yaml launches the controller as %q, and the proof's controller case is a daemon-launched controller (controller: %s)", cfg.ControllerLaunch, config.ControllerLaunchDaemon))
+	}
+	k := cfg.Runtime.Kubernetes
+	if k == nil {
+		return errors.Join(append(refusals, errors.New("the fixture has no runtime.kubernetes block"))...)
+	}
+	for _, held := range []struct{ key, got, want string }{
+		{"state_dir", cfg.StateDir, run.stateDir()}, {"daemon_url", cfg.DaemonURL, run.url(configMapRolloutAPIPort)},
+		{"envoy_url", cfg.EnvoyURL, run.url(configMapRolloutListenerPort)}, {"dispatch_url", cfg.DispatchURL, run.url(run.dispatchPort())},
+		{"runtime.kubernetes.image", k.Image, run.Image}, {"runtime.kubernetes.kubeconfig", k.Kubeconfig, run.Kubeconfig},
+		{"runtime.kubernetes.context", k.Context, run.KubeContext},
+	} {
+		if held.got != held.want {
+			refusals = append(refusals, fmt.Errorf("the fixture's %s is %q, not the run's %q", held.key, held.got, held.want))
+		}
+	}
+	if !slices.Equal(k.Setup, setup) {
+		refusals = append(refusals, fmt.Errorf("the fixture's runtime.kubernetes.setup is %q, not the run's reader %q", k.Setup, setup))
+	}
+	return errors.Join(refusals...)
+}
+
+// configMapRolloutYAMLKey is one line of a block mapping that opens a key: its indentation, the key
+// bare or quoted, and what follows the colon on the line.
+var configMapRolloutYAMLKey = regexp.MustCompile(`^( *)(?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9_][A-Za-z0-9_./\-]*)) *:(?:[ \t]+(.*))?$`)
+
+// configMapRolloutYAMLNode is one key's node in the lines of a YAML file: lines[Start] opens the
+// key, lines[Start:End] are its node, Indent is the key line's indentation, and Inline is what
+// follows the colon on that line, trimmed: "" or a comment for a node whose value is the lines
+// below it.
+type configMapRolloutYAMLNode struct {
+	Start, End, Indent int
+	Key, Inline        string
+}
+
+// block is whether the node's value is the lines below its key's line.
+func (n configMapRolloutYAMLNode) block() bool {
+	return n.Inline == "" || strings.HasPrefix(n.Inline, "#")
+}
+
+// configMapRolloutYAMLContent is whether line holds YAML content: not blank, no comment and no
+// document marker.
+func configMapRolloutYAMLContent(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return trimmed != "" && !strings.HasPrefix(trimmed, "#") && trimmed != "---" && trimmed != "..."
+}
+
+func configMapRolloutYAMLIndent(line string) int { return len(line) - len(strings.TrimLeft(line, " ")) }
+
+// configMapRolloutYAMLChildren is each key's node of the block mapping lines[lo:hi] holds, in file
+// order. A node runs over every line indented deeper than its key, and over the items of a block
+// sequence written at its key's own indentation. A line of the mapping's indentation that opens no
+// key, or a line indented otherwise, is an error: the derivation edits block mappings alone.
+func configMapRolloutYAMLChildren(lines []string, lo, hi int) ([]configMapRolloutYAMLNode, error) {
+	var nodes []configMapRolloutYAMLNode
+	indent := -1
+	for i := lo; i < hi; {
+		if !configMapRolloutYAMLContent(lines[i]) {
+			i++
+			continue
+		}
+		at := configMapRolloutYAMLIndent(lines[i])
+		if indent < 0 {
+			indent = at
+		}
+		if at != indent {
+			return nil, fmt.Errorf("line %d is indented %d spaces where its mapping's keys are indented %d", i+1, at, indent)
+		}
+		match := configMapRolloutYAMLKey.FindStringSubmatch(lines[i])
+		if match == nil {
+			return nil, fmt.Errorf("line %d opens no key of a block mapping", i+1)
+		}
+		node := configMapRolloutYAMLNode{Start: i, Indent: at, Key: match[2] + match[3] + match[4], Inline: strings.TrimSpace(match[5])}
+		last := i
+		for j := i + 1; j < hi; j++ {
+			if !configMapRolloutYAMLContent(lines[j]) {
+				continue
+			}
+			inner := configMapRolloutYAMLIndent(lines[j])
+			if inner > at || (inner == at && node.block() && strings.HasPrefix(strings.TrimSpace(lines[j]), "-")) {
+				last = j
+				continue
+			}
+			break
+		}
+		node.End = last + 1
+		nodes = append(nodes, node)
+		i = node.End
+	}
+	return nodes, nil
+}
+
+// configMapRolloutYAMLFind is the node of the key path names in lines, and how many of path's keys
+// were found on the way: len(path) where the node is found, and otherwise the number of leading
+// keys found, the node then being the last of them (none for 0). A key on the way written in flow
+// style, whose members no line of their own holds, is an error.
+func configMapRolloutYAMLFind(lines []string, path []string) (configMapRolloutYAMLNode, int, error) {
+	lo, hi := 0, len(lines)
+	var found configMapRolloutYAMLNode
+	for depth, key := range path {
+		children, err := configMapRolloutYAMLChildren(lines, lo, hi)
+		if err != nil {
+			return found, depth, err
+		}
+		at := slices.IndexFunc(children, func(n configMapRolloutYAMLNode) bool { return n.Key == key })
+		if at < 0 {
+			return found, depth, nil
+		}
+		found = children[at]
+		if depth < len(path)-1 {
+			if !found.block() {
+				return found, depth + 1, fmt.Errorf("%s is written in flow style on line %d, and the derivation edits block mappings alone", strings.Join(path[:depth+1], "."), found.Start+1)
+			}
+			lo, hi = found.Start+1, found.End
+		}
+	}
+	return found, len(path), nil
+}
+
+// configMapRolloutYAMLValue is node's value as lines writes it: what follows its key's colon and
+// every line of its node below that.
+func configMapRolloutYAMLValue(lines []string, node configMapRolloutYAMLNode) string {
+	return strings.Join(append([]string{node.Inline}, lines[node.Start+1:node.End]...), "\n")
+}
+
+// configMapRolloutYAMLMove is node's lines with its key's line moved to indent and every line
+// below it by as much.
+func configMapRolloutYAMLMove(lines []string, node configMapRolloutYAMLNode, indent int) []string {
+	pad := strings.Repeat(" ", indent)
+	moved := make([]string, 0, node.End-node.Start)
+	for _, line := range lines[node.Start:node.End] {
+		if strings.TrimSpace(line) == "" {
+			moved = append(moved, "")
+			continue
+		}
+		moved = append(moved, pad+line[min(node.Indent, configMapRolloutYAMLIndent(line)):])
+	}
+	return moved
+}
+
+// configMapRolloutSubstitute is the producer's legion.yaml with each environment setting
+// (configMapRolloutEnvironmentKeys) as the fixture's legion.yaml writes it: replaced where both set
+// it, removed where the fixture sets none, and added under its parent where the producer sets none,
+// each key's node moved to the producer's indentation. It answers the substitutions, in the keys'
+// order, and the producer's top-level keys it kept, in file order. A key whose path the producer
+// writes in a form the derivation does not edit is an error, never a key left as it was.
+func configMapRolloutSubstitute(producer, fixture string) (string, []configMapRolloutSubstitution, []string, error) {
+	lines, own := strings.Split(producer, "\n"), strings.Split(fixture, "\n")
+	var substitutions []configMapRolloutSubstitution
+	for _, key := range configMapRolloutEnvironmentKeys {
+		path := strings.Split(key, ".")
+		mine, ownDepth, err := configMapRolloutYAMLFind(own, path)
+		if err != nil {
+			return "", nil, nil, fmt.Errorf("the run's own legion.yaml: %w", err)
+		}
+		node, depth, err := configMapRolloutYAMLFind(lines, path)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		owned, set := ownDepth == len(path), depth == len(path)
+		substitution := configMapRolloutSubstitution{Key: key}
+		if owned {
+			substitution.Fixture = configMapRolloutYAMLValue(own, mine)
+		}
+		if set {
+			substitution.ProducerSHA256 = configMapRolloutSHA256([]byte(configMapRolloutYAMLValue(lines, node)))
+		}
+		switch {
+		case set && owned:
+			substitution.Action = "replaced"
+			lines = slices.Concat(lines[:node.Start], configMapRolloutYAMLMove(own, mine, node.Indent), lines[node.End:])
+		case set:
+			substitution.Action = "removed"
+			lines = slices.Delete(lines, node.Start, node.End)
+		case owned:
+			if depth < len(path)-1 {
+				return "", nil, nil, fmt.Errorf("it has no %s to add %s under", strings.Join(path[:len(path)-1], "."), key)
+			}
+			at, indent := len(lines), 0
+			if depth == 0 {
+				for at > 0 && strings.TrimSpace(lines[at-1]) == "" {
+					at--
+				}
+			} else {
+				at, indent = node.End, node.Indent+2
+				for i := node.Start + 1; i < node.End; i++ {
+					if configMapRolloutYAMLContent(lines[i]) {
+						indent = configMapRolloutYAMLIndent(lines[i])
+						break
+					}
+				}
+			}
+			substitution.Action = "added"
+			lines = slices.Insert(lines, at, configMapRolloutYAMLMove(own, mine, indent)...)
+		default:
+			continue
+		}
+		substitutions = append(substitutions, substitution)
+	}
+	top, err := configMapRolloutYAMLChildren(lines, 0, len(lines))
+	if err != nil {
+		return "", nil, nil, err
+	}
+	kept := []string{}
+	for _, node := range top {
+		if !slices.Contains(configMapRolloutEnvironmentKeys, node.Key) {
+			kept = append(kept, node.Key)
+		}
+	}
+	return strings.Join(lines, "\n"), substitutions, kept, nil
+}
+
 // The ConfigMap rollout proof's files pass the daemon's loader as a `controller: daemon` deployment
 // with the run's environment, for each project a run deploys and each stage, each stage's
 // configured digest is the canonical digest of what its pods consume and its project's bundle
@@ -1212,11 +1805,15 @@ func configMapRolloutRefusals(run configMapRolloutRun, dir string) ([]configMapR
 // reads, each stage differs from before in its ConfigMap values and its digest alone, after
 // changes every family's values and hold the provider file's alone, each stage's operator route
 // serves the model its overlay selects, every invalid bundle the bundle-refusals check builds is
-// refused with its cause's sentinel, both canonical vectors are reproduced, the runtime the file
-// configures builds through sandboxOptions and sandbox.New against an API server standing in for
-// the kind cluster, its launches pass the spawn-spec checks, and a receipt the setup hook prints
-// reads back. Every step is the one the driver's stage and bundle-refusals acts take before
-// anything reaches the cluster.
+// refused with its cause's sentinel, which configMapRolloutSentinels names, both canonical vectors
+// are reproduced, the published mode's stale-digest control differs from the after stage in its
+// config_digest line alone and loads at the before digest, the published mode's derivation of a
+// producer's bundle (the proof's own, written for other addresses and another image) substitutes
+// exactly the environment settings, keeps the binding and loads as the run's fixture, the runtime
+// the file configures builds through sandboxOptions and sandbox.New against an API server standing
+// in for the kind cluster, its launches pass the spawn-spec checks, and a receipt each setup hook
+// prints reads back. Every step is the one the driver's stage, control and bundle-refusals acts
+// take before anything reaches the cluster.
 func TestTheConfigMapRolloutKindProofBuildsItsRuntimeFromItsConfiguration(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1351,12 +1948,153 @@ func TestTheConfigMapRolloutKindProofBuildsItsRuntimeFromItsConfiguration(t *tes
 			if !refusal.Refused {
 				t.Fatalf("%s's invalid bundle %s (%s) was answered %q, not %s", project, refusal.Case, refusal.Cause, refusal.Error, refusal.Want)
 			}
+			if refusal.Manifest == "" {
+				continue
+			}
+			if _, err := configdigest.ReadBundle(refusal.Manifest); !slices.Contains(configMapRolloutSentinels(err), refusal.Want) {
+				t.Fatalf("%s's invalid bundle %s is refused naming the sentinels %v, which leave out %s", project, refusal.Case, configMapRolloutSentinels(err), refusal.Want)
+			}
 		}
 	}
 	for _, vector := range configMapRolloutVectors() {
 		if vector.Error != "" || vector.Digest != vector.Want {
 			t.Fatalf("configdigest.Digest over the %d-record canonical vector is %s (%s), want %s", vector.Records, vector.Digest, vector.Error, vector.Want)
 		}
+	}
+
+	// The published mode's stale-digest control over the proof's own bundle: the after stage's
+	// legion.yaml with its config_digest line alone set to the before stage's digest, which loads.
+	published := runOf(configMapRolloutProject)
+	publishedEnv, err := configMapRolloutEnvLookup(published.daemonEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, err := writeConfigMapRolloutControl(published, "after")
+	if err != nil {
+		t.Fatalf("the stale-digest control of the after stage: %v", err)
+	}
+	afterFile, err := os.ReadFile(published.legionYAML("after"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlFile, err := os.ReadFile(control.LegionYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterObjects, err := readConfigMapRolloutObjects(control.ConfigMaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configMapRolloutSameShape(afterFile, controlFile, afterObjects, afterObjects); err != nil {
+		t.Fatalf("the stale-digest control differs from the after stage beyond its config_digest line:\n%v", err)
+	}
+	afterLines, controlLines := strings.Split(string(afterFile), "\n"), strings.Split(string(controlFile), "\n")
+	for i := range afterLines {
+		if afterLines[i] != controlLines[i] && i+1 != control.Line {
+			t.Fatalf("the stale-digest control differs from the after stage at line %d, and its write names line %d", i+1, control.Line)
+		}
+	}
+	loadedControl, err := config.Load(control.LegionYAML, publishedEnv)
+	if err != nil {
+		t.Fatalf("load the stale-digest control: %v", err)
+	}
+	if got := loadedControl.Runtime.Kubernetes.Pod.ConfigDigest; got != control.BeforeDigest || got == control.AfterDigest {
+		t.Fatalf("the stale-digest control configures config_digest %s, want the before stage's %s, not the after stage's %s", got, control.BeforeDigest, control.AfterDigest)
+	}
+
+	// The published mode's derivation, over the proof's own bundle written for other addresses and
+	// another image, as a producer's bundle names its own deployment, with a top-level port, which
+	// the fixture removes, and no setup hook, which the fixture adds; neither is part of the binding,
+	// so the producer's bundle stays valid.
+	producer := runOf(configMapRolloutProject)
+	producer.Work, producer.Host, producer.Image = t.TempDir(), "192.0.2.20", "ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("b", 64)
+	for _, stage := range configMapRolloutStages {
+		if _, err := writeConfigMapRolloutStage(producer, stage); err != nil {
+			t.Fatalf("write the producer's stage %s: %v", stage, err)
+		}
+		raw, err := os.ReadFile(producer.legionYAML(stage))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		node, depth, err := configMapRolloutYAMLFind(lines, []string{"runtime", "kubernetes", "setup"})
+		if err != nil || depth != 3 {
+			t.Fatalf("the producer's stage %s holds no runtime.kubernetes.setup to leave out (%d keys found): %v", stage, depth, err)
+		}
+		edited := "port: 18080\n" + strings.Join(slices.Delete(lines, node.Start, node.End), "\n")
+		if err := os.WriteFile(producer.legionYAML(stage), []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeConfigMapRolloutBundle(producer, configMapRolloutStages); err != nil {
+		t.Fatal(err)
+	}
+	genuine, err := configdigest.ReadBundle(producer.manifest())
+	if err != nil {
+		t.Fatalf("the producer's bundle: %v", err)
+	}
+	fixture := runOf(configMapRolloutProject)
+	fixture.Work = t.TempDir()
+	if err := writeConfigMapRolloutDaemonEnv(fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range configMapRolloutTokens {
+		if err := os.WriteFile(filepath.Join(fixture.secretsDir(), name), []byte("placeholder-"+name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixtureEnv, err := configMapRolloutEnvLookup(fixture.daemonEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivation, err := deriveConfigMapRolloutBundle(fixture, producer.manifest())
+	if err != nil {
+		t.Fatalf("derive the fixture from the producer's bundle: %v", err)
+	}
+	actions := map[string]string{}
+	for _, substitution := range derivation.Substitutions {
+		actions[substitution.Key] = substitution.Action
+		if (substitution.Action == "added") != (substitution.ProducerSHA256 == "") || (substitution.Action == "removed") != (substitution.Fixture == "") {
+			t.Fatalf("the substitution record of %s, %s, names the producer's value's sha256 %q and the fixture's value %q", substitution.Key, substitution.Action, substitution.ProducerSHA256, substitution.Fixture)
+		}
+	}
+	want := map[string]string{"port": "removed", "runtime.kubernetes.setup": "added"}
+	for _, key := range []string{"state_dir", "bind", "advertise_host", "daemon_url", "operator_token_file", "dispatch_url", "dispatch_token_file",
+		"envoy_url", "envoy_token_file", "nats_urls", "github_apps", "runtime.kubernetes.image", "runtime.kubernetes.storage_class",
+		"runtime.kubernetes.kubeconfig", "runtime.kubernetes.context", "runtime.kubernetes.resources", "runtime.kubernetes.session_store",
+		"runtime.kubernetes.session_dsn_secret", "runtime.kubernetes.repository_cache"} {
+		want[key] = "replaced"
+	}
+	if !maps.Equal(actions, want) {
+		t.Fatalf("the derivation substituted %v, want %v", actions, want)
+	}
+	for _, key := range []string{"project", "controller", "projects", "role_config_files", "pod_update_grace_minutes", "runtime"} {
+		if !slices.Contains(derivation.Kept, key) {
+			t.Fatalf("the derivation kept the producer's keys %v, which leave out %s", derivation.Kept, key)
+		}
+	}
+	if len(derivation.Payloads) != len(configMapRolloutStages) {
+		t.Fatalf("the derivation holds %d payloads, want %d", len(derivation.Payloads), len(configMapRolloutStages))
+	}
+	setup := configMapRolloutHashSetup(genuine)
+	for i, stage := range configMapRolloutStages {
+		held := derivation.Payloads[i]
+		if held.Case != stage || !held.BindingIdentical || held.ProducerYAML == held.FixtureYAML {
+			t.Fatalf("the derivation's payload %d is %+v, want the stage %s with its binding identical and its legion.yaml substituted", i, held, stage)
+		}
+		loaded, err := config.Load(fixture.legionYAML(stage), fixtureEnv)
+		if err != nil {
+			t.Fatalf("load the fixture of the producer's stage %s: %v", stage, err)
+		}
+		if err := configMapRolloutFixtureHolds(fixture, loaded, setup); err != nil {
+			t.Fatalf("the fixture of the producer's stage %s:\n%v", stage, err)
+		}
+	}
+	if _, err := writeConfigMapRolloutControl(fixture, "hold"); err != nil {
+		t.Fatalf("the stale-digest control of the fixture's hold case: %v", err)
+	}
+	if err := configMapRolloutFamilyRefused("Hold"); err == nil {
+		t.Fatal("the family Hold was taken as a stage name")
 	}
 	run := runOf(configMapRolloutProject)
 
@@ -1406,5 +2144,14 @@ func TestTheConfigMapRolloutKindProofBuildsItsRuntimeFromItsConfiguration(t *tes
 	if len(receipts) != 2 || !bytes.Equal(receipts[0].Bytes, value) || receipts[0].PodUID != "0f3c" ||
 		!slices.Equal(receipts[1].Files, []string{configMapRolloutOperatorOverlay, configMapRolloutRoleOverlay}) {
 		t.Fatalf("the receipts read back as %+v", receipts)
+	}
+	// The hash-only reader a run on a producer's bundle names prints "-" where the bytes would be.
+	hashed, err := parseConfigMapRolloutReceipts([]byte(fmt.Sprintf("controller: %s 0f3c %s 2 %s %s -\n",
+		configMapRolloutReceiptMark, claim.RoleController, configMapRolloutModelsPath, hex.EncodeToString(sum[:]))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hashed) != 1 || len(hashed[0].Bytes) != 0 || hashed[0].SHA256 != hex.EncodeToString(sum[:]) || hashed[0].Generation != "2" {
+		t.Fatalf("the hash-only receipt reads back as %+v", hashed)
 	}
 }
