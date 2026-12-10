@@ -2765,7 +2765,7 @@ window rows by their prefix and the API's bound by name, the xid rig's part runs
 package, and the legs' `natscallout_test` runs the auth service's restart storm too:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (forty-five tests in twelve packages, read over paired runs);
+  slowest reading (forty-three tests in twelve packages, read over paired runs);
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
