@@ -87,6 +87,7 @@ go_test(
         "results_test.go",
         "routes_test.go",
         "run_test.go",
+        "runs_test.go",
         "sessions_test.go",
         "spike_observer_test.go",
         "storage_test.go",
