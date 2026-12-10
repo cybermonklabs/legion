@@ -120,6 +120,21 @@ function caretAtPresses(node: Node, offset: number): void {
   restores.push({ mockRestore: () => Reflect.deleteProperty(document, "caretPositionFromPoint") });
 }
 
+/** Presses a button on `element` and does nothing more: one `mousedown`, the primary button's
+ *  first click unless `init` says otherwise. */
+function mouseDownOnly(element: Element, init: MouseEventInit = {}): void {
+  // user-event has no press without its own default, which moves the selection to the press;
+  // the row reads what the page's own handler left before any default runs.
+  fireEvent.mouseDown(element, { button: 0, detail: 1, ...init });
+}
+
+/** Starts a press of `pointerType` on `element`: the `pointerdown` the page reads the press's
+ *  pointer from. */
+function pointerDownOnly(element: Element, pointerType: string): void {
+  // user-event has no pointerdown alone: its press goes on to a mousedown and its default.
+  fireEvent.pointerDown(element, { pointerType });
+}
+
 /** Defines `DEFINED` in the document drawn without an editor, as `d` and the bar's Define do,
  *  then closes Define with Escape, which leaves the words selected; answers the paragraph's
  *  text. */
@@ -266,7 +281,7 @@ test("on a document drawn without an editor, a press inside the words Define lef
   for (const offset of [start, start + "harbour ".length, start + DEFINED.length]) {
     const text = await defineThenEscape();
     caretAtPresses(text, offset);
-    fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+    mouseDownOnly(paragraph);
     if (window.getSelection()?.rangeCount === 0) cleared.push(offset);
   }
   expect(cleared).toEqual([start, start + "harbour ".length, start + DEFINED.length]);
@@ -284,7 +299,7 @@ test("on a document drawn without an editor, a press that is no plain press insi
   caretAtPresses(text, inside);
   const kept: string[] = [];
   const press = (name: string, init: MouseEventInit) => {
-    fireEvent.mouseDown(paragraph, { button: 0, detail: 1, ...init });
+    mouseDownOnly(paragraph, init);
     if (window.getSelection()?.toString() === DEFINED) kept.push(name);
   };
   press("another button", { button: 2 });
@@ -295,9 +310,9 @@ test("on a document drawn without an editor, a press that is no plain press insi
   press("Meta", { metaKey: true });
   paragraph.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
   press("a prevented press", {});
-  fireEvent.pointerDown(paragraph, { pointerType: "touch" });
+  pointerDownOnly(paragraph, "touch");
   press("a touch", {});
-  fireEvent.pointerDown(paragraph, { pointerType: "mouse" });
+  pointerDownOnly(paragraph, "mouse");
   caretAtPresses(text, PARAGRAPH.indexOf(DEFINED) + DEFINED.length + 1);
   press("past the words", {});
   expect(kept).toEqual([
@@ -313,7 +328,7 @@ test("on a document drawn without an editor, a press that is no plain press insi
   ]);
   // The mouse's plain press inside them still clears them.
   caretAtPresses(text, inside);
-  fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+  mouseDownOnly(paragraph);
   expect(window.getSelection()?.rangeCount).toBe(0);
 });
 
@@ -326,9 +341,9 @@ test("on a document drawn without an editor, once other words are selected a pre
   const text = await defineThenEscape();
   caretAtPresses(text, PARAGRAPH.indexOf("crane"));
   selectWordsOf(paragraph, "tide turns");
-  fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+  mouseDownOnly(paragraph);
   expect(window.getSelection()?.toString()).toBe("tide turns");
   selectWordsOf(paragraph, DEFINED);
-  fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+  mouseDownOnly(paragraph);
   expect(window.getSelection()?.toString()).toBe(DEFINED);
 });

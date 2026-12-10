@@ -412,6 +412,7 @@ for (const place of PLACES) {
     if (place.access === "edit") await placeCaret(page, "after", "breakwater");
     if (place.drawing === "editor") await keepDocumentView(page, editor);
     await recordPopoverOpening(page);
+    // One read is the case itself: the selection, the key and the move all run in one task.
     const pressed = await editor.evaluate(
       (root, { after, at, key, readsProseMirror }) => {
         const view = readsProseMirror ? window.__unreadCaretView : undefined;
