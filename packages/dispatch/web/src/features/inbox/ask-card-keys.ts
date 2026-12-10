@@ -95,8 +95,8 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
  * and with the labels of the card's menu: `lead` first (`1`–`9` and Enter, `askCardLeadKeys`),
  * then `r` Rewrite, `b` Ask back, `a` Hand this question to, `n` Decline to answer, `d` Define
  * selected words, `q` Quote reply, `w` the original wording, and, from the answer box, the
- * modified Enter that sends and Escape, which leaves Ask back. `card` names the card in hand, or
- * null for none. The ask body pushes the `ask` scope itself while the focus is inside its card
+ * modified Enter that sends. `card` names the card in hand, or null for none. The ask body pushes
+ * the `ask` scope itself while the focus is inside its card
  * (`AskBody`, `appKeymap.pushScope`), and the Inbox pushes it above its own (`useKeymapScope`),
  * so these act before the host's keys. A host drawn in a dialog (the Inbox's drawer) registers
  * them in `scope`, the dialog's, which is the one scope a dialog consults.

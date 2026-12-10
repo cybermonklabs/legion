@@ -1060,6 +1060,51 @@ for (const { name, open, pick, words } of [
   });
 }
 
+test("discarding a kept question back from b releases the hold on Answer", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(keyedPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBackWithB("Ship", "Which region?");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(keyedPage(client, open));
+  try {
+    const note = await screen.findByText(S4_CLARIFICATION);
+    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+    await userEvent.setup().click(
+      within(note.parentElement?.parentElement as HTMLElement).getByRole("button", {
+        name: "Discard",
+      })
+    );
+    await waitFor(() => expect(screen.queryByText(S4_CLARIFICATION)).toBeNull());
+    const answer = screen.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(answer).not.toHaveAttribute("aria-disabled");
+    await userEvent.setup().click(answer);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ selected: ["Ship"], text: "Which region?" })
+    );
+  } finally {
+    act(() => writes.clear());
+    second.unmount();
+  }
+});
+
 // A question back from `b` that the reader stopped past SEND_DEADLINE_MS may have been sent:
 // while the box still holds its words they are that question back's, and Answer refuses them
 // over the pick, until its Retry lands, under the question back's own key.

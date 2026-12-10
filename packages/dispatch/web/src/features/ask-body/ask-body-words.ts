@@ -126,7 +126,7 @@ export const ASK_FORM_WORDS = Object.freeze({
     answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
     question_back:
-      "Your question back was not sent. Retry it, or change the words to send them as your answer.",
+      "Your question back was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.",
   } as const),
   reason_required: "Reason (required)",
   save_answer: "Save answer",
