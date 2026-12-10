@@ -487,35 +487,19 @@
     "pi-notice.jsonl": {
       "lines": 4,
       "conversation": 3,
-      "notice": [
-        1
-      ],
-      "noticeLike": [
-        1
-      ],
-      "later": [
-        3
-      ],
-      "calibration": [
-        4
-      ],
+      "notice": [1],
+      "noticeLike": [1],
+      "later": [3],
+      "calibration": [4],
       "probe": []
     },
     "claude-notice.jsonl": {
       "lines": 4,
       "conversation": 3,
-      "notice": [
-        1
-      ],
-      "noticeLike": [
-        1
-      ],
-      "later": [
-        3
-      ],
-      "calibration": [
-        4
-      ],
+      "notice": [1],
+      "noticeLike": [1],
+      "later": [3],
+      "calibration": [4],
       "probe": []
     },
     "pi-baseline.jsonl": {
@@ -523,12 +507,8 @@
       "conversation": 2,
       "notice": [],
       "noticeLike": [],
-      "later": [
-        1
-      ],
-      "calibration": [
-        3
-      ],
+      "later": [1],
+      "calibration": [3],
       "probe": []
     },
     "claude-baseline.jsonl": {
@@ -536,12 +516,8 @@
       "conversation": 2,
       "notice": [],
       "noticeLike": [],
-      "later": [
-        1
-      ],
-      "calibration": [
-        3
-      ],
+      "later": [1],
+      "calibration": [3],
       "probe": []
     },
     "shared-head.log": {

@@ -642,6 +642,36 @@ func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID stri
 	})
 }
 
+// requireSettledBefore requires the answer to sessionID's frame of seq to have settled its message,
+// read off the consumer once it processed the done of a later frame, the fence at fenceSeq, and then
+// waits for the fence to be acknowledged too (awaitAcked). The caller delivers the fence, so it
+// awaits an acknowledgement until its done, and answers it after seq's frame, on the connection that
+// answered seq's. Answers published in order on one connection reach the relay in that order, on its
+// one reply subscription, whose callback (sessionRelays.onReply) runs one at a time and acknowledges
+// a frame on its done. So once the consumer processed the fence's done it holds at most seq's message
+// for an acknowledgement, which the wait for at most one pending takes; and an answer that settles
+// seq's message is processed first, so while that message awaits an acknowledgement the fence does
+// too, and the wait ends with the ack floor past seq. An answer that settled nothing therefore fails
+// on what the consumer holds, at once, not at the shared give-up.
+func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
+	t.Helper()
+	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info, info.NumAckPending <= 1
+	})
+	if info.AckFloor.Stream < seq {
+		t.Fatalf("the answer to the frame of %d settled nothing: once the consumer of %s processed the done of the frame after it (%d), %d messages await an acknowledgement and the ack floor is %d, want everything through %d acknowledged",
+			seq, sessionID, fenceSeq, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+	awaitAcked(t, consumers, sessionID, fenceSeq)
+}
+
 // A frame the session holds unwritten (received and progress, no done, as a side question held
 // over a turn) does not delay the receipt of the frames after it, which are written and done. When
 // the session restarts mid-hold and registers with a new epoch, the relay restarts at the ack floor
