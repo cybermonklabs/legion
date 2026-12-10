@@ -10452,7 +10452,7 @@ describe("the register requests an architect's call builds at its first use", ()
     return { answer, atStart, atCall, result, sent };
   };
 
-  test("register_gate builds its request at its first call, which the architect's start never used, and registers the document", async () => {
+  test("register_gate uses its request at its first call, which the architect's start never used, and registers the document", async () => {
     const artifactId = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
     const { answer, atStart, atCall, result, sent } = await firstCall(
       "register_gate",
@@ -10474,7 +10474,7 @@ describe("the register requests an architect's call builds at its first use", ()
     });
   });
 
-  test("register_plan builds its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
+  test("register_plan uses its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
     const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
     const { answer, atStart, atCall, result, sent } = await firstCall(
       "register_plan",
