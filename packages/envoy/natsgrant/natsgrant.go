@@ -167,15 +167,16 @@ func sessionConsumerCalls() []string {
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
-// (listenerGrant), then the session consumers' calls (sessionConsumerCalls), the reads of the
-// Legion daemons' task bucket (KVRead of legiontasks.Bucket) and the census bucket's calls
-// (Census), which only this set and the sets built on it hold: ListenerHost, WebhookListener and
-// WebhookListenerHost hold all three, and Edge the session consumers' calls alone. A hub that
-// renders this set for its own listener gives that listener consumer delivery, the task relay and
-// the census store; a listener connecting as a host or Dispatch user has none of them, and has no
-// session of its own registered at all: every registration it cannot give a consumer is refused by
-// name and writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane:
-// the listener that receives GitHub's webhook takes WebhookListener instead.
+// (listenerGrant), then the session consumers' calls (sessionConsumerCalls), the read of the
+// stream's consumer names (migrationNames), the reads of the Legion daemons' task bucket (KVRead of
+// legiontasks.Bucket) and the census bucket's calls (Census), which only this set and the sets
+// built on it hold, but for the read of the names, which Dispatch holds too: ListenerHost,
+// WebhookListener and WebhookListenerHost hold all of them, and Edge the session consumers' calls
+// alone. A hub that renders this set for its own listener gives that listener consumer delivery,
+// the task relay and the census store; a listener connecting as a host or Dispatch user has none of
+// them, and has no session of its own registered at all: every registration it cannot give a
+// consumer is refused by name and writes nothing. It keeps the listener grant's deny of Dispatch's
+// lane and GitHub's lane: the listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // The task relay (cmd/listener's taskRelay) opens and watches the task bucket but never creates or
 // writes it: the reads are the bucket's stream info (the open, and the epoch it reads, the stream's
@@ -192,10 +193,24 @@ func sessionConsumerCalls() []string {
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
+	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRead(legiontasks.Bucket)...)
 	grant.Publish = append(grant.Publish, Census()...)
 	return grant
 }
+
+// migrationNames is the read of a page of the notification stream's consumer names
+// (bus.StreamConsumerNamesSubject), the one stream's alone, with which a start that owns the stream
+// lists its consumers when it moves the role lanes off a stream an older listener made with them
+// (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. The
+// starts that own the stream are the listener's and Dispatch's (bus.ConnectOwningStream), so
+// Listener and Dispatch hold it, each beside its other grants rather than in listenerGrant, which
+// Host is built on too: a host's sessions share Host's user and list no consumer, and neither the
+// session's sets nor Host hold it. Edge, built on Listener, takes it out, since an edge listener
+// owns no stream. It reads names alone, no consumer's configuration; the read and the update of
+// each consumer the migration then makes keep their own grants' reach, so Dispatch's start is
+// refused the read of a consumer that is not its own (Dispatch) and the start returns that refusal.
+const migrationNames = bus.StreamConsumerNamesSubject
 
 // Census are the calls of the census bucket (bus.CensusBucket) that the census store of a listener
 // that gives its sessions consumer delivery makes (internal/censusstate), which only Listener and
@@ -354,6 +369,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // startCensusStore): only a listener that gives its sessions consumer delivery under a listener
 // grant counts the stream.
 //
+// It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
+// session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
+// one and lists no consumer.
+//
 // Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
 // An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
 // take a lane off. Its publish list names neither lane, so the deny refuses nothing that list
@@ -447,6 +466,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, KVRead(legiontasks.Bucket)...)
 	removed = append(removed, Census()...)
+	removed = append(removed, migrationNames)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -664,8 +684,11 @@ func DispatchDurables() []string {
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// every session's agent stream control subject, the document-room subjects, and last the read of
+// the stream's consumer names (migrationNames), which envoy-dispatch's start, an owning one,
+// lists the consumers of a stream that still carries the role lanes with. It reads no consumer but
+// its own durables and its listener's, so that start is refused the read of the first other
+// consumer it lists, and returns the refusal. Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -701,7 +724,7 @@ func Dispatch(machineID string) Permissions {
 		)
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

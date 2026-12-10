@@ -229,6 +229,13 @@ through it is not registered at all and receives nothing until its listener's gr
 session consumers. Every set above subscribes to the role lanes in the queue group every listener
 shares, `envoy-roles`, beside the machine's own, since each user runs a listener.
 
+The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
+the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which the start of a listener or
+of `envoy-dispatch` that moves the role lanes off a stream an older listener created with them
+lists the stream's consumers. A `machineId` or `sessionUser` user holds none of it, and an edge
+listener's grant takes it out.
+
 `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
 other set, also hold the reads of the task bucket `legion_tasks`, the delivered copy of each
 Legion daemon's record of each claim's current task: its stream's info, its direct and
@@ -926,6 +933,12 @@ The release that adds the census bucket `envoy_census` adds its calls and its pu
 while every other set gains nothing of it; it likewise changes the rendered users of every hub with
 a `listener` or a `listenerMachineId` user and replaces such a hub's VM once, and a hub with
 neither keeps its VM.
+The release that adds the read of the stream's consumer names,
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, adds it to `ListenerPermissions`, and so to
+`ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
+while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
+rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
+and replaces such a hub's VM once, and a hub with none of them keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

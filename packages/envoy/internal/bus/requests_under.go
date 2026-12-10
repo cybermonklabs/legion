@@ -50,7 +50,3 @@ func (r contextRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOp
 func (r contextRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	return r.JetStreamContext.UpdateConsumer(stream, cfg, r.with(opts)...)
 }
-
-func (r contextRequests) ConsumerNames(stream string, opts ...nats.JSOpt) <-chan string {
-	return r.JetStreamContext.ConsumerNames(stream, r.with(opts)...)
-}

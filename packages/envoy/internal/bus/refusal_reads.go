@@ -32,8 +32,10 @@ func jsAPI(kind string, names ...string) string {
 // consumer. It is the one path for those: the client's own JetStream context is one (install,
 // ensureConnWithContext), and EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue, the stream's ensure
 // and the stream's subject read take one over the context their caller hands them. A context
-// already wrapped is returned as it is. Every other method is js's own: ConsumerNames, since its
-// list reports no error a refusal could answer; Publish and the asynchronous publishes, which the
+// already wrapped is returned as it is. Every other method is js's own: the listing methods, such
+// as ConsumerNames, which no path of this package calls, since their list reports no error a
+// refusal could answer (a start's migration lists the consumers with a page request that reads the
+// refusal itself, consumerNamesOn); Publish and the asynchronous publishes, which the
 // bus makes for every message it stores and whose refusal they read off the same record
 // themselves, as the refusal arrives (sendStored, window.acknowledged);
 // GetLastMsg, a read of one key that GetFromLeader reads the record for after the read

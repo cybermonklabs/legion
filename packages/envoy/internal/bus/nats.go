@@ -1404,10 +1404,12 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // caps at a default of its own. ctx ends the ensure's waits on the server, which the start's hang
 // guard bounds too (ensureStreamWithConfig); the guard is the client's (WithStartHangGuard,
 // ownStartGuard), and it and the limits of the ensure's reads run on the client's clock
-// (WithClock), each carried by ctx (withStartGuard, withWaitClock).
-func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
+// (WithClock), each carried by ctx (withStartGuard, withWaitClock). pages is the page sender of the
+// stream's consumer names on the connection js sends on, which a move of the role lanes off the
+// stream lists the consumers through (ensureStreamWithConfig).
+func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -1452,13 +1454,16 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 // ensureStreamReported ensures the stream through js with what conn's server reports it is
 // (Client.connectedDefaultsAnUnsetCap), waiting for that report until versionCtx is done or
 // natsversion.VersionWait passes; a connection that reports none in that time ensures nothing and
-// answers the error. ctx ends the ensure itself, made for at (ensureStream).
+// answers the error. ctx ends the ensure itself, made for at (ensureStream). The ensure lists the
+// stream's consumers, when it moves the role lanes off the stream, with the page sender on conn
+// itself, owned by c (consumerNamesOn): the constructor ensures the stream on the connection it is
+// installing, before conn is c's Conn and before clientOwning can find c by it (install).
 func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
 		return err
 	}
-	return c.ensureStream(ctx, c.readsOwnRefusals(conn, js), defaultsAnUnsetCap, at)
+	return c.ensureStream(ctx, c.readsOwnRefusals(conn, js), consumerNamesOn(c, conn), defaultsAnUnsetCap, at)
 }
 
 // lookOnce is a context already done, for a read of the server version that must not wait: given

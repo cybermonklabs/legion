@@ -89,7 +89,9 @@ func Reconnecting(err error) error {
 // error it returns while nats.go connects or reconnects that connection as the ErrReconnecting it
 // is. It is the one place this package names the error of such a request, so no call through the
 // context names it again. Every other method is the context's own: a publish names its own error
-// (Client.refused, window.unsent), and ConsumerNames answers no error.
+// (Client.refused, window.unsent). No path of this package calls a listing method, whose list
+// answers no error: a start's migration lists the stream's consumers with a page request of its own,
+// which returns each page's error (consumerNamesOn).
 //
 // conn is the connection the context sends on, whose state namedWith reads. operations is the bank
 // each method counts its outcome in, once per call (countedOperation), under the fixed caller of

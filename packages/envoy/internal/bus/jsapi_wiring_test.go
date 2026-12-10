@@ -152,16 +152,32 @@ func (r *apiRig) twin(t *testing.T, options ...ConnectOption) *Client {
 	return client
 }
 
+// flushedSubjects is the subject of each request the rig's recorder gave the rig's client, once the
+// server has received every request the client sent before it (Flush) and the recorder has
+// recorded every request the server received by then (Recorder.Flush).
+func (r *apiRig) flushedSubjects(t *testing.T) []string {
+	t.Helper()
+	if err := r.client.Connection().Flush(); err != nil {
+		t.Fatalf("flush the rig's client: %v", err)
+	}
+	if err := r.recorder.Flush(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the recorder: %v", err)
+	}
+	return r.recorder.Subjects()[apiRigInbox]
+}
+
 // row runs call as a subtest named name and requires the counts call moved in the rig's bank to be
 // want, exactly. Where the rig records, the server's requests of each family under the client's
 // inbox are at least the answers counted and at most the attempts less the proved refusals:
-// equal to both for a row whose every request was answered.
+// equal to both for a row whose every request was answered. A request the test sends between two
+// rows reaches the recorder in its own time, so the row flushes it in before it reads where its
+// own requests start, and it falls in no row's requests.
 func (r *apiRig) row(t *testing.T, name string, want map[string]uint64, call func(t *testing.T)) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
 		recorded := 0
 		if r.recorder != nil {
-			recorded = len(r.recorder.Subjects()[apiRigInbox])
+			recorded = len(r.flushedSubjects(t))
 		}
 		before := bankCounts(r.bank)
 		call(t)
@@ -172,14 +188,8 @@ func (r *apiRig) row(t *testing.T, name string, want map[string]uint64, call fun
 		if r.recorder == nil {
 			return
 		}
-		if err := r.client.Connection().Flush(); err != nil {
-			t.Fatalf("flush the rig's client: %v", err)
-		}
-		if err := r.recorder.Flush(testnats.Context(t)); err != nil {
-			t.Fatalf("flush the recorder: %v", err)
-		}
 		seen := map[string]uint64{}
-		for _, subject := range r.recorder.Subjects()[apiRigInbox][recorded:] {
+		for _, subject := range r.flushedSubjects(t)[recorded:] {
 			seen[JetStreamAPIFamily(subject)]++
 		}
 		answers, sent := map[string]uint64{}, map[string]uint64{}
@@ -485,6 +495,11 @@ func TestEveryLibraryMethodThatSendsAnAPIRequestIsCounted(t *testing.T) {
 	rig.row(t, "ListConsumers pages the consumer list raw", countsOf(rawAnswered("CONSUMER.LIST", "census", "none", 1), operation("census", "api", "success", "none", 1)), func(t *testing.T) {
 		if _, err := consumers.ListConsumers(ctx); err != nil {
 			t.Fatalf("list the consumers: %v", err)
+		}
+	})
+	rig.row(t, "a start's migration lists the consumer names a raw page at a time", countsOf(rawAnswered("CONSUMER.NAMES", "stream_subjects", "none", 1), operation("stream_subjects", "api", "success", "none", 1)), func(t *testing.T) {
+		if names, err := listConsumerNames(ctx, consumerNamesOn(rig.client, rig.client.Connection())); err != nil || len(names) == 0 {
+			t.Fatalf("list the stream's consumer names: %v, %v", names, err)
 		}
 	})
 	var pull *CensusPull
