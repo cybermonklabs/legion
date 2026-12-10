@@ -156,8 +156,13 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo)})
-			names[attributes.CICheck] = struct{}{}
+			name := attributes.CICheck
+			if attributes.CITarget != "" {
+				name = attributes.CITarget
+			} else {
+				names[name] = struct{}{}
+			}
+			proved = append(proved, provedCI{check: &checks[index], name: name, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo), target: attributes.CITarget, test: attributes.CITest})
 		}
 	}
 	if len(proved) == 0 {
@@ -178,6 +183,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var heads []delivery.NewestHead
 	readAt := map[ciHeadKey]int{}
 	for _, p := range proved {
+		if p.target != "" {
+			continue
+		}
 		for _, head := range sets[p.scope].heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			if _, held := readAt[key]; !held {
@@ -208,6 +216,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(set.heads))
 		for _, head := range set.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if p.target != "" {
+				answer, result, err := s.ciTargetAnswer(ctx, *p.check, head, p.target, p.test, words)
+				if err != nil {
+					return nil, err
+				}
+				atHead[key] = answer
+				if result != nil {
+					p.check.Results = append(p.check.Results, *result)
+				}
+				continue
+			}
 			read := reads[readAt[key]]
 			job := jobs[p.check.BlockID][key]
 			switch {
@@ -491,10 +510,12 @@ func newerResultFirst(a, b model.CheckResult) int {
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names.
 type provedCI struct {
-	check *model.CheckBlock
-	name  string
-	repo  string
-	scope string
+	check  *model.CheckBlock
+	name   string
+	repo   string
+	scope  string
+	target string
+	test   string
 }
 
 // ciRepoScope is the scope of the repository whose heads alone a check is read at and compared
@@ -731,6 +752,10 @@ func ciUnconcluded(check model.CheckBlock, name string, head *delivery.NewestHea
 	}
 	if head != nil {
 		ci.Commit, ci.Repo = head.HeadSHA, head.Repo
+	}
+	if target := docs.CheckAttributesOfBlock(check).CITarget; target != "" {
+		ci.Target, ci.Test = target, docs.CheckAttributesOfBlock(check).CITest
+		ci.Line = fmt.Sprintf("- Check %s (%s): Bazel target %s has no result (%s). %s", check.BlockID, check.When, target, ciCase, detail)
 	}
 	return ci
 }

@@ -173,6 +173,7 @@ jobs:
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}

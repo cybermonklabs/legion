@@ -113,6 +113,7 @@ jobs:
       - name: Two-process tests of the Dispatch server
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-multiprocess
           changes: ${{ inputs.ci-ok-changes }}

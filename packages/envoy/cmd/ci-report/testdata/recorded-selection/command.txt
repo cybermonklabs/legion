@@ -1,0 +1,44 @@
+Repository: https://github.com/cybermonklabs/legion
+Run: https://github.com/cybermonklabs/legion/actions/runs/48383605490
+Run ID: 48383605490; attempt: 1; event: pull_request
+Entry workflow: .github/workflows/ci.yaml
+Run head: d804ade23bd9b35c68f9a09bfdc866513179a95a
+Tested tree: 54469a1a8726af6dd3d61cadae835992999a6ef1
+Compared base: 843acbaa181a3a27152f30c7c6799c7d97766d39
+Base evidence: event-fields.pull_request.base_sha and the immutable tested merge's first parent agree. The tested source's edited-migrations-base.sh uses that first parent for a pull_request run; no historical position of main is claimed.
+
+Capture commands:
+gh api repos/cybermonklabs/legion/actions/runs/48383605490 --jq '{id,html_url,run_attempt,event,head_sha,run_started_at,path}'
+gh api repos/cybermonklabs/legion/git/commits/54469a1a8726af6dd3d61cadae835992999a6ef1 --jq '{sha,parents:[.parents[].sha]}'
+gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48383605490/artifacts?per_page=100'
+gh run download 48383605490 --repo cybermonklabs/legion --name bazel-reached --dir capture/48383605490/bazel-reached
+gh run download 48383605490 --repo cybermonklabs/legion --name bazel-affected --dir capture/48383605490/bazel-affected
+gh run download 48383605490 --repo cybermonklabs/legion --name event-fields --dir capture/48383605490/event-fields
+
+Actual artifact metadata:
+16328465172 bazel-reached 3917 bytes expires_at=2026-12-16T19:37:40Z expired=false
+16325894669 bazel-affected 1395 bytes expires_at=2026-12-16T19:37:41Z expired=false
+16326754866 event-fields 353 bytes expires_at=2026-12-16T19:37:42Z expired=false
+
+The tested source graph was captured in an isolated build job on 2026-12-09, 22:59:41Z to 23:01:58Z. Bazel 8.9.0 linux-x86_64 SHA-256: bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa.
+git checkout --detach 54469a1a8726af6dd3d61cadae835992999a6ef1
+bash bazel/bazel-select.sh units > units.json
+bazel --batch --host_jvm_args=-Xmx1536m query --loading_phase_threads=1 'kind(".*_test rule", //...)' --output=streamed_jsonproto > graph.raw.jsonl
+PYTHONPATH=bazel python3 -c 'import json; from bazel_patterns import expression; units=json.load(open("units.json")); print(" + ".join("tests("+expression(unit["patterns"])+")" for own in units.values() for unit in own.values() if any(step["command"]=="test" for run in unit["runs"] for step in run["steps"])))' > ci-tests.query
+bazel --batch --host_jvm_args=-Xmx1536m query --loading_phase_threads=1 --query_file=ci-tests.query --output=streamed_jsonproto > ci-test-graph.raw.jsonl
+jq -c '{type,rule:{name:.rule.name,ruleClass:.rule.ruleClass,attribute:[.rule.attribute[]? | select(.name=="tags")]}}' graph.raw.jsonl > graph/graph.jsonl
+jq -c '{type,rule:{name:.rule.name,ruleClass:.rule.ruleClass,attribute:[.rule.attribute[]? | select(.name=="tags")]}}' ci-test-graph.raw.jsonl > graph/ci-test-graph.jsonl
+The projection omits source locations and unrelated rule attributes; target identities, rule kinds and all tags are unchanged. ci-test-graph is the exact union of the captured CI test units, not the broader //... graph.
+
+SHA-256:
+ee9fb260ae0e7b77ce81430409e6940a2db07dfa89427ad21570f73b2c0e354c graph.raw.jsonl (retained outside the public fixture)
+64f9a9409c5ec8ac3111667faeeec0081bfd0569d5bcfccd8b05d87601c0dbe0 ci-test-graph.raw.jsonl (retained outside the public fixture)
+04987d87f4d7a1c3d82fcbfd6c51cd9d0343120cf6f97d078b8738023baac1df graph/graph.jsonl
+76c5c89bce994727872a52483b1e1d4783d6d7febf150b4b9ba529f13d285a8d graph/ci-test-graph.jsonl
+a16f86411720afa03b805e290a23b2c81e3ce9a3a9bd2be81fd62d5ac416a411 graph/ci-tests.query
+eeda57a01ff84f97c2387bf4e6672a516d3240989e34bb50520b298da052287c graph/units.json
+aa03d50c48109e19b412e8a1f8f8fcfc83c3dbd7e0271ede1c93d98154011599 bazel-affected/bazel-diff.txt
+a21479d956aa2d00588352797eeb74c5507fe42787c54d0659ad8bc2f57cbf78 bazel-affected/reached.txt
+d86e99800c47fdc66d46ea560dddeb16a3b014a5077f58a550757f0dda36b001 event-fields/event-fields.json
+
+The source predates selection.json transport. Its per-unit reached files are genuine captured input. Tests construct the new snapshot from those records and this exact tested-source CI universe; the snapshot is a replay output, not an artifact claimed to have existed in that run. No plan.json or answer.json artifact was available from the source run.

@@ -265,18 +265,28 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
           flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       - name: Build the earlier releases for reached two-build tests
+        id: direct-bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] == null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+        run: .github/scripts/bazel-test-direct.sh dispatch-two-builds dispatch-two-builds prerequisites --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+      - name: Report the prerequisite target observations
+        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-bazel.outputs.results }}
+          unit: dispatch-two-builds
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -305,6 +315,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
@@ -358,6 +369,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
@@ -505,10 +517,19 @@ jobs:
       # for the earlier releases it builds above; what this build reads of this tree is in the
       # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
       - name: Build this tree as the previous build
+        id: direct-bazel
         env:
           PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: bazel test --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
+        run: .github/scripts/bazel-test-direct.sh dispatch-two-builds same previous-build --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
+      - name: Report this tree's previous-build target observations
+        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-bazel.outputs.results }}
+          unit: same
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -530,6 +551,7 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}

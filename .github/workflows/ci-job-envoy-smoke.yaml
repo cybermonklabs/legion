@@ -124,14 +124,24 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: smoke-image
           flags: --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE
       - name: Build the listener image for downstream reached tests
+        id: direct-image
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
-        run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+        run: .github/scripts/bazel-test-direct.sh envoy-smoke smoke-image prerequisite --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+      - name: Report the prerequisite image target observations
+        if: ${{ !cancelled() && steps.direct-image.outputs.invoked == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-image.outputs.results }}
+          unit: smoke-image
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
       # be determined, and the listing shows the image ships both files. The grep prints the
       # section of the notices that holds ce-noslop's MIT license, which ships because
@@ -150,6 +160,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
@@ -161,14 +172,24 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] != null
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: heldport-image
           flags: --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE
       - name: Build the held-port listener image for reached pulumi-host tests
+        id: direct-heldport
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
-        run: bazel test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
+        run: .github/scripts/bazel-test-direct.sh envoy-smoke heldport-image prerequisite --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
+      - name: Report the prerequisite held-port target observations
+        if: ${{ !cancelled() && steps.direct-heldport.outputs.invoked == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-heldport.outputs.results }}
+          unit: heldport-image
       # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
       # runner's Docker, on the held-port image built above and on the docker provider the plugin's
       # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
@@ -207,6 +228,7 @@ jobs:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}

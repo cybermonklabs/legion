@@ -102,6 +102,10 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
+  dispatch-results:
+    description: The caller's DISPATCH_RESULTS configuration for the one existing reporting action.
+    required: false
+    default: ""
 outputs:
   labels:
     description: >-
@@ -233,6 +237,7 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
+        echo 'invoked=true' >> "$GITHUB_OUTPUT"
         bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" \
           --target_pattern_file="$out/targets.txt"
@@ -245,6 +250,7 @@ runs:
       env:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
         COMMAND: ${{ inputs.command }}
+        FLAGS: ${{ inputs.flags }}
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
@@ -255,19 +261,8 @@ runs:
           mkdir -p "$evidence"
           cp "$OUT/bep.json" "$evidence/bep.json"
         fi
-        jq -c 'select(.id.testResult) |
-          {id: .id.testResult, status: .testResult.status,
-           execution: (if .testResult.cachedLocally then "reused-local"
-                       elif .testResult.executionInfo.cachedRemotely then "reused-remote"
-                       else "executed" end)}' "$OUT/bep.json" > "$OUT/test-results.jsonl"
-        jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
-          sed 's|^file://||' | while IFS= read -r log; do
-            dir=$(dirname -- "$log")
-            [ -d "$dir" ] || continue
-            relative=${dir#*/testlogs/}
-            mkdir -p "$OUT/testlogs/$relative"
-            cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
-          done
+        read -r -a flags <<<"$FLAGS"
+        .github/scripts/bazel-target-capture.sh "$OUT" "${flags[@]}"
 
     # Read each result's own log, so shards and attempts stay distinct rather than borrowing
     # another result's top-level test.log. A result executed in this invocation becomes current-run
@@ -352,11 +347,24 @@ runs:
                 if $elapsed != null and (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
                 then .Elapsed = $elapsed else . end
               ' > "$into/$file"
+            mkdir -p "$OUT/cases"
+            cp "$into/$file" "$OUT/cases/$file"
+            jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' >> "$OUT/go-cases.jsonl"
             if [ "$kind" = executed ]; then
               jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
                 >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
             fi
           done
+
+    # The report runs after failed tests too; a result comes from Bazel, not this step's outcome.
+    - name: Report this invocation's target observations
+      if: ${{ !cancelled() && inputs.command == 'test' && inputs.list-only != 'true' && steps.run.outputs.invoked == 'true' }}
+      continue-on-error: true
+      uses: ./.github/actions/dispatch-results
+      with:
+        config: ${{ inputs.dispatch-results }}
+        bazel-results: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        unit: ${{ inputs.unit }}
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the

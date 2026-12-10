@@ -1,0 +1,545 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+)
+
+// bazelEvent reads only attribution metadata and output references from BEP.
+// Status/execution observations come from the existing test-results.jsonl
+// produced by bazel-test, and are checked against their own BEP identities.
+type bazelEvent struct {
+	ID struct {
+		Result     *citarget.ResultID `json:"testResult"`
+		Configured *struct {
+			Label string `json:"label"`
+		} `json:"targetConfigured"`
+		Summary *struct {
+			Label         string                   `json:"label"`
+			Configuration citarget.ConfigurationID `json:"configuration"`
+		} `json:"testSummary"`
+	} `json:"id"`
+	Configured struct {
+		Kind string   `json:"targetKind"`
+		Tags []string `json:"tag"`
+	} `json:"configured"`
+	Result struct {
+		Status    string `json:"status"`
+		Local     bool   `json:"cachedLocally"`
+		Execution struct {
+			Remote bool `json:"cachedRemotely"`
+		} `json:"executionInfo"`
+		Outputs []struct {
+			Name string `json:"name"`
+			URI  string `json:"uri"`
+		} `json:"testActionOutput"`
+	} `json:"testResult"`
+	Summary struct {
+		Status string `json:"overallStatus"`
+		Runs   int    `json:"runCount"`
+		Shards int    `json:"shardCount"`
+		Total  int    `json:"totalRunCount"`
+	} `json:"testSummary"`
+}
+
+type configuredTarget struct {
+	kind string
+	tags []string
+}
+
+func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportInput, error) {
+	configurationData, err := os.ReadFile(filepath.Join(directory, "configs.json"))
+	if err != nil {
+		return nil, fmt.Errorf("read invocation's declared --config set: %w", err)
+	}
+	var configurations []string
+	if err := json.Unmarshal(configurationData, &configurations); err != nil || configurations == nil {
+		return nil, fmt.Errorf("invocation's declared --config set is not a complete JSON array")
+	}
+	bep, err := os.Open(filepath.Join(directory, "bep.json"))
+	if err != nil {
+		return nil, fmt.Errorf("read Bazel build events: %w", err)
+	}
+	defer bep.Close()
+	configured := map[string]configuredTarget{}
+	results := map[citarget.ResultID]bazelEvent{}
+	var summaries []citarget.Summary
+	decode := json.NewDecoder(bep)
+	for {
+		var event bazelEvent
+		if err := decode.Decode(&event); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("malformed or partial Bazel build events: %w", err)
+		}
+		if event.ID.Configured != nil {
+			configured[citarget.NormalizeLabel(event.ID.Configured.Label)] = configuredTarget{event.Configured.Kind, event.Configured.Tags}
+		}
+		if event.ID.Result != nil {
+			id := *event.ID.Result
+			id.Label = citarget.NormalizeLabel(id.Label)
+			if _, repeated := results[id]; repeated {
+				return nil, fmt.Errorf("BEP repeats result identity %+v", id)
+			}
+			results[id] = event
+		}
+		if event.ID.Summary != nil {
+			// Bazel omits its default single run/shard, as the captured BEP
+			// fixtures do; these are protocol defaults, not missing results.
+			runs, shards := max(1, event.Summary.Runs), max(1, event.Summary.Shards)
+			summaries = append(summaries, citarget.Summary{Label: citarget.NormalizeLabel(event.ID.Summary.Label), Configuration: event.ID.Summary.Configuration.ID, Status: event.Summary.Status, Runs: runs, Shards: shards, Total: event.Summary.Total})
+		}
+	}
+	recordFile, err := os.Open(filepath.Join(directory, "test-results.jsonl"))
+	if err != nil {
+		return nil, fmt.Errorf("read Bazel's captured per-result records: %w", err)
+	}
+	defer recordFile.Close()
+	var records []citarget.Record
+	seen := map[citarget.ResultID]bool{}
+	recordsDecoder := json.NewDecoder(recordFile)
+	for {
+		var record citarget.Record
+		if err := recordsDecoder.Decode(&record); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("malformed per-result record: %w", err)
+		}
+		record.ID.Label = citarget.NormalizeLabel(record.ID.Label)
+		event, present := results[record.ID]
+		if !present || seen[record.ID] {
+			return nil, fmt.Errorf("per-result identity %+v is absent from BEP or repeated", record.ID)
+		}
+		seen[record.ID] = true
+		kind := "executed"
+		if event.Result.Local {
+			kind = "reused-local"
+		} else if event.Result.Execution.Remote {
+			kind = "reused-remote"
+		}
+		if record.Status != event.Result.Status || record.Execution != kind {
+			return nil, fmt.Errorf("per-result record disagrees with Bazel for %s", record.ID.Label)
+		}
+		graph, present := configured[record.ID.Label]
+		if !present || graph.kind == "" {
+			return nil, fmt.Errorf("no tested-graph configuration/tags for %s", record.ID.Label)
+		}
+		record.Tags = slices.Clone(graph.tags)
+		slices.Sort(record.Tags)
+		record.Cases, err = resultCases(directory, graph.kind, event)
+		if err != nil {
+			return nil, fmt.Errorf("%s run %d shard %d attempt %d: %w", record.ID.Label, record.ID.Run, record.ID.Shard, record.ID.Attempt, err)
+		}
+		records = append(records, record)
+	}
+	if len(seen) != len(results) {
+		return nil, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(seen), len(results))
+	}
+	if len(records) == 0 && len(summaries) == 0 {
+		return []citarget.TargetReportInput{}, nil
+	}
+	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Records: records, Summaries: summaries}
+	batches, err := targetBatches(input)
+	if err != nil {
+		return nil, err
+	}
+	for _, batch := range batches {
+		if err := citarget.ValidateReport(batch.Records, batch.Summaries); err != nil {
+			return nil, err
+		}
+	}
+	return batches, nil
+}
+
+// targetBatches splits only between complete targets. One target's raw attempts
+// and completed summaries are never cut into contradictory partial identities.
+func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, error) {
+	labels := []string{}
+	for _, record := range input.Records {
+		if !slices.Contains(labels, record.ID.Label) {
+			labels = append(labels, record.ID.Label)
+		}
+	}
+	for _, summary := range input.Summaries {
+		if !slices.Contains(labels, summary.Label) {
+			labels = append(labels, summary.Label)
+		}
+	}
+	slices.Sort(labels)
+	var batches []citarget.TargetReportInput
+	batch := input
+	batch.Records = []citarget.Record{}
+	batch.Summaries = []citarget.Summary{}
+	for _, label := range labels {
+		next := batch
+		next.Records = slices.Clone(batch.Records)
+		next.Summaries = slices.Clone(batch.Summaries)
+		for _, record := range input.Records {
+			if record.ID.Label == label {
+				next.Records = append(next.Records, record)
+			}
+		}
+		for _, summary := range input.Summaries {
+			if summary.Label == label {
+				next.Summaries = append(next.Summaries, summary)
+			}
+		}
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return nil, err
+		}
+		if len(encoded) > contracts.JSONRequestMaxBytes || len(next.Records) > citarget.MaxRecords || len(next.Summaries) > citarget.MaxRecords {
+			if len(batch.Records) == 0 && len(batch.Summaries) == 0 {
+				return nil, fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)
+			}
+			batches = append(batches, batch)
+			next.Records = next.Records[len(batch.Records):]
+			next.Summaries = next.Summaries[len(batch.Summaries):]
+			encoded, err = json.Marshal(next)
+			if err != nil {
+				return nil, err
+			}
+			if len(encoded) > contracts.JSONRequestMaxBytes || len(next.Records) > citarget.MaxRecords || len(next.Summaries) > citarget.MaxRecords {
+				return nil, fmt.Errorf("target %s exceeds the atomic report batch bound (%d bytes, %d records)", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)
+			}
+		}
+		batch = next
+	}
+	if len(batch.Records) > 0 || len(batch.Summaries) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches, nil
+}
+
+func capturedOutput(directory, uri string) ([]byte, error) {
+	if !strings.HasPrefix(uri, "file://") {
+		return nil, fmt.Errorf("test output is not a captured file reference")
+	}
+	_, relative, present := strings.Cut(strings.TrimPrefix(uri, "file://"), "/testlogs/")
+	if !present || relative == "" || filepath.IsAbs(relative) || relative != filepath.Clean(relative) || strings.HasPrefix(relative, "../") {
+		return nil, fmt.Errorf("test output has no safe captured testlogs path")
+	}
+	return os.ReadFile(filepath.Join(directory, "testlogs", relative))
+}
+
+func resultCases(directory, kind string, event bazelEvent) ([]citarget.Case, error) {
+	var xmlData, logData, playwright []byte
+	for _, output := range event.Result.Outputs {
+		var into *[]byte
+		switch output.Name {
+		case "test.xml":
+			into = &xmlData
+		case "test.log":
+			into = &logData
+		case "test.outputs/playwright-report.json":
+			into = &playwright
+		default:
+			continue
+		}
+		data, err := capturedOutput(directory, output.URI)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", output.Name, err)
+		}
+		*into = data
+	}
+	if len(playwright) > 0 {
+		return playwrightCases(playwright)
+	}
+	if kind == "go_test rule" {
+		// bazel-test records its existing converter's stream beside this
+		// result, preserving nested Test identities and terminal Actions.
+		path := filepath.Join(directory, "go-cases.jsonl")
+		associations, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("read Go result/case associations: %w", err)
+		}
+		defer associations.Close()
+		decoder := json.NewDecoder(associations)
+		for {
+			var association struct {
+				ID     citarget.ResultID `json:"id"`
+				Events string            `json:"events"`
+			}
+			if err := decoder.Decode(&association); err != nil {
+				if err == io.EOF {
+					break
+				}
+				return nil, err
+			}
+			if association.ID != *event.ID.Result {
+				continue
+			}
+			if association.Events != filepath.Base(association.Events) {
+				return nil, fmt.Errorf("Go case association names no local file")
+			}
+			data, err := os.ReadFile(filepath.Join(directory, "cases", association.Events))
+			if err != nil {
+				return nil, err
+			}
+			return goCases(data)
+		}
+		return nil, fmt.Errorf("no case stream for this Go TestResult identity")
+	}
+	if len(xmlData) > 0 {
+		cases, wrapper, err := junitCases(xmlData)
+		if err != nil {
+			return nil, err
+		}
+		if !wrapper {
+			return cases, nil
+		}
+	}
+	// A plain shell/build log legitimately has no cases. A recognizable
+	// case-bearing runner without its structured output is a reporting error.
+	if strings.Contains(string(logData), "(pass)") || strings.Contains(string(logData), "(fail)") || strings.Contains(string(logData), "=== RUN") || strings.Contains(string(logData), "Running 1 test") || strings.Contains(string(logData), "Running 2 tests") {
+		return nil, fmt.Errorf("case-bearing runner output has no recognized structured case report")
+	}
+	return []citarget.Case{}, nil
+}
+
+func goCases(data []byte) ([]citarget.Case, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	states := map[string]string{}
+	for {
+		var event struct {
+			Action string
+			Test   string
+		}
+		if err := decoder.Decode(&event); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("malformed Go test events: %w", err)
+		}
+		if event.Action == "" {
+			return nil, fmt.Errorf("Go event has no Action")
+		}
+		if event.Test == "" {
+			continue
+		}
+		switch event.Action {
+		case "run":
+			states[event.Test] = "unfinished"
+		case "pass", "fail", "skip":
+			states[event.Test] = event.Action
+		case "output", "pause", "cont", "bench":
+		default:
+			return nil, fmt.Errorf("unknown Go test action %q", event.Action)
+		}
+	}
+	cases := make([]citarget.Case, 0, len(states))
+	for name, status := range states {
+		cases = append(cases, citarget.Case{Name: name, Status: status})
+	}
+	slices.SortFunc(cases, func(a, b citarget.Case) int { return strings.Compare(a.Name, b.Name) })
+	return cases, nil
+}
+
+type junitSuite struct {
+	Name   string       `xml:"name,attr"`
+	Suites []junitSuite `xml:"testsuite"`
+	Cases  []struct {
+		Name    string    `xml:"name,attr"`
+		Class   string    `xml:"classname,attr"`
+		Status  string    `xml:"status,attr"`
+		Failure *struct{} `xml:"failure"`
+		Error   *struct{} `xml:"error"`
+		Skipped *struct{} `xml:"skipped"`
+	} `xml:"testcase"`
+	Output string `xml:"system-out"`
+}
+
+func junitCases(data []byte) ([]citarget.Case, bool, error) {
+	var root struct {
+		Suites []junitSuite `xml:"testsuite"`
+	}
+	// Root testsuite and testsuites are both real JUnit formats. Decode the
+	// element once, then its concrete root so anonymous fields do not collide.
+	var element struct{ XMLName xml.Name }
+	if err := xml.Unmarshal(data, &element); err != nil {
+		return nil, false, fmt.Errorf("malformed JUnit XML: %w", err)
+	}
+	var suites []junitSuite
+	if element.XMLName.Local == "testsuite" {
+		var suite junitSuite
+		if err := xml.Unmarshal(data, &suite); err != nil {
+			return nil, false, err
+		}
+		suites = []junitSuite{suite}
+	} else if element.XMLName.Local == "testsuites" {
+		if err := xml.Unmarshal(data, &root); err != nil {
+			return nil, false, err
+		}
+		suites = root.Suites
+	} else {
+		return nil, false, fmt.Errorf("unrecognized test XML root %q", element.XMLName.Local)
+	}
+	var cases []citarget.Case
+	wrapper := false
+	var walk func(junitSuite, []string) error
+	walk = func(suite junitSuite, path []string) error {
+		if strings.Contains(suite.Output, "Generated test.log") {
+			wrapper = true
+			return nil
+		}
+		if suite.Name != "" {
+			path = append(slices.Clone(path), suite.Name)
+		}
+		for _, test := range suite.Cases {
+			if test.Name == "" {
+				return fmt.Errorf("JUnit case has no exact identity")
+			}
+			identity := slices.Clone(path)
+			if test.Class != "" && (len(identity) == 0 || identity[len(identity)-1] != test.Class) {
+				identity = append(identity, test.Class)
+			}
+			identity = append(identity, test.Name)
+			status := "pass"
+			switch {
+			case test.Failure != nil || test.Error != nil:
+				status = "fail"
+			case test.Skipped != nil || test.Status == "notrun" || test.Status == "disabled":
+				status = "skip"
+			}
+			cases = append(cases, citarget.Case{Name: strings.Join(identity, " / "), Status: status})
+		}
+		for _, child := range suite.Suites {
+			if err := walk(child, path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, suite := range suites {
+		if err := walk(suite, nil); err != nil {
+			return nil, false, err
+		}
+	}
+	return cases, wrapper && len(cases) == 0, nil
+}
+
+func playwrightCases(data []byte) ([]citarget.Case, error) {
+	type result struct {
+		Status string `json:"status"`
+		Retry  int    `json:"retry"`
+	}
+	type test struct {
+		Project  string   `json:"projectName"`
+		Expected string   `json:"expectedStatus"`
+		Results  []result `json:"results"`
+	}
+	type spec struct {
+		Title string `json:"title"`
+		Tests []test `json:"tests"`
+	}
+	type suite struct {
+		Title  string            `json:"title"`
+		Suites []json.RawMessage `json:"suites"`
+		Specs  []spec            `json:"specs"`
+	}
+	var report struct {
+		Suites []json.RawMessage `json:"suites"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		return nil, fmt.Errorf("malformed Playwright JSON: %w", err)
+	}
+	if report.Suites == nil {
+		return nil, fmt.Errorf("Playwright report has no suites")
+	}
+	var cases []citarget.Case
+	var walk func(json.RawMessage, []string) error
+	walk = func(raw json.RawMessage, path []string) error {
+		var current suite
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return err
+		}
+		if current.Title != "" {
+			path = append(slices.Clone(path), current.Title)
+		}
+		for _, row := range current.Specs {
+			for _, test := range row.Tests {
+				if row.Title == "" || test.Project == "" {
+					return fmt.Errorf("Playwright case lacks its qualified project/title identity")
+				}
+				status := "unfinished"
+				if len(test.Results) == 0 && test.Expected == "skipped" {
+					status = "skip"
+				}
+				last := -1
+				for _, attempt := range test.Results {
+					if attempt.Retry >= last {
+						last = attempt.Retry
+						switch attempt.Status {
+						case "passed":
+							status = "pass"
+						case "failed", "timedOut":
+							status = "fail"
+						case "skipped":
+							status = "skip"
+						case "interrupted":
+							status = "unfinished"
+						default:
+							return fmt.Errorf("unknown Playwright case status %q", attempt.Status)
+						}
+					}
+				}
+				identity := append([]string{test.Project}, path...)
+				identity = append(identity, row.Title)
+				cases = append(cases, citarget.Case{Name: strings.Join(identity, " / "), Status: status})
+			}
+		}
+		for _, child := range current.Suites {
+			if err := walk(child, path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, raw := range report.Suites {
+		if err := walk(raw, nil); err != nil {
+			return nil, err
+		}
+	}
+	return cases, nil
+}
+
+// readSelectionFile accepts only a complete explicit snapshot. A missing or
+// malformed file is not an empty selection and can never authorize base reuse.
+func readSelectionFile(path, commit string) (citarget.SelectionReportInput, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return citarget.SelectionReportInput{}, err
+	}
+	defer file.Close()
+	var input citarget.SelectionReportInput
+	decoder := json.NewDecoder(bufio.NewReader(file))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return input, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return input, fmt.Errorf("selection file has trailing or malformed JSON")
+	}
+	if input.Commit != "" && input.Commit != commit {
+		return input, fmt.Errorf("selection file names another head than the verified check-run head")
+	}
+	input.Commit = commit
+	if !commitSHA.MatchString(input.TestedTree) || !commitSHA.MatchString(input.Base) || input.Configuration == "" {
+		return input, fmt.Errorf("selection snapshot needs tested_tree, exact base and configuration")
+	}
+	return input, citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected)
+}

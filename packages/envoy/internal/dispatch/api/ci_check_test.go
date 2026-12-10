@@ -321,7 +321,7 @@ const ciRepoWidgets = `ci_repo="acme/widgets"`
 // The two rules of ci_repo, each as a refusal and a block.invalid name it: a check carrying
 // ci_repo carries ci_check, and its ci_repo is one GitHub repository.
 const (
-	ciRepoRuleCICheck    = "ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check"
+	ciRepoRuleCICheck    = "ci_repo requires ci_check or ci_target"
 	ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
 )
 

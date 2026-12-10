@@ -36,6 +36,7 @@ import {
 } from "@legion/contracts";
 import { z } from "zod";
 
+
 /** The components of an issue as `architectureGuidance` and `componentsChange` read them. The
  *  route answers `ids` as `null` when empty, where the payload's `IssueComponentsSchema` has a
  *  list, and `mode` as any string. */
@@ -359,6 +360,7 @@ export const WRITE_ROWS = {
       predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
     }),
   }),
+  recordCIReport: z.looseObject({ id: z.string() }),
   comment: z.looseObject({ ...documentComment, issue_key: commentFields.issue_key }),
   artifactComment: z.looseObject(documentComment),
   suggest: suggestion,

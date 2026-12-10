@@ -336,7 +336,7 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 		return nil, undecodedReadCause, record.CheckReadAnswer{}
 	}
 	for _, block := range answer.Results.Checks {
-		if (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == "" {
+		if (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && !block.CIOwned() {
 			checks = append(checks, block)
 		}
 	}

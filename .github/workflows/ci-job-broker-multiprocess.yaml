@@ -101,6 +101,7 @@ jobs:
       - name: Two-process tests of the secrets broker
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}

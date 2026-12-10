@@ -331,6 +331,7 @@ jobs:
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -499,6 +500,7 @@ jobs:
         timeout-minutes: 12
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -651,6 +653,7 @@ jobs:
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -863,6 +866,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -875,6 +879,7 @@ jobs:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}

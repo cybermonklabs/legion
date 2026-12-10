@@ -131,6 +131,7 @@ jobs:
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -219,6 +220,7 @@ jobs:
       - name: Vet and race-test envoy-infra
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}

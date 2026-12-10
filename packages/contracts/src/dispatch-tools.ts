@@ -1071,6 +1071,22 @@ function resultProblem(value: unknown): string | undefined {
   // Destructured, not read as `input.project`: claude-envoy compiles this file under
   // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
   const { project, verdict } = input;
+  const reports = ["bazel_targets", "bazel_selection"].filter((field) => input[field] !== undefined);
+  if (reports.length > 0) {
+    if (project === undefined || reports.length !== 1 ||
+        Object.keys(input).some((field) => field !== "project" && field !== reports[0])) {
+      return "A Bazel report takes project and exactly one of bazel_targets or bazel_selection, with no other result fields.";
+    }
+    const raw = input[reports[0] as string];
+    if (typeof raw !== "string") return "A Bazel report is a JSON object read as text.";
+    try {
+      const report: unknown = JSON.parse(raw);
+      if (report === null || typeof report !== "object" || Array.isArray(report)) return "A Bazel report is one JSON object.";
+    } catch {
+      return "A Bazel report is valid JSON.";
+    }
+    return undefined;
+  }
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -2784,6 +2800,8 @@ export const dispatchToolSpecs = [
           "A project key such as ACME. With project, the call records a CI job's result of a check of the spec files."
         )
         .optional(),
+      bazel_targets: z.string().describe("With project alone: one target-observation batch as JSON text; --bazel-targets-file reads it from a file or stdin.").optional(),
+      bazel_selection: z.string().describe("With project alone: one complete selection snapshot as JSON text; --bazel-selection-file reads it from a file or stdin.").optional(),
       check: z
         .string()
         .describe(

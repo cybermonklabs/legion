@@ -2773,9 +2773,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
   A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
   It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 and creates it from version 16, so it refuses a write that adds `plan_role` to a document not already holding it, as a build of version 13 or 14 does.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 16, so it refuses a write that adds `ci_repo` to a document that does not already hold it, as a build of version 14 does.
+  This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
+  Version 16 reads `check`'s `ci_target` and optional exact-case `ci_test`, creates them from 17, and moves `plan_role` and `ci_repo` creation to 17 without enabling either unrelated writer.
+  A target selector is mutually exclusive with `ci_check`; it keeps the same CI-owned rules, and `ci_repo` can qualify either selector.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -6499,6 +6501,22 @@ Migration `20261201193844` requires `20261201081635` to be applied first, for th
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
 Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
+Migration `20261209215000` moves every block type to version 16, preserves ask's `waits_on_person`, adds `check/ci_target` and `check/ci_test` as literal attribute nodes and tuples, and keeps all four staged elements uncreatable until 17.
+It uses the same bounded-write and image-only rollback rules.
+
+### Target observations
+
+`POST /api/v1/projects/{key}/ci-targets` and `/ci-selections` are dedicated results-only routes beside the YAML-check route.
+They take a GitHub Actions run's verified identity and check-run head, map its real job through its committed workflow, and preserve the tested tree.
+Target batches contain the unit, Bazel configuration and invocation, every raw `(label, configuration, run, shard, attempt)` record, its Bazel status, execution kind, tags and exact cases, and completed Bazel summaries.
+Selection batches name the tested tree, compared base, target universe with graph tags, reached targets, and their complete explicit complement.
+Overlapping, incomplete and oversized batches are refused without partial writes.
+
+Migration `20261209215100` creates the append-only report headers and rows.
+No retention deletion is installed; a rollback leaves these tables and their data intact.
+The outcome helper folds final Bazel retries separately from CI attempts, gives effective failures precedence, refuses external reuse, and follows only explicit nonselection links, bounded at 4,096.
+The results read fetches that chain in one database statement and names the immediate base and terminal source commit.
+Past-time reads remain stored-result-only and derive no target result from observations written later.
 
 ### The view over the store
 

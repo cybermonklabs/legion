@@ -2381,6 +2381,9 @@ type CheckBlock struct {
 	CIRepo          string        `json:"ci_repo,omitempty"`
 	Subject         string        `json:"subject,omitempty" enum:"code,production,graph"`
 	Program         string        `json:"program,omitempty"`
+	CITarget        string        `json:"ci_target,omitempty"`
+	CITest          string        `json:"ci_test,omitempty"`
+	CIConfig        string        `json:"ci_config,omitempty"`
 	CI              *CheckCI      `json:"ci,omitempty"`
 	Version         int           `json:"version"`
 	SHA256          string        `json:"sha256"`
@@ -2432,14 +2435,25 @@ const (
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
 type CheckCI struct {
-	Run    string `json:"run"`
-	State  string `json:"state" enum:"pass,fail,no_result,unread"`
-	Case   string `json:"case"`
-	Detail string `json:"detail"`
-	Line   string `json:"line"`
-	Commit string `json:"commit,omitempty"`
-	Repo   string `json:"repo,omitempty"`
-	Result string `json:"result,omitempty"`
+	Run           string   `json:"run"`
+	State         string   `json:"state" enum:"pass,fail,no_result,unread"`
+	Case          string   `json:"case"`
+	Detail        string   `json:"detail"`
+	Line          string   `json:"line"`
+	Commit        string   `json:"commit,omitempty"`
+	Repo          string   `json:"repo,omitempty"`
+	Result        string   `json:"result,omitempty"`
+	Target        string   `json:"target,omitempty"`
+	Test          string   `json:"test,omitempty"`
+	Execution     []string `json:"execution,omitempty"`
+	SelectionBase string   `json:"selection_base,omitempty"`
+	SourceCommit  string   `json:"source_commit,omitempty"`
+	JobName       string   `json:"job_name,omitempty"`
+	JobURL        string   `json:"job_url,omitempty"`
+	RunID         int64    `json:"run_id,omitempty"`
+	RunAttempt    int64    `json:"run_attempt,omitempty"`
+	CheckRunID    int64    `json:"check_run_id,omitempty"`
+	Reports       []string `json:"reports,omitempty"`
 }
 
 // IssueCoverage is what each requirement of an issue's spec lacks: the requirements the spec

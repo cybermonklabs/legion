@@ -49,7 +49,13 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     { draw: "command", name: "run", value: check.run },
   ];
   if (check.ci !== undefined) {
-    facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
+    facts.push({
+      draw: "text",
+      name: check.ci.target === undefined ? "ci_check" : "ci_target",
+      value: check.ci.target === undefined
+        ? check.ci.run
+        : `${check.ci.target}${check.ci.test === undefined ? "" : ` · ${check.ci.test}`}`,
+    });
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });
     }

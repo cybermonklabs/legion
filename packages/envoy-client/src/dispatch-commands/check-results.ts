@@ -440,8 +440,11 @@ function ciCheckLines(
     ];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
+  const source = ci.target === undefined
+    ? `CI run ${ci.run}, ${ci.case}`
+    : `Bazel target ${ci.target}${ci.test === undefined ? "" : ` case ${ci.test}`}; ${ci.detail}`;
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${source}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     ...heads,
     ...pullRequestLine,

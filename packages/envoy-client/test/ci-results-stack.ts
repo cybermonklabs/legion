@@ -307,6 +307,9 @@ export interface CIResultsStackOptions {
   /** How long a result grant lasts, in seconds (BROKER_RESULT_GRANT_TEST_SECONDS), in place of
    *  the production lifetime, so a row can watch a grant end. */
   readonly grantSeconds?: number;
+  /** Exact-source prebuilt envoy-dispatch, envoy-broker, agent-secrets,
+   * dev-oidc-issuer and dev-proxy-stands, for a captured cross-build proof. */
+  readonly prebuilt?: string;
 }
 
 /**
@@ -466,14 +469,18 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     await admin.close();
   };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
-      stack: "CI results",
-      binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
-    });
-    const agentSecrets = await buildAgentSecrets(bin);
+    const bin = options.prebuilt ?? path.join(work, "bin");
+    if (options.prebuilt === undefined) {
+      await buildGoBinaries({
+        bin,
+        packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
+        stack: "CI results",
+        binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
+      });
+    }
+    const agentSecrets = options.prebuilt === undefined
+      ? await buildAgentSecrets(bin)
+      : path.join(bin, "agent-secrets");
     const stands = path.join(bin, "dev-proxy-stands");
 
     // The cluster's issuer: Dispatch's own token at the brokers, rewritten before it lapses, and
@@ -561,6 +568,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     });
     dispatch = await startDispatchStack({
       work: dispatchWork,
+      ...(options.prebuilt === undefined ? {} : { binary: path.join(bin, "envoy-dispatch") }),
       env: {
         DISPATCH_SERVER_URL: DISPATCH_PUBLIC_URL,
         DISPATCH_AGENT_SECRETS_URL: brokerUrl,
@@ -637,7 +645,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     for (let n = 1; n <= BROKER_COUNT; n++) {
       const log = path.join(work, `broker${n}.log`);
       brokerLogs.push(log);
-      brokers.push(spawnLogged([path.join(bin, "cipherd")], brokerEnv, log));
+      brokers.push(spawnLogged([path.join(bin, options.prebuilt === undefined ? "cipherd" : "envoy-broker")], brokerEnv, log));
     }
     const apiAddresses: string[] = [];
     const proxyAddresses: string[] = [];

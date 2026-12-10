@@ -403,8 +403,9 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           {check.run}
         </Fact>
         {check.ci === undefined ? null : (
-          <Fact label="CI check" testId="verification-check-ci">
-            {check.ci.run}
+          <Fact label={check.ci.target === undefined ? "CI check" : "Bazel target"} testId="verification-check-ci">
+            {check.ci.target ?? check.ci.run}
+            {check.ci.test === undefined ? null : ` · ${check.ci.test}`}
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">

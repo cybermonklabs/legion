@@ -7,7 +7,7 @@
 // job-result.ts runs a job's record.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
+import { type DispatchClient, DispatchNoRouteError, isNoRoute } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
@@ -25,6 +25,24 @@ export async function specCheckResultCommand(
   args: Record<string, unknown>
 ): Promise<DispatchToolResult> {
   const project = stringArg(args, "project");
+  const targets = optionalString(args, "bazel_targets");
+  const selection = optionalString(args, "bazel_selection");
+  if (targets !== undefined || selection !== undefined) {
+    const kind = targets === undefined ? "ci-selections" : "ci-targets";
+    try {
+      const stored = await client.recordCIReport(project, kind, JSON.parse(targets ?? selection ?? ""));
+      return { text: JSON.stringify(stored), details: { project, result: stored.id } };
+    } catch (error) {
+      // Release 1 only: this is the router's refusal, never a resource 404,
+      // authentication refusal, proxy failure or a write whose answer was lost.
+      if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) throw error;
+      const route = `POST /api/v1/projects/{key}/${kind}`;
+      return {
+        text: JSON.stringify({ skipped_missing_route: route }),
+        details: { project, skipped_missing_route: route },
+      };
+    }
+  }
   const observed = optionalString(args, "observed");
   const stored = await client.recordSpecCheckResult(project, {
     commit: stringArg(args, "commit"),

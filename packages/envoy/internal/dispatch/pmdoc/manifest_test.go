@@ -699,18 +699,12 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 15, creates the decision and reading blocks, every attribute of decision
-// and an ask's shaped, each read from version 12 and created from version 15, the release of the
-// typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
-// check's ci_repo, read from version 14, and creates neither: each is created only from version 16.
-// A raise of the version by a change that is not an element's writer sets that element's
-// creatable_since to the new version plus one, so the raise to 15, which writes neither, moved both
-// from 15 to 16. This build reads a document that holds one of them and edits beside it; it writes
-// an element of the decision group into a document that holds none, and refuses a write that puts
-// plan_role or ci_repo into one, saying it cannot write it yet (api's
-// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
-// of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
+// This build creates the decision group and keeps plan_role and ci_repo staged.
+// Advancing the readable version is not permission to enable an unrelated
+// writer, so those two remain creatable only at the following version.
+// It edits beside a staged element already stored in a document but refuses
+// to introduce one into a document that holds none. The reader-first route
+// proof uses the same manifest rule.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -721,8 +715,8 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
 		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 16},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 16},
+		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 17},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 17},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -782,7 +776,7 @@ const (
 // reads and writes a check, but it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 16
+	const reads, creates = 14, 17
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)

@@ -286,6 +286,26 @@ func (c *Reads) OnBranch(ctx context.Context, reader *Repository, branch, commit
 	return reader.github.CommitOnBranch(ctx, token, reader.owner, reader.name, branch, commit)
 }
 
+// ComparisonMergeBase is GitHub's merge base for the selector's recorded
+// comparison snapshot and the verified tested tree, never main's present tip.
+func (c *Reads) ComparisonMergeBase(ctx context.Context, reader *Repository, left, right string) (string, error) {
+	token, err := reader.installationToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	return reader.github.ComparisonMergeBase(ctx, token, reader.owner, reader.name, left, right)
+}
+
+// WorkflowRunContext verifies the entry workflow of a broker-authenticated
+// attempt, whose token intentionally carries its job workflow alone.
+func (c *Reads) WorkflowRunContext(ctx context.Context, reader *Repository, run, attempt int64) (githubapp.WorkflowRunContext, error) {
+	token, err := reader.installationToken(ctx)
+	if err != nil {
+		return githubapp.WorkflowRunContext{}, err
+	}
+	return reader.github.ReadWorkflowRunContext(ctx, token, reader.owner, reader.name, run, attempt)
+}
+
 // FilesAt is what the spec files of reader's repository at commit hold: the process's cached
 // answer, or the files GitHub serves read with the graph logic's one reading of them
 // (specgraph.Judge), with no retired list, since the files hold no history. The spec files are the

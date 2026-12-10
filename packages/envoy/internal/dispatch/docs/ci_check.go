@@ -7,26 +7,32 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
-// Such a check is proved by the GitHub check run its `ci_check` names, so no role runs it.
+// CI-owned checks use either a named GitHub job or one Bazel target. Both keep
+// the same rules, including the refusal to adopt a recorded manual result.
 const (
 	ciCheckRuleRun             = "a check proved by CI carries no run"
 	ciCheckRuleWhen            = "ci_check takes when of before_merge"
 	ciCheckRuleNegativeControl = "a check proved by CI names its negative control"
+	ciTargetRuleExclusive      = "ci_target and ci_check are mutually exclusive"
+	ciTargetRuleLabel          = "ci_target names one absolute Bazel test target, not a pattern"
+	ciTestRuleTarget           = "ci_test requires ci_target"
+	ciConfigRuleTarget         = "ci_config requires ci_target"
+	ciConfigRuleNames          = "ci_config names at least one Bazel --config other than ci"
 	ciCheckRuleRecorded        = "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 )
 
 // The two rules a `check` block carrying `ci_repo` keeps, in the order ciRepoRule reads them.
 // `ci_repo` names the repository whose CI runs the check's `ci_check`, so it means nothing
-// without one, and it names one repository GitHub could hold.
+// without a CI selector, and it names one repository GitHub could hold.
 const (
-	ciRepoRuleCICheck    = "ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check"
+	ciRepoRuleCICheck    = "ci_repo requires ci_check or ci_target"
 	ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
 )
 
@@ -48,6 +54,9 @@ type CheckAttributes struct {
 	Run             string
 	NegativeControl string
 	CICheck         string
+	CITarget        string
+	CITest          string
+	CIConfig        string
 	CIRepo          string
 	Subject         string
 	Program         string
@@ -80,16 +89,19 @@ func CheckAttributesOfBlock(check model.CheckBlock) CheckAttributes {
 		Run:             strings.TrimSpace(check.Run),
 		NegativeControl: strings.TrimSpace(check.NegativeControl),
 		CICheck:         strings.TrimSpace(check.CICheck),
+		CITarget:        citarget.NormalizeLabel(check.CITarget),
+		CITest:          strings.TrimSpace(check.CITest),
+		CIConfig:        strings.TrimSpace(check.CIConfig),
 		CIRepo:          strings.TrimSpace(check.CIRepo),
 		Subject:         strings.TrimSpace(check.Subject),
 		Program:         strings.TrimSpace(check.Program),
 	}
 }
 
-// CarriesCICheck reports whether check names a check run in `ci_check`. A blank value names none,
-// as the editor hides an empty attribute, and a value of only spaces reads as blank.
+// CarriesCICheck is the shared CI-owned predicate. A job selector or a target
+// selector makes the check CI's; an orphan case selector does not.
 func CarriesCICheck(check CheckAttributes) bool {
-	return check.CICheck != ""
+	return check.CICheck != "" || check.CITarget != ""
 }
 
 // carriesCIRepo reports whether check names a repository in `ci_repo`, read as CarriesCICheck
@@ -103,7 +115,20 @@ func carriesCIRepo(check CheckAttributes) bool {
 // before_merge, and it names its negative control. The fourth rule, that no result is recorded
 // against it, is read from the database (CICheckRuleIn).
 func CICheckRule(check CheckAttributes) string {
+	if !CarriesCICheck(check) && check.CITest == "" && check.CIConfig == "" {
+		return ""
+	}
 	switch {
+	case check.CITest != "" && check.CITarget == "":
+		return ciTestRuleTarget
+	case check.CIConfig != "" && check.CITarget == "":
+		return ciConfigRuleTarget
+	case check.CIConfig != "" && citarget.ConfigurationKey(check.CIConfig) == "":
+		return ciConfigRuleNames
+	case check.CITarget != "" && check.CICheck != "":
+		return ciTargetRuleExclusive
+	case check.CITarget != "" && !citarget.ValidLabel(check.CITarget):
+		return ciTargetRuleLabel
 	case check.Run != "":
 		return ciCheckRuleRun
 	case check.When != CheckWhenBeforeMerge:
@@ -217,6 +242,9 @@ func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
 	view := pmdoc.CheckOf(node)
 	check.CICheck, _ = view.CICheck()
 	check.CIRepo, _ = view.CIRepo()
+	check.CITarget, _ = view.CITarget()
+	check.CITest, _ = view.CITest()
+	check.CIConfig, _ = view.CIConfig()
 	check.Run, _ = view.Run()
 	when, _ := view.When()
 	check.When = string(when)
@@ -256,7 +284,7 @@ func introducedCIChecks(tree, prior *pmdoc.Node) []introducedCICheck {
 	for _, node := range checkBlockNodes(tree) {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
-		if !CarriesCICheck(check) && !carriesCIRepo(check) {
+		if !CarriesCICheck(check) && check.CITest == "" && check.CIConfig == "" && !carriesCIRepo(check) {
 			continue
 		}
 		if held == nil {
@@ -286,10 +314,9 @@ func introducedCIChecks(tree, prior *pmdoc.Node) []introducedCICheck {
 // refuseCICheckBlocks.
 func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
-		if CarriesCICheck(block.check) {
-			if rule := CICheckRule(block.check); rule != "" {
-				return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: block.check.CICheck, Rule: rule}
-			}
+		if rule := CICheckRule(block.check); rule != "" {
+			attribute, value := ciSelector(block.check)
+			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: attribute, Value: value, Rule: rule}
 		}
 		if rule := ciRepoRule(block.check); rule != "" {
 			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_repo", Value: block.check.CIRepo, Rule: rule}
@@ -314,7 +341,8 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 			return err
 		}
 		if recorded {
-			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: block.check.CICheck, Rule: ciCheckRuleRecorded}
+			attribute, value := ciSelector(block.check)
+			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: attribute, Value: value, Rule: ciCheckRuleRecorded}
 		}
 	}
 	return nil
@@ -343,8 +371,8 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 	for _, node := range checkBlockNodes(tree) {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
-		var rule string
-		if CarriesCICheck(check) {
+		rule := CICheckRule(check)
+		if rule == "" && CarriesCICheck(check) {
 			var err error
 			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check); err != nil {
 				return err
@@ -375,7 +403,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 // changed since is left as it is: the change schedules a settlement of its own, which judges it
 // again.
 func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
-	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCICheck, pmdoc.CheckView.ClearCIRepo)
+	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCICheck, pmdoc.CheckView.ClearCITarget, pmdoc.CheckView.ClearCITest, pmdoc.CheckView.ClearCIConfig, pmdoc.CheckView.ClearCIRepo)
 }
 
 // deleteJudgedCIRepo deletes the `ci_repo` alone of a check block that still carries the
@@ -403,4 +431,18 @@ func deleteJudgedCheckAttributes(judged CheckAttributes, clears ...func(pmdoc.Ch
 		}
 		return cleared
 	}
+}
+
+// ciSelector names the attribute responsible for CI ownership in a refusal.
+func ciSelector(check CheckAttributes) (string, string) {
+	if check.CITarget != "" {
+		return "ci_target", check.CITarget
+	}
+	if check.CITest != "" {
+		return "ci_test", check.CITest
+	}
+	if check.CIConfig != "" {
+		return "ci_config", check.CIConfig
+	}
+	return "ci_check", check.CICheck
 }

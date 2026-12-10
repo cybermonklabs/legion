@@ -78,6 +78,14 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
+
+# Optional observation for target reporting; it changes no choice of base.
+record_comparison() {
+  [ -n "${BAZEL_COMPARISON_FILE:-}" ] || return 0
+  mkdir -p "$(dirname -- "$BAZEL_COMPARISON_FILE")"
+  jq -nc --arg tree "$sha" --arg base "$1" --arg comparison "$2" \
+    '{tested_tree:$tree,base:$base,comparison_head:$comparison}' > "$BAZEL_COMPARISON_FILE"
+}
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
   *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
@@ -114,6 +122,7 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
   base=$(git rev-parse HEAD^1)
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
+  record_comparison "$base" ""
   echo "$base"
   exit 0
 fi
@@ -158,6 +167,7 @@ if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
     deepen_until explicit_ancestor_ready 64 "$sha"
   fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
+  record_comparison "$MIGRATION_BASE" "$MIGRATION_BASE"
   echo "$MIGRATION_BASE"
   exit 0
 fi
@@ -220,4 +230,5 @@ branch_base_ready() {
 }
 deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2
+record_comparison "$base" "$main_sha"
 echo "$base"

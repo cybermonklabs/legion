@@ -91,7 +91,9 @@ func resultsLimitedToken() limitedToken {
 		listed:  func(route apiRoute) bool { return route.ResultsScope },
 		refusal: apicode.ResultsOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
-			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
+			"POST /api/v1/projects/{key}/results":       {http.StatusBadRequest, "RESULT_INPUT"},
+			"POST /api/v1/projects/{key}/ci-targets":    {http.StatusBadRequest, "RESULT_INPUT"},
+			"POST /api/v1/projects/{key}/ci-selections": {http.StatusBadRequest, "RESULT_INPUT"},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()

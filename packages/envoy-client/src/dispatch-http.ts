@@ -21,6 +21,9 @@ import type {
   CheckResultRecorded,
   CheckResultRetraction,
   CheckResultRetractionInput,
+  CiReportStored,
+  TargetReportInput,
+  SelectionReportInput,
   ClaimedIssue,
   Comment,
   CommentRead,
@@ -3802,6 +3805,15 @@ export class DispatchClient {
       WRITE_ROWS.recordSpecCheckResult,
       body
     );
+  }
+
+
+  async recordCIReport(
+    project: string,
+    kind: "ci-targets" | "ci-selections",
+    input: TargetReportInput | SelectionReportInput
+  ): Promise<CiReportStored> {
+    return this.#write("POST", ["api", "v1", "projects", project, kind], WRITE_ROWS.recordCIReport, input);
   }
 
   /** The key `issueReference` names: itself for a native key, and for an external reference the

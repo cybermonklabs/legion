@@ -192,9 +192,9 @@ case "$verb" in
     fi
     exit 0
     ;;
-  plan | answer | leg | units) ;;
+  plan | answer | leg | units | report-selection) ;;
   *)
-    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | leg <file> <legs> <leg> <command> | units" >&2
+    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | report-selection | leg <file> <legs> <leg> <command> | units" >&2
     exit 2
     ;;
 esac
@@ -766,6 +766,72 @@ def answer():
         print(f"bazel-select answer: {job}: {how}: " + ", ".join(parts))
 
 
+# -------------------------------------------------------- report-selection
+def report_selection():
+    """Observe the existing answer and head graph; never select affectedness again."""
+    try:
+        plan_record = json.loads((SELECT_DIR / "plan.json").read_text())
+        answer_record = json.loads((SELECT_DIR / "answer.json").read_text())
+        compared = json.loads((SELECT_DIR / "comparison.json").read_text())
+    except (OSError, ValueError) as error:
+        raise Failed(f"no readable selector/comparison snapshot: {error}") from error
+    if plan_record.get("mode") != "query" or answer_record.get("mode") != "query":
+        raise Failed("whole or failed selection makes no nonselection claim")
+    if compared.get("base") != plan_record.get("base") or compared.get("tested_tree") != plan_record.get("head"):
+        raise Failed("the comparison record does not bind the selector's tested tree and exact base")
+    if git("rev-parse", "HEAD").stdout.strip() != plan_record.get("head"):
+        raise Failed("the checkout moved after the selector read its tested graph")
+    runs = {}
+    units = read_units(runs)
+    producers = [(job, unit, entry) for job, own in sorted(units.items()) for unit, entry in sorted(own.items())
+                 if any(step.get("command") == "test" for run in runs[job][unit] for step in run["steps"])]
+    query_text = " + ".join(f"tests({expression(entry['patterns'])})" for _, _, entry in producers)
+    if not query_text:
+        raise Failed("the workflow model names no executing test unit")
+    tags = {}
+    graph_path = SELECT_DIR / "head-test-graph.jsonl"
+    try:
+        with graph_path.open("w") as captured:
+            for line in bazel_patterns.query_lines(query_text, output="streamed_jsonproto"):
+                captured.write(line + "\n")
+                row = json.loads(line)
+                if row.get("type") != "RULE":
+                    raise Failed("the test-universe query returned a non-rule")
+                rule = row.get("rule") or {}
+                label = rule.get("name")
+                if not label or not rule.get("ruleClass", "").endswith("_test"):
+                    raise Failed("the test-universe query returned no concrete test rule")
+                attributes = {a["name"]: a for a in rule.get("attribute", [])}
+                tags[label] = sorted(attributes.get("tags", {}).get("stringListValue", []))
+    except (bazel_patterns.QueryFailed, OSError, ValueError) as error:
+        raise Failed(f"the tested graph could not be captured: {error}") from error
+    graph = Graph(tags)
+    reached = set()
+    for job, unit, entry in producers:
+        for leg in answer_record.get("units", {}).get(job, {}).get(unit, []):
+            file = REACHED_DIR / job / f"{unit}.{leg}.txt"
+            try:
+                lines = [line.strip() for line in file.read_text().splitlines() if line.strip()]
+            except OSError as error:
+                raise Failed(f"the selector named an unreadable reached-target file {file}: {error}") from error
+            if lines[:1] == ["whole"]:
+                selected = graph.evaluate(lines[1:], every_positive_names=True)
+                if selected is None:
+                    raise Failed(f"the recorded whole-unit patterns of {job}/{unit} cannot be expanded in its tested graph")
+            else:
+                selected = set(lines)
+            if not selected <= tags.keys():
+                raise Failed(f"{job}/{unit} reached targets outside the captured test universe")
+            reached.update(selected)
+    snapshot = {"commit": "", "tested_tree": compared["tested_tree"], "base": compared["base"],
+                "comparison_head": compared.get("comparison_head", ""), "configuration": "ci",
+                "universe": [{"label": label, "tags": tags[label]} for label in sorted(tags)],
+                "reached": sorted(reached), "not_selected": sorted(tags.keys() - reached)}
+    destination = SELECT_DIR / "selection.json"
+    destination.write_text(json.dumps(snapshot, separators=(",", ":"), sort_keys=True) + "\n")
+    output([("selection_report", str(destination))])
+
+
 # ------------------------------------------------------------------ leg
 def leg(path, legs, number, command):
     lines = [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
@@ -790,6 +856,8 @@ try:
         plan()
     elif verb == "answer":
         answer()
+    elif verb == "report-selection":
+        report_selection()
     elif verb == "units":
         where = {}
         found = read_units(where)

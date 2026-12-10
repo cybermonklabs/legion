@@ -249,6 +249,7 @@ type specGitHub struct {
 	workflows        map[string]map[string]string
 	parents          map[string][]string
 	compares         map[string]string
+	mergeBases       map[string]string
 	pulls            map[string]string
 	repositoryStatus int
 	checkRunStatus   int
@@ -329,7 +330,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"status":%q,"commits":[],"files":[]}`, status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "commits": []any{}, "files": []any{}, "merge_base_commit": map[string]string{"sha": g.mergeBases[r.PathValue("basehead")]}})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

@@ -1,0 +1,55 @@
+Source: https://github.com/cybermonklabs/legion/actions/runs/48337904700
+Run ID: 48337904700
+Attempt: 1
+Event: pull_request
+Entry workflow: .github/workflows/ci.yaml
+Run head_sha: fec63b02f49734b0fcf9d820b8faf4bacf0c2cd3
+Tested tree: 6e635b0da87f65d49c26903ba7356cf35f47299a (GITHUB_SHA and GITHUB_WORKFLOW_SHA in the captured BEP; also event-fields.sha)
+Event's pull-request base_sha: 6b508202a09d55743b6aedc3fef4daad7d1e94a2
+The run API's pull_requests entry now names a later head (56062baf91511b0a655ce79e7988cc7264980645); that mutable entry is NOT the source head of these artifacts.
+
+Commands run from the retained clone:
+gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48337904700/artifacts?per_page=100' --jq '.artifacts[] | [.id,.name,.size_in_bytes,.expires_at,.expired] | @tsv'
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-envoy-client-envoy-client-1 --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/envoy-client
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-dispatch-browser-pr-embedder-1 --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/embedder
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-reached --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/bazel-reached
+gh run download 48337904700 --repo cybermonklabs/legion --name event-fields --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/event-fields
+gh api repos/cybermonklabs/legion/actions/runs/48337904700 --jq '{id,html_url,run_attempt,event,head_sha,run_started_at,path,pull_requests:[.pull_requests[]|{number,head:.head.sha,base:.base.sha}]}'
+
+Actual artifact metadata:
+16303805139 bazel-bep-envoy-client-envoy-client-1 292786 bytes expires_at=2027-03-09T15:33:54Z expired=false
+16303747605 bazel-bep-dispatch-browser-pr-embedder-1 30295 bytes expires_at=2027-03-09T15:33:54Z expired=false
+16301247503 bazel-reached 24738 bytes expires_at=2026-12-16T15:36:02Z expired=false
+16301843702 event-fields 350 bytes expires_at=2026-12-16T15:36:03Z expired=false
+No bazel-affected artifact was listed for this run.
+
+SHA-256 of downloaded bytes:
+8c61b79e3bf600274729ff444a0a5d6fb550ac95837ca27ec7e794d7478cd205 envoy-client/bep.json
+40927d12b6da3822a1e3e0b4d9b8c7349b403b9d35876a57ff0b8380bd8bfffb envoy-client/test-results.jsonl
+a76d795e321e80f161127a545c4fedd2ce51b6890e4b1059e4e6397cdfc47e3b envoy-client/testlogs/packages/envoy-client/bun_test_long/test.xml
+58369aff553513878cf12d975205a1c88286605fd777eba308a6752bb8e2cae3 embedder/bep.json
+ab0b0b7364b8bc2fda507de7345d72febf9b0eecdd806d04966f2a684f90b42a event-fields/event-fields.json
+d7913b893e30e8c3f5161a725bcd8fb651986ba3374fe90132815b86dcd2ad16 bazel-reached/envoy-client/envoy-client.1.txt
+
+Observed formats: Bun JUnit XML contains nested suites and explicit cases. Bazel's generated wrapper XML for typecheck contains one target-named testcase and a Generated test.log system-out; that testcase is NOT a selectable test case. BEP configured events contain both external-tagged and untagged targets.
+
+Public BEP projection:
+bash packages/envoy/cmd/ci-report/testdata/public-bep.sh capture/48337904700/envoy-client/bep.json > packages/envoy/cmd/ci-report/testdata/recorded-run/envoy-client/bep.json
+The projection removes only unstructuredCommandLine, structuredCommandLine and optionsParsed events. These contain command environment and branch names, not target/case evidence. The download hashes above identify the raw source, not the projected public file.
+
+The tested source graph was independently captured in an isolated build job on 2026-12-09, 22:57:29Z to 22:59:41Z. Bazel 8.9.0 linux-x86_64 SHA-256: bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa.
+git checkout --detach 6e635b0da87f65d49c26903ba7356cf35f47299a
+bash bazel/bazel-select.sh units > units.json
+bazel --batch --host_jvm_args=-Xmx1536m query --loading_phase_threads=1 'kind(".*_test rule", //...)' --output=streamed_jsonproto > graph.raw.jsonl
+bazel --batch --host_jvm_args=-Xmx1536m query --loading_phase_threads=1 --query_file=ci-tests.query --output=streamed_jsonproto > ci-test-graph.raw.jsonl
+ci-tests.query is the captured union of tests(patterns) for every executing CI unit in units.json, built with the tested source's bazel_patterns.expression. The committed graph projections keep only type, rule.name, rule.ruleClass and the complete tags attribute. They omit source locations and unrelated attributes; identities, kinds and tags are unchanged.
+
+SHA-256:
+bd93a7df28c63db6aa2b29ee2dd24650ea6e1f6bcb9b5e7b31a3b809654a4f39 graph.raw.jsonl (retained outside the public fixture)
+c6e435091b2b946fbab9f36ebe6eadbeed5871710f69a7827e70e067764dcaf2 ci-test-graph.raw.jsonl (retained outside the public fixture)
+fb6da35814cca9a9daca586fee8faf572510baa504048d8958e8e85245975eef graph/graph.jsonl
+6045564178807bbe8a6ca877c724763b1ed7e88894b38f786b150208bf5cb829 graph/ci-test-graph.jsonl
+a16f86411720afa03b805e290a23b2c81e3ce9a3a9bd2be81fd62d5ac416a411 graph/ci-tests.query
+eeda57a01ff84f97c2387bf4e6672a516d3240989e34bb50520b298da052287c graph/units.json
+
+The genuine selective-run reached files, compared-base evidence and its own tested-source graph are under ../recorded-selection. A separate genuine Go nested pass/fail/skip runner capture is under ../capture-go. These inputs alone are not P1: the authenticated process comparison and its four independent controls have not run.

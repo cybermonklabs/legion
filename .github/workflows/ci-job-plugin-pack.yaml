@@ -153,6 +153,7 @@ jobs:
       - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: plugin-pack
           changes: ${{ inputs.ci-ok-changes }}
@@ -331,6 +332,7 @@ jobs:
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
         uses: ./.github/actions/bazel-test
         with:
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}

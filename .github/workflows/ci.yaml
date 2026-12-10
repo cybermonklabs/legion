@@ -95,6 +95,11 @@ env:
 jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
   changes:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
@@ -232,6 +237,7 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          BAZEL_COMPARISON_FILE: ${{ runner.temp }}/bazel-select/comparison.json
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -280,6 +286,27 @@ jobs:
         env:
           OUTCOMES: plan=${{ steps.plan.outcome }} setup=${{ steps.setup.outcome }} affected=${{ steps.affected.outcome }}
         run: bazel/bazel-select.sh answer
+      # Observe the selector's reached set before later lane gates can hold any job back.
+      - name: Capture the complete target-selection observation
+        id: selection
+        if: ${{ !cancelled() && steps.plan.outputs.query == 'true' && steps.affected.outcome == 'success' && steps.select.outputs.selector_failed != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bazel/bazel-select.sh report-selection
+      - name: Report this run's explicit target selection
+        if: ${{ !cancelled() && steps.selection.outputs.selection_report != '' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-selection: ${{ steps.selection.outputs.selection_report }}
+      - name: Keep the selection comparison and tested graph
+        if: ${{ !cancelled() && steps.selection.outputs.selection_report != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-selection
+          path: ${{ runner.temp }}/bazel-select
+          retention-days: 7
       - name: Keep the targets each unit's leg runs
         timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -373,7 +400,10 @@ jobs:
       packages: write
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-ci-images.yaml
+    secrets: &dispatch_results_secret
+      dispatch_results: ${{ secrets.DISPATCH_RESULTS }}
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -411,7 +441,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-typecheck.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -438,7 +470,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-test.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: tooling-checks
@@ -455,8 +489,7 @@ jobs:
       checks: write
       id-token: write
     uses: ./.github/workflows/ci-job-daemon-go.yaml
-    secrets: &dispatch_results_secret
-      dispatch_results: ${{ secrets.DISPATCH_RESULTS }}
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -480,7 +513,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: step-models-chain
@@ -494,7 +529,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-private-names-port.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -507,7 +544,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/docs-site.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -518,7 +557,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-contracts.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -530,7 +571,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-test-fixtures.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -541,7 +584,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-conflicts-script.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -553,7 +598,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-sessions-script.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -565,7 +612,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-broker-client.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -576,7 +625,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-envoy-client.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -587,7 +638,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-pi-shared.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -598,7 +651,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-pi-envoy.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -610,7 +665,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-pi-legion.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: pi-legion
@@ -624,7 +681,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-pi-legion.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: pi-legion-build
@@ -638,7 +697,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-dispatch-ui.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -651,7 +712,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/dispatch-browser.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
       lane: full
@@ -668,7 +731,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/dispatch-browser.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
       lane: pull-request
@@ -682,7 +747,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-claude-envoy.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -705,7 +772,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -880,7 +949,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-e2e-local
@@ -894,7 +965,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -906,7 +979,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-refill
@@ -920,7 +995,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-ci-filters.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -941,6 +1018,7 @@ jobs:
     needs: changes
     if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
+    secrets: *dispatch_results_secret
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
@@ -992,7 +1070,9 @@ jobs:
       contents: read
       actions: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    secrets: *dispatch_results_secret
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 

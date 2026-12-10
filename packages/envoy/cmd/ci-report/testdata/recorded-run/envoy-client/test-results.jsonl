@@ -1,0 +1,7 @@
+{"id":{"label":"//.github/ci/jobs:envoy-client_steps","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/envoy-client:build","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/contracts:build","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/envoy/scripts/approve:typecheck","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/envoy-client:typecheck","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/envoy-client:bun_test_long","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/envoy-client:bun_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"}},"status":"PASSED","execution":"executed"}

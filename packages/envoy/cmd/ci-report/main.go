@@ -214,11 +214,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var reports reportFiles
 	flags.Var(&reports, "report", "a go test -json file of the job, given once for each file")
 	outcomesFlag := flags.String("outcomes-file", "", "a file of one line <check id>=<step outcome> for each check, in place of --report")
+	bazelResults := flags.String("bazel-results", "", "one captured Bazel invocation directory, in place of --report or --outcomes-file")
+	bazelSelection := flags.String("bazel-selection", "", "one complete selector snapshot, in place of other input modes")
+	unit := flags.String("unit", "", "the existing CI unit of --bazel-results")
 	commitFlag := flags.String("commit", "", "the commit the results are for, whose spec files it reads; the checkout's HEAD when left out")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
 	cliFlag := flags.String("dispatch-cli", "dispatch", "the dispatch command, split at white space")
-	if code, ok := parse(flags, args, stderr, "dir", "project"); !ok {
+	if code, ok := parse(flags, args, stderr); !ok {
 		return code
+	}
+	if *bazelResults != "" || *bazelSelection != "" {
+		if *project == "" {
+			say(stderr, "--project is required")
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		if len(reports) != 0 || *outcomesFlag != "" || *bazelResults != "" && *bazelSelection != "" {
+			say(stderr, "takes exactly one of --report, --outcomes-file, --bazel-results and --bazel-selection")
+			return 2
+		}
+		return runBazelReports(*bazelResults, *bazelSelection, *unit, *commitFlag, *project, *cliFlag, stdout, stderr)
+	}
+	if *dirFlag == "" {
+		say(stderr, "--dir is required")
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if *project == "" {
+		say(stderr, "--project is required")
+		fmt.Fprintln(stderr, usage)
+		return 2
 	}
 	if !oneJob(stderr, *job, *checkRun, *workflowFlag, *callerFlag) || !oneSource(stderr, reports, *outcomesFlag) {
 		return 2
@@ -582,49 +607,58 @@ type caller struct {
 // that landed with its answer lost, {"landed_without_answer":"<code>"} with exit 0, stored the
 // result, and its id is unknown.
 func (c caller) record(p specreport.Planned) (code int, id, why string, stored bool) {
+	reply := c.invoke([]string{"--check", p.Check, "--verdict", p.Outcome, "--commit", c.commit, "--observed-file", "-"}, p.Observed)
+	return reply.code, reply.id, reply.why, reply.stored
+}
+
+type callReply struct {
+	code            int
+	id, why         string
+	stored, skipped bool
+}
+
+// invoke is the same bounded credential-preserving subprocess for every result
+// mode. It distinguishes an explicit Release-1 missing-route skip from storage.
+func (c caller) invoke(given []string, input string) callReply {
 	ctx, cancel := context.WithTimeout(context.Background(), c.bound)
 	defer cancel()
-	args := append(slices.Clone(c.cli[1:]), "result", "--project", c.project, "--check", p.Check, "--verdict", p.Outcome,
-		"--commit", c.commit, "--observed-file", "-")
+	args := append(slices.Clone(c.cli[1:]), "result", "--project", c.project)
+	args = append(args, given...)
 	cmd := exec.CommandContext(ctx, c.cli[0], args...)
 	cmd.Env, cmd.WaitDelay = c.env, c.waitDelay
-	cmd.Stdin = strings.NewReader(p.Observed)
+	cmd.Stdin = strings.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if err != nil && ctx.Err() != nil {
-		why = fmt.Sprintf("the dispatch command did not end within %s, so the step ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result", c.bound)
+		why := fmt.Sprintf("the dispatch command did not end within %s, so the step ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result", c.bound)
 		if words := printed(stderr.String(), stdout.String()); words != "" {
 			why += ". The dispatch command printed: " + words
 		}
-		return -1, "", why, false
+		return callReply{code: -1, why: why}
 	}
 	var exitError *exec.ExitError
 	if err != nil && !errors.As(err, &exitError) && !errors.Is(err, exec.ErrWaitDelay) {
-		return -1, "", err.Error(), false
+		return callReply{code: -1, why: err.Error()}
 	}
-	code = cmd.ProcessState.ExitCode()
-	// The command's first line on standard output: a stored row, a landed write, a write whose
-	// outcome is unknown, or the airlock's refusal; Dispatch's refusal is "<CODE>: <message>",
-	// which is no JSON.
+	code := cmd.ProcessState.ExitCode()
 	var line struct {
 		ID      string          `json:"id"`
 		Landed  string          `json:"landed_without_answer"`
 		Unknown string          `json:"write_outcome_unknown"`
 		Airlock *airlockRefusal `json:"airlock_refused"`
+		Skipped string          `json:"skipped_missing_route"`
 	}
 	decoded := json.NewDecoder(bytes.NewReader(stdout.Bytes())).Decode(&line) == nil
 	switch {
 	case decoded && line.Unknown != "":
-		// The write went out and no answer of Dispatch's said whether it stored the result (a 2xx
-		// that names no key back among them): it may be stored, and it is never read as stored.
 		switch line.Unknown {
 		case grantNotLive:
-			return code, "", grantEndedWhileOut, false
+			return callReply{code: code, why: grantEndedWhileOut}
 		case tunnelRefused:
-			return code, "", tunnelRefusedWhileOut, false
+			return callReply{code: code, why: tunnelRefusedWhileOut}
 		}
-		return code, "", fmt.Sprintf("the write went out and no answer said whether Dispatch stored it (%s): a second run of the step is safe, since Dispatch keeps each result", line.Unknown), false
+		return callReply{code: code, why: fmt.Sprintf("the write went out and no answer said whether Dispatch stored it (%s): a second run of the step is safe, since Dispatch keeps each result", line.Unknown)}
 	case code != 0:
 		said, airlock := stdout.String(), decoded && line.Airlock != nil
 		if airlock {
@@ -637,13 +671,15 @@ func (c caller) record(p specreport.Planned) (code int, id, why string, stored b
 		if airlock && line.Airlock.Code == grantNotLive {
 			words = grantEnded + " The dispatch command printed: " + words
 		}
-		return code, "", words, false
+		return callReply{code: code, why: words}
 	case decoded && line.ID != "":
-		return 0, line.ID, "", true
+		return callReply{id: line.ID, stored: true}
 	case decoded && line.Landed != "":
-		return 0, "", fmt.Sprintf("the result was stored, and its answer was lost on the way back (%s), so its id is unknown", line.Landed), true
+		return callReply{why: fmt.Sprintf("the result was stored, and its answer was lost on the way back (%s), so its id is unknown", line.Landed), stored: true}
+	case decoded && line.Skipped != "":
+		return callReply{why: "Dispatch does not yet serve " + line.Skipped + "; no report was written", skipped: true}
 	}
-	return 0, "", "the dispatch command exited 0 and printed no stored result with an id", false
+	return callReply{why: "the dispatch command exited 0 and printed no stored result with an id"}
 }
 
 // printed is what the command printed on both streams, its warnings on standard error first.

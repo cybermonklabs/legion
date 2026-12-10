@@ -1,0 +1,3 @@
+//packages/envoy/infra/host:host_test
+//packages/envoy/infra:go_vet_darwin
+//packages/envoy/infra:go_vet_live

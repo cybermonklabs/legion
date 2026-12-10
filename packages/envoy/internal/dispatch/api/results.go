@@ -1048,6 +1048,11 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 	if err != nil || rule != "" {
 		return err
 	}
+	if check.Attributes.CITarget != "" {
+		return errorf(apicode.CheckProvedByCI,
+			"check %s is proved by Bazel target %q: dispatch results reads its target reports, and no role records a result",
+			check.BlockID, check.Attributes.CITarget)
+	}
 	return errorf(apicode.CheckProvedByCI,
 		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
 		check.BlockID, check.Attributes.CICheck)
