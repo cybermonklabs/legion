@@ -67,6 +67,8 @@ const PINNED_FACES = [
 export const PINNED_FAMILIES: readonly string[] = [
   ...new Set(PINNED_FACES.map((face) => face.family)),
 ];
+/** Each pinned face by the family and weight a page asks for it and finds it under. */
+const PINNED_FACE_NAMES = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
 const PINNED_FACE_PATH = "/__layout-fonts/";
 /** The faces, and Tailwind's two font variables opened with their pinned face. */
 export const PINNED_FACE_SHEET = [
@@ -134,10 +136,9 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
  *  answering, or a sheet that never reached the page, would leave the text in the host's own
  *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
  *  resolves either way, so each face is asked for by its family and weight. That downloads every
- *  face, drawn or not, so it is `pinFontFaces`' check, made once per page, and not a layout
- *  reading's (`expectDrawnInPinnedFaces`). */
+ *  face, drawn or not, so it is `pinFontFaces`' check, made by a row before its text draws, and
+ *  not a layout reading's (`expectDrawnInPinnedFaces`). */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
-  const wanted = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
   const unloaded = await page.evaluate(async (faces) => {
     const missing: string[] = [];
     for (const { family, weight } of faces) {
@@ -151,7 +152,7 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
       }
     }
     return missing;
-  }, wanted);
+  }, PINNED_FACE_NAMES);
   expect(unloaded, "pinned faces that did not load: the font route or the sheet is broken").toEqual(
     []
   );
@@ -163,22 +164,23 @@ const ROOT_FACE = { family: "Inter", weight: 400 } as const;
 
 /** Fails unless the page's current document draws its text in the pinned faces: a layout
  *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
- *  measures has drawn. Once `document.fonts.ready` has resolved, it requires the layout sheet in
- *  the document and a `FontFace` there for each pinned face, no pinned face that ended `error`
- *  or is still `loading`, and `Inter` 400 loaded where the root's stack opens with `Inter`.
+ *  measures has drawn. It waits for `document.fonts.ready`, then fails on:
+ *  - no layout sheet in the document;
+ *  - a pinned face with no `FontFace` in the document, as when the sheet never reached the page;
+ *  - a pinned face that is `error`, as when the page drew it and its request failed, or that is
+ *    still `loading`;
+ *  - `Inter` 400 still `unloaded` where the root's stack opens with `Inter`, so the root's text
+ *    is not drawn in DejaVu Sans Book. The new issue page sets its own face on
+ *    `html:has([data-issue-page])`, so its root opens with another family, and there no pinned
+ *    face has to load unless the page draws one.
  *  Unlike `pinFontFaces`, it asks the browser to load no face: a face no text draws changes no
- *  reading, and asking for every face downloaded, on each reading, the files of the faces the
- *  page never draws. Each failure it catches would leave the text in the host's own faces, which
- *  only a host with other fonts than CI's would show, and `document.fonts.ready` resolves either
- *  way: a face the page drew whose request failed (`error`), a sheet that never reached the page
- *  (no pinned `FontFace`), and text under the root's `Inter` not drawn in DejaVu Sans 400
- *  (`unloaded`), which a check that loads each face by name cannot see, since that load marks
- *  the face loaded. The new issue page sets its own face on `html:has([data-issue-page])`, so
- *  its root opens with another family, and there no pinned face has to load unless the page
- *  draws one. */
+ *  reading, so loading each face would download, on every reading, the files of faces the page
+ *  never draws; and a load by name marks the face loaded, so it would hide an `Inter` 400 the
+ *  text is not drawn in. */
 export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
   const problems = await page.evaluate(
     async ({ faces, root, sheetId }) => {
+      // A web font that lands after the wait widens every line it sets.
       await document.fonts.ready;
       // The browser may write a family name in quotes.
       const unquoted = (family: string): string => family.trim().replace(/^(["'])(.*)\1$/s, "$2");
@@ -211,7 +213,7 @@ export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
       return found;
     },
     {
-      faces: PINNED_FACES.map(({ family, weight }) => ({ family, weight })),
+      faces: PINNED_FACE_NAMES,
       root: ROOT_FACE,
       sheetId: LAYOUT_SHEET_ID,
     }
@@ -396,8 +398,6 @@ async function loadSettled(
 /** Reads the settled page: the pinned faces it draws loaded in the document that is current now
  *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
 async function measureSettledPage(page: Page): Promise<LayoutReading> {
-  // A web font that lands after the wait widens every line it sets.
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await expectDrawnInPinnedFaces(page);
   return await page.evaluate(measureLayout);
 }

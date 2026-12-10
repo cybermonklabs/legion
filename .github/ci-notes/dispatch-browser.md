@@ -1180,7 +1180,7 @@ server for every row of its stack: a mention's send waits for the events before 
 beside any other (`packages/dispatch/e2e/configurations.ts#busRunOf`); every default project
 that would see the file ignores it, and the project carries `default: false`.
 
-Why a leg of this job and not a shard leg. A shard leg runs a lane's ten projects in one run,
+Why a leg of this job and not a shard leg. A shard leg runs a lane's eleven projects in one run,
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
 runs one project on one stack
 (`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
@@ -2134,8 +2134,8 @@ fault from a failing row, so it is named apart.
 Reading four. What a row of each layer costs, which nothing published before: the merge
 job printed rows and the flake rate and no duration statistic at all, so
 dispatch://INFRA-1407's k1 and dispatch://INFRA-983's R13 had no repeatable command to
-read. The two classes are the `stub` and `stub-phone` projects' rows and every other
-row, which is what "the project or tag the configuration gives them" names after that
+read. The two classes are the `stub`, `stub-phone` and `stub-layout` projects' rows and every
+other row, which is what "the project or tag the configuration gives them" names after that
 change.
 
 Read from the merged report's passing results alone, as the per-test budget in
