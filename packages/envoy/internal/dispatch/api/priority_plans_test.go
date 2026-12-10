@@ -216,6 +216,7 @@ type explainedStatement struct {
 	backend uint32
 	text    string
 	buffers float64
+	plan    json.RawMessage
 }
 
 // notice keeps the plan an auto_explain notice carries: `duration: <ms> ms  plan:` and, under
@@ -227,8 +228,8 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	var explained struct {
-		Text string       `json:"Query Text"`
-		Plan analyzedNode `json:"Plan"`
+		Text string          `json:"Query Text"`
+		Plan json.RawMessage `json:"Plan"`
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -236,10 +237,16 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		e.faults = append(e.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
+	var root analyzedNode
+	if err := json.Unmarshal(explained.Plan, &root); err != nil {
+		e.faults = append(e.faults, fmt.Sprintf("read the root of an auto_explain plan: %v", err))
+		return
+	}
 	e.statements = append(e.statements, explainedStatement{
 		backend: connection.PID(),
 		text:    explained.Text,
-		buffers: explained.Plan.SharedHitBlocks + explained.Plan.SharedReadBlocks,
+		buffers: root.SharedHitBlocks + root.SharedReadBlocks,
+		plan:    explained.Plan,
 	})
 }
 

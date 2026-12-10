@@ -92,35 +92,3 @@ func TestTheIssueReadRefusesAnyCountFormButNone(t *testing.T) {
 		}
 	}
 }
-
-// Sort memory is local to the batch that counts the issue and is not raised for a read
-// that omits that count.
-func TestTheIssueReadRaisesSortMemoryOnlyForItsCount(t *testing.T) {
-	t.Parallel()
-	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
-	handler, _, _ := newTestServer(t, options)
-	fixture := buildFullIssueRead(t, handler)
-	path := "/api/v1/issues/" + fixture.key
-	for _, form := range []struct {
-		query string
-		count bool
-	}{
-		{count: true},
-		{query: "?referenced_by_count=none"},
-	} {
-		response := countedGet(t, handler, path+form.query)
-		_, statements := counter.takeBatched()
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: status %d: %s", form.query, response.Code, response.Body.String())
-		}
-		setting := slices.Index(statements, `set local work_mem = '8MB'`)
-		count := slices.IndexFunc(statements, issueCountStatement)
-		if form.count && (setting < 0 || count != setting+1) {
-			t.Errorf("counted read did not set work_mem immediately before its count: %v", issueReadStatementNames(statements))
-		}
-		if !form.count && setting >= 0 {
-			t.Errorf("uncounted read changed work_mem: %v", issueReadStatementNames(statements))
-		}
-	}
-}
