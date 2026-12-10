@@ -2048,38 +2048,52 @@ describe("executeDispatchTool", () => {
     [
       "SEARCH_TIMEOUT",
       "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
+      "Dispatch search ran past its time limit, so its result is unknown, not empty.",
     ],
-    ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
+    [
+      "SEARCH_BUSY",
+      "Search is busy. Try again in 1 second.",
+      "Dispatch search is overloaded: the meaning half of this search never ran and its keyword half found nothing, so its result is unknown, not empty.",
+    ],
   ] as const;
   // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
   test.each([
     ...notRun.map(
-      ([code, refusal]) =>
-        ["dispatch_search", code, { query: "astrolabe" }, "/api/v1/search?", refusal] as const
+      ([code, refusal, account]) =>
+        [
+          "dispatch_search",
+          code,
+          { query: "astrolabe" },
+          "/api/v1/search?",
+          refusal,
+          account,
+        ] as const
     ),
     ...notRun.map(
-      ([code, refusal]) =>
+      ([code, refusal, account]) =>
         [
           "dispatch_search",
           code,
           { query: "astrolabe", kind: ["issue"] },
           "/api/v1/search/results?",
           refusal,
+          account,
         ] as const
     ),
     ...notRun.map(
-      ([code, refusal]) =>
+      ([code, refusal, account]) =>
         [
           "dispatch_api",
           code,
           { path: "/api/v1/search?q=astrolabe" },
           "/api/v1/search?",
           refusal,
+          account,
         ] as const
     ),
   ])(
     "%s answered 503 %s asks once and does not advise trying again",
-    async (tool, code, args, route, refusal) => {
+    async (tool, code, args, route, refusal, account) => {
       const requests: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
@@ -2108,6 +2122,9 @@ describe("executeDispatchTool", () => {
         retryAfterMs: 1000,
       });
       expect(messageFor(failure)).toStartWith(`${code}: `);
+      expect(messageFor(failure)).toContain(account);
+      expect(messageFor(failure)).toContain("result is unknown, not empty.");
+      expect(messageFor(failure)).not.toMatch(/so it found nothing|ran no search/i);
       expect(messageFor(failure)).not.toMatch(/try again/i);
       expect(messageFor(failure)).toMatch(/do not run this search again/i);
       expect(messageFor(failure)).toMatch(/continue without its results/i);

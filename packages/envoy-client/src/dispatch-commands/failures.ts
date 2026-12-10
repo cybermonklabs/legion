@@ -63,8 +63,9 @@ export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
 
 /** The CLI's account of a search Dispatch could not run now, by Dispatch's code. */
 const SEARCH_NOT_RUN = {
-  SEARCH_BUSY: "Dispatch search is overloaded, so it ran no search.",
-  SEARCH_TIMEOUT: "Dispatch search ran past its time limit, so it found nothing.",
+  SEARCH_BUSY:
+    "Dispatch search is overloaded: the meaning half of this search never ran and its keyword half found nothing, so its result is unknown, not empty.",
+  SEARCH_TIMEOUT: "Dispatch search ran past its time limit, so its result is unknown, not empty.",
 } as const;
 
 /** Whether `code` is one `SEARCH_NOT_RUN` words. `Object.hasOwn`: the map inherits
