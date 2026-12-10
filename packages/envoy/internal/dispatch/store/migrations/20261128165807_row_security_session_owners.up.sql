@@ -1,4 +1,4 @@
--- 20261128165807_row_security_session_owners.up.sql — row security on session_owners (class S of plan D4, INFRA-6168).
+-- 20261128165807_row_security_session_owners.up.sql — row security on session_owners (class S, store.RowSecuritySessions).
 --
 -- Class S: a row of a session passes dispatch_session_visible over its session_id
 -- (access.SessionClause over dispatch_viewer()).

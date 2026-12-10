@@ -19,7 +19,7 @@ const (
 	collaboratorHiddenTesterTitle = "The tester of the hidden project"
 )
 
-// TestTheCollaboratorsOfAnIssueNameNoSessionItsReaderDoesNotSee (INFRA-6168 R3): the collaborators
+// TestTheCollaboratorsOfAnIssueNameNoSessionItsReaderDoesNotSee: the collaborators
 // of an issue its reader sees, GET /api/v1/issues/{key}/collaborators and GET
 // /api/v2/issues/{key}/collaborators, name no session that the session rule hides from that reader
 // (access.SessionClause, dispatch_session_visible): no agent row of it, no title, no Legion entry,

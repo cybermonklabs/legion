@@ -1,4 +1,4 @@
--- 20261130162057_row_security_pull_request_window_facts.up.sql — row security on pull_request_window_facts (class R-repo of plan D4, INFRA-6168).
+-- 20261130162057_row_security_pull_request_window_facts.up.sql — row security on pull_request_window_facts (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_window_facts (20261129073743) holds rows of a repository (repo, with no
 -- issue_key column), through dispatch_repo_visible(repo), as the delivery tables do (20261128165817

@@ -1,6 +1,6 @@
 package api
 
-// rls_subscribers_test.go holds the subscriber-list rows of INFRA-6168's rd-session-sight: a
+// rls_subscribers_test.go holds the subscriber-list rows: a
 // session its reader does not see (access.SessionClause) is listed as a session id that neither
 // the listener's registry nor its session cache knows (subscribersOf), and a list whose read of
 // that sight fails is not answered.

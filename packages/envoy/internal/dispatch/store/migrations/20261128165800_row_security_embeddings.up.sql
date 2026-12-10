@@ -1,4 +1,4 @@
--- 20261128165800_row_security_embeddings.up.sql — row security on embeddings (class EM of plan D4, INFRA-6168).
+-- 20261128165800_row_security_embeddings.up.sql — row security on embeddings (class EM, store.RowSecurityEmbeddings).
 --
 -- Class EM: an embedding with a project passes by the project rule; one with none (a window of a
 -- message on no issue, or of a conversation file's comment) goes through the row it embeds, by its

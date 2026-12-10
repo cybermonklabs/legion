@@ -1,4 +1,4 @@
--- 20261128165802_row_security_going_events.up.sql — row security on going_events (class GR of plan D4, INFRA-6168).
+-- 20261128165802_row_security_going_events.up.sql — row security on going_events (class GR, store.RowSecurityGoingRequests).
 --
 -- Class GR: a going request's row goes through the request (dispatch_going_request_id_visible).
 --

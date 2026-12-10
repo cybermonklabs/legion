@@ -1,6 +1,6 @@
 package api
 
-// rls_session_title_answers_test.go holds the rows of INFRA-6168's rd-session-sight (d) for the
+// rls_session_title_answers_test.go holds the session sight rows (access.SessionClause) for the
 // answers that carry a session's stamped title under a name of their own rather than in an
 // actor's origin: the Delivery timeline's session_titles, parent_agent and parent_agent facets, on
 // the v2 route and in a live view; the title rule of a session group's name; and the session

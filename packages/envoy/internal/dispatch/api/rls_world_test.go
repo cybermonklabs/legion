@@ -1,6 +1,6 @@
 package api
 
-// rls_world_test.go is the fixture the row-security tests of plan.md (INFRA-6168) share: a test
+// rls_world_test.go is the fixture the row-security tests share: a test
 // server built as production builds it, the request store and the system store from testDeps,
 // and a world of people, projects and content in which some projects are private, some people
 // are limited members, and every kind of object exists on each side of a project's visibility.
@@ -387,7 +387,7 @@ type rlsWorld struct {
 
 // seedRLSPeople records the world's people with their member kinds and the group rlsGroup with
 // rlsGrouped in it, written straight to the tables (a group's write takes a limited member too,
-// access.PutGroup, since INFRA-6168's work step 4).
+// access.PutGroup).
 func seedRLSPeople(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -559,7 +559,7 @@ func (w *rlsWorld) presenting(t *testing.T, token, method, target string, body a
 }
 
 // personalToken mints a personal token of owner's holding the person scope, with projects as its
-// list (agent_tokens.projects, which only INFRA-6170 will let a person write).
+// list (agent_tokens.projects), written straight to the table.
 func (w *rlsWorld) personalToken(t *testing.T, owner string, projects ...string) string {
 	t.Helper()
 	token := personalTokenOwnedBy(t, w.database, owner, model.ScopePerson)

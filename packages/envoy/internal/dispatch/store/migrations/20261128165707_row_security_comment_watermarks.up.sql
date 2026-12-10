@@ -1,4 +1,4 @@
--- 20261128165707_row_security_comment_watermarks.up.sql — row security on comment_watermarks (class O of plan D4, INFRA-6168).
+-- 20261128165707_row_security_comment_watermarks.up.sql — row security on comment_watermarks (class O, store.RowSecurityIssueOrDocument).
 --
 -- Class O: a row goes through the issue it names, else through the document it names.
 --

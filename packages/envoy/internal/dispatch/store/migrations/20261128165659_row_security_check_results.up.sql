@@ -1,4 +1,4 @@
--- 20261128165659_row_security_check_results.up.sql — row security on check_results (class I of plan D4, INFRA-6168).
+-- 20261128165659_row_security_check_results.up.sql — row security on check_results (class I, store.RowSecurityIssue).
 --
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible).

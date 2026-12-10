@@ -1,4 +1,4 @@
--- 20261128165820_row_security_branch_commits.up.sql — row security on branch_commits (class R-repo of plan D4, INFRA-6168).
+-- 20261128165820_row_security_branch_commits.up.sql — row security on branch_commits (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: a row of a repository passes the repository rule, dispatch_repo_visible(repo), the
 -- rule the GitHub proxy asks too.

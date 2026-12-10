@@ -1,4 +1,4 @@
--- 20261128165823_row_security_delivery_changes.up.sql — row security on delivery_changes (class R-repo of plan D4, INFRA-6168).
+-- 20261128165823_row_security_delivery_changes.up.sql — row security on delivery_changes (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: a row of a repository passes the repository rule, dispatch_repo_visible(repo), the
 -- rule the GitHub proxy asks too. A delivery change of no repository (a session group's or the

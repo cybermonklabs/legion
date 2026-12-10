@@ -23,8 +23,8 @@
 -- search_coverage_filled, 20261124011834) count the items of every project, private ones
 -- included, and only the release before this one reads and writes them, as the owner, while both
 -- builds run (plan departure 16). So the request role holds no privilege on them, nor on the delta
--- table's identity sequence: no request of this release can read a deployment-wide total
--- (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284), and no counting trigger
+-- table's identity sequence: no request of this release can read a deployment-wide total, and no
+-- counting trigger
 -- writes them any more (20261128230939). store's TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed
 -- holds the refusal. search_items (20261201082431) holds searchable text of every project, written
 -- only on the system pool by the search items worker and fill and read by nothing in this release,

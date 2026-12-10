@@ -1,4 +1,4 @@
--- 20261128165812_row_security_user_agent_pin.up.sql — row security on user_agent_pin (class S of plan D4, INFRA-6168).
+-- 20261128165812_row_security_user_agent_pin.up.sql — row security on user_agent_pin (class S, store.RowSecuritySessions).
 --
 -- Class S: a row of a session passes dispatch_session_visible over its session_id
 -- (access.SessionClause over dispatch_viewer()).

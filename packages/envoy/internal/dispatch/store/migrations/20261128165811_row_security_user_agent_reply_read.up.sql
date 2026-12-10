@@ -1,4 +1,4 @@
--- 20261128165811_row_security_user_agent_reply_read.up.sql — row security on user_agent_reply_read (class S of plan D4, INFRA-6168).
+-- 20261128165811_row_security_user_agent_reply_read.up.sql — row security on user_agent_reply_read (class S, store.RowSecuritySessions).
 --
 -- Class S: a row of a session passes dispatch_session_visible over its session_id
 -- (access.SessionClause over dispatch_viewer()).

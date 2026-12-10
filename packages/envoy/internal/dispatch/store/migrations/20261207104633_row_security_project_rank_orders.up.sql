@@ -1,5 +1,5 @@
 -- 20261207104633_row_security_project_rank_orders.up.sql — row security on the project's
--- delivery-rank setting (class P of plan D4, INFRA-6168).
+-- delivery-rank setting (class P, store.RowSecurityProject).
 --
 -- project_rank_orders has its own project_key, so each row passes the same project rule as
 -- project_access: the key is one the viewer sees, read once per statement, or dispatch_sees_project

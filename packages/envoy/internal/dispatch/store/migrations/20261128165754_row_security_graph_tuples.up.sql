@@ -1,4 +1,4 @@
--- 20261128165754_row_security_graph_tuples.up.sql — row security on graph_tuples (class GT of plan D4, INFRA-6168).
+-- 20261128165754_row_security_graph_tuples.up.sql — row security on graph_tuples (class GT, store.RowSecurityGraphTuples).
 --
 -- Class GT: a tuple goes through each node it joins, each judged by dispatch_tuple_end_visible,
 -- which reads that node as the owner; an attribute's value (to_kind value) is no node. The policy

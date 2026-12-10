@@ -1,12 +1,11 @@
--- 20261128230942_row_security_search_coverage_project_deltas.up.sql — row security on search_coverage_project_deltas (class PC of plan D4, plan departure 16, INFRA-6168).
+-- 20261128230942_row_security_search_coverage_project_deltas.up.sql — row security on search_coverage_project_deltas (class PC, store.RowSecurityProjectCounters).
 --
 -- Class PC: search_coverage_project_deltas (20261128230939), through its own project_key by the
 -- project rule (dispatch_sees_project('') is false, so '' takes an arm of its own); a row whose
 -- project_key is '' counts items of no project (the windows of a conversation's file or of a
 -- message on no issue, a conversation's file's versions) and passes an open viewer alone, never a
 -- limited member's credential, which is never open (dispatch_viewer_open). Such a row holds no item
--- of any project, so it shows nothing of a hidden one
--- (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284).
+-- of any project, so it shows nothing of a hidden one.
 --
 -- search_coverage_project_deltas gets row security, not forced, and one policy named viewer, for
 -- all commands and to public, whose USING and WITH CHECK are the same three arms: the statement

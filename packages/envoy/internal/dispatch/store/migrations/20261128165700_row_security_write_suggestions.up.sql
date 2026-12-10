@@ -1,4 +1,4 @@
--- 20261128165700_row_security_write_suggestions.up.sql — row security on write_suggestions (class I of plan D4, INFRA-6168).
+-- 20261128165700_row_security_write_suggestions.up.sql — row security on write_suggestions (class I, store.RowSecurityIssue).
 --
 -- Class I: a suggestion goes through its source, the ask, the issue or the document it names,
 -- whichever is set.

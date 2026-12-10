@@ -31,7 +31,7 @@ import (
 // an item of no project (the migration lists each kind's). Every statement here reads and writes
 // the tables by project (search_coverage_project_counts, search_coverage_project_deltas,
 // search_coverage_project_filled) and never main's deployment-wide three, which the release before
-// this one keeps alone while both builds run (plan departure 16, INFRA-6168).
+// this one keeps alone while both builds run.
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
 // (countsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a session

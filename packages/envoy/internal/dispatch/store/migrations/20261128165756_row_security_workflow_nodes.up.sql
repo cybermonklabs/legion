@@ -1,4 +1,4 @@
--- 20261128165756_row_security_workflow_nodes.up.sql — row security on workflow_nodes (class WF of plan D4, INFRA-6168).
+-- 20261128165756_row_security_workflow_nodes.up.sql — row security on workflow_nodes (class WF, store.RowSecurityWorkflow).
 --
 -- Class WF: a workflow node goes through dispatch_workflow_node_visible: the issue it is part of,
 -- read as the owner, else its maker alone.

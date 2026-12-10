@@ -1,4 +1,4 @@
--- 20261206023402_row_security_question_project_revisions.up.sql — row security on question_project_revisions, a kept revision of the question map (20261203165018) (class P of plan D4, INFRA-6168).
+-- 20261206023402_row_security_question_project_revisions.up.sql — row security on question_project_revisions, a kept revision of the question map (20261203165018) (class P, store.RowSecurityProject).
 --
 -- Class P: question_project_revisions (project_key) follows its own project column, through
 -- dispatch_sees_project, as project_access (20261128165643_row_security_project_access): the key

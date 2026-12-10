@@ -1,4 +1,4 @@
--- 20261128165652_row_security_search_text_versions.up.sql — row security on search_text_versions (class P of plan D4, INFRA-6168).
+-- 20261128165652_row_security_search_text_versions.up.sql — row security on search_text_versions (class P, store.RowSecurityProject).
 --
 -- Class P: a row of a table with a project column of its own belongs to that project, and passes
 -- the project rule of its column: the key is one the viewer sees (read once per statement), else

@@ -1,4 +1,4 @@
--- 20261201042848_row_security_pull_request_reads_owed.up.sql — row security on pull_request_reads_owed (class R-repo of plan D4, INFRA-6168).
+-- 20261201042848_row_security_pull_request_reads_owed.up.sql — row security on pull_request_reads_owed (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_reads_owed (20261130131123) holds one pull request owed a read of
 -- GitHub; it holds no issue: the rule of that pull request, dispatch_pull_request_visible

@@ -91,8 +91,8 @@ func (r *refusedStatements) since(from int) string {
 	return strings.Join(r.refused[from:], "\n\t")
 }
 
-// TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate (INFRA-6168 R2 and R3;
-// INFRA-3862 r-visibility-rule and r-unchanged-when-unused): a session that a shared-token request
+// TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate: a session that a
+// shared-token request
 // names only in its body comments on a public issue as it did while every project was public once
 // another project is private. Such a request's viewer is the shared token's, open and seeing every
 // public project, and not the session, which wrote in no project a tie records
@@ -743,8 +743,8 @@ func carriesActor(request reflect.Type) bool {
 	return false
 }
 
-// TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic (INFRA-6168 R2 and R3; INFRA-3862
-// r-visibility-rule and r-unchanged-when-unused): every write route of the server whose body takes
+// TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic: every write route of the server
+// whose body takes
 // the actor a bearer names its session in answers that session's write under the shared token
 // while one project is private as it answers it while every project is public. The routes are the
 // server's own registered table (routes()), each kept whose method writes and one of whose request

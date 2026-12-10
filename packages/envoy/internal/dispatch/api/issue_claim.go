@@ -94,10 +94,10 @@ func unseenHolder(actor model.Actor) model.Actor {
 // the answer is written, so no reader's words are ever cut out of another's: whole for a reader
 // who sees the holder, named as claimHolder names it, and unseen for a reader who does not see the
 // holder's session, which names it by its kind and id alone and says nothing a lookup of that
-// session would add: its title, its state, when it was last seen or when its claim comes free
-// (dispatch://INFRA-6168/comment/bd918176-efa2-475e-9823-adfabe3417b0). The answer's walk gives
-// each reader its words (actorWalk.worded). Only a session holder has unseen words, since no other
-// holder is hidden from anyone, and a refusal whose words name no holder carries none.
+// session would add: its title, its state, when it was last seen or when its claim comes free.
+// The answer's walk gives each reader its words (actorWalk.worded). Only a session holder has
+// unseen words, since no other holder is hidden from anyone, and a refusal whose words name no
+// holder carries none.
 type holderWords struct {
 	holder        model.Actor
 	whole, unseen string

@@ -1,4 +1,4 @@
--- 20261128230941_row_security_search_coverage_issues.up.sql — row security on search_coverage_issues (class I of plan D4, INFRA-6168).
+-- 20261128230941_row_security_search_coverage_issues.up.sql — row security on search_coverage_issues (class I, store.RowSecurityIssue).
 --
 -- Class I: search_coverage_issues (20261124011834), an issue's coverage state, through the issue its
 -- key names (dispatch_issue_visible).

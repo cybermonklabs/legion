@@ -1,4 +1,4 @@
--- 20261128165650_row_security_legion_event_parts.up.sql — row security on legion_event_parts (class P of plan D4, INFRA-6168).
+-- 20261128165650_row_security_legion_event_parts.up.sql — row security on legion_event_parts (class P, store.RowSecurityProject).
 --
 -- Class P: a row of a table with a project column of its own belongs to that project, and passes
 -- the project rule of its column: the key is one the viewer sees (read once per statement), else

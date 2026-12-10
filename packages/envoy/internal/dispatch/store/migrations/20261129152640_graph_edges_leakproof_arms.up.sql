@@ -1,5 +1,5 @@
 -- 20261129152640_graph_edges_leakproof_arms.up.sql — graph_edges' keyed reads keep their indexes under
--- row security (plan D6, group C and F, INFRA-6168).
+-- row security.
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy. A read keyed on one end of an edge (refs.Edges, refs.Outgoing)

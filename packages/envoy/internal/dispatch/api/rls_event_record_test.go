@@ -1,11 +1,9 @@
 package api
 
-// rls_event_record_test.go holds the rows of plan.md v86's rd-event-record
-// (dispatch://INFRA-6168/artifact/plan-md@v86): the stored payload of an issue.created,
+// rls_event_record_test.go holds the rows in which the stored payload of an issue.created,
 // issue.updated or issue.closed is what the owner reads, whoever wrote it, since the event log is
-// the record that every event feed and the Legion daemon read. The world is rd-hidden-parent's
-// (rls_hidden_parent_test.go) with what the tester's prioprobe.sh adds for this block
-// (dispatch://INFRA-6168/comment/826e178d-8f17-4021-b03d-0227269a334c), filed by alice while every
+// the record that every event feed and the Legion daemon read. The world is that of
+// rls_hidden_parent_test.go, with what the tester's prioprobe.sh adds, filed by alice while every
 // project is public:
 //
 //   - PRIV-3 and PUBA-7, each with no parent and no blocker;
@@ -228,8 +226,7 @@ func sameJSON(left, right []byte) bool {
 // of PUBA-1's own priority, which appends an issue.updated on PUBA-3, and his close of PUBA-2.
 //
 // Without the owner reads, bob's retitle stores blocked_by [PUBA-7], null priority fields and
-// references_changed [PUBA-7]. The tester observed this at cd617a3d:
-// dispatch://INFRA-6168/comment/826e178d-8f17-4021-b03d-0227269a334c.
+// references_changed [PUBA-7].
 func TestAWriteRecordsTheOwnersReadWhoeverWritesIt(t *testing.T) {
 	t.Parallel()
 	w := newEventRecordWorld(t, true)
@@ -338,9 +335,7 @@ func TestAnIssueRecordCountsItsSpecReferencesAsTheOwner(t *testing.T) {
 	}
 }
 
-// TestAReadAtAPastTimeGivesEachReaderTheRecordAsItSeesIt is proof (6) of rd-event-record, the
-// reviewer's condition (dispatch://INFRA-6168/comment/e6041354-32ea-4721-9bbf-175acd03a7a6) as the
-// tester corrected it (dispatch://INFRA-6168/comment/ba8b469b-98ba-451a-b583-bfe14602b4ef): a read
+// TestAReadAtAPastTimeGivesEachReaderTheRecordAsItSeesIt: a read
 // at a past time takes the issue from its stored payload (asof/shadows_issues.go), so once the
 // payload holds every key that bob does not see, bob's /api/v1 reads at a cut after his retitle of
 // PUBA-2 - of PUBA-2, of PUBA's listing and of PUBA-2's events - give parent, priority_from and

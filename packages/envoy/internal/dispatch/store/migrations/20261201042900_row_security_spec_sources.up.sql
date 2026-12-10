@@ -1,5 +1,5 @@
 -- 20261201042900_row_security_spec_sources.up.sql — row security on spec_sources, which the merge
--- of main brought (class P of plan D4, INFRA-6168).
+-- of main brought (class P, store.RowSecurityProject).
 --
 -- Class P: spec_sources (20261130044848) holds the repositories whose approved spec a project
 -- holds, keyed by project_key and read only by the project's spec-source routes. It takes the

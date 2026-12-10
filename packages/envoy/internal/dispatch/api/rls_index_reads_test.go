@@ -67,8 +67,8 @@ const (
 type indexReader struct {
 	at   string
 	form indexForm
-	// explain is nil until the work step that rewrites the read (INFRA-6168 work step 6) writes
-	// it; a reader that needs one and has none fails, naming itself.
+	// explain is nil until the work step that rewrites the read writes it; a reader that needs one
+	// and has none fails, naming itself.
 	explain *indexExplain
 	// keptBy is, for a read of F1 that compares a table's typed column in place of the
 	// expression the index keys, the index of the same table that serves it - the column's
@@ -1697,7 +1697,7 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // compared with a leaky function of another relation's column - `a.ref_key = split_part(x.id,
 // '#', 1)`, as a correlated sub-select's condition or a join's - is held leaky as a whole under row
 // security, so the planner tests it in a filter after the table's policy, over a sequential scan
-// or a hash join of every row (measured as dispatch_app on 5,000 documents, INFRA-6168). The
+// or a hash join of every row (measured as dispatch_app on 5,000 documents). The
 // function stands behind `offset 0` instead, in a sub-select of its own that the read joins by
 // two columns - `(select split_part(x.id, '#', 1) as ref_key offset 0) addressed join artifacts a
 // on a.ref_key = addressed.ref_key`, correlated or as a join's left side - which plans as an Index
@@ -2689,7 +2689,7 @@ func functionOfAnotherRelationsColumn(text string) [][]string {
 }
 
 // TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn holds the shape
-// functionOfAnotherRelationsColumn finds to the forms measured as dispatch_app (INFRA-6168): a
+// functionOfAnotherRelationsColumn finds to the forms measured as dispatch_app: a
 // correlated sub-select (A) and a join (B) that compare artifacts.ref_key with split_part of
 // another relation's column read artifacts with no Index Cond and are found; the same key compared
 // with the function behind `offset 0` (C, correlated; E, a join) and with a function of parameters
@@ -2727,7 +2727,7 @@ func castOfAnotherRelationsColumn(text string) [][]string {
 }
 
 // TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn holds the cast and case
-// shapes castOfAnotherRelationsColumn finds to the forms measured as dispatch_app (INFRA-6168): a
+// shapes castOfAnotherRelationsColumn finds to the forms measured as dispatch_app: a
 // key compared with a cast (F) or a case (G, a join; H, a correlated sub-select) of another
 // relation's column reads artifacts with no Index Cond and is found; the case behind `offset 0`
 // (K), a cast of a parameter alone and a case of parameters alone plan an Index Cond on

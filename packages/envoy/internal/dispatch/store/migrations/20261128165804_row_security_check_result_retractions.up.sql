@@ -1,4 +1,4 @@
--- 20261128165804_row_security_check_result_retractions.up.sql — row security on check_result_retractions (class CR of plan D4, INFRA-6168).
+-- 20261128165804_row_security_check_result_retractions.up.sql — row security on check_result_retractions (class CR, store.RowSecurityCheckResults).
 --
 -- Class CR: a retraction goes through the check result it retracts (dispatch_check_result_visible).
 --

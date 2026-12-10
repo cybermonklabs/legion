@@ -13,7 +13,7 @@ import (
 // and how many items each kind search covers nothing of holds (embedqueue.Coverage), read in one
 // statement from the counts the writes keep, so every number reads one snapshot. It reads on the
 // request store, under the caller's viewer, so it counts the items of the projects the caller sees,
-// and those of no project only for an open caller (plan departure 16, INFRA-6168). The identity is
+// and those of no project only for an open caller. The identity is
 // Deps.Embedder's, the client cmd/dispatch builds and never wraps for search, so it is the identity
 // search filters candidates by; with no embedder configured it is empty, the report's identity,
 // place and model are null and nothing counts as current.

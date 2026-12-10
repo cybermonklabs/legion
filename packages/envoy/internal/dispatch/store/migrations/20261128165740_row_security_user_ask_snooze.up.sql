@@ -1,4 +1,4 @@
--- 20261128165740_row_security_user_ask_snooze.up.sql — row security on user_ask_snooze (class K of plan D4, INFRA-6168).
+-- 20261128165740_row_security_user_ask_snooze.up.sql — row security on user_ask_snooze (class K, store.RowSecurityThroughAsk).
 --
 -- Class K: a row goes through the ask it names (dispatch_ask_visible).
 --

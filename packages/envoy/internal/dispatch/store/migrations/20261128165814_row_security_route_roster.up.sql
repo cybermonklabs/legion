@@ -1,4 +1,4 @@
--- 20261128165814_row_security_route_roster.up.sql — row security on route_roster (class RR of plan D4, INFRA-6168).
+-- 20261128165814_row_security_route_roster.up.sql — row security on route_roster (class RR, store.RowSecurityListenerAnswer).
 --
 -- Class RR: the listener's answer (route_roster, and its projection of every session's projects,
 -- route_roster_session_projects) passes an open viewer; the rule functions read it as its owner.

@@ -1,4 +1,4 @@
--- 20261207104632_graph_edges_store_class_under_row_security.up.sql — graph_edges with main's store class and lens_block arm in this release's leakproof form, and dispatch_node_visible over main's reasoning kinds (INFRA-6168).
+-- 20261207104632_graph_edges_store_class_under_row_security.up.sql — graph_edges with main's store class and lens_block arm in this release's leakproof form, and dispatch_node_visible over main's reasoning kinds.
 --
 -- A database runs each version once, in version order. main's 20261126050002 and 20261126050007
 -- gave graph_edges' tuple arm the class `store` (the relations the store holds with no projection

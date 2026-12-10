@@ -1,4 +1,4 @@
--- 20261128165741_row_security_post_body_history.up.sql — row security on post_body_history (class PB of plan D4, INFRA-6168).
+-- 20261128165741_row_security_post_body_history.up.sql — row security on post_body_history (class PB, store.RowSecurityCommentOrMessage).
 --
 -- Class PB: an edit's history goes through its comment or its message, whichever is set.
 --

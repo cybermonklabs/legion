@@ -33,8 +33,7 @@ import (
 //   - PRIV private (alice its owner), the fill done: bob, who sees PUB and not PRIV, gets the
 //     walking text, which answers PUB-1 and PUB-3 for X and any and PUB-2 and PUB-4 for none, and
 //     no row names PRIV-1 as the issue its priority comes from, nor as PUB-2's parent, which reads
-//     null for him as a parent that does not exist reads (rd-hidden-parent, the architect's point
-//     2, dispatch://INFRA-6168/comment/3450f9bd-c453-480a-a5fd-270cfc473ba5), while alice's
+//     null for him as a parent that does not exist reads, while alice's
 //     listing gives PUB-2 the parent PRIV-1;
 //   - PRIV private, the fill's record set back to not done: the same.
 //

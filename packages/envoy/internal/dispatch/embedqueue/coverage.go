@@ -1075,7 +1075,7 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // searchCoverage) its transaction runs as dispatch_app under the caller's viewer, so the counts
 // by project, whose row security passes a project's rows to its viewers alone and the rows of no
 // project to an open viewer alone, sum the items of the projects that viewer sees, and the oldest
-// lacking ages are of items it may read (plan departure 16, INFRA-6168). On the system store (the
+// lacking ages are of items it may read. On the system store (the
 // boot pass) it counts every project.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a

@@ -1,4 +1,4 @@
--- 20261201042846_row_security_commit_pull_reads.up.sql — row security on commit_pull_reads, and dispatch_pull_request_visible (class R-repo of plan D4, INFRA-6168).
+-- 20261201042846_row_security_commit_pull_reads.up.sql — row security on commit_pull_reads, and dispatch_pull_request_visible (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: commit_pull_reads (20261130131132) holds a commit of a repository and the moment
 -- before which GitHub is not asked again for its pull requests. It names no pull request and no

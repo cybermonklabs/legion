@@ -1,4 +1,4 @@
--- 20261128165653_row_security_user_threads.up.sql — row security on user_threads (class P of plan D4, INFRA-6168).
+-- 20261128165653_row_security_user_threads.up.sql — row security on user_threads (class P, store.RowSecurityProject).
 --
 -- Class P: a row of a table with a project column of its own belongs to that project, and passes
 -- the project rule of its column: the key is one the viewer sees (read once per statement), else

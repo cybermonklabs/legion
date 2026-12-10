@@ -1,4 +1,4 @@
--- 20261128165748_row_security_broadcasts.up.sql — row security on broadcasts (class B of plan D4, INFRA-6168).
+-- 20261128165748_row_security_broadcasts.up.sql — row security on broadcasts (class B, store.RowSecurityBroadcasts).
 --
 -- Class B: a broadcast goes through dispatch_broadcast_visible, access.BroadcastClause as the
 -- owner reads it, so a copy to a session the viewer may not read refuses the broadcast whatever

@@ -1,4 +1,4 @@
--- 20261130162055_row_security_merge_window_merge_groups.up.sql — row security on merge_window_merge_groups (class R-repo of plan D4, INFRA-6168).
+-- 20261130162055_row_security_merge_window_merge_groups.up.sql — row security on merge_window_merge_groups (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: merge_window_merge_groups (20261129073229) holds rows of a repository (repo, with no
 -- issue_key column), through dispatch_repo_visible(repo), as the delivery tables do (20261128165817

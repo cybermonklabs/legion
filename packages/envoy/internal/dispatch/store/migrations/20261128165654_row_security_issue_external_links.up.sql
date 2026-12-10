@@ -1,4 +1,4 @@
--- 20261128165654_row_security_issue_external_links.up.sql — row security on issue_external_links (class I of plan D4, INFRA-6168).
+-- 20261128165654_row_security_issue_external_links.up.sql — row security on issue_external_links (class I, store.RowSecurityIssue).
 --
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible).

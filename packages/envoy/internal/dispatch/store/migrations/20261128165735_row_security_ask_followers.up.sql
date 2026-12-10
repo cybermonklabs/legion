@@ -1,4 +1,4 @@
--- 20261128165735_row_security_ask_followers.up.sql — row security on ask_followers (class K of plan D4, INFRA-6168).
+-- 20261128165735_row_security_ask_followers.up.sql — row security on ask_followers (class K, store.RowSecurityThroughAsk).
 --
 -- Class K: a row goes through the ask it names (dispatch_ask_visible).
 --

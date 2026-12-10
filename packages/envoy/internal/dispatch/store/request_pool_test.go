@@ -438,9 +438,8 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// The architect's condition on plan departure 16
-	// (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): dispatch_app holds no
-	// privilege on main's three search coverage tables, nor on the other tables of class X, which
+	// dispatch_app holds no privilege on main's three search coverage tables, nor on the other
+	// tables of class X, which
 	// hold rows of every project: a read and a write of each, and a use of the delta table's
 	// identity sequence, under a viewer that sees every project are refused (42501), so no request
 	// reads a total or a row of every project.

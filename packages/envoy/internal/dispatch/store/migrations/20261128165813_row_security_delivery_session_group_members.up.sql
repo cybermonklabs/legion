@@ -1,4 +1,4 @@
--- 20261128165813_row_security_delivery_session_group_members.up.sql — row security on delivery_session_group_members (class S of plan D4, INFRA-6168).
+-- 20261128165813_row_security_delivery_session_group_members.up.sql — row security on delivery_session_group_members (class S, store.RowSecuritySessions).
 --
 -- Class S: a row of a session passes dispatch_session_visible over its session_id
 -- (access.SessionClause over dispatch_viewer()).

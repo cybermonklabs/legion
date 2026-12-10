@@ -1,4 +1,4 @@
--- 20261206023400_row_security_question_document_revisions.up.sql — row security on question_document_revisions, a kept revision of the question map (20261203165018) (class D of plan D4, INFRA-6168).
+-- 20261206023400_row_security_question_document_revisions.up.sql — row security on question_document_revisions, a kept revision of the question map (20261203165018) (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: question_document_revisions (artifact_id) follows the document each row names, via
 -- dispatch_artifact_visible, as every other row of a document (its table's own class D migration,

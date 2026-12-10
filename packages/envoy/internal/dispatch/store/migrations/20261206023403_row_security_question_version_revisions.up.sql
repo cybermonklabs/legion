@@ -1,4 +1,4 @@
--- 20261206023403_row_security_question_version_revisions.up.sql — row security on question_version_revisions, a kept revision of the question map (20261203165018), and the thirteen bump and trigger functions of the four revision tables run as their owner (class D of plan D4, INFRA-6168).
+-- 20261206023403_row_security_question_version_revisions.up.sql — row security on question_version_revisions, a kept revision of the question map (20261203165018), and the thirteen bump and trigger functions of the four revision tables run as their owner (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: question_version_revisions (artifact_id, number) follows the document each row names,
 -- via dispatch_artifact_visible, as every other row of a document (its table's own class D

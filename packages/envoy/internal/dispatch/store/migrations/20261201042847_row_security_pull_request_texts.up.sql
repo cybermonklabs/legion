@@ -1,4 +1,4 @@
--- 20261201042847_row_security_pull_request_texts.up.sql — row security on pull_request_texts (class R-repo of plan D4, INFRA-6168).
+-- 20261201042847_row_security_pull_request_texts.up.sql — row security on pull_request_texts (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_texts (20261130131125) holds the title, body and commit messages of
 -- one pull request, a child of its pull_request_heads row by its foreign key: the rule of that pull

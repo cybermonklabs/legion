@@ -1,4 +1,4 @@
--- 20261128165743_row_security_message_deliveries.up.sql — row security on message_deliveries (class MC of plan D4, INFRA-6168).
+-- 20261128165743_row_security_message_deliveries.up.sql — row security on message_deliveries (class MC, store.RowSecurityThroughMessage).
 --
 -- Class MC: a row goes through the message it names (dispatch_message_id_visible).
 --

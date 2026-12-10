@@ -1,4 +1,4 @@
--- 20261130181127_issues_repo_lower_validated.up.sql — validates issues_repo_lower, the check that issues.repo is lower case (INFRA-6168).
+-- 20261130181127_issues_repo_lower_validated.up.sql — validates issues_repo_lower, the check that issues.repo is lower case.
 --
 -- dispatch_repo_visible (20261128165628_row_security_functions) compares a repository without
 -- case by the lower case form of the name it is given, and relies on both columns it reads

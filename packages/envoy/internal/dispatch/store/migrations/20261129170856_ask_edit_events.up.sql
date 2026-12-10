@@ -1,5 +1,5 @@
 -- 20261129170856_ask_edit_events.up.sql — the ask node's last edit keeps events_ask_payload_id
--- under row security (plan D6, group D, form F2, INFRA-6168).
+-- under row security.
 --
 -- refs.loadAskNodes (refs/graph.go) names, for each ask it resolves, the editor its latest
 -- ask.edited event names: a read of events by the ask's id in the event's payload, `payload->>'id'`,

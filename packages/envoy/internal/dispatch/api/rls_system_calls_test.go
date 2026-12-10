@@ -84,7 +84,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"access_answer.go server.accessAnswerQuery System#3": {apiSystemWork, "the access answer of a verified service account (DISPATCH_ACCESS_ACCOUNTS), read on the system store for the person it names, not for its caller"},
 	// The handler error log's record (handler_errors.go).
 	"handler_errors.go logHandlerError context.Background#1": {apiSystemWork, "the context of the log record logHandlerError writes for a handler's refusal (slog.Log); no statement runs on it, and it reads no row"},
-	// The block schema route's read (plan rd-merge condition 8, dispatch://INFRA-6168/comment/f3615f5b-160d-4268-a89e-b7e55a75e619).
+	// The block schema route's read.
 	"schema.go server.getBlockSchema System#1":                        {apiSystemWork, "the block schema route's choice of the system store, while the server has one; it reads no row"},
 	"schema.go server.getBlockSchema System#2":                        {apiSystemWork, "the same choice, while the system store has a pool; it reads no row"},
 	"schema.go server.getBlockSchema System#3":                        {apiSystemWork, "the block schema's store types, lens kinds and catalogue, read on the system store: R5 requires that, with every project public, a caller with no credential reads them as main answers them; these nodes belong to no project (migrations write the supertag and attribute nodes, and graphstore.AddLensKind writes its lens kind and constraint with no project and is the only Go writer of a constrained_by tuple out of a lens kind), so no project's content reaches them; and the catalogue reads only nodes of no project (refs.LensCatalogue)"},

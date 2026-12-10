@@ -1,4 +1,4 @@
--- 20261130162054_row_security_pull_request_reviews.up.sql — row security on pull_request_reviews (class R-repo of plan D4, INFRA-6168).
+-- 20261130162054_row_security_pull_request_reviews.up.sql — row security on pull_request_reviews (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_reviews (20261129073059) holds rows of a repository (repo, with no
 -- issue_key column), through dispatch_repo_visible(repo), as the delivery tables do (20261128165817

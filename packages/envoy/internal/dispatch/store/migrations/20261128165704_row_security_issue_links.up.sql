@@ -1,4 +1,4 @@
--- 20261128165704_row_security_issue_links.up.sql — row security on issue_links (class L of plan D4, INFRA-6168).
+-- 20261128165704_row_security_issue_links.up.sql — row security on issue_links (class L, store.RowSecurityTwoIssues).
 --
 -- Class L: a link passes through both the issues it names, each where it passes the project rule
 -- (dispatch_issue_visible).

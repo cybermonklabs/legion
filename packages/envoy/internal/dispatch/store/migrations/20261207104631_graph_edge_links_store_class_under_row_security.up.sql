@@ -1,4 +1,4 @@
--- 20261207104631_graph_edge_links_store_class_under_row_security.up.sql — graph_edge_links with main's store class in this release's leakproof form (INFRA-6168).
+-- 20261207104631_graph_edge_links_store_class_under_row_security.up.sql — graph_edge_links with main's store class in this release's leakproof form.
 --
 -- A database runs each version once, in version order. main's 20261126050002 and 20261126050007
 -- gave graph_edges' tuple arm the class `store` (the relations the store holds with no projection

@@ -1,4 +1,4 @@
--- 20261128165702_row_security_user_issue_state.up.sql — row security on user_issue_state (class I of plan D4, INFRA-6168).
+-- 20261128165702_row_security_user_issue_state.up.sql — row security on user_issue_state (class I, store.RowSecurityIssue).
 --
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible).

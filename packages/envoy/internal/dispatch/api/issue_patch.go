@@ -1414,8 +1414,8 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // record of the write (ownerIssueRead says why). Where the request's reads are the owner's
 // (readsAsTheOwner), loadIssues under the request is that read, and the viewer sees each issue.
 // Else loadIssues reads them as the owner (store.AsOwner), and one read under the viewer says
-// which of them it does not see (hiddenReferences). Each of those still takes its event
-// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990), appended as the owner in
+// which of them it does not see (hiddenReferences). Each of those still takes its event,
+// appended as the owner in
 // the request's own transaction, right after the write phase's batch (docs.Ledger.AfterWrites),
 // as queueParentEvent appends a hidden parent's, since the request role may not append an event of
 // an issue it does not see. Such an event is the hidden issue's bookkeeping of the caller's own

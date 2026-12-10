@@ -2096,7 +2096,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	// deployment's machinery, not the caller's content, so it is read on the system store: under
 	// the request role the computation would read events and pg_stat_activity under the caller's
 	// viewer, and compute no reach while the newest event is one the caller does not see, or while
-	// another backend's transaction start is hidden from that role (INFRA-6168). A search at a cut
+	// another backend's transaction start is hidden from that role. A search at a cut
 	// does not broaden, so the answer leaves query.broadened out (D2). Only this version's route
 	// reads at a cut: GET /api/v2/search-results holds no history (its row's Read), so no cut
 	// reaches its handler.

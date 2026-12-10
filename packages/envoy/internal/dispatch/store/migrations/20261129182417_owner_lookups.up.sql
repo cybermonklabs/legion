@@ -1,6 +1,6 @@
 -- 20261129182417_owner_lookups.up.sql — the owner lookups of the reads at a past time and of the
--- request reads of plan D6's groups D, E and G (form F2, with F3 where no row the viewer reads
--- gives the key), INFRA-6168.
+-- request reads of groups D, E and G of api's indexDisposition (form F2 of api's indexForm, with F3
+-- where no row the viewer reads gives the key).
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy: jsonb_object_field_text (->>) and lower are none of them, so

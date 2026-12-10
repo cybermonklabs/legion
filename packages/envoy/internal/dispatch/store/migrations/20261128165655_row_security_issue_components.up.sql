@@ -1,4 +1,4 @@
--- 20261128165655_row_security_issue_components.up.sql — row security on issue_components (class I of plan D4, INFRA-6168).
+-- 20261128165655_row_security_issue_components.up.sql — row security on issue_components (class I, store.RowSecurityIssue).
 --
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible).

@@ -1,4 +1,4 @@
--- 20261204150511_row_security_reference_excerpt_freshness.up.sql — row security on reference_excerpt_freshness (class D of plan D4, INFRA-6168).
+-- 20261204150511_row_security_reference_excerpt_freshness.up.sql — row security on reference_excerpt_freshness (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: reference_excerpt_freshness (20261204150510), the version at which a recorder last
 -- checked every mention a document writes, through the document it names (artifact_id), via

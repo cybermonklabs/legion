@@ -1,4 +1,4 @@
--- 20261128165750_row_security_project_access_changes.up.sql — row security on project_access_changes (class EC of plan D4, INFRA-6168).
+-- 20261128165750_row_security_project_access_changes.up.sql — row security on project_access_changes (class EC, store.RowSecurityThroughEvent).
 --
 -- Class EC: a row goes through the event it names (dispatch_event_visible).
 --

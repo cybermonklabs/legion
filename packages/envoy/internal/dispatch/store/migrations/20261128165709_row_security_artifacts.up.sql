@@ -1,4 +1,4 @@
--- 20261128165709_row_security_artifacts.up.sql — row security on artifacts (class A of plan D4, INFRA-6168).
+-- 20261128165709_row_security_artifacts.up.sql — row security on artifacts (class A, store.RowSecurityDocuments).
 --
 -- Class A: an issue's document passes where its issue passes the project rule, a project's
 -- document by the project rule of its project_key, and a file of an agent's conversation

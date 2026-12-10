@@ -1,4 +1,4 @@
--- 20261128230940_row_security_comment_thread_follows.up.sql — row security on comment_thread_follows (class C of plan D4, INFRA-6168).
+-- 20261128230940_row_security_comment_thread_follows.up.sql — row security on comment_thread_follows (class C, store.RowSecurityThroughComment).
 --
 -- Class C: comment_thread_follows (20261128175523), a session's choice to follow or leave a comment
 -- thread, through the thread's root comment it names (dispatch_comment_visible).

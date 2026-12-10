@@ -1,4 +1,4 @@
--- 20261128165629_row_security_projects.up.sql — row security on projects (class P of plan D4, INFRA-6168).
+-- 20261128165629_row_security_projects.up.sql — row security on projects (class P, store.RowSecurityProject).
 --
 -- Class P: projects reads its own key and visibility: the key is one the viewer sees, or the
 -- viewer is open and the project is public.

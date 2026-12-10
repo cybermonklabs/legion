@@ -1,4 +1,4 @@
--- 20261206023401_row_security_question_owner_revisions.up.sql — row security on question_owner_revisions, a kept revision of the question map (20261203165018) (class O of plan D4, INFRA-6168).
+-- 20261206023401_row_security_question_owner_revisions.up.sql — row security on question_owner_revisions, a kept revision of the question map (20261203165018) (class O, store.RowSecurityIssueOrDocument).
 --
 -- Class O: question_owner_revisions (issue_key, else artifact_id, exactly one of them) follows the
 -- issue when issue_key is set, else the document no issue owns, via

@@ -1,4 +1,4 @@
--- 20261128165824_graph_edges_security_invoker.up.sql — graph_edges reads its base tables under its caller's row security (plan D4, INFRA-6168).
+-- 20261128165824_graph_edges_security_invoker.up.sql — graph_edges reads its base tables under its caller's row security.
 --
 -- graph_edges is a view, and a view reads its base tables as the view's owner, past every policy,
 -- unless it is a security_invoker view. With the option on, each arm reads its table under the row

@@ -1,5 +1,5 @@
 -- 20261206113010_owner_lookups_issue_candidates.up.sql — the owner-run candidate reads of an
--- issue's children and of the issues it blocks at a cut (form F3 of plan D6, INFRA-6168), for the
+-- issue's children and of the issues it blocks at a cut (form F3 of api's indexForm), for the
 -- indexes main adds for them, events_issue_parent and events_issue_blocked_by (20261205233000,
 -- 20261205233001).
 --

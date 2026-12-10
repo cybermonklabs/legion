@@ -1,4 +1,4 @@
--- 20261128165757_row_security_workflow_tuples.up.sql — row security on workflow_tuples (class WF of plan D4, INFRA-6168).
+-- 20261128165757_row_security_workflow_tuples.up.sql — row security on workflow_tuples (class WF, store.RowSecurityWorkflow).
 --
 -- Class WF: a workflow tuple goes through its node (dispatch_workflow_tuple_visible).
 --

@@ -1,4 +1,4 @@
--- 20261208173638_message_source_rules.up.sql — a conversation message that carries a project's text passes a viewer only while that viewer sees the project too (INFRA-6168).
+-- 20261208173638_message_source_rules.up.sql — a conversation message that carries a project's text passes a viewer only while that viewer sees the project too.
 --
 -- 20261208164633_message_source_project gives a message on no issue the project whose text it
 -- carries (messages.source_project): a Rewrite's side question names the ask it rewrites, and every

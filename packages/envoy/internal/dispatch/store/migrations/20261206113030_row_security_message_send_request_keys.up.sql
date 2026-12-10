@@ -1,4 +1,4 @@
--- 20261206113030_row_security_message_send_request_keys.up.sql — row security on message_send_request_keys (class MC of plan D4, INFRA-6168).
+-- 20261206113030_row_security_message_send_request_keys.up.sql — row security on message_send_request_keys (class MC, store.RowSecurityThroughMessage).
 --
 -- Class MC: message_send_request_keys (20261204090404, or 20261206082611 on a database that ran
 -- that version's first text), the request key of a direct Send, one row for each message that has

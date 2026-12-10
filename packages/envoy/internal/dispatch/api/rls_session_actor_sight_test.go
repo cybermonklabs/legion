@@ -1,6 +1,6 @@
 package api
 
-// rls_session_actor_sight_test.go holds the rows of INFRA-6168's rd-session-sight: a session its
+// rls_session_actor_sight_test.go holds the rows in which a session its
 // reader does not see (access.SessionClause) reads as a session id that does not exist, in every
 // feed and live frame, in the role-holder reads, in an act, and under a held tag.
 
