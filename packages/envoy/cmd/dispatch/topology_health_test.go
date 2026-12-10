@@ -237,7 +237,7 @@ func TestDispatchReportsTheDeployedInputsDigest(t *testing.T) {
 	}
 }
 
-// dispatchTopologyRow is one row of the state table of INFRA-7052's s-topology: the state before
+// dispatchTopologyRow is one row of the topology report's state table: the state before
 // (a start, or a running server after a read of before) and the event, and the reason /healthz and
 // the gauge give the store after it, none for a current store.
 type dispatchTopologyRow struct {

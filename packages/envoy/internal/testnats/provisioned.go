@@ -185,12 +185,12 @@ func Provisioned(t testing.TB, url string, opts ...ProvisionOption) {
 }
 
 // ProvisionedConn applies the table to the server conn reaches, as Provision does with opts, and
-// fails t on any error. It makes the stores a program's start no longer makes
-// (dispatch://INFRA-7052, s-topology), and connects no bus client: the internal tests of package
-// bus call it, which internal/bus/bustest's Provisioned cannot serve, since that package imports
-// internal/bus. So this package imports topology and internal/topology, and neither of them
-// imports this package or internal/bus (topology's TestTopologyImportsNoServingPackage). Each
-// request waits until the end of a wait on a server's own fact (Context).
+// fails t on any error. It makes the stores a program's start no longer makes and connects no bus
+// client: the internal tests of package bus call it, which internal/bus/bustest's Provisioned cannot
+// serve, since that package imports internal/bus. So this package imports topology and
+// internal/topology. Neither imports this package or internal/bus, as
+// topology's TestTopologyImportsNoServingPackage checks.
+// Each request waits until the end of a wait on a server's own fact (Context).
 func ProvisionedConn(t testing.TB, conn *natsgo.Conn, opts ...ProvisionOption) {
 	t.Helper()
 	if _, err := Provision(Context(t), conn, opts...); err != nil {

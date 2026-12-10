@@ -1742,9 +1742,8 @@ func TestApplyRemovesATransformASourceOrARepublishNoRowDeclares(t *testing.T) {
 	}
 }
 
-// buildGeneration is the generation the owning build at this head stamps on the notification
-// stream (internal/bus's streamConfigGeneration), which reads the stream's generation before it
-// changes the stream and leaves a stream of a higher one as it is.
+// buildGeneration is the retired owning build's notification-stream generation.
+// That build checked the stored generation before changing a stream and left a higher one alone.
 const buildGeneration = 5
 
 // The apply stamps topology.StreamGeneration, 1000 plus the table's version, on the notification

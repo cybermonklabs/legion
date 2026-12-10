@@ -12,10 +12,9 @@ import (
 // a standalone nats-server refuses a stream of more than one copy; and the table's own,
 // topology.Replicas, on a server in a cluster, with no other count. It never counts the servers
 // that run, so an apply while a member is down still asks for the table's copies, which JetStream
-// either places, an offline peer among them, or refuses: no store is made or changed at fewer
-// (dispatch://INFRA-7052/comment/196c7a32-0ffe-4dac-b97d-1bbf12c8ef9f). No flag, setting or
-// environment variable changes it; internal/testnats takes it too, unless a fixture of a cluster
-// of another size names its own count.
+// either places, an offline peer among them, or refuses: no store is made or changed at fewer.
+// No flag, setting or environment variable changes it; internal/testnats takes it too, unless a
+// fixture of a cluster of another size names its own count.
 func Copies(conn *nats.Conn) int {
 	if conn.ConnectedClusterName() == "" {
 		return 1

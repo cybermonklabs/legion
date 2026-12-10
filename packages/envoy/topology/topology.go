@@ -40,13 +40,12 @@ const (
 	// Stream is the notification stream: every notification Envoy stores, and the listener's own
 	// kept, resume and takeover lanes (internal/bus.StreamCarriedSubjects).
 	Stream = "ENVOY_NOTIFICATIONS"
-	// StreamIDMetadataKey is the notification stream's metadata key holding its identity, set once,
-	// when the stream is created or first found without one, and never changed after
-	// (internal/bus.StreamIDMetadataKey says who reads it).
+	// StreamIDMetadataKey holds a stream's identity. Apply gives a new stream its identity;
+	// streams update fills a missing one. A restore or explicit new-epoch command changes it,
+	// so readers can report a gap even where the recovered sequence reaches an old cursor.
 	StreamIDMetadataKey = "envoy_stream_id"
-	// StreamGenerationMetadataKey is the notification stream's metadata key holding the generation
-	// of its settings, which an owning build reads before it changes the stream: a build leaves a
-	// stream of a higher generation than its own as it is.
+	// StreamGenerationMetadataKey holds the notification stream's settings generation.
+	// Older owning builds read it before changing the stream and leave a higher generation alone.
 	StreamGenerationMetadataKey = "dispatch.stream-generation"
 
 	// InterestBucket holds each session's interests, keyed by session id (internal/store).
@@ -131,9 +130,8 @@ const (
 // testdata/version-<Version>.json (TestTheTopologyEqualsItsVersionsPinnedRendering).
 const Version = "2"
 
-// StreamGeneration is the generation the table stamps on Stream under StreamGenerationMetadataKey:
-// 1000 plus Version, above every build's own generation (internal/bus's streamConfigGeneration),
-// so that an owning build still running changes nothing of a stream the table set.
+// StreamGeneration is 1000 plus Version, stamped on Stream under StreamGenerationMetadataKey.
+// This range is above the retired owning builds' generations, so they leave the stream unchanged.
 const StreamGeneration = "1002"
 
 // The metadata keys the table stamps on every store's rendered configuration (Config).
