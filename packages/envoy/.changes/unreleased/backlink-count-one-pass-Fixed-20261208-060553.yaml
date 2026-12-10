@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's backlink count (`referenced_by_count` of an issue read, and every other count of a
+  node's backlinks) reads the store's block links into the node with half the buffers or fewer.
+  It probed `graph_nodes` and `block_refs` once for each counted link; it now reads the links'
+  carrying rows and their source nodes once each, and every count keeps its value. On a
+  production-shaped corpus the count of an issue cited by 18,400 blocks read 92,160 buffers in
+  place of 196,729 under the generic plan the server keeps, and 60,148 in place of 181,450 under
+  a custom plan.
+time: 2026-12-08T06:05:53Z
