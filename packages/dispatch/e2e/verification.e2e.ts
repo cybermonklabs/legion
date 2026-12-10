@@ -727,10 +727,7 @@ test.describe(() => {
   // SLOW(>=2s): it waits for the server to install the schema twice, seeds a document of five
   // checks and three recorded results, and loads the tab three times, one load for each state of
   // the reports, besides the two reads of the results that recorded results' events start.
-  // @pr: The Verification tab's row for checks a Bazel target proves: each head's own result, and where it came from.
-  test("target checks show their current head and provenance @pr", async ({
-    browser,
-  }, testInfo) => {
+  test("target checks show their current head and provenance", async ({ browser }, testInfo) => {
     await targetChecksRow(browser, testInfo);
   });
 });
