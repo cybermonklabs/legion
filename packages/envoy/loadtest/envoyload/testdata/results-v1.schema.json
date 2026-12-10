@@ -526,7 +526,46 @@
         "stream_bytes_read": { "$ref": "#/$defs/nullable_count" },
         "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "fault": { "type": ["string", "null"] }
+        "fault": { "type": ["string", "null"] },
+        "session_stops": { "type": "array", "items": { "$ref": "#/$defs/session_stop" } }
+      }
+    },
+    "session_stop": {
+      "$comment": "One session's stop in the step's record period, the stops of the step's drops before its window included: each role it held handed back as an unsubscribe of the role's one topic, then its session's delete, each naming its client instance, with each answer's status (0 for a call that got no answer), time and error.",
+      "type": "object",
+      "required": ["session_id", "listener_instance", "client_instance_id", "started_at", "role_hand_backs", "delete"],
+      "additionalProperties": false,
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "listener_instance": { "type": "string", "minLength": 1 },
+        "client_instance_id": { "type": "string", "minLength": 1 },
+        "started_at": { "$ref": "#/$defs/time" },
+        "role_hand_backs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "status", "answered_at", "took_ms", "error"],
+            "additionalProperties": false,
+            "properties": {
+              "role": { "type": "string", "minLength": 1 },
+              "status": { "type": "integer", "minimum": 0 },
+              "answered_at": { "$ref": "#/$defs/time" },
+              "took_ms": { "type": "number", "minimum": 0 },
+              "error": { "type": "string" }
+            }
+          }
+        },
+        "delete": {
+          "type": "object",
+          "required": ["status", "answered_at", "took_ms", "error"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "type": "integer", "minimum": 0 },
+            "answered_at": { "$ref": "#/$defs/time" },
+            "took_ms": { "type": "number", "minimum": 0 },
+            "error": { "type": "string" }
+          }
+        }
       }
     },
     "offered": {

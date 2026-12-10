@@ -665,7 +665,7 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 				p.calls = append(p.calls, "heartbeat")
 				return DriveAnswer{Request: "heartbeat", Subject: "/v1/interests/subscribe", Status: 200}, nil
 			},
-			Deregister: func(context.Context) (DriveAnswer, error) {
+			RemoveInterest: func(context.Context) (DriveAnswer, error) {
 				p.calls = append(p.calls, "deregister")
 				p.keys = nil
 				p.listener.Info("reaper cycle", slog.Int("reaped", 1), slog.Int("stopped", 0), slog.Int("chunks_collected", 2), slog.Int64("elapsed_ms", 3))

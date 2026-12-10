@@ -46,25 +46,53 @@ type workloadTestRig struct {
 	// secretFile, which mu guards, is where the listener's program writes the run's webhook
 	// secret; where set, the stub is ready once it exists and refuses a delivery signed otherwise.
 	secretFile string
-	// subscribes is each registration the stubs took, in order, and unsubscribes is how many
-	// deregistrations they took of each session; mu guards both.
-	subscribes   []workloadTestSubscribe
-	unsubscribes map[string]int
+	// subscribes is each registration the stubs took, in order; unsubscribes is each unsubscribe;
+	// roleInstances is the client instance of each role's last claim; deletes is each session
+	// delete. mu guards all four.
+	subscribes    []workloadTestSubscribe
+	unsubscribes  []workloadTestUnsubscribe
+	roleInstances map[string]string
+	deletes       []workloadTestDelete
 	// subscribeDelay, set before the run starts, is how long a stub takes to answer each
 	// registration, so a step's preparation takes a measurable time.
 	subscribeDelay time.Duration
 }
 
-// workloadTestSubscribe is a registration a stub listener took: its session, and when.
+// workloadTestSubscribe is a registration a stub listener took: its session, the client instance
+// it named, and when.
 type workloadTestSubscribe struct {
-	session string
-	at      time.Time
+	session  string
+	instance string
+	at       time.Time
+}
+
+// workloadTestUnsubscribe is an unsubscribe a stub listener took: its session, the topics it named
+// (none for all of them), and the client instance it named.
+type workloadTestUnsubscribe struct {
+	session  string
+	topics   []string
+	instance string
+}
+
+// workloadTestDelete is a session delete a stub listener took (DELETE /v1/sessions/<id>): its
+// session and its client_instance_id.
+type workloadTestDelete struct {
+	session  string
+	instance string
 }
 
 func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if session, ok := strings.CutPrefix(req.URL.Path, "/v1/sessions/"); ok && req.Method == http.MethodDelete {
+			r.mu.Lock()
+			delete(r.registrations, session)
+			r.deletes = append(r.deletes, workloadTestDelete{session: session, instance: req.URL.Query().Get("client_instance_id")})
+			r.mu.Unlock()
+			_, _ = w.Write([]byte(`{"deleted":true}`))
+			return
+		}
 		switch req.URL.Path {
 		case "/readyz":
 			if file := r.webhookSecretFile(); file != "" {
@@ -85,7 +113,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.mu.Lock()
 			r.registrations[body.SessionID] = body
-			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, at: time.Now()})
+			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, instance: body.ClientInstanceID, at: time.Now()})
 			delay := r.subscribeDelay
 			r.mu.Unlock()
 			time.Sleep(delay)
@@ -103,24 +131,32 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				return
 			}
 			r.mu.Lock()
-			delete(r.registrations, body.SessionID)
-			if r.unsubscribes == nil {
-				r.unsubscribes = map[string]int{}
+			if registration, ok := r.registrations[body.SessionID]; ok && len(body.Topics) > 0 {
+				registration.Topics = slices.DeleteFunc(slices.Clone(registration.Topics), func(topic string) bool { return slices.Contains(body.Topics, topic) })
+				r.registrations[body.SessionID] = registration
+			} else {
+				delete(r.registrations, body.SessionID)
 			}
-			r.unsubscribes[body.SessionID]++
+			for _, topic := range body.Topics {
+				if role, ok := strings.CutPrefix(topic, "notifications.role."); ok && r.roles[role] == body.SessionID {
+					delete(r.roles, role)
+				}
+			}
+			r.unsubscribes = append(r.unsubscribes, workloadTestUnsubscribe{session: body.SessionID, topics: body.Topics, instance: body.ClientInstanceID})
 			r.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: []string{}})
+			_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: append([]string{}, body.Topics...)})
 		case "/v1/roles/set":
-			var body struct {
-				SessionID string `json:"session_id"`
-				Role      string `json:"role"`
-			}
+			var body listenerwire.RoleSetRequest
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
 			}
 			r.mu.Lock()
 			r.roles[body.Role] = body.SessionID
+			if r.roleInstances == nil {
+				r.roleInstances = map[string]string{}
+			}
+			r.roleInstances[body.Role] = body.ClientInstanceID
 			r.mu.Unlock()
 			_, _ = w.Write([]byte(`{}`))
 		case "/v1/messages/send":
@@ -146,7 +182,14 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.mu.Lock()
 			if strings.HasPrefix(subject, "notifications.role.") {
 				role = strings.TrimPrefix(subject, "notifications.role.")
-				holder := r.roles[role]
+				holder, held := r.roles[role]
+				if !held {
+					// Its claim was handed back: the listener keeps the message on the role's kept
+					// lane, which the stub does not model, and the stream stores no role lane.
+					r.mu.Unlock()
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
 				recipients = append(recipients, holder)
 				subject = "notifications.agent." + holder
 			} else {
@@ -222,11 +265,45 @@ func (r *workloadTestRig) sessionSubscribes() map[string]int {
 	return counts
 }
 
-// sessionUnsubscribes is how many deregistrations the stubs took of each session.
+// sessionUnsubscribes is how many unsubscribes of all their topics, the ones that name no topic,
+// the stubs took of each session.
 func (r *workloadTestRig) sessionUnsubscribes() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return maps.Clone(r.unsubscribes)
+	counts := map[string]int{}
+	for _, unsubscribe := range r.unsubscribes {
+		if len(unsubscribe.topics) == 0 {
+			counts[unsubscribe.session]++
+		}
+	}
+	return counts
+}
+
+// instanceOf is the client instance session's first registration named, "" for a session that
+// never registered.
+func (r *workloadTestRig) instanceOf(session string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, subscribe := range r.subscribes {
+		if subscribe.session == session {
+			return subscribe.instance
+		}
+	}
+	return ""
+}
+
+// roleInstance is the client instance role's last claim named.
+func (r *workloadTestRig) roleInstance(role string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.roleInstances[role]
+}
+
+// sessionDeletes is each session delete the stubs took, in order.
+func (r *workloadTestRig) sessionDeletes() []workloadTestDelete {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.deletes)
 }
 
 // signedWithSecretIn reports whether req carries its route's signature under the secret in file:
@@ -912,7 +989,7 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 	hooks := w.driveHooks(&EventContext{}, sessions, Schedule{}, func(context.Context, string, string) error { return nil })
 	interest, handback, lane := hooks.Interest, hooks.Handback, hooks.RoleLane
 	supplied := map[string]bool{
-		"interest_registration":       interest.Register != nil && interest.Heartbeat != nil && interest.Deregister != nil && interest.Keys != nil,
+		"interest_registration":       interest.Register != nil && interest.Heartbeat != nil && interest.RemoveInterest != nil && interest.Keys != nil,
 		"held_first_delivery_mention": hooks.HeldMention != nil,
 		"role_holder_kill":            hooks.RoleHolderKill != nil,
 		"takeover_stalled_handback":   handback.NATSURL != "" && handback.Hold != nil && handback.HandBack != nil && handback.TakeOver != nil && handback.Reads != nil,
@@ -1096,17 +1173,22 @@ func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
 }
 
 // A run carries its sessions from step to step: a later step starts only the sessions its
-// schedule adds and deregisters only those it drops, and the run's end closes every connection
-// with no deregistration.
+// schedule adds and stops only those it drops, each as a client's stop does, with a session delete
+// naming the client instance its registrations named and no unsubscribe of all its topics; each
+// step's phase record holds the stops of its drops with their answers; the role binds through the
+// driver with its holder's client instance; and the run's end closes every connection with no
+// deregistration.
 func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// second is the sessions of the second step; the first step's are 0, 1 and 2.
 		second []int
-		// subscribes and unsubscribes are each session's registrations and deregistrations over
-		// the run.
+		// subscribes and unsubscribes are each session's registrations, and its unsubscribes of
+		// all its topics, over the run.
 		subscribes, unsubscribes map[string]int
+		// deleted is each session the run deleted, in order: the sessions the second step drops.
+		deleted []string
 		// steps is each step's record of how it came by its sessions: carried, started, dropped.
 		steps [2][3]int
 	}{
@@ -1121,7 +1203,8 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 			name:         "drops",
 			second:       []int{0, 1},
 			subscribes:   map[string]int{"load-session-00000000": 1, "load-session-00000001": 1, "load-session-00000002": 1},
-			unsubscribes: map[string]int{"load-session-00000002": 1},
+			unsubscribes: map[string]int{},
+			deleted:      []string{"load-session-00000002"},
 			steps:        [2][3]int{{0, 3, 0}, {2, 0, 1}},
 		},
 	} {
@@ -1160,7 +1243,21 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 				t.Errorf("the sessions registered %v times, want %v: a carried session registers only at its start", got, tc.subscribes)
 			}
 			if got := run.rig.sessionUnsubscribes(); !maps.Equal(got, tc.unsubscribes) {
-				t.Errorf("the sessions deregistered %v times, want %v: only a session a step drops deregisters, and the run's end deregisters none", got, tc.unsubscribes)
+				t.Errorf("the sessions unsubscribed all their topics %v times, want %v: a stop is no unsubscribe of all topics, and the run's end deregisters none", got, tc.unsubscribes)
+			}
+			var wantDeletes []workloadTestDelete
+			for _, session := range tc.deleted {
+				instance := run.rig.instanceOf(session)
+				if instance == "" {
+					t.Errorf("%s registered with no client instance", session)
+				}
+				wantDeletes = append(wantDeletes, workloadTestDelete{session: session, instance: instance})
+			}
+			if got := run.rig.sessionDeletes(); !slices.Equal(got, wantDeletes) {
+				t.Errorf("the run deleted sessions %+v, want %+v: each dropped session once, naming its registration's client instance, and the run's end none", got, wantDeletes)
+			}
+			if got, want := run.rig.roleInstance("load-role-0"), run.rig.instanceOf("load-session-00000000"); got == "" || got != want {
+				t.Errorf("load-role-0 was claimed naming client instance %q, want its holder's registration's %q", got, want)
 			}
 			var phases []struct {
 				StartedAt time.Time `json:"started_at"`
@@ -1176,6 +1273,7 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 						Ends float64 `json:"ends"`
 					} `json:"session_starts_and_ends_per_min"`
 				} `json:"offered"`
+				SessionStops []StopTranscript `json:"session_stops"`
 			}
 			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 2 {
 				t.Fatalf("the record's phases do not read as two steps: %v (%s)", err, end.LoadSections.Phases)
@@ -1192,16 +1290,30 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 					t.Errorf("step %d's drops ended at %v, after its window started at %v", i, *p.Sessions.DropsEndedAt, p.StartedAt)
 				}
 				if p.Offered.SessionStartsAndEndsPerMin.Ends != 0 {
-					t.Errorf("step %d's window counts %v session ends a minute; a drop's deregistration is no end of the window", i, p.Offered.SessionStartsAndEndsPerMin.Ends)
+					t.Errorf("step %d's window counts %v session ends a minute; a drop's stop is no end of the window", i, p.Offered.SessionStartsAndEndsPerMin.Ends)
+				}
+				var wantStopped []string
+				if i == 1 {
+					wantStopped = tc.deleted
+				}
+				if len(p.SessionStops) != len(wantStopped) {
+					t.Errorf("step %d records stops %+v, want one for each of %v", i, p.SessionStops, wantStopped)
+					continue
+				}
+				for j, stop := range p.SessionStops {
+					if stop.SessionID != wantStopped[j] || stop.ClientInstanceID != run.rig.instanceOf(wantStopped[j]) || stop.StartedAt.IsZero() || len(stop.RoleHandBacks) != 0 ||
+						stop.Delete.Status != http.StatusOK || stop.Delete.Err != "" || stop.Delete.AnsweredAt.IsZero() || stop.Delete.TookMS < 0 {
+						t.Errorf("step %d's stop %d is %+v, want %s's delete answered 200 with its time, naming its registration's client instance, and no role handed back", i, j, stop, wantStopped[j])
+					}
 				}
 			}
 		})
 	}
 }
 
-// TestAStepThatDropsAHeldRoleIsRefused runs two steps whose second drops the role the first bound:
-// the harness releases no role, since its role claims name no process, so the run refuses the step
-// rather than measure it with the role still held.
+// TestAStepThatDropsAHeldRoleIsRefused runs two steps whose second drops the role the first bound
+// and keeps its holder: only a stop hands a role back, so the run refuses the step rather than
+// measure it with the role still held.
 func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

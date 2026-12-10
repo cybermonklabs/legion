@@ -88,8 +88,10 @@ type InterestDriveHooks struct {
 	Register func(ctx context.Context, topics, totalBytes int) (DriveAnswer, error)
 	// Heartbeat sends the session's heartbeat.
 	Heartbeat func(ctx context.Context) (DriveAnswer, error)
-	// Deregister deregisters the session.
-	Deregister func(ctx context.Context) (DriveAnswer, error)
+	// RemoveInterest removes the session's interest record, an unsubscribe of all its topics, so
+	// the chunk reaper collects its chunks (INFRA-4297's step 5). It is the drive's interest
+	// removal, a case of its own: a session's end is its stop (ListenerSessions.StopSession).
+	RemoveInterest func(ctx context.Context) (DriveAnswer, error)
 	// Keys lists the listener's interest-store keys of the session: its record, or its manifest and
 	// each =chunk.<gen>.<n> key.
 	Keys func(ctx context.Context) ([]string, error)
@@ -317,8 +319,8 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 		return err
 	}
 	h := d.hooks.Interest
-	if h.Register == nil || h.Heartbeat == nil || h.Deregister == nil || h.Keys == nil {
-		return errors.New("interest_registration: the run supplies no registration, heartbeat, deregistration or interest-key read")
+	if h.Register == nil || h.Heartbeat == nil || h.RemoveInterest == nil || h.Keys == nil {
+		return errors.New("interest_registration: the run supplies no registration, heartbeat, interest removal or interest-key read")
 	}
 	from, err := d.logStart(ctx)
 	if err != nil {
@@ -330,7 +332,7 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 	}{
 		{"interest_keys_after_register", func(ctx context.Context) (DriveAnswer, error) { return h.Register(ctx, topics, totalBytes) }},
 		{"interest_keys_after_heartbeat", h.Heartbeat},
-		{"interest_keys_after_deregister", h.Deregister},
+		{"interest_keys_after_deregister", h.RemoveInterest},
 	} {
 		answer, err := step.act(ctx)
 		if err != nil {
@@ -338,8 +340,9 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 		}
 		d.e.evidence(d.record, "answer", answer)
 		if step.read == "interest_keys_after_deregister" {
-			// The deregistered record's chunks go at the reaper's next pass, which logs
-			// chunks_collected: the keys are read after it.
+			// The removed record's chunks go at the reaper's next pass, which logs
+			// chunks_collected: the keys are read after it. The read keeps the name the judge
+			// reads it by.
 			if _, err := d.logged(ctx, from); err != nil {
 				return err
 			}

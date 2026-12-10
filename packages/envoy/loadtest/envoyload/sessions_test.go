@@ -2,11 +2,14 @@ package envoyload
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -208,6 +211,151 @@ func TestASimulatedSessionAnswersEachWordAtItsShare(t *testing.T) {
 	defer listenerMu.Unlock()
 	if len(registered) != 2 || !registered[0].Delivery.Consumer || registered[0].Delivery.Epoch == "" || registered[0].SessionID != id {
 		t.Errorf("the listener got registrations %+v, want two asking %s's consumer delivery with its epoch", registered, id)
+	}
+}
+
+// stopTestCall is one call a stub listener took: its method and route, its session, what it
+// named (the topics a registration or an unsubscribe named, or the role a claim named), and the
+// client instance it named.
+type stopTestCall struct {
+	route, session, named, instance string
+}
+
+// A session stops as a client's stop does: it hands back each role it holds, an unsubscribe of
+// that role's one topic naming its client instance, in the order it claimed them, and then deletes
+// its session (DELETE /v1/sessions/<id>?client_instance_id=<instance>), every call naming the
+// instance its registration and its role claims named, the epoch minted at its start. Its stop
+// transcript holds each answer with its status and time. A refused delete is the stop's error and
+// stays in the transcript, and the session's connection still closes.
+func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		deleteStatus int
+	}{
+		{name: "the listener deletes the session", deleteStatus: http.StatusOK},
+		{name: "the listener refuses the delete", deleteStatus: http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const (
+				id       = "ses_stops"
+				instance = "listener-a"
+				subject  = "notifications.team.squad"
+			)
+			srv := sessionsTestServer(t)
+			var mu sync.Mutex
+			var calls []stopTestCall
+			epochs := map[string]bool{}
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				route := r.Method + " " + r.URL.Path
+				switch {
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
+					calls = append(calls, stopTestCall{route: route, session: strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), instance: r.URL.Query().Get("client_instance_id")})
+					w.WriteHeader(row.deleteStatus)
+					_, _ = w.Write([]byte(`{"error":"stub answer"}`))
+				case r.URL.Path == "/v1/interests/subscribe":
+					var body listenerwire.SubscribeRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: strings.Join(body.Topics, ","), instance: body.ClientInstanceID})
+					if body.Delivery != nil {
+						epochs[body.Delivery.Epoch] = true
+					}
+					_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+						Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+					}})
+				case r.URL.Path == "/v1/roles/set":
+					var body listenerwire.RoleSetRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: body.Role, instance: body.ClientInstanceID})
+					_, _ = w.Write([]byte(`{}`))
+				case r.URL.Path == "/v1/interests/unsubscribe":
+					var body listenerwire.UnsubscribeRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: strings.Join(body.Topics, ","), instance: body.ClientInstanceID})
+					_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: append([]string{}, body.Topics...)})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(listener.Close)
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners: map[string]*listenerclient.Client{instance: {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:      11,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = driver.Close() })
+			ctx := testwait.Context(t)
+			if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: instance, Topics: []string{subject}, Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range []string{"load-role-0", "load-role-1"} {
+				if err := driver.BindRole(ctx, id, role); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stopErr := driver.StopSession(ctx, id)
+
+			mu.Lock()
+			got := slices.Clone(calls)
+			minted := slices.Collect(maps.Keys(epochs))
+			mu.Unlock()
+			if len(got) == 0 || got[0].instance == "" || len(minted) != 1 || got[0].instance != minted[0] {
+				t.Fatalf("the listener took calls %+v with epochs %v, want a registration naming the epoch minted at the start as its client instance", got, minted)
+			}
+			client := got[0].instance
+			want := []stopTestCall{
+				{route: "POST /v1/interests/subscribe", session: id, named: subject, instance: client},
+				{route: "POST /v1/roles/set", session: id, named: "load-role-0", instance: client},
+				{route: "POST /v1/roles/set", session: id, named: "load-role-1", instance: client},
+				{route: "POST /v1/interests/unsubscribe", session: id, named: contracts.RoleTopicPrefix + "load-role-0", instance: client},
+				{route: "POST /v1/interests/unsubscribe", session: id, named: contracts.RoleTopicPrefix + "load-role-1", instance: client},
+				{route: "DELETE /v1/sessions/" + id, session: id, instance: client},
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the listener took calls\n%+v\nwant\n%+v", got, want)
+			}
+
+			var refusal *listenerclient.Refusal
+			switch {
+			case row.deleteStatus == http.StatusOK && stopErr != nil:
+				t.Errorf("the stop failed: %v", stopErr)
+			case row.deleteStatus != http.StatusOK && (!errors.As(stopErr, &refusal) || refusal.Status != row.deleteStatus):
+				t.Errorf("the stop answered %v, want the delete's refusal %d", stopErr, row.deleteStatus)
+			}
+			stops := driver.Stops()
+			if len(stops) != 1 {
+				t.Fatalf("the driver recorded stops %+v, want one", stops)
+			}
+			stop := stops[0]
+			if stop.SessionID != id || stop.ListenerInstance != instance || stop.ClientInstanceID != client || stop.StartedAt.IsZero() || len(stop.RoleHandBacks) != 2 {
+				t.Fatalf("the stop transcript is %+v, want %s's at %s naming %s with two role hand-backs", stop, id, instance, client)
+			}
+			for i, role := range []string{"load-role-0", "load-role-1"} {
+				back := stop.RoleHandBacks[i]
+				if back.Role != role || back.Status != http.StatusOK || back.Err != "" || back.AnsweredAt.Before(stop.StartedAt) || back.TookMS < 0 {
+					t.Errorf("hand-back %d is %+v, want %s answered 200 with its time", i, back, role)
+				}
+			}
+			deleted := stop.Delete
+			if deleted.Status != row.deleteStatus || deleted.AnsweredAt.Before(stop.RoleHandBacks[1].AnsweredAt) || deleted.TookMS < 0 ||
+				(deleted.Err == "") != (row.deleteStatus == http.StatusOK) {
+				t.Errorf("the delete's answer is %+v, want status %d after the hand-backs, with an error only for a refusal", deleted, row.deleteStatus)
+			}
+			testwait.Until(t, "the stopped session's connection closed", func() (int, bool) {
+				n := srv.NumClients()
+				return n, n == 0
+			})
+			driver.ResetRecords()
+			if left := driver.Stops(); len(left) != 0 {
+				t.Errorf("a new record period still holds stops %+v", left)
+			}
+		})
 	}
 }
 
