@@ -1185,6 +1185,11 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	if err == nil && read != nil {
 		err = read(ctx, l.tx)
 	}
+	if err == nil {
+		// Every statement of the transaction has run and none has committed: a test that armed
+		// PauseBeforeCommit holds the transaction here (parkBeforeCommit).
+		l.parkBeforeCommit(ctx)
+	}
 	if err != nil {
 		// The transaction rolls back, so its writes reached neither the store nor a room: what it
 		// leaves behind is what a transaction that never committed leaves (Discard). The rollback

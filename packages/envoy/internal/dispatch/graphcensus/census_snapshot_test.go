@@ -109,9 +109,37 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the parents' write: %v", err)
 	}
+	// Every row now names its node and the store places each block as the block index would, so
+	// the document's block index stands at its version, as an index pass leaves it. A document that
+	// still owes it is one the census leaves the block kinds' differences of out (spec R16, "The
+	// census"), and a test that reads that state sets it back (owingAgreeingStore).
+	if _, err := database.Pool.Exec(ctx, `
+		update document_block_versions set version = 1 where artifact_id = $1::uuid
+	`, document.artifactID); err != nil {
+		t.Fatalf("stand the document's block index at version 1: %v", err)
+	}
 	requireTheCensusAgrees(t, "the census of the seeded store", storeCensusOf(t, database))
 	return seeded
 }
+
+// owingAgreeingStore is seedAgreeingStore's store with its document owing its block index again,
+// as a version written above the deferral bound leaves it (document_block_versions.version null).
+func owingAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
+	t.Helper()
+	seeded := seedAgreeingStore(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `
+		update document_block_versions set version = null where artifact_id = $1::uuid
+	`, seeded.document.artifactID); err != nil {
+		t.Fatalf("leave the document owing its block index: %v", err)
+	}
+	return seeded
+}
+
+// censusOwedBound is the bound this package's tests take the store census at (StoreCensus's
+// owedBound). This package cannot read docs, whose BlockIndexOwedBound every other caller passes,
+// so its tests pass a bound of their own: an hour, which no debt of a document the census leaves a
+// difference out of in these fixtures reaches, since each writes its blocks' versions as it runs.
+const censusOwedBound = time.Hour
 
 // storeCensusOf takes the store census over database as `envoy-dispatch census --store` takes
 // it, on a connection of its own, with no test of the returns the restore declines: this package
@@ -119,7 +147,7 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 // a test of its own.
 func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, nil, censusOwedBound)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}
@@ -242,7 +270,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	seeded := seedAgreeingStore(t, database)
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, censusOwedBound, censusHooks{afterKind: func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -260,7 +288,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 			return err
 		}
 		return tx.Commit(ctx)
-	})
+	}})
 	if err != nil {
 		t.Fatalf("take the store census with a write committed between its reads: %v", err)
 	}
@@ -308,7 +336,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	}
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, censusOwedBound, censusHooks{afterKind: func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -331,7 +359,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 			return err
 		}
 		return tx.Commit(ctx)
-	})
+	}})
 	if err != nil {
 		t.Fatalf("take the store census with a tuple appended between its reads: %v", err)
 	}

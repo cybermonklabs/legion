@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ask_block_nodes.go",
         "ask_blocks.go",
+        "authored_nodes.go",
         "backlink_counts.go",
         "block_containers.go",
         "block_nodes.go",
@@ -71,6 +72,7 @@ go_test(
         "ask_anchor_spelling_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
+        "authored_nodes_test.go",
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "backlink_reasoning_test.go",

@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2375,6 +2376,27 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 		t.Fatalf("%v:\n%s", err, p.Output.String())
 	}
 	return editor
+}
+
+// typeAtEnd types text at the end of the editor's first paragraph in one keystroke's transaction,
+// on the paragraph's own Yjs text as ProseMirror's binding does, and sends the room the update.
+func typeAtEnd(editor *docstest.Peer, text string) error {
+	fragment := editor.Doc.GetXmlFragment("prosemirror")
+	missing := false
+	if _, err := editor.Send(func(txn *crdt.Transaction) {
+		paragraph := crafted.FirstText(fragment)
+		if paragraph == nil {
+			missing = true
+			return
+		}
+		paragraph.Insert(txn, paragraph.Len(), text, nil)
+	}); err != nil {
+		return err
+	}
+	if missing {
+		return errors.New("the editor's copy holds no paragraph text to type into")
+	}
+	return nil
 }
 
 // documentURL is the address of the document's socket on this process, at the schema version the

@@ -45,7 +45,24 @@ const (
 	// PauseAfterCommit parks a write once its transaction has committed, before its publish
 	// applies it to the room (publishLiveWrite).
 	PauseAfterCommit LiveWritePausePoint = "after-commit"
+	// PauseBeforeOwnRead parks a write once its transaction has run its write phase, the steps
+	// after it and its caller's read, and before that transaction reads anything more or commits
+	// (Ledger.commitReading). Released, the write reads inside its own transaction the store's
+	// rows of the typed blocks of its version and the version before it and logs them
+	// (Ledger.readBeforeCommit, BeforeCommitReadMessage), then parks at PauseBeforeCommit where a
+	// test armed that too, and then commits.
+	PauseBeforeOwnRead LiveWritePausePoint = "before-own-read"
+	// PauseBeforeCommit parks a write once every statement of its transaction has run, the read
+	// a release of PauseBeforeOwnRead makes among them, and before the transaction commits
+	// (Ledger.parkBeforeCommit). A test that armed both reads the write's own read off its log
+	// line while the write is parked here, and reads the same rows on a connection of its own, so
+	// no other transaction can commit between the write's read and the commit it parks before.
+	PauseBeforeCommit LiveWritePausePoint = "before-commit"
 )
+
+// LiveWritePausePoints is every point ArmLiveWritePause arms, in the order a write reaches them,
+// which the refusal of another point names.
+var LiveWritePausePoints = []LiveWritePausePoint{PauseAfterFirstAppend, PauseBeforeOwnRead, PauseBeforeCommit, PauseAfterCommit}
 
 const (
 	// MaxAwarenessClientsPerSocketForTest and MaxAwarenessClientsPerRoomForTest are the awareness
@@ -165,6 +182,11 @@ type testHooks struct {
 	// holds is, per document, the time until which its rooms' appends of browser updates wait.
 	holds  map[string]time.Time
 	pauses map[livePauseKey]*livePause
+	// faults is, per document, the fault its next write above the deferral bound takes
+	// (ArmDeferredWriteFault, takeDeferredWriteFault), and strayServes the documents whose next
+	// block-index pass takes FaultStrayServes (takeStrayServes).
+	faults      map[string]DeferredWriteFault
+	strayServes map[string]bool
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -194,6 +216,8 @@ func newTestHooks() *testHooks {
 		forLoads:      make(map[string]keptForLoad),
 		holds:         make(map[string]time.Time),
 		pauses:        make(map[livePauseKey]*livePause),
+		faults:        make(map[string]DeferredWriteFault),
+		strayServes:   make(map[string]bool),
 	}
 }
 
@@ -298,7 +322,7 @@ func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint
 	if h == nil {
 		return ErrTestHooksOff
 	}
-	if point != PauseAfterFirstAppend && point != PauseAfterCommit {
+	if !slices.Contains(LiveWritePausePoints, point) {
 		return ErrLiveWritePausePoint
 	}
 	h.mu.Lock()
@@ -570,16 +594,16 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 
 // parkLiveWrite parks the calling write of artifactID at point when a pause is armed there and
 // no write has taken it yet, until the test releases it, and logs the park and the release to
-// logger, the writing service's (logTo).
-func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {
+// logger, the writing service's (logTo). It reports whether the write parked.
+func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) bool {
 	if h == nil {
-		return
+		return false
 	}
 	h.mu.Lock()
 	pause := h.pauses[livePauseKey{artifactID: artifactID, point: point}]
 	if pause == nil || pause.taken {
 		h.mu.Unlock()
-		return
+		return false
 	}
 	pause.taken = true
 	h.mu.Unlock()
@@ -587,4 +611,5 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 	close(pause.parked)
 	<-pause.released
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+	return true
 }

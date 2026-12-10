@@ -174,11 +174,11 @@ func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []s
 // is as gone as a live one, and a read of the live blocks alone would leave it standing in that
 // state for ever, with nothing projecting it.
 //
-// It is the store's own side of the document, and IndexBlocks reads it only where that side is
-// stale (blockStand.stale): another release indexed the document after the store last stated its
-// blocks, and that release deleted the rows of the blocks and the links its version dropped and
-// retracted nothing, so no row is left to say what the store still holds. The pass's input stays
-// the version's render: this read is what the store would otherwise go on asserting against it,
+// It is the store's own side of the document, read where that side is stale (blockStand.stale)
+// or the document still owes its block index (blockStand.owesIndex). Another release can delete
+// rows without retracting their nodes and links, and a deferred write can state them with no row
+// beside them, so the rows alone no longer name what the store holds. The pass's input stays the
+// version's render: this read is what the store would otherwise go on asserting against it,
 // as heldBlockParentDifferences is for the parents. The members come through
 // graph_tuples_as_of_in in one probe and each member's links through graph_tuples_as_of_out in
 // one probe a block, in one statement: the links are the kinds a version's pairs write
@@ -248,14 +248,15 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 	return held, rows.Err()
 }
 
-// goneSinceStated is, in id order, each block the store holds present in the document (held) that
-// the version holds no node of (nodes, its unique blocks) and that the rows did not hold either
-// (deleted, the blocks of the rows the version dropped, which IndexBlocks states gone itself): a
-// block another release's version dropped after the store last stated the document. That release
-// deleted the block's row and stated nothing, so its node stands, and it is gone exactly as a
-// block the rows dropped is, by the version that does not hold it.
-func goneSinceStated(held map[string][]heldLink, nodes []model.ArtifactBlock, deleted []string) []string {
-	if len(held) == 0 {
+// goneSinceStated is, in id order, each block the store holds present in the document - a member
+// heldDocumentBlocks read (members) or a decision or reading placedTypedNodes read (placed) -
+// that the version holds no node of (nodes, its unique blocks) and whose row the pass did not
+// drop (deleted, which the pass states gone itself). It includes a block another release dropped
+// without retracting its node and a block a deferred write stated without a row. It visits the
+// members, then each placed block that is no member, so a block both reads name is counted once,
+// and neither map is copied or changed.
+func goneSinceStated(members map[string][]heldLink, placed map[string]string, nodes []model.ArtifactBlock, deleted []string) []string {
+	if len(members) == 0 && len(placed) == 0 {
 		return nil
 	}
 	holds := make(map[string]struct{}, len(nodes)+len(deleted))
@@ -266,7 +267,15 @@ func goneSinceStated(held map[string][]heldLink, nodes []model.ArtifactBlock, de
 		holds[id] = struct{}{}
 	}
 	var gone []string
-	for id := range held {
+	for id := range members {
+		if _, kept := holds[id]; !kept {
+			gone = append(gone, id)
+		}
+	}
+	for id := range placed {
+		if _, member := members[id]; member {
+			continue
+		}
 		if _, kept := holds[id]; !kept {
 			gone = append(gone, id)
 		}

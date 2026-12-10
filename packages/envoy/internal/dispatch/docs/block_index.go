@@ -39,6 +39,13 @@ const (
 	BlockIndexReconcileInterval = 30 * time.Second
 )
 
+// BlockIndexOwedBound is the age past which the store census names a document's block-index debt
+// as a difference (graphcensus.StoreCensus): twenty of the reconciliation's intervals. It bounds
+// what the census reports, not how fast the reconciliation drains: a debt older than it is one the
+// reconciliation has not paid in twenty of its ticks. It is declared here, beside the interval it
+// is counted in. Deployed callers pass it, since graphcensus cannot import docs.
+const BlockIndexOwedBound = 20 * BlockIndexReconcileInterval
+
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
 // same whichever process writes it, so two processes indexing the same batch is work done twice
 // for one result. It is exported for the memory harness, which takes this lease itself for the
@@ -1204,11 +1211,19 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
+	// A test hook may have this pass state one relation the version does not hold, with its row
+	// (FaultStrayServes); on a service built without the test hooks it states nothing.
+	stray, strayRow, err := s.hooks.strayServesForTest(queued, tx, s.logger, document.id, version, versionAt, blocks)
+	if err != nil {
+		return false, false, err
+	}
+	stated.Tuples = append(stated.Tuples, stray...)
 	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
 	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
 	// LegacyFromCause), so the row learns it beside the store write that states it.
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, stated, eventID)
+		strayRow(b)
 		stampVersionEvent(b, document.id, version, versionAt, eventID)
 		return nil
 	}); err != nil {

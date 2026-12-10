@@ -315,6 +315,8 @@ DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
+FAULT_ARMED 409 # a deferred-write fault test hook armed again for a document whose next deferred write holds one
+FAULT_INPUT 400 # a deferred-write fault test hook that names no fault the deferred write takes
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused

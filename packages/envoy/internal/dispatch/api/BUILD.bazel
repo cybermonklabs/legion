@@ -257,6 +257,7 @@ go_library(
         "route_api_v1_artifacts_{id}_versions_{number}+get.go",
         "route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
         "route_api_v1_artifacts_{id}_~test_ask-attributes+get.go",
+        "route_api_v1_artifacts_{id}_~test_deferred-write-faults_{fault}+put.go",
         "route_api_v1_artifacts_{id}_~test_emptied-task+post.go",
         "route_api_v1_artifacts_{id}_~test_hold-persistence+post.go",
         "route_api_v1_artifacts_{id}_~test_live-write-pauses_{point}+delete.go",

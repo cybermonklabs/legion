@@ -850,6 +850,10 @@ var indexPasses = map[string]string{
 	// node's stored values and authors only to state what moved.
 	"refs/decision_nodes.go#Queue": "the version's render and the credential its write proved",
 	"refs/refs.go#queueStamp":      "the event that recorded the write",
+	// The stray serves a test arms (FaultStrayServes): one serves tuple and its block_refs row,
+	// which a block-index pass of the version states beside its own facts, from the version's
+	// render and its record (strayServesForTest). It reads neither side of a projection.
+	"docs/testhooks_deferred.go#strayServesForTest": "the version's render and its record, for the fault a test armed",
 }
 
 // projectedWrite matches one statement of a Go source file that writes a projected table or the

@@ -16,23 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The readers of a document's debt marks on document_block_versions (a null version,
-// store_owed_at and store_owed_rule) that list, count or excuse a document's owed work leave a
-// retired document out (artifact_retirements, RetireDocument): it takes no new version
-// (retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of its
-// rows, and the block index's owed pass is to leave it too, so what its marks say it
-// owes is no work a pass is to do. The tests below hold three of them to that: the Decisions
-// step's probe of an owed index (recountOwed), the store census's owed tests (graphcensus'
-// typedNodeOwed, typedRowOwed, storeOnlyRead and danglingRead), and the restore's finder
-// (graphcensus.ReadRestoreWork), which the Decisions step counts. Each sets a live document with
-// the same marks and the same shapes beside the retired one, so what the live twin reads says the
-// reader ran over the shape, and what the retired document reads is the retirement's.
+// These readers of a document's debt marks on document_block_versions (a null version,
+// store_owed_at and store_owed_rule) leave retired documents out (artifact_retirements,
+// RetireDocument). The tests cover the Decisions step's probe of an owed index (recountOwed),
+// the store census's block predicates (graphcensus' blockNodeOwed and blockRowOwed), its
+// storeOnlyRead and danglingRead readers, and the restore's finder (graphcensus.ReadRestoreWork),
+// which the Decisions step counts. Each test compares the reader's treatment of retired and live
+// documents. The restore fixture covers both returns and moves into a spec.
 
 // A Decisions step that counted zero keeps its cached zero while the only debt marks that stand
 // are a retired document's: its probe of whether a document owes its block index (recountOwed)
-// leaves a retired document out, whose debt the block index's owed pass is to leave unpaid,
-// and counting it would read the count again on every tick for as long as the
-// document stands.
+// leaves a retired document out. Counting it would read the count again on every tick for as long
+// as the document stands.
 //
 // A document of CORE-1 is retired while its block index stands at its version, and a step counts
 // zero. The document's row of document_block_versions then takes every debt mark - a null
@@ -81,20 +76,19 @@ func TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks(t *
 }
 
 // The store census (`census --store`) excuses no difference of a retired document by its debt
-// marks: each of its owed tests excuses a difference of a document whose block index is owed,
-// whose rows the index will write or delete, and leaves a retired document out, whose index the
-// block index's owed pass is to leave undone, so its difference stays as it stands.
+// marks. For the block kind, blockNodeOwed and blockRowOwed leave out node-side and row-side
+// differences only while the document owes its block index and is not retired.
 //
 // Two documents of CORE-1 each hold every debt mark - a null version, store_owed_at and
 // store_owed_rule - and the same shapes (writeOwedShapes): a decision node with no row, which
-// typedNodeOwed excuses; a row naming a decision the store holds gone, which typedRowOwed
-// excuses; a moved_to whose chain ends at a block address of the document no row holds, which
+// blockNodeOwed leaves out; a row naming a decision the store holds gone, which blockRowOwed
+// leaves out; a moved_to whose chain ends at a block address of the document no row holds, which
 // storeOnlyRead's owing arm counts left out rather than unresolved; and a comment's citation of
 // that moved_to's near end, a target that resolves to no block, which danglingRead excuses. One
 // of them is then retired. The census excuses each shape of the live twin, and reports each of the
 // retired document's: its node and its row as differences of the block kind, its moved_to
-// unresolved, and the citation of its address dangling. With the retirement test taken out of any
-// one owed test, that test excuses the retired document's shape too.
+// unresolved, and the citation of its address dangling. This fixture holds no reading or tie row,
+// so it does not exercise typedNodeOwed or typedRowOwed.
 func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -109,14 +103,18 @@ func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *tes
 	retiredAt, liveAt := refKeyOf(t, database, retired), refKeyOf(t, database, live)
 
 	report := takeStoreCensus(t, database)
+	if report.OwedDocuments != 1 {
+		t.Errorf("the census counts %d documents owing their block index, want only the live twin: a retired document's debt marks owe no index",
+			report.OwedDocuments)
+	}
 
 	blocks := censusOfBlocks(t, report)
 	for _, owed := range []struct {
 		test, cause, at string
 		differences     []graphcensus.Difference
 	}{
-		{"typedNodeOwed", "a live node no row projects", "block %s#decided", blocks.ReportedNodes},
-		{"typedRowOwed", "the row names a node the store holds gone", "block %s#removed", blocks.ReportedRows},
+		{"blockNodeOwed", "a live node no row projects", "block %s#decided", blocks.ReportedNodes},
+		{"blockRowOwed", "the row names a node the store holds gone", "block %s#removed", blocks.ReportedRows},
 	} {
 		if at := fmt.Sprintf(owed.at, retiredAt); !slices.Contains(owed.differences, graphcensus.Difference{Cause: owed.cause, At: at}) {
 			t.Errorf("the census reads the block kind's differences %+v, want %s under %q: a retired document's debt marks excuse nothing (%s)",
@@ -214,10 +212,10 @@ func setDebtMarks(t *testing.T, database *store.Store, document string, versionN
 	}
 }
 
-// writeOwedShapes writes, in document, each shape a census owed test excuses in a document that
-// owes its block index, at the document's address: the decision node #decided, live, with no row
-// (typedNodeOwed); the row of block removed, naming the decision node #removed, which the store
-// holds gone (typedRowOwed); a moved_to from #moved to #later, a block no row holds, whose far end
+// writeOwedShapes writes, in document, the shapes the census excuses while the document
+// owes its block index and is not retired: the decision node #decided, live, with no row
+// (blockNodeOwed); the row of block removed, naming the decision node #removed, which the store
+// holds gone (blockRowOwed); a moved_to from #moved to #later, a block no row holds, whose far end
 // storeOnlyRead follows; and comment's citation of #moved, which resolves to no block through that
 // move (danglingRead).
 func writeOwedShapes(t *testing.T, database *store.Store, document, comment string) {

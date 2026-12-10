@@ -23,7 +23,10 @@ import (
 //   - `--store`, the node and tuple store held against the tables that project it
 //     (graphcensus.StoreCensus), in both directions and for every kind, refusing a kind it
 //     checked no row of but a tie kind of decisions, readings and asks that holds no row and no
-//     node; with the store-only lines of copied_from and moved_to, which no table projects,
+//     node; leaving out, and counting, each difference of a block kind in a document that still
+//     owes its block index, and refusing each such document whose debt is older than
+//     docs.BlockIndexOwedBound, named with its owed age; with the store-only lines of copied_from
+//     and moved_to, which no table projects,
 //     refusing a far end of either that does not resolve; with the dangling-citation counter's
 //     line and the collision census over the restore's work (graphcensus.StoreReport's Dangling,
 //     CollisionsOf); and with what the decisions step's third phase still owes
@@ -94,12 +97,13 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 // read-only snapshot of its own, so a deployment can take it before it rolls, exactly as it
 // takes the migration census. verbose prints each citation the dangling-citation counter counted,
 // whose returning set holds the returns the restore makes, judged by the restore's own test of a
-// person's removal (docs.ReturnDeclined), which graphcensus cannot read itself.
+// person's removal (docs.ReturnDeclined). The caller also supplies docs.BlockIndexOwedBound, the
+// age past which a document's block-index debt is a difference: graphcensus cannot import docs.
 // Beside the store's lines it prints what the decisions step's third phase still owes
 // (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its own, since only
 // docs reads a decisions document's sections; it refuses nothing.
 func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, out, errOut io.Writer) int {
-	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing, docs.ReturnDeclined, docs.BlockIndexOwedBound)
 	if err != nil {
 		writeCensusFailure(errOut, err)
 		return 2

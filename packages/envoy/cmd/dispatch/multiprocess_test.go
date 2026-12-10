@@ -71,7 +71,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -263,18 +262,6 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
-// liveWritePausePath is the test hook route of the pause of the document's live writes at point.
-func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
-	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)
-}
-
-// armLiveWritePause makes the next live write of the document on this process park at point
-// until releaseLiveWritePause. Arm it before the write is sent, then awaitLiveWriteParked.
-func (p *dispatchProcess) armLiveWritePause(t *testing.T, artifactID string, point docs.LiveWritePausePoint) {
-	t.Helper()
-	p.call(t, http.MethodPut, liveWritePausePath(artifactID, point), "", http.StatusNoContent)
-}
-
 // awaitLiveWriteParked waits up to ten seconds for a write of the document to park at the pause
 // armed at point, and fails the test when none does.
 func (p *dispatchProcess) awaitLiveWriteParked(t *testing.T, artifactID string, point docs.LiveWritePausePoint) {
@@ -289,20 +276,6 @@ func (p *dispatchProcess) awaitLiveWriteParked(t *testing.T, artifactID string, 
 	if !parked.Parked {
 		t.Fatalf("no live write of %s parked at %s within ten seconds:\n%s", artifactID, point, p.Output.String())
 	}
-}
-
-// releaseLiveWritePause lets the write parked at point go on and disarms the pause, answering
-// whether a write had parked there.
-func (p *dispatchProcess) releaseLiveWritePause(t *testing.T, artifactID string, point docs.LiveWritePausePoint) bool {
-	t.Helper()
-	answer := p.call(t, http.MethodDelete, liveWritePausePath(artifactID, point), "", http.StatusOK)
-	var released struct {
-		Parked bool `json:"parked"`
-	}
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the live write release: %v: %s", err, answer)
-	}
-	return released.Parked
 }
 
 // pollBehindHorizon asks condition every horizontest.Poll until it holds, for as long as the
@@ -5430,27 +5403,6 @@ func (p *dispatchPair) waitStoredHolds(t *testing.T, artifactID, want string, wi
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-}
-
-// typeAtEnd types text at the end of the editor's first paragraph in one keystroke's transaction,
-// on the paragraph's own Yjs text as ProseMirror's binding does, and sends the room the update.
-func typeAtEnd(editor *docstest.Peer, text string) error {
-	fragment := editor.Doc.GetXmlFragment("prosemirror")
-	missing := false
-	if _, err := editor.Send(func(txn *crdt.Transaction) {
-		paragraph := crafted.FirstText(fragment)
-		if paragraph == nil {
-			missing = true
-			return
-		}
-		paragraph.Insert(txn, paragraph.Len(), text, nil)
-	}); err != nil {
-		return err
-	}
-	if missing {
-		return errors.New("the editor's copy holds no paragraph text to type into")
-	}
-	return nil
 }
 
 // rewriteDocument changes the editor's document as one transaction - change edits the tree it

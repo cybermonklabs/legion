@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,6 +26,7 @@ type documentTestHooks interface {
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	ArmDeferredWriteFault(artifactID string, fault docs.DeferredWriteFault) error
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -50,14 +52,27 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, docs.ErrTestHooksOff):
 		writeError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
-		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
+		writeError(w, r, apicode.PausePointInput, err.Error()+"; want one of "+quotedNames(docs.LiveWritePausePoints))
 	case errors.Is(err, docs.ErrLiveWritePauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
+	case errors.Is(err, docs.ErrDeferredWriteFault):
+		writeError(w, r, apicode.FaultInput, err.Error()+"; want one of "+quotedNames(docs.DeferredWriteFaults))
+	case errors.Is(err, docs.ErrDeferredWriteFaultArmed):
+		writeError(w, r, apicode.FaultArmed, err.Error())
 	default:
 		writeError(w, r, apicode.TestHookFailed, err.Error())
 	}
+}
+
+// quotedNames is names as a refusal lists them: each quoted, comma-separated.
+func quotedNames[S ~string](names []S) string {
+	quoted := make([]string, len(names))
+	for index, name := range names {
+		quoted[index] = `"` + string(name) + `"`
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // residentRooms is the body GET /api/v1/artifacts/_test/rooms answers.
@@ -152,7 +167,7 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 }
 
 // armLiveWritePause arms a pause of the document's next live write at {point}
-// (after-first-append or after-commit). 204 once armed; 409 PAUSE_ARMED when one already is.
+// (docs.LiveWritePausePoints). 204 once armed; 409 PAUSE_ARMED when one already is.
 func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -208,4 +223,20 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
+}
+
+// armDeferredWriteFault arms {fault} (docs.DeferredWriteFaults, docs.ArmDeferredWriteFault) for
+// the one write or pass of the document on this process it reaches, which takes it. 204 once
+// armed; 409 FAULT_ARMED when that write or pass holds one already; 400 FAULT_INPUT for another
+// fault.
+func (s *server) armDeferredWriteFault(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	if err := hooks.ArmDeferredWriteFault(r.PathValue("id"), docs.DeferredWriteFault(r.PathValue("fault"))); err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

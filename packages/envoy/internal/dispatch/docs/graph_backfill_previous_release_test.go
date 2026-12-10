@@ -419,11 +419,21 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
 // build drains the same way: a build of either text beside the other reads rule 1's cursors,
 // horizons and marks rightly. The digest moved from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
 // before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// It was re-recorded once more when the backfill's mark (graphcensus.BlockBatchMarkStatement) came
+// to keep the time a standing mark holds, `store_owed_at = coalesce(store_owed_at, now())` in
+// place of `store_owed_at = now()`, as the version write's, rebuild-refs's, the roll's and the
+// stale-document mark already keep it, so the store census dates a debt from the mark that began
+// it. The statement marks the same documents as before, every document of its batch, at the same
+// rule (refs.OwedRuleKept): only the time on a mark that already stands differs, and no statement
+// of the marking rule reads that time or orders by it. So it moves no document in or out of what
+// a pass of rule 1 owes, rule 1 stays, and the digest below holds the kept time with everything
+// 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a held.
 var markingStatementDigests = map[int]string{
-	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	1: "764e2bdd7518ab1e7b7ded0505b3768129f6378d6e126ef550e7d0d53e6154d5",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

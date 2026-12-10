@@ -374,10 +374,10 @@ type BlockIndexing struct {
 // and its pointers write, and what the node and tuple store is told of them - and reads, through
 // q, only what the store itself holds of the document where the plan compares the render against
 // it: each block's parent, the document's own references on its first indexing, the store's
-// statement of the document where that is stale, and the pointer tuples at each block it states
-// gone (retractGonePointers). A version writer plans the indexing in its read phase and queues it
-// in its write phase (docs.indexDocument). now is the transaction's now(), which a row the
-// indexing inserts takes from its column's default.
+// statement of the document where that is stale or the document still owes its block index, and
+// the retractions at each block it states gone (goneRetractions). A version writer plans the
+// indexing in its read phase and queues it in its write phase (docs.indexDocument). now is the
+// transaction's now(), which a row the indexing inserts takes from its column's default.
 //
 // The plan makes the version's blocks graph nodes, and each mention written inside a block an edge
 // out of the innermost block holding its start. version.Blocks are its rendered blocks in
@@ -491,8 +491,20 @@ type BlockIndexing struct {
 // link that row projects, as the drain does, whether or not the document holds the mark: a
 // version this build writes before any tick of this build reads the event of that release's
 // version is such a pass, and it moves store_version to its own version, after which no tick
-// marks the document (docs' markVersionedDocuments) and no drain reaches the row. A pass over a
-// document only this release indexed reads none of it.
+// marks the document (docs' markVersionedDocuments) and no drain reaches the row.
+//
+// Where the document still owes its block index (blockStand.owesIndex), a write above the
+// deferral bound may have stated the version's requirements, checks and plan tasks in the store
+// with no row beside them (AuthoredVersion), so the rows no longer name everything the store holds
+// either: a block such a write added has no row, one it removed keeps its row while the store
+// holds its node gone, and a pointer it moved stands in the store otherwise than its row says. The
+// pass reads the store's statement there too and states what the stale path states. Beside that,
+// wherever it reads the statement, it states live, under the supertag the version gives it, each
+// block of the version whose row it keeps as it stands and whose node the store holds gone or under
+// another supertag (planBlockNodes), and asserts again each link whose block_refs row survives,
+// naming the node of its own block, where the store does not assert that link now (planLinks,
+// unassertedLinks), as an indexing of each version in its own write would have left them. A pass
+// over a document that owes nothing and that only this release indexed reads none of it.
 //
 // version.Beside is what the caller states under the same event and has the pass write with its
 // own (the person who removed an answered ask, and the removal's facts): a write planned with
@@ -513,6 +525,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 		return indexing, nil
 	}
 	stale := index.stand.stale()
+	readsStatement := stale || index.stand.owesIndex()
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
@@ -521,7 +534,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 		return BlockIndexing{}, err
 	}
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
-	statement, typedTuples, err := indexing.planBlockNodes(ctx, q, stale, nodes, texts, version, now)
+	statement, typedTuples, err := indexing.planBlockNodes(ctx, q, readsStatement, nodes, texts, version, now)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -721,16 +734,27 @@ type writtenBlock struct {
 	fits, inserted bool
 }
 
+// heldStatement is what a pass that reads the store's own statement of the document found of it
+// (planBlockNodes): links, each block the store holds present as a member of the document, with
+// every link it states now of a kind a version's pairs write (heldDocumentBlocks), and revived,
+// each block of the version whose row the pass keeps and whose node the store holds gone, which
+// the pass states live again. read says the pass read it; a pass that did not holds neither.
+type heldStatement struct {
+	read    bool
+	links   map[string][]heldLink
+	revived map[string]struct{}
+}
+
 // planLinks is the step of a pass that plans the links the version's blocks hold (the
 // indexing's pairs) against those index holds (planBlockRefs), adds what it states of them to
 // the pass's write, and answers the links the index holds once the indexing is written.
-// statement is the store's own statement of the document where that is stale (planBlockNodes),
-// and changed the blocks whose text this version changed (blockTexts).
+// statement is the store's own statement of the document where the pass reads it
+// (planBlockNodes), and changed the blocks whose text this version changed (blockTexts).
 func (b *BlockIndexing) planLinks(
 	ctx context.Context,
 	q store.Queryer,
 	index BlockIndex,
-	statement map[string][]heldLink,
+	statement heldStatement,
 	changed map[string]struct{},
 	writer model.Actor,
 ) ([]indexedLink, error) {
@@ -743,19 +767,93 @@ func (b *BlockIndexing) planLinks(
 		return nil, err
 	}
 	b.stated.Tuples = append(b.stated.Tuples, links...)
-	// Where the store's statement is stale, the links another release's version dropped have
-	// no row left for the delete to drop, and the store still asserts them (unheldLinks). They
-	// move no count and no panel, and neither do the blocks goneSinceStated names: what a reader
-	// is shown of a block and its links is read through their rows (graph_edges answers a
-	// block's tuple only while its document_blocks or block_refs row stands), and that release
-	// deleted those rows, and moved what they showed, when it wrote its version.
-	b.stated.Tuples = append(b.stated.Tuples, unheldLinks(statement, b.refKey, b.pairs, links, b.versionAt, writer)...)
+	// Where the pass reads the store's statement, the links another release's version dropped,
+	// or a write above the deferral bound stated with no row, have no row left for the delete to
+	// drop, and the store still asserts them (unheldLinks). They move no count and no panel, and
+	// neither do the blocks goneSinceStated names: what a reader is shown of a block and its links
+	// is read through their rows (graph_edges answers a block's tuple only while its
+	// document_blocks or block_refs row stands), and the version that dropped them moved what
+	// their rows showed when it was written. The links whose rows survive and that such a write
+	// retracted are asserted again (unassertedLinks), and move nothing either: their rows stand.
+	b.stated.Tuples = append(b.stated.Tuples, unheldLinks(statement.links, b.refKey, b.pairs, links, b.versionAt, writer)...)
+	asserted, err := b.unassertedLinks(ctx, q, index, statement, writer)
+	if err != nil {
+		return nil, err
+	}
+	b.stated.Tuples = append(b.stated.Tuples, asserted...)
 	// A pair held by a block whose text this version moved is a link whose excerpt moved with
 	// it: the blocks the node step (planBlockNodes) stated nodes for, until KeepRespelled takes
 	// the blocks it keeps out of that set and sets these targets again (moveChangedBlockLinks).
 	b.linkMoves = len(b.moved)
 	b.moveChangedBlockLinks(changed)
 	return heldLinks, nil
+}
+
+// unassertedLinks is, where the pass read the store's statement of the document (statement), the
+// assertion of each link a pair of the version holds whose block_refs row survives naming the node
+// of the pair's own block, where the store does not assert that link now: the statement holds the
+// block without it, or the block is one the pass states live again from gone
+// (heldStatement.revived), whose links of the pairs' kinds the store asserts now are read here
+// (heldBlockLinks). A write above the deferral bound that removed the block, or moved the pointer,
+// retracted that link and left the row standing (AuthoredVersion), and the row of a version that
+// holds the block or the pointer again survives and states nothing of it otherwise. Each assertion
+// is the tuple of its row as the pass states a row it names (assertedLink), in the order of the
+// version's pairs. A row that names no node, one the pass moves to another node (rehome) and the
+// pair of a link that hangs on a node of its own, such as an ask block's shaped, take none here.
+// index is what the index held before the pass.
+func (b *BlockIndexing) unassertedLinks(ctx context.Context, q store.Queryer, index BlockIndex, statement heldStatement, writer model.Actor) ([]graphstore.UncausedTuple, error) {
+	if !statement.read || len(index.links) == 0 {
+		return nil, nil
+	}
+	surviving := make(map[blockPairKey]indexedLink, len(index.links))
+	for _, link := range index.links {
+		surviving[link.key()] = link
+	}
+	for _, link := range b.rehomed {
+		delete(surviving, link.key())
+	}
+	var asserted []graphstore.UncausedTuple
+	var revived []indexedLink
+	for _, pair := range b.pairs {
+		link, survives := surviving[pair.key()]
+		if !survives || !link.named || link.nodeKind != "" {
+			continue
+		}
+		if kind, address := pair.from(b.refKey); kind != BlockNodeKind || !graphstore.AddressFits(address) || !graphstore.AddressFits(pair.target.ID) {
+			continue
+		}
+		if held, member := statement.links[pair.blockID]; member {
+			if !slices.Contains(held, heldLink{kind: pair.kind, toKind: pair.target.Kind, toID: pair.target.ID}) {
+				asserted = append(asserted, assertedLink(b.refKey, link, writer))
+			}
+			continue
+		}
+		if _, gone := statement.revived[pair.blockID]; gone {
+			revived = append(revived, link)
+		}
+	}
+	if len(revived) == 0 {
+		return asserted, nil
+	}
+	var addresses, kinds []string
+	for _, link := range revived {
+		addresses = append(addresses, blockNodeAddress(b.refKey, link.blockID))
+		kinds = append(kinds, link.kind)
+	}
+	held, err := heldBlockLinks(ctx, q, b.refKey, addresses, kinds)
+	if err != nil {
+		return nil, err
+	}
+	standing := make(map[pointerLink]struct{}, len(held))
+	for _, link := range held {
+		standing[link] = struct{}{}
+	}
+	for _, link := range revived {
+		if _, stands := standing[pointerLink{block: link.blockID, kind: link.kind, target: link.target}]; !stands {
+			asserted = append(asserted, assertedLink(b.refKey, link, writer))
+		}
+	}
+	return asserted, nil
 }
 
 // moveChangedBlockLinks sets the targets Moved answers after the first linkMoves, those of the
@@ -1096,6 +1194,45 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	for _, block := range slices.Sorted(maps.Keys(perBlock)) {
 		slog.Info("dispatch: a block the version no longer holds takes its pointers with it",
 			"block", block, "retracted", perBlock[block])
+	}
+	return retracted, nil
+}
+
+// goneRetractions is what a pass states of ids, blocks of the document refKey names that a version
+// no longer holds, beside their nodes stated gone, at the version's time at and by its writer: the
+// retraction of every pointer tuple each one's node leaves behind (retractGonePointers, over the
+// ids whose address fits the store's key), then of each copied_from its node states now
+// (heldCopiedFrom), in the order of ids and then of the asks. A block a version no longer holds is
+// no copy of an ask either, and the settlement that claims copies reads which blocks hold one
+// through the document's rows, so no later write would end that relation. It is the one statement
+// of a removal's retractions: the index pass's of the blocks it states gone (planBlockNodes), and
+// the authored pass's of the typed blocks a write above the deferral bound removes
+// (planAuthoredTuples). Every read is q's, in the plan's read phase.
+func goneRetractions(ctx context.Context, q store.Queryer, refKey string, ids []string, at time.Time, writer model.Actor) ([]graphstore.UncausedTuple, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	addresses := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if blockIDFits(refKey, id) {
+			addresses = append(addresses, blockNodeAddress(refKey, id))
+		}
+	}
+	retracted, err := retractGonePointers(ctx, q, addresses, at, writer)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := heldCopiedFrom(ctx, q, refKey, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		for _, ask := range copies[id] {
+			retracted = append(retracted, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
+				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: graphstore.TupleCopiedFrom,
+				ToKind: graphstore.KindAsk, ToID: ask, At: at, Who: writer, Asserted: false,
+			}})
+		}
 	}
 	return retracted, nil
 }
@@ -1490,30 +1627,36 @@ func (i BlockIndex) NodeOf(blockID string) (string, bool) {
 	return block.node, held && block.node != ""
 }
 
-// heldSupertags is the supertag the store holds for each of ids, blocks of the document refKey
-// names, by id: a block a version deletes keeps the supertag its node carries, since no block of
-// that version is left to say its type. An id the store holds no node of is absent. The read is
-// the plan's, in its write's read phase.
-func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string]string, error) {
+// heldBlockState is what the store holds of one block node: its supertag and its state.
+type heldBlockState struct{ supertag, state string }
+
+// heldSupertags is the supertag and the state the store holds for each of ids, blocks of the
+// document refKey names, by id: a block a version deletes keeps the supertag its node carries,
+// since no block of that version is left to say its type, and a block a version holds is stated
+// again where the store holds it gone or under another supertag than the version gives it. An id
+// the store holds no node of is absent. The read is the plan's, in its write's read phase, one
+// statement.
+func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string]heldBlockState, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select substr(n.id, length($2) + 2), n.supertag
+		select substr(n.id, length($2) + 2), n.supertag, n.state
 		from graph_nodes n
-		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as deleted (id))
+		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as block (id))
 	`, BlockNodeKind, refKey, ids)
 	if err != nil {
-		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)
+		return nil, fmt.Errorf("read the supertags of the blocks of %s: %w", refKey, err)
 	}
 	defer rows.Close()
-	held := make(map[string]string, len(ids))
+	held := make(map[string]heldBlockState, len(ids))
 	for rows.Next() {
-		var id, supertag string
-		if err := rows.Scan(&id, &supertag); err != nil {
+		var id string
+		var state heldBlockState
+		if err := rows.Scan(&id, &state.supertag, &state.state); err != nil {
 			return nil, fmt.Errorf("scan the supertag of a block of %s: %w", refKey, err)
 		}
-		held[id] = supertag
+		held[id] = state
 	}
 	return held, rows.Err()
 }
