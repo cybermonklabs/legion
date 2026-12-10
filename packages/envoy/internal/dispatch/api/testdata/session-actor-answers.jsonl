@@ -747,7 +747,7 @@
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/me/replies","status":"200","path":"$.rows[].reply.deleted_by.act","target":"ActorAct","holder":"Actor","probe":"GET"}
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/me/replies","status":"200","path":"$.rows[].root_author","target":"Actor","holder":"MyReplyRow","probe":"GET"}
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/me/replies","status":"200","path":"$.rows[].root_author.act","target":"ActorAct","holder":"Actor","probe":"GET"}
-{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/me/reviews","status":"200","path":"$.rows[].actor","target":"Actor","holder":"MyReviewRow","reason":"These are the caller's own document reviews given with no approval ask (api/reviews_mine.go:readMyReviews selects review.kind = 'person' with a user actor whose canonical login is the caller's), so the Actor is the caller, a person, and never a session. Its act remains probed."}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/me/reviews","status":"200","path":"$.rows[].actor","target":"Actor","holder":"MyReviewRow","probe":"GET"}
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/me/reviews","status":"200","path":"$.rows[].actor.act","target":"ActorAct","holder":"Actor","probe":"GET"}
 {"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/messages/{id}","status":"200","path":"$.author","target":"Actor","holder":"Message","probe":"WRITE"}
 {"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/messages/{id}","status":"200","path":"$.author.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
