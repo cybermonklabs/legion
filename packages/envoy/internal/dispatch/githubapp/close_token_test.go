@@ -192,7 +192,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "HasCommit": true,
-		"FileAtRefsAs": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
+		"RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,

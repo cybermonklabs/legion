@@ -136,31 +136,30 @@ type fileAtRefsCandidate struct {
 	} `json:"file"`
 }
 
-// FileAtRefs reads every candidate at once, in one GraphQL query under an installation token: each
-// candidate's ref resolved to its commit, and the file at its path in that commit
-// (fileAtRefsField), so a file's bytes and the commit they are named at come from one snapshot of a
-// branch, whatever the branch does meanwhile. It answers the first candidate, in the order given,
-// whose ref names a commit that holds its path as a file:
+// FileAtRefs reads every candidate at once, in one GraphQL query made with as, an installation
+// token or a person's user access token, which GitHub budgets under that user's scopes alone
+// (Credential): each candidate's ref resolved to its commit, and the file at its path in that
+// commit (fileAtRefsField), so a file's bytes and the commit they are named at come from one
+// snapshot of a branch, whatever the branch does meanwhile. It answers the first candidate, in
+// the order given, whose ref names a commit that holds its path as a file:
 //
 //   - its text, or notes.ErrFileTooLarge where GitHub names it larger than notes.MaxFileSize, or
 //     ErrNotText where GitHub answers no whole text of it, each with Candidate and Commit set;
 //   - ErrNoBranch, where no candidate's ref names a commit;
 //   - a *NoFileError, where a candidate's ref names a commit and none holds its path as a file,
 //     naming each commit and path, which a caller may keep, since a commit never changes;
-//   - ErrRepositoryUnreadable, where GitHub answers no repository: one it cannot find, and one the
-//     installation cannot see, which GitHub answers alike, and which may change.
+//   - ErrRepositoryUnreadable, where GitHub answers no repository with no error entry but its
+//     NOT_FOUND of the repository itself, or a status of 401, 403 or 404: one it cannot find, and
+//     one as cannot see, which GitHub answers alike, and which may change.
 //
-// It reads GitHub's answer within fileAtRefsResponseLimit, which every candidate's file within
-// notes.MaxFileSize fits however its text is escaped; an answer past it is a
-// *ResponseTooLargeError. A NOT_FOUND entry in the envelope's errors for a candidate's file is the
-// answer for a path its commit does not hold; any other entry, and a status but 200, is an error.
-func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, candidates []RefFile) (FileAtRef, error) {
-	return c.FileAtRefsAs(ctx, InstallationCredential(token), owner, repo, candidates)
-}
-
-// FileAtRefsAs reads the candidates with as. A user token uses its numeric user's rate scopes.
-// Repository is set even when the answer has no readable file, provided GitHub answered the repository.
-func (c *Client) FileAtRefsAs(ctx context.Context, as Credential, owner, repo string, candidates []RefFile) (FileAtRef, error) {
+// Each of the first three answers that GitHub was asked for sets Repository, what GitHub answered
+// of the repository, even where it holds no file to read. It reads GitHub's answer within
+// fileAtRefsResponseLimit, which every candidate's file within notes.MaxFileSize fits however its
+// text is escaped; an answer past it is a *ResponseTooLargeError. A NOT_FOUND entry in the
+// envelope's errors for a candidate's file is the answer for a path its commit does not hold; any
+// other entry, with a repository or without one, and any other status but 200, is an error
+// naming GitHub's answer.
+func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo string, candidates []RefFile) (FileAtRef, error) {
 	if c == nil {
 		return FileAtRef{}, ErrNoAppKey
 	}
@@ -196,14 +195,19 @@ func (c *Client) FileAtRefsAs(ctx context.Context, as Credential, owner, repo st
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return FileAtRef{}, fmt.Errorf("decode the files of %s/%s: %w", owner, repo, ShownErr(err))
 	}
-	if answer.Data.Repository == nil {
-		return FileAtRef{}, fmt.Errorf("%w: %s/%s", ErrRepositoryUnreadable, owner, repo)
-	}
+	// With no repository, only GitHub's NOT_FOUND of the repository itself says it is absent; with
+	// one, only a NOT_FOUND of a candidate's file says that path is absent at its commit. Any other
+	// entry (a GraphQL failure that left the repository null among them) is no fact of either.
+	absent := answer.Data.Repository == nil
 	for _, entry := range answer.Errors {
-		if entry.Type == "NOT_FOUND" && len(entry.Path) == 3 && entry.Path[0] == "repository" && entry.Path[2] == "file" {
+		if entry.Type == "NOT_FOUND" && len(entry.Path) > 0 && entry.Path[0] == "repository" &&
+			((absent && len(entry.Path) == 1) || (!absent && len(entry.Path) == 3 && entry.Path[2] == "file")) {
 			continue
 		}
 		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: GitHub answered an error: %s", owner, repo, ShownBody(entry.Message))
+	}
+	if absent {
+		return FileAtRef{}, fmt.Errorf("%w: %s/%s", ErrRepositoryUnreadable, owner, repo)
 	}
 	found := answer.Data.Repository
 	var repository struct {

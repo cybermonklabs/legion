@@ -89,7 +89,7 @@ func TestFileAtRefsReadsEveryCandidateInOneRequest(t *testing.T) {
 		{Ref: "feature/snippets", Path: "main.go"},
 		{Ref: "feature/snippets/main.go", Path: ""},
 	}
-	found, err := client.FileAtRefs(context.Background(), "ghs_installation", "acme", "web", candidates)
+	found, err := client.FileAtRefs(context.Background(), InstallationCredential("ghs_installation"), "acme", "web", candidates)
 	if err != nil || found.Candidate != 1 || found.Commit != fileAtCommit || found.Content != content {
 		t.Fatalf("FileAtRefs = %+v, %v; want candidate 1 at %s holding %q", found, err, fileAtCommit, content)
 	}
@@ -123,11 +123,13 @@ func TestFileAtRefsReadsEveryCandidateInOneRequest(t *testing.T) {
 
 // Each answer that holds no lines is an error a caller tells apart: no ref that names a commit is
 // ErrNoBranch; a commit that holds no file at the path, or a directory there, is a *NoFileError
-// naming that commit and path, a fact a caller may keep, and a repository GitHub answers none of
-// is ErrRepositoryUnreadable alone, which may change; a file GitHub names larger than
-// notes.MaxFileSize is notes.ErrFileTooLarge, and a binary or cut-short one, or one whose text is
-// not as long as the byteSize GitHub names, ErrNotText, each with the commit it is at; and any
-// other error entry, or a status but 200, is an error of neither kind.
+// naming that commit and path, a fact a caller may keep, and a repository GitHub answers none of,
+// with no error entry but its NOT_FOUND of the repository itself, is ErrRepositoryUnreadable
+// alone, which may change; a file GitHub names larger than notes.MaxFileSize is
+// notes.ErrFileTooLarge, and a binary or cut-short one, or one whose text is not as long as the
+// byteSize GitHub names, ErrNotText, each with the commit it is at; and any other error entry,
+// beside a repository or beside none (a GraphQL failure that left it null), or a status but 200,
+// is an error of neither kind.
 func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 	directory := map[string]any{"oid": fileAtCommit, "file": map[string]any{"object": map[string]any{}}}
 	binary := blobOf(fileAtCommit, "")
@@ -153,6 +155,9 @@ func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 		{"no file at the path", http.StatusOK, answerOf(t, map[string]any{"c0": map[string]any{"oid": fileAtCommit, "file": nil}}, []any{notFoundFile("c0")}), ErrRepositoryUnreadable, false, true},
 		{"a directory at the path", http.StatusOK, answerOf(t, map[string]any{"c0": directory}, nil), ErrRepositoryUnreadable, false, true},
 		{"no repository", http.StatusOK, answerOf(t, nil, []any{map[string]any{"type": "NOT_FOUND", "path": []string{"repository"}, "message": "Could not resolve to a Repository"}}), ErrRepositoryUnreadable, false, false},
+		{"no repository and no error entry", http.StatusOK, answerOf(t, nil, nil), ErrRepositoryUnreadable, false, false},
+		{"no repository and another error entry", http.StatusOK, answerOf(t, nil, []any{map[string]any{"type": "INTERNAL", "path": []string{"repository"}, "message": "Something went wrong while executing your query."}}), nil, false, false},
+		{"no repository and a NOT_FOUND of something else", http.StatusOK, answerOf(t, nil, []any{map[string]any{"type": "NOT_FOUND", "path": []string{"repository", "c0"}, "message": "Could not resolve to a Commit"}}), nil, false, false},
 		{"a file over the bound", http.StatusOK, answerOf(t, map[string]any{"c0": oversize}, nil), notes.ErrFileTooLarge, true, false},
 		{"a binary file", http.StatusOK, answerOf(t, map[string]any{"c0": binary}, nil), ErrNotText, true, false},
 		{"a file cut short", http.StatusOK, answerOf(t, map[string]any{"c0": truncated}, nil), ErrNotText, true, false},
@@ -164,7 +169,7 @@ func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 			var sent []string
 			var requests []fileAtRequest
 			client := fileAtServer(t, row.status, row.body, &sent, &requests)
-			found, err := client.FileAtRefs(context.Background(), "ghs_installation", "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
+			found, err := client.FileAtRefs(context.Background(), InstallationCredential("ghs_installation"), "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
 			switch {
 			case err == nil:
 				t.Fatalf("FileAtRefs = %+v, want an error", found)
@@ -206,7 +211,7 @@ func TestFileAtRefsReadsAFileAtTheBoundWhoseTextEscapesSixfold(t *testing.T) {
 	var sent []string
 	var requests []fileAtRequest
 	client := fileAtServer(t, http.StatusOK, body, &sent, &requests)
-	found, err := client.FileAtRefs(context.Background(), "ghs_installation", "acme", "web", candidates)
+	found, err := client.FileAtRefs(context.Background(), InstallationCredential("ghs_installation"), "acme", "web", candidates)
 	if err != nil || found.Candidate != 0 || found.Commit != fileAtCommit || found.Content != content {
 		t.Fatalf("FileAtRefs = candidate %d at %s, %d bytes, %v; want candidate 0 at %s holding %d bytes",
 			found.Candidate, found.Commit, len(found.Content), err, fileAtCommit, len(content))
@@ -222,7 +227,7 @@ func TestFileAtRefsRefusesAnAnswerPastItsBound(t *testing.T) {
 	var sent []string
 	var requests []fileAtRequest
 	client := fileAtServer(t, http.StatusOK, answer+strings.Repeat(" ", int(limit)+1-len(answer)), &sent, &requests)
-	_, err := client.FileAtRefs(context.Background(), "ghs_installation", "acme", "web", candidates)
+	_, err := client.FileAtRefs(context.Background(), InstallationCredential("ghs_installation"), "acme", "web", candidates)
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("FileAtRefs read an answer of %d bytes: %v, want a *ResponseTooLargeError", limit+1, err)

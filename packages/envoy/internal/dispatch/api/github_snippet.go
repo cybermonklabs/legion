@@ -175,10 +175,20 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, name, _ = strings.Cut(repository, "/")
+	// warn logs err under message, which says what failed, unless err is a fact of the link
+	// (gitHubSnippetUnreadable) or the request's own client closed the request.
+	warn := func(message string, err error) {
+		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
+			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
+		}
+	}
 	reader, as, err := s.snippetReader(r, caller, human)
 	if err != nil {
-		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
-		return
+		// A linked reader that cannot be read (its principal, its connection, or a token that does
+		// not open or rotated meanwhile) still reads PUBLIC source, which needs no token of its
+		// own, and nothing else: the reader snippetReader answered beside its error is not used.
+		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
+		reader, as = githubauthority.Reader{}, githubapp.Credential{}
 	}
 	backing := store.GitHubSnippets{Pool: pool}
 	authority, err := backing.Authority(r.Context(), repository, reader)
@@ -192,10 +202,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	}
 	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
-		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
-			slog.Warn("dispatch: the file of a GitHub snippet could not be read", "repository", repository,
-				"blob", query.Blob, "error", err)
-		}
+		warn("dispatch: the file of a GitHub snippet could not be read", err)
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
@@ -209,6 +216,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
+			warn("dispatch: the linked reader of a GitHub snippet could not be read again before its lines were answered", err)
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
@@ -227,6 +235,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict); err != nil {
+			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
@@ -287,7 +296,7 @@ var errGitHubSnippetUndrawable = errors.New("the path holds no lines to draw at 
 // has no key or no installation on the repository, no ref the blob starts with names a commit,
 // the App cannot read the file, or the file holds no lines to draw. Each is a fact of the link, and
 // its snippet is the link alone with nothing logged. Any other error (a GitHub that did not
-// answer, a rate limit) is logged.
+// answer, a rate limit, a database or a linked reader that could not be read) is logged.
 func gitHubSnippetUnreadable(err error) bool {
 	return errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) ||
 		errors.Is(err, githubapp.ErrNoBranch) || errors.Is(err, githubapp.ErrRepositoryUnreadable) ||
@@ -529,14 +538,14 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 				}
 				credential = githubapp.InstallationCredential(token)
 			}
-			found, fetchErr := github.FileAtRefsAs(ctx, credential, owner, name, candidates)
+			found, fetchErr := github.FileAtRefs(ctx, credential, owner, name, candidates)
 			// A rate refusal grants nothing and never falls back to App private authority.
 			// An App read can still obtain PUBLIC data while this user's GraphQL points are spent.
 			var limited *githubapp.RateLimitError
 			if credential.GitHubUserID() != 0 && errors.As(fetchErr, &limited) {
 				if token, tokenErr := github.RepositoryToken(ctx, owner, name); tokenErr == nil {
 					credential = githubapp.InstallationCredential(token)
-					found, fetchErr = github.FileAtRefsAs(ctx, credential, owner, name, candidates)
+					found, fetchErr = github.FileAtRefs(ctx, credential, owner, name, candidates)
 				}
 			}
 			publication := gitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
