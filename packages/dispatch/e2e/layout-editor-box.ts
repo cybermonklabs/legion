@@ -35,59 +35,70 @@ export interface EditorBoxCapReading {
 }
 
 /**
- * Records, in every document of the page's context, each write of a staged editor box's
- * (`[data-editor-box]`) inline `max-height` with the inputs `holdBoxInRow` reads as it writes it:
- * the window's height, the published identity band and composer heights, and where the row and
- * the box stand on the screen. The write itself goes through unchanged. The inputs are read as the
- * rule runs, before the row it holds is brought on screen, so the box's top is the one the rule
- * read.
+ * Records, in every document of the page's context, each change of a staged editor box's
+ * (`[data-editor-box]`) inline `max-height` with the inputs `holdBoxInRow` read for it: the
+ * window's height, the published identity band and composer heights, and where the row and the
+ * box stood on the screen. The rule reads the box's own box (`getBoundingClientRect`) last before
+ * it writes the height, and nothing between the two writes, so each read of a box's box is kept,
+ * with every input beside it, under the height the box had then; a change of the height takes the
+ * last read kept under the height it changed from. That read comes before the rule brings the row
+ * on screen, so the box's top is the one the rule read. Chrome sets a style's properties through a
+ * named setter that no script can wrap, which is why the read and not the write is where the
+ * inputs are taken. Nothing the page reads or writes changes.
  */
 export async function installEditorBoxProbe(page: Page): Promise<void> {
   await page.context().addInitScript(() => {
     const win = window as EditorBoxWindow;
     const holds: EditorBoxHold[] = [];
     win.__editorBoxHolds = holds;
-    let owner: object | null = document.createElement("div").style;
-    let descriptor: PropertyDescriptor | undefined;
-    while (owner !== null && descriptor === undefined) {
-      descriptor = Object.getOwnPropertyDescriptor(owner, "maxHeight");
-      if (descriptor === undefined) owner = Object.getPrototypeOf(owner);
-    }
-    const set = descriptor?.set;
-    if (owner === null || descriptor === undefined || set === undefined) {
-      win.__editorBoxProbeError = "the browser's style declaration has no maxHeight setter";
-      return;
-    }
-    Object.defineProperty(owner, "maxHeight", {
-      ...descriptor,
-      set(this: CSSStyleDeclaration, value: string) {
-        const box = [...document.querySelectorAll<HTMLElement>("[data-editor-box]")].find(
-          (element) => element.style === this
-        );
-        const row = box?.closest<HTMLElement>("[data-node-row]");
-        if (box !== undefined && row != null) {
-          const published = getComputedStyle(document.documentElement);
-          const editable = box.querySelector<HTMLElement>('[contenteditable="true"]') ?? box;
-          const style = getComputedStyle(editable);
-          const line = Number.parseFloat(style.lineHeight);
-          const rowRect = row.getBoundingClientRect();
-          const boxRect = box.getBoundingClientRect();
-          holds.push({
-            boxBottom: boxRect.bottom,
-            boxTop: boxRect.top,
-            composer: published.getPropertyValue("--issue-composer-height").trim(),
-            identity: published.getPropertyValue("--issue-identity-height").trim(),
-            line: Number.isFinite(line) ? line : 1.2 * Number.parseFloat(style.fontSize),
-            rowBottom: rowRect.bottom,
-            rowKey: row.getAttribute("data-row-key"),
-            rowTop: rowRect.top,
-            value,
-            windowHeight: window.innerHeight,
-          });
+    const ownBox = Element.prototype.getBoundingClientRect;
+    type Inputs = Omit<EditorBoxHold, "value">;
+    const reads = new WeakMap<Element, Map<string, Inputs>>();
+    const scratch = document.createElement("div");
+    const heights = new MutationObserver((records) => {
+      for (const record of records) {
+        const box = record.target as HTMLElement;
+        scratch.setAttribute("style", record.oldValue ?? "");
+        const before = scratch.style.maxHeight;
+        const value = box.style.maxHeight;
+        if (value === before) continue;
+        const inputs = reads.get(box)?.get(before);
+        if (inputs === undefined) {
+          win.__editorBoxProbeError = `no read of the box came before its max-height changed from "${before}" to "${value}"`;
+          continue;
         }
-        set.call(this, value);
-      },
+        holds.push({ ...inputs, value });
+      }
     });
+    Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+      const rect = ownBox.call(this);
+      if (!(this instanceof HTMLElement) || !this.hasAttribute("data-editor-box")) return rect;
+      const row = this.closest("[data-node-row]");
+      if (row === null) return rect;
+      let kept = reads.get(this);
+      if (kept === undefined) {
+        kept = new Map();
+        reads.set(this, kept);
+        heights.observe(this, { attributeFilter: ["style"], attributeOldValue: true });
+      }
+      const published = getComputedStyle(document.documentElement);
+      const editable = this.querySelector('[contenteditable="true"]') ?? this;
+      const style = getComputedStyle(editable);
+      const line = Number.parseFloat(style.lineHeight);
+      const rowRect = ownBox.call(row);
+      kept.set(this.style.maxHeight, {
+        boxBottom: rect.bottom,
+        boxTop: rect.top,
+        composer: published.getPropertyValue("--issue-composer-height").trim(),
+        identity: published.getPropertyValue("--issue-identity-height").trim(),
+        line: Number.isFinite(line) ? line : 1.2 * Number.parseFloat(style.fontSize),
+        rowBottom: rowRect.bottom,
+        rowKey: row.getAttribute("data-row-key"),
+        rowTop: rowRect.top,
+        windowHeight: window.innerHeight,
+      });
+      return rect;
+    };
   });
 }
 
