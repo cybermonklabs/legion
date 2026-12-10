@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -292,7 +291,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows())...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
@@ -314,7 +313,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 // one: done.
 func outOfWorkflow(status string) bool { return status == "done" }
 
-func fixtureRows() []planRow {
+func fixtureRows(t *testing.T) []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
 	tx := func(body func(ctx context.Context, tx pgx.Tx, f *planFixture) error) func(ctx context.Context, f *planFixture) error {
@@ -326,25 +325,9 @@ func fixtureRows() []planRow {
 	release := byIssueScan(2)
 	// A release mark names at most the issue's two fixture claims (readReleaseMark).
 	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
-	// noReader is a decline of planIssue's pod pod that no path can read, with the two notices the
-	// daemon writes for it, as noReaderDeclineOf builds one.
+	// A decline of planIssue's pod pod that no path can read, with its two notices.
 	const pod = "pod-plan"
-	noReader := func() (IdleReleaseDecline, error) {
-		reason := "The daemon keeps the pod " + pod + " of " + planIssue + ". No path of the pod can read its workspace."
-		architect, err := record.NewOutboxRow(planIssue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, at)
-		if err != nil {
-			return IdleReleaseDecline{}, err
-		}
-		controller, err := record.NewOutboxRow(planIssue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, at)
-		if err != nil {
-			return IdleReleaseDecline{}, err
-		}
-		return IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceNoReader, PodUID: pod,
-			NoReader: &WorkspaceNoReader{Operation: PodReleaseLeftPodClose,
-				Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-				Architect:  IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-				Controller: IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
-	}
+	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -608,21 +591,14 @@ func fixtureRows() []planRow {
 		// confirmation of that pod needs, so the confirmation's rows follow it, before the failed read
 		// of recordDecline 2 replaces the decline's reason.
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			decline, err := noReader()
-			if err != nil {
-				return err
-			}
-			_, err = recordDecline(ctx, tx, "legion", planIssue, decline)
+			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
 			return err
 		})),
-		// A claim of planIssue in a turn refuses the confirmation (ErrPodReleaseInTurn) after its one
-		// read of the issue's claims, the statement this row holds.
+		// No claim of planIssue records a process, so the call reads the issue's claims once and
+		// records the confirmation.
 		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
 				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
-			if errors.Is(err, ErrPodReleaseInTurn) {
-				return nil
-			}
 			return err
 		}),
 		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {

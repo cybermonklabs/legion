@@ -102,9 +102,9 @@ internal/store readIdleView 3 same issue
 internal/store readIdleView 4 same issue
 internal/store readReleaseMark 1 same token
 internal/store recordDecline 1 changed issue
-internal/store recordDecline 2 same issue
-internal/store recordDecline 3 same issue
-internal/store recordDecline 4 same issue
+internal/store recordDecline 2 changed issue
+internal/store recordDecline 3 changed issue
+internal/store recordDecline 4 changed issue
 internal/store recordedNames 1 same project
 internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue

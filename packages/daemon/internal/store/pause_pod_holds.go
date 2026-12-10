@@ -426,6 +426,10 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		args = append(args, issues)
 	}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		// The parenthesized part, from `and owed.role` to `where h.project = $1`, is one constant
+		// that holds the decline's join and its confirmation's (declineConfirmation), so the text is
+		// a chain of no more parts than the claims walk reads (internal/textcheck/claimwalk's
+		// maxDepth).
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`,
 				o.owed_roles, l.let_out,
 				`+string(holdUnusedSince)+`,
@@ -449,11 +453,11 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			left join lateral (select array_agg(c.token order by c.token) as kept
 				from claims c
 				where c.project = lower(h.project) and c.issue = h.issue
-					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+` and owed.role = c.role))) k on true
+					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+(` and owed.role = c.role))) k on true
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
 			`+declineConfirmation+`
-			where h.project = $1`+ofIssues+` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
+			where h.project = $1`)+ofIssues+` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
 			order by h.issue, h.held_at`, args...)
 		if err != nil {
 			return err
