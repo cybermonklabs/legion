@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // subjectChecks is a Verification document whose checks name what they read: k5 reads production
@@ -79,7 +80,7 @@ func useTheNextReleasesManifest(t *testing.T) (restore func()) {
 	if err != nil {
 		t.Fatalf("install the manifest of version %d: %v", int(version)+1, err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	return restore
 }
 

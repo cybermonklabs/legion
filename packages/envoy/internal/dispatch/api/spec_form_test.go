@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The setting that names the roots of The Spec (DISPATCH_SPEC_ROOTS) holds issue keys separated by
@@ -40,7 +41,7 @@ func TestParseSpecRoots(t *testing.T) {
 	// API with that form. NewDeps with no form builds one that names no root. Each asks for a
 	// document service: one over no store serves, as this test opens no document.
 	documents := docs.New(docs.Deps{})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	if _, err := NewSpecForm("ACME-1,,ACME-2", text.Origins{}, documents); err == nil || !strings.Contains(err.Error(), "DISPATCH_SPEC_ROOTS") {
 		t.Fatalf("NewSpecForm with an empty item = %v, want a refusal naming DISPATCH_SPEC_ROOTS", err)
 	}

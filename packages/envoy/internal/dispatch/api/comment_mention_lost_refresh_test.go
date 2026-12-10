@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 			if err != nil {
 				t.Fatalf("open a pool through lossy connections: %v", err)
 			}
-			t.Cleanup(pool.Close)
+			testcleanup.Add(t, pool.Close)
 			listener, _ := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
@@ -139,7 +140,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open a pool through lossy connections: %v", err)
 			}
-			t.Cleanup(pool.Close)
+			testcleanup.Add(t, pool.Close)
 			listener, state := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
