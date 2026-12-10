@@ -8,6 +8,7 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"os"
@@ -33,17 +34,34 @@ const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
 // poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either. The
-// handle store.AsOwnerIn hands the rule it runs (store.Queryer) is one of them: on a pool, each
+// pool or connection handed out beside it, whose transactions the step never joins either.
+// store.Queryer is listed for the handle store.AsOwnerIn hands the rule it runs: on a pool, each
 // statement sent through it runs as the owner in a transaction of its own (store.ownerStatements),
-// which the commit step never joins, so its statements are judged as the pool's own bare ones are.
+// which the commit step never joins. store.Queryer is also the module's shared read interface,
+// which a reader is handed a transaction as, so a statement sent through one is judged as the
+// pool's own bare ones are only where the guard traces it to that handle on a pool
+// (ownerHandleOnPool). Any other is counted (queryerStatements) and left, as a statement through
+// any interface is: a pool handed to a store.Queryer parameter outside store.AsOwnerIn is not
+// judged.
 var poolStatementReceivers = map[string]bool{
-	sharedPool:                                                 true,
-	"github.com/jackc/pgx/v5/pgxpool.Pool":                     true,
-	"github.com/jackc/pgx/v5/pgxpool.Conn":                     true,
-	"github.com/jackc/pgx/v5.Conn":                             true,
-	"github.com/sjawhar/envoy/internal/dispatch/store.Queryer": true,
+	sharedPool:                             true,
+	"github.com/jackc/pgx/v5/pgxpool.Pool": true,
+	"github.com/jackc/pgx/v5/pgxpool.Conn": true,
+	"github.com/jackc/pgx/v5.Conn":         true,
+	sharedReadInterface:                    true,
 }
+
+// sharedReadInterface is store.Queryer, whose statements the guard judges only where it traces
+// them to store.AsOwnerIn's handle on a pool (ownerHandleOnPool).
+const sharedReadInterface = "github.com/sjawhar/envoy/internal/dispatch/store.Queryer"
+
+// poolTransaction is pgx.Tx, what the shared pool's Begin answers: store.AsOwnerIn handed one runs
+// its rule on that transaction itself.
+const poolTransaction = "github.com/jackc/pgx/v5.Tx"
+
+// ownerRuleRunner is store.AsOwnerIn, whose rule's first parameter is the handle it runs the rule
+// on: the store.Queryer it is handed, a transaction itself, or a pool's handle.
+const ownerRuleRunner = "github.com/sjawhar/envoy/internal/dispatch/store.AsOwnerIn"
 
 // keyedWriteGuardStops are the functions the guard does not follow, each with the reason what it
 // runs is no write of the request's.
@@ -127,12 +145,49 @@ type keyedWriteGuard struct {
 	// poolStatements is every bare pool statement a keyed handler reaches, write or not, by the
 	// function that makes it: the guard's proof that it sees them.
 	poolStatements map[string]int
+	// queryerStatements is every statement a keyed handler reaches through a store.Queryer that the
+	// guard does not trace to store.AsOwnerIn's handle on a pool, by the function that makes it:
+	// what it leaves, the statements of the request's own transaction among them.
+	queryerStatements map[string]int
 	// carriers is every reached function that runs a statement whose SQL is one of its own
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
+	// parameters is every parameter of a declared function, by its variable: what a store.Queryer
+	// parameter is traced back through to the arguments its callers hand it.
+	parameters map[*types.Var]guardParameter
+	// sites is every call a reached function makes, by the declared function it runs
+	// (traceOwnerHandles).
+	sites map[*types.Func][]guardCall
+	// ownerRules is the handle parameter of each rule a reached function hands store.AsOwnerIn, with
+	// the store.Queryer that call hands AsOwnerIn to run the rule on (traceOwnerHandles).
+	ownerRules map[*types.Var]ast.Expr
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
+}
+
+// guardParameter is one parameter of a declared function: the function, and the parameter's
+// index.
+type guardParameter struct {
+	function *types.Func
+	index    int
+}
+
+// guardCall is one call a reached function makes, and shift, how many of its arguments come
+// before the first parameter of the function it runs: one for a method expression
+// ((*T).M(x, …)), whose first argument is the receiver, none otherwise.
+type guardCall struct {
+	call  *ast.CallExpr
+	shift int
+}
+
+// argument is what the call hands the parameter index of the function it runs, nil where it hands
+// none.
+func (site guardCall) argument(index int) ast.Expr {
+	if index += site.shift; index < len(site.call.Args) {
+		return site.call.Args[index]
+	}
+	return nil
 }
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
@@ -199,8 +254,60 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // on one of those others, which the commit step never joins, unless it is read-only. A statement
 // whose SQL it cannot read at all is refused too, since it cannot be told from a write.
 // keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
+//
+// A statement sent through a store.Queryer, the module's shared read interface, is one of those
+// bare pool statements only where it is store.AsOwnerIn's handle on a pool (ownerHandleOnPool):
+// the handle a rule handed AsOwnerIn is given, or a parameter a reached call hands that handle on
+// to, where AsOwnerIn was handed a pool, or a store.Queryer whose source the guard cannot follow.
+// A store.Queryer that is the route's own transaction is no bare statement. The subtests hold the
+// guard to both over a planted module (plantedKeyedWriteSources): a write on AsOwnerIn's handle on
+// a pool, on that handle handed on through a parameter and on the handle of a source the guard
+// cannot follow is refused; a write through a store.Queryer that is the route's transaction, made
+// as the keyed result route makes its row (specresults.Insert, spec_results.go), and a write on
+// the handle of AsOwnerIn handed that transaction, are left.
 func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	t.Parallel()
+	planted := plantedKeyedWriteGraph(t)
+	for _, control := range []struct {
+		name, handler string
+		// statement is the function that makes the planted write: a declared function, or a
+		// function literal declared in it.
+		statement string
+		refused   bool
+	}{
+		{"a write on the owner handle of a pool is refused", "api.server.writeOnTheOwnerHandle", "api.server.writeOnTheOwnerHandle", true},
+		{"a write on the owner handle handed on through a parameter is refused", "api.server.writeThroughAHelper", "api.insertPlanted", true},
+		{"a write on the owner handle of a source the guard cannot follow is refused", "api.server.writeOnAnUnfollowedSource", "api.server.writeOnAnUnfollowedSource", true},
+		{"a write through a store.Queryer that is the route's transaction is left", "api.server.recordResult", "specresults.Insert", false},
+		{"a write on the owner handle of the route's transaction is left", "api.server.writeOnTheOwnerHandleInATransaction", "api.server.writeOnTheOwnerHandleInATransaction", false},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			handler := planted.named[control.handler]
+			if handler == nil {
+				t.Fatalf("the planted module declares no %s", control.handler)
+			}
+			guard := keyedWriteGuardOver(planted, nil)
+			guard.walk(handler)
+			offences := guard.offences()
+			refused := slices.ContainsFunc(offences, func(offence keyedWriteOffence) bool {
+				return namesFunction(offence.function, control.statement) && strings.HasPrefix(offence.why, "a bare write: insert into planted")
+			})
+			left := 0
+			for function, count := range guard.queryerStatements {
+				if namesFunction(function, control.statement) {
+					left += count
+				}
+			}
+			switch {
+			case control.refused && !refused:
+				t.Errorf("the guard does not refuse the planted write in %s: offences %v", control.statement, offences)
+			case !control.refused && (len(offences) > 0 || left == 0):
+				t.Errorf("the guard does not leave the planted write in %s as the route's transaction's: offences %v, statements left %v",
+					control.statement, offences, guard.queryerStatements)
+			}
+		})
+	}
+
 	var offences []string
 	for _, offence := range newKeyedWriteGuard(t).offences() {
 		offences = append(offences, offence.at+" in "+offence.function+": "+offence.why)
@@ -216,11 +323,165 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	}
 }
 
+// namesFunction reports whether name, a function the guard reads, is function or a function
+// literal declared in it.
+func namesFunction(name, function string) bool {
+	return name == function || (strings.HasPrefix(name, "the function literal at ") && strings.HasSuffix(name, " in "+function))
+}
+
+// plantedKeyedWriteSources is the module the subtests of
+// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks run the guard over: stand-ins for pgx's
+// Tx and for the store's Pool, Queryer and AsOwnerIn at their real import paths, so the guard
+// names their types as it names the server's; a writer of one row through a store.Queryer, as
+// specresults.Insert is; and a server whose handlers each make one planted write through a
+// store.Queryer, each handler's name saying through which.
+var plantedKeyedWriteSources = map[string]string{
+	"github.com/jackc/pgx/v5": `package pgx
+
+type Row interface{ Scan(dest ...any) error }
+
+type Rows interface{ Close() }
+
+type Tx interface {
+	Query(ctx any, sql string, args ...any) (Rows, error)
+	QueryRow(ctx any, sql string, args ...any) Row
+	Commit(ctx any) error
+}
+`,
+	"github.com/sjawhar/envoy/internal/dispatch/store": `package store
+
+import "github.com/jackc/pgx/v5"
+
+type Queryer interface {
+	Query(ctx any, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx any, sql string, args ...any) pgx.Row
+}
+
+type Pool struct{ tx pgx.Tx }
+
+func (p *Pool) Begin(ctx any) (pgx.Tx, error) { return p.tx, nil }
+
+func (p *Pool) Query(ctx any, sql string, args ...any) (pgx.Rows, error) {
+	return p.tx.Query(ctx, sql, args...)
+}
+
+func (p *Pool) QueryRow(ctx any, sql string, args ...any) pgx.Row {
+	return p.tx.QueryRow(ctx, sql, args...)
+}
+
+func AsOwnerIn(ctx any, q Queryer, fn func(q Queryer) error) error { return fn(q) }
+`,
+	"planted/specresults": `package specresults
+
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+
+func Insert(ctx any, q store.Queryer, verdict string) error {
+	return q.QueryRow(ctx, "insert into planted (verdict) values ($1) returning id", verdict).Scan()
+}
+`,
+	"planted/api": `package api
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"planted/specresults"
+)
+
+type server struct {
+	pool   *store.Pool
+	reader store.Queryer
+}
+
+func (s *server) writeOnTheOwnerHandle(ctx any) {
+	_ = store.AsOwnerIn(ctx, s.pool, func(q store.Queryer) error {
+		return q.QueryRow(ctx, "insert into planted (id) values (1)").Scan()
+	})
+}
+
+func (s *server) writeThroughAHelper(ctx any) {
+	_ = store.AsOwnerIn(ctx, s.pool, func(q store.Queryer) error { return insertPlanted(ctx, q) })
+}
+
+func insertPlanted(ctx any, q store.Queryer) error {
+	return q.QueryRow(ctx, "insert into planted (id) values (2)").Scan()
+}
+
+func (s *server) writeOnAnUnfollowedSource(ctx any) {
+	_ = store.AsOwnerIn(ctx, s.reader, func(q store.Queryer) error {
+		return q.QueryRow(ctx, "insert into planted (id) values (3)").Scan()
+	})
+}
+
+func (s *server) recordResult(ctx any) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	if err := specresults.Insert(ctx, tx, "pass"); err != nil {
+		return
+	}
+	_ = tx.Commit(ctx)
+}
+
+func (s *server) writeOnTheOwnerHandleInATransaction(ctx any) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	_ = store.AsOwnerIn(ctx, tx, func(q store.Queryer) error {
+		return q.QueryRow(ctx, "insert into planted (id) values (4)").Scan()
+	})
+	_ = tx.Commit(ctx)
+}
+`,
+}
+
+// plantedKeyedWriteGraph type-checks plantedKeyedWriteSources, written into a directory of the
+// test's own, through the copy-lock guard's importer, and builds the graph over it as
+// buildCopyLockGraph builds the server's (newLockGraph), as plantedSpecWriterGraph builds its own.
+func plantedKeyedWriteGraph(t *testing.T) *lockGraph {
+	t.Helper()
+	root := t.TempDir()
+	listed := map[string]listedPackage{}
+	for path, source := range plantedKeyedWriteSources {
+		dir := filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "planted.go"), []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		listed[path] = listedPackage{ImportPath: path, Dir: dir, GoFiles: []string{"planted.go"}, Module: &struct{ Main bool }{Main: true}}
+	}
+	modules := &moduleImporter{
+		fset:     token.NewFileSet(),
+		listed:   listed,
+		exported: plantedImports{},
+		checked:  map[string]*types.Package{},
+		info: &types.Info{
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		},
+	}
+	if _, err := modules.Import("planted/api"); err != nil {
+		t.Fatalf("type-check the planted module: %v", err)
+	}
+	if len(modules.problems) > 0 {
+		t.Fatalf("type-check the planted module: %v", modules.problems)
+	}
+	constants, err := stringConstants(modules.sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newLockGraph(root, modules, constants)
+}
+
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
 // routes, the bare reads those handlers do make, the statement a caller names for a function that
 // takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// a select of a SQL function that writes, and the keyed result route's write through a
+// store.Queryer in the transaction it begins, which it leaves.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -251,6 +512,12 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	if guard.poolStatements["api.server.messageDeliveryRoute"] == 0 {
 		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
 			guard.poolStatements)
+	}
+	// The keyed result route hands specresults.Insert the transaction it begins (s.begin,
+	// spec_results.go): the guard reaches that write and leaves it as the transaction's.
+	if !guard.reaches("specresults.Insert") || guard.queryerStatements["specresults.Insert"] == 0 {
+		t.Errorf("the guard does not reach specresults.Insert's write through the keyed result route's transaction "+
+			"(reached %t, statements left there %d)", guard.reaches("specresults.Insert"), guard.queryerStatements["specresults.Insert"])
 	}
 	if guard.graph.named["docs.Service.documentRooms"] != nil && guard.reaches("docs.Service.documentRooms") {
 		object := guard.objects[guard.graph.named["docs.Service.documentRooms"]]
@@ -292,18 +559,11 @@ func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	t.Helper()
 	graph := copyLockGraph(t)
-	guard := &keyedWriteGuard{
-		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
-		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, carriers: map[*types.Func]int{},
-	}
-	for object, fn := range graph.declared {
-		guard.objects[fn] = object
-	}
 	writing, err := writingFunctions(graph.root)
 	if err != nil {
 		t.Fatalf("read the SQL functions the migrations define: %v", err)
 	}
-	guard.writingCall = writingCallOf(writing)
+	guard := keyedWriteGuardOver(graph, writingCallOf(writing))
 	keyed := keyedRouteNames()
 	for _, row := range tableRowsInSource(t, graph) {
 		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
@@ -315,6 +575,24 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 				guard.routes[name] = handler
 			}
 			guard.walk(handler)
+		}
+	}
+	return guard
+}
+
+// keyedWriteGuardOver is a guard over graph that has walked no handler yet, writingCall matching a
+// call of a SQL function that writes (writingCallOf), nil where there is none.
+func keyedWriteGuardOver(graph *lockGraph, writingCall *regexp.Regexp) *keyedWriteGuard {
+	guard := &keyedWriteGuard{
+		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
+		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, queryerStatements: map[string]int{},
+		carriers: map[*types.Func]int{}, parameters: map[*types.Var]guardParameter{}, writingCall: writingCall,
+	}
+	for object, fn := range graph.declared {
+		guard.objects[fn] = object
+		parameters := object.Signature().Params()
+		for index := range parameters.Len() {
+			guard.parameters[parameters.At(index)] = guardParameter{object, index}
 		}
 	}
 	return guard
@@ -536,8 +814,11 @@ func (g *keyedWriteGuard) writes(statement string) bool {
 }
 
 // offences reads every reached function's own bare pool statements, then the SQL each caller of a
-// carrier names.
+// carrier names. A statement through a store.Queryer is one of them only where it is
+// store.AsOwnerIn's handle on a pool (ownerHandleOnPool); any other is counted in
+// queryerStatements and left.
 func (g *keyedWriteGuard) offences() []keyedWriteOffence {
+	g.traceOwnerHandles()
 	var offences []keyedWriteOffence
 	refuse := func(fn *lockFunction, call ast.Node, why string) {
 		if _, allowed := keyedWriteGuardAllowed[fn.name]; !allowed {
@@ -572,6 +853,10 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 				if len(call.Args) < 2 {
 					continue
 				}
+				if receiver == sharedReadInterface && !g.ownerHandleOnPool(call) {
+					g.queryerStatements[fn.name]++
+					continue
+				}
 				g.poolStatements[fn.name]++
 				if carrier, index, carried := g.parameter(fn, call.Args[1]); carried {
 					g.carriers[carrier] = index
@@ -592,6 +877,203 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 		}
 	}
 	return offences
+}
+
+// traceOwnerHandles reads off every reached function the calls ownerHandleOnPool follows: each
+// call of a declared function (sites), and each rule handed store.AsOwnerIn with the store.Queryer
+// that call hands it (ownerRules).
+func (g *keyedWriteGuard) traceOwnerHandles() {
+	g.sites, g.ownerRules = map[*types.Func][]guardCall{}, map[*types.Var]ast.Expr{}
+	for fn := range g.reached {
+		for _, call := range ownCalls(fn) {
+			named, shift := g.namedCallee(call)
+			if named == nil {
+				continue
+			}
+			for _, target := range g.graph.funcTargets(named) {
+				if object := g.objects[target]; object != nil {
+					g.sites[object] = append(g.sites[object], guardCall{call: call, shift: shift})
+				}
+			}
+			if named.Pkg() != nil && named.Pkg().Path()+"."+named.Name() == ownerRuleRunner && len(call.Args) == 3 {
+				for _, handle := range g.ruleHandles(call.Args[2]) {
+					g.ownerRules[handle] = call.Args[1]
+				}
+			}
+		}
+	}
+}
+
+// namedCallee is the declared function or method call runs by name, nil for a call of a function
+// value, and how many of its arguments come before that function's first parameter (guardCall).
+func (g *keyedWriteGuard) namedCallee(call *ast.CallExpr) (*types.Func, int) {
+	fun := ast.Unparen(call.Fun)
+	switch generic := fun.(type) {
+	case *ast.IndexExpr:
+		fun = generic.X
+	case *ast.IndexListExpr:
+		fun = generic.X
+	}
+	switch f := fun.(type) {
+	case *ast.Ident:
+		named, _ := g.graph.info.Uses[f].(*types.Func)
+		return named, 0
+	case *ast.SelectorExpr:
+		selection, ok := g.graph.info.Selections[f]
+		if !ok {
+			named, _ := g.graph.info.Uses[f.Sel].(*types.Func)
+			return named, 0
+		}
+		named, _ := selection.Obj().(*types.Func)
+		if selection.Kind() == types.MethodExpr {
+			return named, 1
+		}
+		return named, 0
+	}
+	return nil, 0
+}
+
+// ruleHandles is the handle parameter of rule, a function store.AsOwnerIn is handed to run: the
+// first parameter of a function literal, or of each declared function rule names.
+func (g *keyedWriteGuard) ruleHandles(rule ast.Expr) []*types.Var {
+	if literal, ok := ast.Unparen(rule).(*ast.FuncLit); ok {
+		if parameters := literal.Type.Params; parameters != nil && len(parameters.List) > 0 && len(parameters.List[0].Names) > 0 {
+			if handle, ok := g.graph.info.Defs[parameters.List[0].Names[0]].(*types.Var); ok {
+				return []*types.Var{handle}
+			}
+		}
+		return nil
+	}
+	var handles []*types.Var
+	for _, fn := range g.graph.functionValue(rule) {
+		if object := g.objects[fn]; object != nil && object.Signature().Params().Len() > 0 {
+			handles = append(handles, object.Signature().Params().At(0))
+		}
+	}
+	return handles
+}
+
+// ownerHandleOnPool reports whether the store.Queryer call sends its statement through may be
+// store.AsOwnerIn's handle on a pool: the handle a rule handed AsOwnerIn is given, where the
+// store.Queryer that AsOwnerIn was handed may be a pool (mayBePool), or a parameter of a declared
+// function that a reached call hands such a handle, through as many parameters as it is handed on
+// through. A store.Queryer the guard reads anywhere else (a field, a variable, a call's answer) is
+// not followed, as a pool handed to a store.Queryer parameter outside AsOwnerIn is not.
+func (g *keyedWriteGuard) ownerHandleOnPool(call *ast.CallExpr) bool {
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	return ok && g.handedOwnerHandle(selector.X, map[*types.Var]bool{})
+}
+
+// handedOwnerHandle is ownerHandleOnPool for value, a store.Queryer, seen holding the variables
+// already followed.
+func (g *keyedWriteGuard) handedOwnerHandle(value ast.Expr, seen map[*types.Var]bool) bool {
+	variable := g.variableOf(value)
+	if variable == nil || seen[variable] {
+		return false
+	}
+	seen[variable] = true
+	if source, handle := g.ownerRules[variable]; handle {
+		return g.mayBePool(source, map[*types.Var]bool{})
+	}
+	parameter, declared := g.parameters[variable]
+	if !declared {
+		return false
+	}
+	for _, site := range g.sites[parameter.function] {
+		if argument := site.argument(parameter.index); argument != nil && g.handedOwnerHandle(argument, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// mayBePool reports whether source, the store.Queryer a reached call hands store.AsOwnerIn, may be a
+// pool: a value of a pool's or a connection's type (poolStatementReceivers) is one and a
+// transaction (pgx.Tx) is none; a parameter of a declared function is one where a reached call
+// hands it one, or where the guard finds no reached call of it; a rule's handle is one where its
+// own AsOwnerIn's source is; and a source of any other form, which the guard cannot follow, is
+// taken for one. seen holds the variables already followed.
+func (g *keyedWriteGuard) mayBePool(source ast.Expr, seen map[*types.Var]bool) bool {
+	switch name := namedTypeOf(g.typeOf(source)); {
+	case name == poolTransaction:
+		return false
+	case name != sharedReadInterface && poolStatementReceivers[name]:
+		return true
+	}
+	variable := g.variableOf(source)
+	if variable == nil {
+		return true
+	}
+	if seen[variable] {
+		return false
+	}
+	seen[variable] = true
+	if outer, handle := g.ownerRules[variable]; handle {
+		return g.mayBePool(outer, seen)
+	}
+	parameter, declared := g.parameters[variable]
+	if !declared || len(g.sites[parameter.function]) == 0 {
+		return true
+	}
+	for _, site := range g.sites[parameter.function] {
+		if argument := site.argument(parameter.index); argument == nil || g.mayBePool(argument, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// typeOf is the type of value where the guard reads it without the type checker's types of
+// expressions: a variable's, a field's, or the one result of a call of a declared function. It is
+// nil for any other expression.
+func (g *keyedWriteGuard) typeOf(value ast.Expr) types.Type {
+	switch v := ast.Unparen(value).(type) {
+	case *ast.Ident:
+		if variable, ok := g.graph.info.Uses[v].(*types.Var); ok {
+			return variable.Type()
+		}
+	case *ast.SelectorExpr:
+		if selection, ok := g.graph.info.Selections[v]; ok {
+			if selection.Kind() == types.FieldVal {
+				return selection.Type()
+			}
+			return nil
+		}
+		if variable, ok := g.graph.info.Uses[v.Sel].(*types.Var); ok {
+			return variable.Type()
+		}
+	case *ast.CallExpr:
+		if named, _ := g.namedCallee(v); named != nil && named.Signature().Results().Len() == 1 {
+			return named.Signature().Results().At(0).Type()
+		}
+	}
+	return nil
+}
+
+// variableOf is the variable value names, nil for any other expression.
+func (g *keyedWriteGuard) variableOf(value ast.Expr) *types.Var {
+	ident, ok := ast.Unparen(value).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	variable, _ := g.graph.info.Uses[ident].(*types.Var)
+	return variable
+}
+
+// namedTypeOf is the package path and name of t, or of the element of t where t is a pointer, ""
+// for a type that names none.
+func namedTypeOf(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
 }
 
 // parameter reports whether sql is a parameter of a declared function, which one and which of its

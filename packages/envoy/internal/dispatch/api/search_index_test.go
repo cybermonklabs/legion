@@ -261,6 +261,15 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // window row's project is what the joined side must not hold, and the joined side's read of the
 // issue's project is what the scoped side replaces.
 //
+// Both sides are read as the request role reads them (planTreeOf), where every scan of
+// embeddings carries the table's row-security filter, dispatch_embedding_visible(project_key,
+// kind, id) (migration 20261128165800). That call names the column without testing it against
+// the project searched, and it keeps a row the fill has not labelled by the item the row embeds,
+// so the matcher of a test of the window row's project reads a comparison of the column
+// (readsTheWindowsProject), never a mention of it. Two controls hold the matcher to that both
+// ways on the same fixture: the joined statement with `e.project_key = $2` planted in its message
+// arm fails the joined side, and the scoped statement with it taken out fails the scoped side.
+//
 // The fixture is the shape the measurement was taken on: one small project beside a crowd of
 // another project's windows, analyzed so the planner's statistics hold the difference.
 // enable_seqscan is off, as every plan test of this package reads its plan; enable_sort is left
@@ -283,16 +292,21 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 	const walk = "CTE meaning_message_walk"
+	// windowProjectTest matches a condition that compares a project_key column, on either side of
+	// the `=`, as EXPLAIN prints `e.project_key = $2` on a scan of embeddings
+	// (`project_key = 'SARM'::text`), and not the column named as a function's argument.
+	windowProjectTest := regexp.MustCompile(`\bproject_key = |= (\w+\.)?project_key\b`)
 	// readsTheWindowsProject matches a read of embeddings that tests the window row's own
-	// project: a scan naming the table, or an index of it, under a project_key condition.
+	// project: a scan naming the table, or an index of it, under a condition comparing
+	// project_key. The row-security filter's call alone is no such test (the comment above).
 	readsTheWindowsProject := func(node planNode) bool {
 		return (node.Relation == "embeddings" || strings.HasPrefix(node.IndexName, "embeddings")) &&
-			strings.Contains(strings.Join(node.conditions(), " "), "project_key")
+			windowProjectTest.MatchString(strings.Join(node.conditions(), " "))
 	}
 
 	recordEmbeddingProjectKeyFill(t, database, true)
-	root, planJSON := meaningPlanOf(t, database, embedder, meaningStatementAsSearchPicksIt(t, database, "SARM"),
-		"SARM", "set local enable_seqscan = off")
+	scoped := meaningStatementAsSearchPicksIt(t, database, "SARM")
+	root, planJSON := meaningPlanOf(t, database, embedder, scoped, "SARM", "set local enable_seqscan = off")
 	leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
 	if leg == nil {
 		t.Fatalf("the plan has no node for %s:\n%s", walk, planString(t, planJSON))
@@ -334,6 +348,52 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Errorf("while the fill runs the joined message arm tests the window row's project at %s, which loses every row the fill has not labelled:\n%s",
 			window.NodeType, planString(t, planJSON))
 	}
+
+	// The controls, each a copy of one side's statement with the message arm's own comparison of
+	// the window row's project planted or taken out by its text, in the walk and in the exact
+	// sort that stands in for a short walk (searchMeaningCandidates), explained on the same
+	// fixture as the sides are.
+	const messageArm = "e.kind = 'message_block' and e.embedding is not null and e.model = $11"
+	windowsProject := meaningOneProject.candidateProject("")
+	plantedWalk := func(t *testing.T, statement, arm, planted string) (*planNode, []byte) {
+		t.Helper()
+		if count := strings.Count(statement, arm); count != 2 {
+			t.Fatalf("the statement holds %d of the message arm's predicate %q, want 2, its walk's and its exact sort's: the control has nothing to plant on",
+				count, arm)
+		}
+		root, planJSON := meaningPlanOf(t, database, embedder, strings.ReplaceAll(statement, arm, planted),
+			"SARM", "set local enable_seqscan = off")
+		leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
+		if leg == nil {
+			t.Fatalf("the control's plan has no node for %s:\n%s", walk, planString(t, planJSON))
+		}
+		return leg, planJSON
+	}
+	t.Run("the joined statement testing the window row's project", func(t *testing.T) {
+		arm := messageArm + meaningOneProjectJoined.candidateProject("i.project_key")
+		leg, planJSON := plantedWalk(t, joined, arm, arm+windowsProject)
+		limit := leg.find(func(node planNode) bool { return node.NodeType == "Limit" })
+		if limit == nil {
+			t.Fatalf("the control's joined message arm reads its candidates under no limit:\n%s", planString(t, planJSON))
+		}
+		window := limit.find(readsTheWindowsProject)
+		if window == nil {
+			t.Errorf("the control made the joined message arm test `e.project_key = $2` inside its limit, and the matcher found no test of the window row's project there:\n%s",
+				planString(t, planJSON))
+			return
+		}
+		t.Logf("the control made the joined message arm test `e.project_key = $2`, and the matcher found it at %s under %q",
+			window.NodeType, strings.TrimSpace(strings.Join(window.conditions(), " ")))
+	})
+	t.Run("the scoped statement testing no project", func(t *testing.T) {
+		leg, planJSON := plantedWalk(t, scoped, messageArm+windowsProject, messageArm)
+		if window := leg.find(readsTheWindowsProject); window != nil {
+			t.Errorf("the control took `e.project_key = $2` out of the scoped message arm, and the matcher still found a test of the window row's project at %s:\n%s",
+				window.NodeType, planString(t, planJSON))
+			return
+		}
+		t.Logf("the control took `e.project_key = $2` out of the scoped message arm, and the matcher found no test of the window row's project in its walk")
+	})
 }
 
 // meaningStatementAsSearchPicksIt is the meaning statement a scoped search of project runs on
