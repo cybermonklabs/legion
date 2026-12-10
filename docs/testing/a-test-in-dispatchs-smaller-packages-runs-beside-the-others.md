@@ -21,8 +21,8 @@ Go resumes no parallel top-level test until every serial one has run.
 `storetest.Main` has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same `storetest.SetDefaultParallel`.
-Eight of its tests stay serial, each with its comment:
-the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry, and `TestTheOwedDrainsWaitForTheSourceOwnerOutsideTheirTransactions` (`held_owner_wait_test.go`), which checks a 2.25 s bound over a 5.5 s hold.
+Nine of its tests stay serial, each with its comment:
+the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry, and `TestTheOwedDrainsWaitForTheSourceOwnerOutsideTheirTransactions` and `TestTheRebuildAndTheExcerptMarkingWaitForTheirOwnersOutsideTheirTransactions` (`held_owner_wait_test.go`), which check a 2.25 s bound over a 5.5 s hold.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
 Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.

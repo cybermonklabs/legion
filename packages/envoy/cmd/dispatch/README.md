@@ -2768,10 +2768,13 @@ A live document write holds the owner, makes the flush of the other processes' r
 A slot so taken moves nothing of the room's - its generation, its armed settlement - until the transaction's first write to the document, so a request refused before that write leaves the room as it stood.
 A rebuild makes its refusals that take no lock, among them the load of the document's history, before it waits for the document's owner (`docs.Service.PrepareRebuild`), as it took the owner only after that load before.
 A document removal waits for the document's room after the issue's owner for at most 5 seconds and then answers as a lock wait of 5 seconds inside its transaction does, 500 `INTERNAL`; a removal of a closed issue's document, or of one its row refuses, takes no wait for the room.
-A settlement reads whether Shutdown has begun once it holds the document's owner, and then takes the room inside its transaction under Shutdown's 100 ms bound.
+A settlement checks whether Shutdown has begun once it holds the document's owner.
+Outside Shutdown it holds the room before its transaction begins; during Shutdown it tries the room lock without waiting and leaves a busy document for settlement resumption (`docs.Service.lockSettlementCursor`).
 A hold reads what it needs on the pool before it waits, such as the issue of a comment or a status change's parent, and the transaction reads it again under the locks; a status change whose parent moved between the two holds again for the new parent, and one whose parent moved at both holds answers 409 `PARENT_CONTENDED` as before.
 A write whose own read then finds an owner the hold's read missed - a document or a message written between the two reads - rolls back and holds again, three times in all (`store.Pool.BeginHoldingAndLock`).
-A writer whose owners another build in the fleet still makes it take as rows waits for those rows inside its transaction as before.
+A tracked held writer whose owners an earlier build still serialises as rows tries those rows without waiting.
+On a busy row it rolls back, releases its reservations and waits for the row outside its effect transaction before retrying (`store.RetryHeld`, `store.HoldRowsBusy`).
+An untracked owner-lock call retains the compatible fallback that waits for the row inside its transaction.
 A boot's dashboard publish (`dashboard.Publish`) holds the dashboard assets' advisory lock shared on its connection's session for its whole length, and a prune (`dashboard.Prune`) holds it exclusive the same way, each taken in those tries.
 The publish reads each file with no transaction open and writes a first build's files in transactions of at most a mebibyte each, except that a larger file occupies one transaction of its own.
 It records the build linked to all its files in one last transaction, so no reader finds it linked to some of them.
@@ -3330,7 +3333,8 @@ The pass records each try in the database (`doc_settlements_pending.tried_at`), 
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
-Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
+Each batch waits for the search-items advisory lock before its transaction begins (`store.Pool.BeginHolding`), then holds its transaction-level form, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, while reading and writing the live tables.
+So two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
 A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
 The fill is leased as the embeddings `project_key` fill is (Running more than one process, above): one pass in the background, started at boot, that one process of a roll makes under the lease `search-items-fill` while the other tries for the lease again every five minutes until the record reads done.
 It walks the five kinds in key order, each batch one transaction under the same lock, and keeps its place in the one row of `search_items_fill`, so a process stopped mid-pass leaves the next pass its cursor.
@@ -3341,8 +3345,9 @@ A failure is logged at ERROR and the process serves on, and a record that is gon
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
-Folds and base replacements take the counts advisory lock inside their short transactions.
-Window repairs, and the repairs of the document versions, results and handoffs, each take the transaction lock of its own fixed primary-key range, so they do not hold up a fold for the full scan, and two processes' passes repair each range one after the other while they repair different ranges at once.
+Folds and base replacements wait for their advisory lock before beginning when it is their first lock.
+Where relation locks come first, the transaction tries those locks and then the advisory lock without waiting; a busy attempt rolls back before waiting outside and retrying (`countsTransaction`).
+Window repairs, and the repairs of the document versions, results and handoffs, hold the advisory lock of their own fixed primary-key range before beginning, so they do not hold up a fold for the full scan, and two processes' passes repair each range one after the other while they repair different ranges at once.
 A fill runs at most four of its transactions at once, and a recount at most two, each on a connection of the shared pool (`countsPassWorkers`, `countsRecountWorkers`, Search below).
 
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
