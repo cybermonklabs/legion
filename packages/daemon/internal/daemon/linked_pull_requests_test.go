@@ -436,7 +436,7 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 			t.Fatalf("read the linked pull request: %v", err)
 		}
 		rig.w.readReviews(ctx, ctx, client, *linked)
-		if can, err := rig.w.readPermission(ctx, ghrepo.MustParse(linkedDeploy), "a-person"); err != nil || !can {
+		if can, err := rig.w.readPermission(ctx, ghrepo.MustParse(linkedDeploy), "CAPTURE-1", "a-person"); err != nil || !can {
 			t.Fatalf("readPermission = %t, %v; want write access", can, err)
 		}
 		rig.w.reviewAppLogin = "review[bot]"
