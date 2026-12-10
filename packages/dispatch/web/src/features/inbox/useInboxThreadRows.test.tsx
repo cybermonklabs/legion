@@ -431,6 +431,7 @@ test.each([
 
 test("Done adopts a refused dismissed read and its replacement with the combined rows", async () => {
   const threads = holdThreadsRead("dismissed");
+  const user = userEvent.setup();
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -441,21 +442,21 @@ test("Done adopts a refused dismissed read and its replacement with the combined
   );
   try {
     const list = screen.getByRole("list");
-    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
+    await user.pointer({ keys: "[MouseLeft>]", target: list });
     await threads.refuse(new ApiError(503, { code: "TEST_REFUSED", error: "test refusal" }));
     await waitFor(() => expect(list).toHaveAttribute("data-adopting", "true"));
     expect(list).toHaveAttribute("data-ready", "false");
     expect(drawn()).toEqual({ refused: "false", rows: [] });
 
-    fireEvent.pointerUp(document.body);
+    await user.pointer({ keys: "[/MouseLeft]", target: document.body });
     await waitFor(() => expect(list).toHaveAttribute("data-adopting", "false"));
     expect(list).toHaveAttribute("data-ready", "true");
     expect(list).toHaveAttribute("data-answered", "true");
     expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     const fresh = threads.nextRead();
-    fireEvent.pointerMove(list);
-    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
+    await user.pointer({ coords: { x: 8, y: 8 }, target: list });
+    await user.pointer({ keys: "[MouseLeft>]", target: list });
     let refetched = Promise.resolve();
     await act(async () => {
       refetched = client.invalidateQueries({ queryKey: dismissedThreadsQuery().queryKey });
@@ -467,7 +468,7 @@ test("Done adopts a refused dismissed read and its replacement with the combined
     expect(list).toHaveAttribute("data-ready", "true");
     expect(drawn()).toEqual({ refused: "true", rows: [] });
 
-    fireEvent.pointerUp(document.body);
+    await user.pointer({ keys: "[/MouseLeft]", target: document.body });
     await waitFor(() => expect(drawn()).toEqual({ refused: "false", rows: ["reply:c1"] }));
     expect(list).toHaveAttribute("data-adopting", "false");
   } finally {
