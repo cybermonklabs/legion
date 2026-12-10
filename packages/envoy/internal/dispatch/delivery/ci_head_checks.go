@@ -392,10 +392,9 @@ func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Tim
 
 // ciCheckByContract applies the contract's observation order (cievidence.CompareRun) to the copy.
 // A newer observation is written with its own unresolved state.
-// An equal one is written for a read answer, or for an unresolved observation whose unresolved
-// marker or source sequence differs from the stored row.
-// This preserves the incoming source sequence for later read boundaries without letting an equal
-// ordinary observation clear stored unresolved state.
+// An equal one is written for a read answer, a changed source sequence, or a newly unresolved run.
+// The incoming source sequence is copied in either direction for later read boundaries.
+// An equal ordinary observation cannot clear stored unresolved state.
 // An older observation leaves the stored row.
 // Two observations that neither settles keep the stored observation, marked unresolved, so the
 // results read derives no pass from it.
@@ -404,7 +403,11 @@ func ciCheckByContract(stored, incoming CopiedCheck) (CopiedCheck, bool) {
 	case cievidence.Newer:
 		return incoming, true
 	case cievidence.Equal:
-		return incoming, incoming.Read != nil || incoming.Unresolved && (!stored.Unresolved || incoming.Seq != stored.Seq)
+		write := incoming.Read != nil || incoming.Seq != stored.Seq || incoming.Unresolved && !stored.Unresolved
+		if incoming.Read == nil {
+			incoming.Unresolved = incoming.Unresolved || stored.Unresolved
+		}
+		return incoming, write
 	case cievidence.Unresolved:
 		unresolved := !stored.Unresolved
 		stored.Unresolved = true
