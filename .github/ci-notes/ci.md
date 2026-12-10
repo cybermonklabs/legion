@@ -308,7 +308,7 @@ of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-st
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
 setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel tests start host go
-builds, the multiprocess
+builds, the multiprocess, multiprocess-witness
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
@@ -2601,7 +2601,9 @@ holds).
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
+`-alone` projects a machine each, the two-process job, the two-process witness job (the
+two-process witness file's rows, which the two-process job leaves out:
+.github/ci-notes/dispatch-browser.md#two-process-witness-job), the fake-embedder job that runs on the
 pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
 containerised visual review, and the merge job that joins the shard and alone reports into one
 and posts its caller's ci-ok report, and beside it the pull-request lane's merge job for the
@@ -2610,7 +2612,7 @@ reference rows. Two jobs of this file call it.
 Two lanes, and which run pays for which. dispatch-browser-pr runs `pull-request` on an ordinary
 pull request, over the `@pr` rows (.github/ci-notes/ci.md#what-the-lane-input-reads). Such a run
 proves those rows and no more - it is not the run that proves the suite before main.
-dispatch-browser runs `full` - every project, the three `-alone` ones, the two-process job and
+dispatch-browser runs `full` - every project, the three `-alone` ones, the two two-process jobs and
 the visual review - in the merge group, on a workflow_dispatch and on a pull request carrying
 `lane:dispatch_browser`, replacing the subset. The merge group also runs the whole
 suite before it lands, and the nightly
@@ -2622,7 +2624,7 @@ a second selection the pull-request lane's legs run after their own, are a previ
 Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
 workflow runs, so nothing here chooses them a second time; it picks no browser to install any
 more: the shard and alone jobs run in the image this repository builds, which carries all three
-engines, and the two-process job installs Chromium whatever the lane.
+engines, and the two two-process jobs install Chromium whatever the lane.
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
 `.github/workflows/large-pr-lanes.yaml#approval`. An ordinary pull request's browser checks are
@@ -2661,13 +2663,13 @@ that job's last step, the ci-ok report.
 literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
 the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
-dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
+dispatch-browser `full`, which runs every project, the three `-alone` ones, the two two-process jobs
 and the visual review over every row.
 Which lane a run gets is which caller runs: dispatch-browser-pr on a
 pull request alone, and dispatch-browser wherever its `dispatch_browser` output is true, which
 a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
-the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
+the alone, multiprocess, multiprocess-witness and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run.
 The ask-card job runs on the pull-request lane alone; the full lane's shards run its rows there.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job

@@ -11,7 +11,7 @@ on:
           and the two stubbed projects, held to the rows tagged `@pr`, and after them the
           reference rows, `chromium` alone over the spec files the `references)` arm of
           .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
-          for every project, the `-alone` ones and the two-process job among them, over every
+          for every project, the `-alone` ones and the two two-process jobs among them, over every
           row. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job
           `pull-request`, its dispatch-browser job and the nightly's `full`. The shard job reads
           it for the browser step of its lane, and the jobs only one lane runs read it to skip
@@ -203,20 +203,23 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
+      - &dashboard-download
+        id: dashboard
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         continue-on-error: true
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
+      - &dashboard-download-again
+        name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
+      - &dashboard-place
+        name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
           if [ -e packages/dispatch/web/dist ]; then
@@ -437,27 +440,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-download-again
+      - *dashboard-place
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -582,27 +567,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-download-again
+      - *dashboard-place
       # why: .github/ci-notes/dispatch-browser.md#retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
@@ -686,6 +653,109 @@ jobs:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
 
+  # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
+  multiprocess-witness:
+    needs: dashboard
+    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess-witness'] != null)
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+    timeout-minutes: 37 # 2 + 2 + 4 + 2 + 21 min plus 136 + 120 + 2 + 43 s = 2,161 s, 36 min 1 s.
+    env:
+      BAZEL_UNIT: dispatch-browser/multiprocess-witness
+      BAZEL_TARGETS: //packages/dispatch:e2e_multiprocess_witness
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
+      - *dashboard-download
+      - *dashboard-download-again
+      - *dashboard-place
+      - name: Build the Dispatch server for the two-process witness lane
+        # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
+        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        working-directory: packages/envoy
+      - name: Install Playwright Chromium
+        # why: .github/ci-notes/dispatch-browser.md#chromium-install
+        timeout-minutes: 4
+        run: bunx playwright install chromium
+        working-directory: packages/dispatch
+      - name: Pull the two-process witness stack's Postgres image
+        # why: .github/ci-notes/dispatch-browser.md#postgres-image
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+      - name: Read the connections the two-process witness stack's Postgres must allow
+        # why: .github/ci-notes/dispatch-browser.md#postgres-connections
+        id: connections
+        timeout-minutes: 2
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
+      # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
+      - name: Browser-test the two-process witness rows against two server processes
+        if: inputs.ci-ok-changes != ''
+        timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: multiprocess-witness
+          flags: >-
+            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
+            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+      - name: Browser-test the two-process witness rows against two server processes, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 21
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        run: >-
+          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
+      # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: ${{ inputs.job }}-multiprocess-witness-test-results-${{ github.run_attempt }}
+          path: packages/dispatch/e2e/test-results
+
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
     needs: dashboard
@@ -729,27 +799,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-download-again
+      - *dashboard-place
       - name: Build the Dispatch server for the embedder lane
         # why: .github/ci-notes/dispatch-browser.md#embedder-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -845,27 +897,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-download-again
+      - *dashboard-place
       - name: Build the Dispatch server for the ask-card lane
         # why: .github/ci-notes/dispatch-browser.md#ask-card-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -940,27 +974,9 @@ jobs:
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
-      - id: dashboard
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ inputs.job }}-dashboard
-          path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
-      - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+      - *dashboard-download
+      - *dashboard-download-again
+      - *dashboard-place
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image
@@ -1023,7 +1039,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
-    needs: [binaries, dashboard, shard, alone, multiprocess, embedder, ask-card, visual]
+    needs: [binaries, dashboard, shard, alone, multiprocess, multiprocess-witness, embedder, ask-card, visual]
     if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped') }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm

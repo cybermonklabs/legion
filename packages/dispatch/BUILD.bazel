@@ -347,6 +347,30 @@ step_test(
     ],
 )
 
+# The multiprocess-witness job (the full lane), against the harness's Postgres in Docker: the
+# two-process witness file's rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts),
+# with both processes serving this tree's dashboard. e2e/playwright.config.ts runs that file only
+# in a run that names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so
+# :e2e_multiprocess leaves it out. "eternal", not "long": the rows take about 48 s each, so their
+# run can pass Bazel's 900 s, and the job's browser step bounds it by its own timeout-minutes
+# (.github/ci-notes/dispatch-browser.md#two-process-witness-job).
+step_test(
+    name = "e2e_multiprocess_witness",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_TWO_PROCESS_WITNESS=1 " +
+        "bun run e2e:multiprocess:run -- concurrent-witness.multiprocess",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job dispatch-two-builds (unit dispatch-two-builds/browser): its two browser targets, which run
 # cross-build.multiprocess against the earlier builds built by
 # //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build. Declaring them
