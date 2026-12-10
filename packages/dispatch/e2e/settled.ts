@@ -19,11 +19,6 @@
  * A measurement has no list of states to choose between - a gap in pixels, the heights of a
  * toolbar's controls - so `settledValue` reads it until two reads a poll apart agree: the page
  * has come to rest on that answer, and a loop over it runs over a settled state.
- *
- * A read of a node the page can draw again, such as a card's text or a host's Markdown table,
- * needs neither a state nor two agreeing reads, only one read of a node still on the page:
- * `standingValue` reads it until one finds its node there, beside `settledState` for a state and
- * `settledValue` for a measurement.
  */
 
 import { expect, type Locator } from "@playwright/test";
