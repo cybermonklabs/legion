@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,10 +118,40 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
+	target := backlinkTarget{kind: "issue", one: true}
+	oldHeld := target.readOnce(func(toIDIs string) string {
+		return `select r.to_id, r.from_kind, r.from_id from refs r
+			where r.to_kind = 'issue' and r.to_id` + toIDIs + ` and r.from_kind = any($2)
+			and not ` + heldByABlock("r") + `
+			offset 0`
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	newHeld := heldIssueMentionsArm(target, "")
+	if strings.Count(statement, newHeld) != 1 {
+		t.Fatal("the count does not contain exactly one issue held-mention arm")
+	}
+	oldStatement := strings.Replace(statement, newHeld, oldHeld, 1)
 	for _, mode := range []string{"custom", "generic"} {
 		read, plan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count", statement, types, literals, args...)
 		atMain, atMainPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_main", mainStatement, types, literals, args...)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
+		if mode == "generic" {
+			_, control := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_old_held", oldStatement, types, literals, args...)
+			loops := func(p json.RawMessage) float64 {
+				var most float64
+				for _, node := range explaintest.Nodes(t, p) {
+					if node.Relation == "block_refs" && strings.HasPrefix(node.Subplan, "SubPlan") {
+						most = max(most, node.Loops)
+					}
+				}
+				return most
+			}
+			if got := loops(control); got < 2500 {
+				t.Errorf("the old held-reference control probed block_refs %.0f times, want at least 2500", got)
+			}
+			if got := loops(plan); got > 1 {
+				t.Errorf("the held-reference set read block_refs %.0f times, want at most once", got)
+			}
+		}
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
 				mode, read, issueCountBuffers[mode], explaintest.Outline(t, plan))
