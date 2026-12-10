@@ -6,6 +6,21 @@
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import {
+  cellCover,
+  formatOrder,
+  formatSelectedOrder,
+  orderCoverage,
+  orderSummary,
+  ordersFor,
+  randomOrder,
+  randomOrders,
+  runOrder,
+  selectionSummary,
+  transitionCover,
+  witnessOrder,
+} from "./attempt-orders";
+import { ReferenceDriver } from "./attempt-orders-reference";
+import {
   ATTEMPT_HOSTS,
   ATTEMPT_KINDS,
   type AttemptOrder,
@@ -25,22 +40,7 @@ import {
   type OrderVariant,
   orderStateKey,
   settleOrderState,
-} from "../src/attempt-table";
-import {
-  cellCover,
-  formatOrder,
-  formatSelectedOrder,
-  orderCoverage,
-  orderSummary,
-  ordersFor,
-  randomOrder,
-  randomOrders,
-  runOrder,
-  selectionSummary,
-  transitionCover,
-  witnessOrder,
-} from "./attempt-orders";
-import { ReferenceDriver } from "./attempt-orders-reference";
+} from "./attempt-table";
 
 const host = ATTEMPT_HOSTS.find((name) => name === process.env.ATTEMPT_ORDERS_MODEL_HOST);
 if (host === undefined)

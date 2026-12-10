@@ -2130,7 +2130,7 @@ filegroup(
 )
 
 # The Go test files whose test functions the attempt table's cells name as witnesses
-# (packages/pi-shared/src/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+# (packages/pi-shared/test/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
 # keep
 filegroup(
     name = "witnesses_pi_shared",

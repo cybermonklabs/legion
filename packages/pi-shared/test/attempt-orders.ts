@@ -27,7 +27,7 @@ import {
   orderArrivals,
   orderStateKey,
   type SessionAnswerCommand,
-} from "../src/attempt-table";
+} from "./attempt-table";
 
 export type {
   AttemptHandoffMode,
@@ -36,7 +36,7 @@ export type {
   AttemptOrder,
   OrderStep,
   SessionAnswerCommand,
-} from "../src/attempt-table";
+} from "./attempt-table";
 export const ATTEMPT_MESSAGE_ID = "00000000-0000-4000-8000-000000000001";
 export const ATTEMPT_SESSION_ID = "attempt-order-session";
 /** Relay text is deliberately stale; only Dispatch's accepted body may reach the host. */

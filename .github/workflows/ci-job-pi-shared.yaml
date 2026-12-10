@@ -8,7 +8,7 @@ name: CI job pi-shared
 # that is. The two share a file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and attempt-orders runs the model rows and
-# transition covers of the model packages/pi-shared/test/attempt-orders.ts holds.
+# transition covers of the model packages/pi-shared/test/attempt-table.ts holds.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and

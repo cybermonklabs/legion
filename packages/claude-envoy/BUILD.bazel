@@ -206,7 +206,7 @@ filegroup(
 )
 
 # The test files whose titles the attempt table's cells name as witnesses
-# (packages/pi-shared/src/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+# (packages/pi-shared/test/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
 filegroup(
     name = "witnesses_pi_shared",
     srcs = [

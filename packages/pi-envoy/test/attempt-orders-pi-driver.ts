@@ -26,7 +26,6 @@ import {
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
 } from "@legion/pi-shared/accept-user-turn";
-import { ORDER_COMMAND_OUTPUT } from "@legion/pi-shared/attempt-table";
 import {
   handledAttemptKey,
   handledAttempts,
@@ -46,6 +45,7 @@ import {
   type HostDriver,
   type SessionAnswerCommand,
 } from "@legion/pi-shared/test/attempt-orders";
+import { ORDER_COMMAND_OUTPUT } from "@legion/pi-shared/test/attempt-table";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";

@@ -6,6 +6,16 @@ import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import * as ts from "typescript";
 import {
+  ATTEMPT_MESSAGE_ID,
+  FakeDispatch,
+  formatOrder,
+  labelledOrder,
+  randomOrder,
+  randomOrders,
+  runOrder,
+} from "./attempt-orders";
+import { actor, fixtureToken, post, ReferenceDriver } from "./attempt-orders-reference";
+import {
   ATTEMPT_HOSTS,
   ATTEMPT_KINDS,
   type AttemptHandoffMode,
@@ -27,17 +37,7 @@ import {
   RECOVERY_ATTEMPT_CELLS,
   SOURCE_ATTEMPT_CELLS,
   settleOrderState,
-} from "../src/attempt-table";
-import {
-  ATTEMPT_MESSAGE_ID,
-  FakeDispatch,
-  formatOrder,
-  labelledOrder,
-  randomOrder,
-  randomOrders,
-  runOrder,
-} from "./attempt-orders";
-import { actor, fixtureToken, post, ReferenceDriver } from "./attempt-orders-reference";
+} from "./attempt-table";
 
 /** Build scenario witnesses by selecting real, individually identified model boundaries. */
 function scenario(

@@ -56,7 +56,6 @@ import { bearerCredential } from "@legion/envoy-client/bearer"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
-import type { OrderVariant } from "@legion/pi-shared/attempt-table"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import {
   ATTEMPT_BODY,
@@ -70,6 +69,7 @@ import {
   type HostDriver,
   type SessionAnswerCommand,
 } from "@legion/pi-shared/test/attempt-orders"
+import type { OrderVariant } from "@legion/pi-shared/test/attempt-table"
 import type { Subprocess } from "bun"
 import {
   admissionHeld,

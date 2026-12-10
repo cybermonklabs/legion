@@ -39,7 +39,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { ATTEMPT_KINDS } from "@legion/pi-shared/attempt-table";
 import {
   type OrderShard,
   orderCover,
@@ -55,6 +54,7 @@ import {
   formatSelectedOrder,
   ordersFor,
 } from "@legion/pi-shared/test/attempt-orders";
+import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
 
 /**
  * Each kind's fixed count of seeded random orders. The seeded orders may add a tenth of the

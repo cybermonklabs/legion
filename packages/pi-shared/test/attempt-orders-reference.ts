@@ -1,5 +1,12 @@
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
+  type DispatchRoute,
+  FakeDispatch,
+  type HostDriver,
+} from "./attempt-orders";
+import {
   type AttemptHandoffMode,
   type AttemptHost,
   type AttemptKind,
@@ -16,14 +23,7 @@ import {
   type RetryArrival,
   type SessionAnswerCommand,
   settleOrderStep,
-} from "../src/attempt-table";
-import {
-  ATTEMPT_MESSAGE_ID,
-  ATTEMPT_SESSION_ID,
-  type DispatchRoute,
-  FakeDispatch,
-  type HostDriver,
-} from "./attempt-orders";
+} from "./attempt-table";
 
 export const actor = { kind: "session", id: ATTEMPT_SESSION_ID } as const;
 const root = `http://dispatch.test/api/v1/messages/${ATTEMPT_MESSAGE_ID}`;

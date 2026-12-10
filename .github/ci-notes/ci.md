@@ -2262,7 +2262,7 @@ call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
 pi-shared and attempt-orders, which runs the model rows and transition covers of the model that
-packages/pi-shared/test/attempt-orders.ts holds, call ci-job-pi-shared.yaml.
+packages/pi-shared/test/attempt-table.ts holds, call ci-job-pi-shared.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other

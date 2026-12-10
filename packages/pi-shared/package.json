@@ -53,10 +53,6 @@
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
     },
-    "./attempt-table": {
-      "types": "./src/attempt-table.ts",
-      "bun": "./src/attempt-table.ts"
-    },
     "./shell-command": {
       "types": "./src/shell-command.ts",
       "bun": "./src/shell-command.ts"
@@ -132,6 +128,10 @@
     "./test/attempt-order-shards": {
       "types": "./test/attempt-order-shards.ts",
       "bun": "./test/attempt-order-shards.ts"
+    },
+    "./test/attempt-table": {
+      "types": "./test/attempt-table.ts",
+      "bun": "./test/attempt-table.ts"
     },
     "./update-answered": {
       "types": "./src/update-answered.ts",

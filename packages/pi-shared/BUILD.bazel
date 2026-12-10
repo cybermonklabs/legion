@@ -60,12 +60,13 @@ bun_test(
 # witnesses, outside normal Bun discovery. Each target runs the one `test:models` script, and its
 # ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard, but the
 # workflow's 480 s bound on each Bazel execution starts before Bun does, so it ends a hung row
-# first; the runner leg's bound is 10 minutes. :test_support leaves out the model file and its
-# reference driver, so each target names the file in srcs and test/attempt-orders-reference.ts
-# in data. The file's other imports, test/attempt-orders.ts, src/attempt-table.ts and their
-# envoy-client, cipher-client, contracts and test-fixtures modules, are in :test_support, and none
-# reads a witness's test file. They reach contracts' generated Dispatch API modules only through
-# `import type` and `export type`, which Bun erases, so the copy runs no gen-api.ts (GEN_API).
+# first; the runner leg's bound is 10 minutes. :test_support leaves out the model rows and their
+# reference driver, so each target names the rows' file in srcs and test/attempt-orders-reference.ts
+# in data. The rows' other imports, test/attempt-orders.ts, test/attempt-table.ts and the
+# envoy-client, cipher-client, contracts and test-fixtures modules they import, are in
+# :test_support, and none reads a witness's test file. They reach contracts' generated Dispatch API
+# modules only through `import type` and `export type`, which Bun erases, so the copy runs no
+# gen-api.ts (GEN_API).
 [
     bun_test(
         name = "bun_test_models_%s" % host,
@@ -113,9 +114,11 @@ filegroup(
 )
 
 # The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
-# typechecks of the plugins import, beside what they import in turn. It leaves out the model rows
-# and their reference driver, which no plugin imports, so an edit to either reaches no plugin's
-# target through this filegroup.
+# typechecks of the plugins import, beside what they import in turn. The order model
+# (test/attempt-table.ts) is one of them and not in :srcs, so an edit to it reaches only the
+# plugins' test targets, never their runtime's. It leaves out the model rows and their reference
+# driver, which no plugin imports, so an edit to either reaches no plugin's target through this
+# filegroup.
 filegroup(
     name = "test_support",
     srcs = glob(

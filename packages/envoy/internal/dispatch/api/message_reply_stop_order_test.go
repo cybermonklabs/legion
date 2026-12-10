@@ -493,7 +493,7 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 // that no Stop withdrew stays on that attempt, even where a later attempt of the message exists.
 // Here the session accepted attempt 1, and the person's retry then opened attempt 2 to the same
 // session as an Aside; the reply naming attempt 1 is stored on attempt 1, and attempt 2 holds no
-// reply. The attempt-order model leaves this case to this test (packages/pi-shared/src/
+// reply. The attempt-order model leaves this case to this test (packages/pi-shared/test/
 // attempt-table.ts, ORDER_BOUNDS: the agent's reply runs only where attempt 1 is withdrawn).
 func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 	t.Parallel()
