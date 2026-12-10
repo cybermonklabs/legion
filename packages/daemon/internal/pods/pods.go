@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -51,8 +50,17 @@ const (
 // architect back to read it.
 const RetroWakeWindow = time.Hour
 
-// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval.
-var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/time.Second), 10) + " seconds'"
+// builtSQL holds SQL built once at init. The linker's -X cannot set a variable of this defined
+// string type (the link fails), so no build flag can change these texts.
+type builtSQL string
+
+// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval, built once at init.
+var retroWakeInterval = builtSQL(secondsInterval(RetroWakeWindow))
+
+// secondsInterval writes d in seconds as a PostgreSQL interval.
+func secondsInterval(d time.Duration) string {
+	return "interval '" + strconv.FormatInt(int64(d/time.Second), 10) + " seconds'"
+}
 
 // RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
 // finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
@@ -69,7 +77,7 @@ var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/t
 // its own clock (now()); the record's read is given the caller's.
 func RetroWakeHoldsSQL(root, now string) string {
 	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
-		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + retroWakeInterval + `))`
+		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
 // IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
@@ -256,17 +264,14 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// legionStepRoles is Legion's own roles of a step (plan.BuiltinRolesInOrder) as an SQL list of
-// literals. Each runs as a phase of its own (plan.RunsAs), and a step of any other role runs as
-// step. Each name matches the role grammar, so none needs an escape.
-var legionStepRoles = func() string {
-	roles := plan.BuiltinRolesInOrder()
-	quoted := make([]string, len(roles))
-	for i, role := range roles {
-		quoted[i] = "'" + role.Name + "'"
-	}
-	return strings.Join(quoted, ", ")
-}()
+// legionStepRoles is Legion's own roles of a step, the names plan.BuiltinRolesInOrder gives, as an
+// SQL list of literals built once at init (builtSQL). The names are written out here, since the
+// claims walk (internal/textcheck/claimwalk) reads a package list only where it can prove the
+// list's one initialization, and plan's list is a copy it cannot. Each runs as a phase of its own
+// (plan.RunsAs), and a step of any other role runs as step. Each name matches the role grammar, so
+// none needs an escape.
+var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlanner), string(claim.RoleImplementer),
+	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
 
 // StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
@@ -296,7 +301,7 @@ var legionStepRoles = func() string {
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
-		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + legionStepRoles + `)
+		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
 		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
 }
 

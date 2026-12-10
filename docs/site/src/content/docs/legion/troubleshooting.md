@@ -1086,9 +1086,32 @@ about two thirds of the rate, about 5 a minute at the default, so a hundred clai
 twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
 own process died, and the merger's start after an architect signs off an issue wait in a first
 queue that the pacing lets out ahead of the rest, which keep one turn in four
-([legion.yaml](/legion/legion/running-legion/#legionyaml)); the line `supervise: wake ran` of a
-wake that queue let out names why in `reason` (`message`, `death` or `sign-off`). A restart
-forgets each waiting wake's place. The launches it finds unfinished, a
+([legion.yaml](/legion/legion/running-legion/#legionyaml)).
+The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
+`death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
+names none.
+An issue's numeric priority gives no wake a preference.
+
+A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
+The machine saves its queue, join sequence, original join time and original join turn.
+A resume, retry or fresh session returns the next launch before later joins of its queue.
+A kept first-queue place survives clearing a charged death. A current first-queue reason,
+including sign-off, promotes a kept second-queue place. A let-out that wins the race with the
+suspension or stop spends the place.
+
+The place ends at the claim's next let-out or ready agent.
+The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
+The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
+sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
+rank goes first there.
+
+A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
+The entry is its join, a later message or sign-off mark, or the return of a kept place. The bound
+holds while it stays in that queue until its let-out. `k` counts first-queue let-outs ahead of it
+in that interval, including returned kept places. An older kept place can delay a newer one.
+The log's `joinedAt` and `turnsWaited` count from the original join.
+
+A daemon restart forgets each waiting wake's place. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
 oldest first, so among those a claim that waited before the restart goes ahead of work owed after
@@ -1117,12 +1140,20 @@ jitter spreads a
 single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
 that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
 in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
-waits in the second moves it later. The daemon logs both: the wake's own line when it runs,
-`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` its work
-started, read as the work starts rather than at the pacing's let-out, and the wakes that went
-ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a `turnLate` there is a turn,
-or the daemon's decision after it, that came more than one interval late. A `catch-up` names the
-same fields, its work starting when the outbox publishes it.
+waits in the second moves it later.
+The daemon logs both: the wake's own line when it runs, `supervise: wake ran`, names `dueAtJoin`, `passedBy`, `leftAhead` and `laterThanDue` for a recorded wait at the latest join.
+`dueAtJoin` is that join's due moment.
+`laterThanDue` measures how much later than that the work started, read as the work starts rather than at the pacing's let-out.
+`passedBy` counts wakes that went ahead after that join.
+`leftAhead` counts wakes ahead that gave their place up.
+For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+`joinedAt` and `turnsWaited` still describe the original join.
+
+A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
+A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
+It names `letOutAt` but no `joinedAt`, since its notice records no join.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where

@@ -8,7 +8,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/supervise",
     ],
 )

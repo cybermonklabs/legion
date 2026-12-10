@@ -1004,8 +1004,7 @@ describe.skipIf(withoutPerl)("run_env_pids and stop_env_processes", () => {
 
   // Catches: a stop_env_processes that does not end what its walk names. The loop that ends each
   // process, held to its start and its mark, is kill_held (scripts/e2e/lib/process-tree.sh), the
-  // run's sweep's own; its rows, a pid that passed to another process and a parent that exits after
-  // the freeze, are run-processes.test.ts's, and are not written a second time here.
+  // run's sweep's own.
   test("stops each process of the run its walk names, with the run's sweep's own loop", async () => {
     const dir = freshDir("env-stop");
     const run = runProcess(dir);
