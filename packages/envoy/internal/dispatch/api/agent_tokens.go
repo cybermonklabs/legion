@@ -412,7 +412,8 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // written to its own row at most once a minute, so a busy agent costs its row one write a minute
 // rather than one a request.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
-	hash := sha256.Sum256([]byte(plaintext))
+	// PLANTED FAULT R14: this build hashes a personal token's secret without its dsp_ prefix, so it finds no token another build minted, and no other build finds one it mints.
+	hash := sha256.Sum256([]byte(strings.TrimPrefix(plaintext, "dsp_")))
 	var id, name, owner string
 	var scopes []string
 	var revokedAt *time.Time
@@ -463,7 +464,8 @@ func newAgentToken() (string, [sha256.Size]byte, error) {
 		return "", [sha256.Size]byte{}, fmt.Errorf("generate agent token: %w", err)
 	}
 	plaintext := "dsp_" + base64.RawURLEncoding.EncodeToString(randomBytes[:])
-	return plaintext, sha256.Sum256([]byte(plaintext)), nil
+	// PLANTED FAULT R14: the mint stores the hash of the secret without its dsp_ prefix, which another build's lookup of the whole token never matches.
+	return plaintext, sha256.Sum256([]byte(strings.TrimPrefix(plaintext, "dsp_"))), nil
 }
 
 // rowScanner is the one method a pgx.Row and a pgx.Rows share, so one scan function reads a row
