@@ -77,7 +77,7 @@ func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, n int, what string
 // timers run on fake (WithClock): a start's read limits and hang guard, and the RequestTimeout of a
 // handle's open. The start's create, raise and new age wait RequestTimeout, the MaxWait the listener
 // and Dispatch open their contexts with, on fake too (resentWriteWait), and on the real clock as
-// well unless the row's ctx turns that bound off (withoutRealClockBound). Each row whose verdict
+// well unless the row's ctx turns that bound off (WithoutRealClockBound). Each row whose verdict
 // that bound could change turns it off, whether it moves fake or not, as each row that counts
 // those sends does; a row that drops a write and needs that bound to send it again keeps it,
 // whatever its clock. Every other request of the client's context, a start's reads among them, waits
@@ -119,20 +119,6 @@ func relayedClient(t *testing.T, relay *testnats.UnansweredRelay, options ...Con
 func fakeWait(rowEnded context.Context, fake *clocktest.Fake) (nats.JSOpt, context.CancelFunc) {
 	ctx, cancel := clock.WithShownTimeout(fake, rowEnded, RequestTimeout)
 	return nats.Context(ctx), cancel
-}
-
-// withoutRealClockBound is ctx with the real-clock bound of each send of a write the bus sends
-// again turned off (realClockBoundOffKey) on a clock other than the real one. Only an answer, the
-// give-up, or the row's own move of its fake past the send's wait (RequestTimeout or a shorter
-// WithResentWriteWait) then ends a try, so a stall of the machine between a send and the row's
-// move cannot end the try. Every row whose verdict that bound could change sets it, whether it
-// moves its clock or not: a row that counts tries, reads a deadline, moves its fake only after
-// another fact, or drops no write and compares its requests exactly. A row that drops a write and
-// needs the real-clock bound to send it again keeps that bound, a shorter WithResentWriteWait
-// included, and must not set it, whatever its clock: such a row requires at least one resend and
-// no exact number.
-func withoutRealClockBound(ctx context.Context) context.Context {
-	return context.WithValue(ctx, realClockBoundOffKey{}, true)
 }
 
 // untilGiveUp is the wait of a nats.go request that no fake reaches, for a row in which no such
@@ -433,7 +419,7 @@ func TestABucketLookupTheServerNeverAnswersEndsAtTheHangGuard(t *testing.T) {
 // server, so the bucket is the second create's, and the handle on it is usable. The lost create
 // waits its own RequestTimeout on the row's clock (resentWriteWait), which the row moves there
 // once the relay has seen the create. The row counts the creates exactly, so it turns that wait's
-// real-clock bound off (withoutRealClockBound): only its move ends the try.
+// real-clock bound off (WithoutRealClockBound): only its move ends the try.
 func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_create"
@@ -448,7 +434,7 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(withoutRealClockBound(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	awaitSent(t, relay, 1, "the start's first create, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
@@ -487,7 +473,7 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // The move fires every wait pending before the guard, including any resent write's wait.
 // The row requires exactly two raises, so it waits for the second raise's wait to be released
 // before this move, and it turns the real-clock bound of each raise's wait off
-// (withoutRealClockBound): only its moves end a try. If a later change of leader loses a read,
+// (WithoutRealClockBound): only its moves end a try. If a later change of leader loses a read,
 // the start does not resend it and the row fails at the test's give-up.
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
@@ -504,7 +490,7 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	})
 	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost raise's wait")
@@ -540,7 +526,7 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // of each raise's wait once the relay has seen that raise, so raises go at 0, 10, 20 and 30 s, and
 // the guard passes during the fourth. Every raise is dropped, so a single server serves: no raise
 // reaches it. The row counts the raises exactly, so it turns the real-clock bound of each raise's
-// wait off (withoutRealClockBound): only its moves end a try.
+// wait off (WithoutRealClockBound): only its moves end a try.
 func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise_never"
@@ -556,7 +542,7 @@ func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing
 
 	relay.Arm(1 << 30)
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(withoutRealClockBound(context.Background()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
+		return EnsureKeyValue(WithoutRealClockBound(context.Background()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
 	})
 	guard := start.Add(startHangGuard)
 	for sends := 1; ; sends++ {
@@ -590,7 +576,7 @@ func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing
 // KV_envoy_unanswered_age max age: context deadline exceeded", which is what it did. The lost update
 // waits its own RequestTimeout on the row's clock (resentWriteWait), which the row moves there
 // once the relay has seen the update. The row counts the updates exactly, so it turns that wait's
-// real-clock bound off (withoutRealClockBound): only its move ends the try.
+// real-clock bound off (WithoutRealClockBound): only its move ends the try.
 func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_age"
@@ -605,7 +591,7 @@ func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 
 	relay.Arm(1)
 	set := runCall(func() (time.Duration, error) {
-		return SetKeyValueMaxAge(withoutRealClockBound(t.Context()), conn, js, bucket, time.Hour)
+		return SetKeyValueMaxAge(WithoutRealClockBound(t.Context()), conn, js, bucket, time.Hour)
 	})
 	awaitSent(t, relay, 1, "the first update of the age, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost update's wait")
@@ -635,7 +621,7 @@ func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 // send's, and the handle on it is usable. The lost account info waits its own RequestTimeout on the
 // row's clock (resentWriteWait), which the row moves there once the relay has seen it. The row
 // counts the account infos exactly, so it turns that wait's real-clock bound off
-// (withoutRealClockBound): only its move ends the try.
+// (WithoutRealClockBound): only its move ends the try.
 func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_info"
@@ -650,7 +636,7 @@ func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(withoutRealClockBound(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	awaitSent(t, relay, 1, "the start's first account info, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost account info's wait")

@@ -16,7 +16,10 @@ import (
 // that deadline to be openWait after the clock's start. The open must then return a handle that
 // writes and reads a key, and the relay must have seen a second create. One case is the deployed
 // wait, knownBucketOpenWait; the other is 1 s, so a wait fixed at 2 s fails it. The bucket's name
-// is fixed, so each case starts a server of its own.
+// is fixed, so each case starts a server of its own. The row moves its fake only after the relay
+// has seen the dropped create and reads the earliest deadline, so it takes the real-clock bound off
+// the create's sends (bus.WithoutRealClockBound): a stall of the wall clock past openWait cannot
+// end the dropped try before the row moves its fake.
 func TestAKnownBucketCreateSentAgainWaitsTheOpenWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -45,7 +48,7 @@ func TestAKnownBucketCreateSentAgainWaitsTheOpenWait(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				got.kv, got.err = openKnownBucket(t.Context(), client.Conn, 1, tc.openWait, knownBucketServeWait)
+				got.kv, got.err = openKnownBucket(bus.WithoutRealClockBound(t.Context()), client.Conn, 1, tc.openWait, knownBucketServeWait)
 			}()
 			ended := func() bool {
 				select {

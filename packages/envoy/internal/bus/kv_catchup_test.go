@@ -265,7 +265,7 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 // pending deadline, the create's own RequestTimeout. If the create waits on the JetStream context
 // instead, the earliest deadline is the start's hang guard. The row moves its fake only after the
 // relay has seen the dropped create, so it takes the real-clock bound off the create's sends
-// (withoutRealClockBound): a stall of the wall clock past the create's wait cannot end the dropped
+// (WithoutRealClockBound): a stall of the wall clock past the create's wait cannot end the dropped
 // try before the row moves its fake. Then the row waits for the stream to serve. It advances fake
 // once before the guard to retry any pending reads the group may have left unanswered during its
 // election (retryReadsOnceServing). No verdict reads how long anything took.
@@ -299,7 +299,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 			Replicas: 3,
 		}
 		ensured := runCall(func() (KeyValue, error) {
-			return EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
+			return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
 		})
 		awaitSent(t, relay, 1, "the start's first create, which the relay drops")
 		moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
@@ -363,7 +363,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 // After the relay drops the update, the row moves the start's fake clock to the earliest pending
 // deadline, the update's own RequestTimeout. If the update waits on the JetStream context instead,
 // the earliest deadline is the start's hang guard. The row reads that deadline, so it takes the
-// real-clock bound off the raise's sends (withoutRealClockBound): a stall of the wall clock past
+// real-clock bound off the raise's sends (WithoutRealClockBound): a stall of the wall clock past
 // the update's wait cannot end the dropped try before the row moves its fake.
 // Then the row waits for the stream to serve.
 // It advances fake once before the guard to retry any pending reads the group may have left
@@ -396,7 +396,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		Replicas: 3,
 	}
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
+		return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
 	})
 	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	deadline := moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first raise")

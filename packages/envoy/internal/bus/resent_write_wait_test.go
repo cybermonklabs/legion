@@ -15,7 +15,7 @@ import (
 // A create that a relay drops is sent again once its own wait ends, and that wait is the shorter
 // of the caller's WithResentWriteWait and RequestTimeout, or RequestTimeout where the caller set
 // none or zero. Each case moves the start's fake clock once, to the earliest pending deadline, and
-// reads that deadline. It takes the real-clock bound off the create's sends (withoutRealClockBound),
+// reads that deadline. It takes the real-clock bound off the create's sends (WithoutRealClockBound),
 // so a stall of the wall clock past the send's wait cannot end the dropped try before the case
 // reads that deadline. The longer case, twice RequestTimeout, gives way to RequestTimeout, so the
 // bus still sends the create again. No verdict reads how long anything took.
@@ -43,7 +43,7 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 			t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 			relay.Arm(1)
 
-			ctx := withoutRealClockBound(t.Context())
+			ctx := WithoutRealClockBound(t.Context())
 			if tc.setWait {
 				ctx = WithResentWriteWait(ctx, tc.wait)
 			}
@@ -70,7 +70,7 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 	}
 }
 
-// withoutRealClockBound takes the real-clock bound off each send of a write the bus sends again on a
+// WithoutRealClockBound takes the real-clock bound off each send of a write the bus sends again on a
 // clock other than the real one, and changes nothing on the real clock. Each case reads the
 // deadline the send's own context reports to nats.go (resentWriteWait), with no wait on any clock:
 // without the key, a send on the row's fake reports the real clock's deadline of its wait; with it,
@@ -103,7 +103,7 @@ func TestWithoutRealClockBoundTakesTheRealBoundOffOnlyOffTheRealClock(t *testing
 	}
 
 	bounded := deadline("the send on the fake without the key", send(onFake))
-	free := send(withoutRealClockBound(onFake))
+	free := send(WithoutRealClockBound(onFake))
 	if shown := deadline("the send on the fake with the key", free); !shown.After(bounded.Add(RequestTimeout)) {
 		t.Fatalf("the send on the fake with the key reports %v, and without it %v; want the key to take the real clock's deadline of the %s wait off, leaving the fake's far one", shown, bounded, wait)
 	}
@@ -117,7 +117,7 @@ func TestWithoutRealClockBoundTakesTheRealBoundOffOnlyOffTheRealClock(t *testing
 		return err, err != nil
 	})
 
-	onReal := deadline("the send on the real clock with the key", send(withoutRealClockBound(WithResentWriteWait(t.Context(), wait))))
+	onReal := deadline("the send on the real clock with the key", send(WithoutRealClockBound(WithResentWriteWait(t.Context(), wait))))
 	if onReal.After(bounded.Add(RequestTimeout)) {
 		t.Fatalf("the send on the real clock with the key reports %v; want the real clock's deadline of its %s wait, as without the key (%v)", onReal, wait, bounded)
 	}

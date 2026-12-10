@@ -23,11 +23,12 @@ The real-clock bound can trigger a resend while the client clock stays held.
 A fake-clock row can still end the try first by moving its fake after the code arms the timer.
 No verdict depends on elapsed duration.
 A row that drops a write and needs the real-clock bound to send it again keeps that bound, its shorter `WithResentWriteWait` included, whatever its clock.
-Such a row requires at least one resend and no exact number of tries, and it must not set `withoutRealClockBound`.
-Every other row whose verdict the real-clock bound could change sets `withoutRealClockBound` on the context it passes, whether it moves its clock or not.
+Such a row requires at least one resend and no exact number of tries, and it must not set `WithoutRealClockBound`.
+Every other row whose verdict the real-clock bound could change sets `WithoutRealClockBound` on the context it passes, whether it moves its clock or not.
 Such a row counts tries, reads a deadline, moves its fake only after another fact, or drops no write and compares its requests exactly.
-`withoutRealClockBound` turns the real-clock bound off on a clock other than the real one, so only the row's own move, an answer or the give-up ends a try.
+`WithoutRealClockBound` turns the real-clock bound off on a clock other than the real one, so only the row's own move, an answer or the give-up ends a try.
 Without it, a stall of the wall clock between a send and the row's move lets the real-clock bound end the try, and the row then counts a send or reads a deadline that correct code does not make.
+A test outside `internal/bus` whose row opens a bucket through the bus follows the same rule with `bus.WithoutRealClockBound`, as `TestAKnownBucketCreateSentAgainWaitsTheOpenWait` in `internal/session` does.
 
 No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
