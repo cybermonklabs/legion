@@ -21,9 +21,11 @@ import (
 // is set by what a rebuild costs. REINDEX INDEX CONCURRENTLY of every partition's index of a
 // corpus of two-thirds of today's searchable items took 10.3-11.0 s for each partition of about
 // 25,000 rows and 118 s for the largest, of 156,780, with the backend on the CPU for over 99% of
-// each, and 1,200 s for a copy of the largest at ten times its rows. At ten times today's items a
-// pass over every index comes to about fifty minutes of one core, which once a day is under 4% of
-// one core over the day.
+// each, and 1,200 s for a copy of the largest at ten times its rows. At ten times today's items
+// that per-project part of a pass comes to about fifty minutes of one core, which once a day is
+// under 4% of one core over the day. Those measurements predate the public keyword table: what
+// rebuilding its indexes, and pruning it first, adds to a pass is not measured, so the figures
+// cover the per-project part of a pass and not the whole of it.
 const SearchKeywordRebuildInterval = 24 * time.Hour
 
 // searchKeywordRebuildHoldOptions are the scheduled rebuild's hold's TTL, renewal and margin, the
@@ -50,6 +52,7 @@ const (
 	searchKeywordRebuildRebuiltLine   = "dispatch: keyword index rebuilt"
 	searchKeywordRebuildFailedLine    = "dispatch: keyword index rebuild failed"
 	searchKeywordRebuildLeftoverLine  = "dispatch: dropped an unfinished keyword index rebuild's leftover"
+	searchKeywordRebuildPrunedLine    = "dispatch: pruned the public keyword table's rows of projects that are not public"
 	searchKeywordRebuildPassFailsLine = "dispatch: the keyword indexes' scheduled rebuild pass failed; it tries again"
 )
 
@@ -259,14 +262,27 @@ func (r *searchKeywordRebuilder) pass(ctx context.Context) (time.Duration, error
 	return wait, nil
 }
 
-// rebuild runs one index's rebuild and records it. Only a failure to record answers an error:
-// a failed rebuild is recorded as failed and logged.
+// rebuild runs one index's rebuild and records it. Before an index of the public keyword table, it
+// deletes that table's rows of every project that is not public now (store.PruneKeywordPublicRows),
+// so that the rebuild counts none of them. Only a failure to record answers an error: a failed
+// prune or rebuild is recorded as failed and logged.
 func (r *searchKeywordRebuilder) rebuild(ctx context.Context, compaction *pgxpool.Pool, rebuild store.KeywordRebuild) error {
 	started := r.clock.Now()
 	if err := store.StartKeywordRebuild(ctx, r.cfg.Store.Pool, rebuild.Index, started); err != nil {
 		return err
 	}
-	failed := store.RebuildKeywordIndex(ctx, compaction, rebuild.Index)
+	var failed error
+	if rebuild.Table == store.SearchKeywordPublicTable {
+		pruned, err := store.PruneKeywordPublicRows(ctx, r.cfg.Store.Pool)
+		if err != nil {
+			failed = err
+		} else if pruned > 0 {
+			r.logger.Info(searchKeywordRebuildPrunedLine, "table", rebuild.Table, "rows", pruned)
+		}
+	}
+	if failed == nil {
+		failed = store.RebuildKeywordIndex(ctx, compaction, rebuild.Index)
+	}
 	if failed != nil && ctx.Err() != nil {
 		// The hold was lost or the process is ending: the next holder records the row it left
 		// running as failed (store.ObserveKeywordIndexes) and drops the leftover.

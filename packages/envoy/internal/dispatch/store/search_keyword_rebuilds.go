@@ -13,20 +13,27 @@ import (
 // The keyword indexes' scheduled rebuild. A bm25 index's word statistics may still count a row
 // that left a reader's access or was deleted until the index is rebuilt (spec R2's exception), so
 // one process of all those serving the database rebuilds each bm25 index of the keyword table's
-// partitions with REINDEX INDEX CONCURRENTLY on a fixed schedule, under the duty hold
-// SearchKeywordRebuildHold (api.RunSearchKeywordRebuild), and records each index's newest rebuild
-// in search_keyword_rebuilds (20261210170000).
+// partitions, and of the public keyword table, with REINDEX INDEX CONCURRENTLY on a fixed schedule,
+// under the duty hold SearchKeywordRebuildHold (api.RunSearchKeywordRebuild), and records each
+// index's newest rebuild in search_keyword_rebuilds (20261210170000).
 
 // SearchKeywordRebuildHold is the duty hold the keyword indexes' scheduled rebuild runs under in a
 // serving process, one process at a time (duty.TryHold).
 const SearchKeywordRebuildHold = "search-keyword-rebuild"
 
 // SearchKeywordTable is the keyword table whose partitions' bm25 indexes the scheduled rebuild
-// keeps. Where the table does not exist, the rebuild finds no index and does nothing.
+// keeps. Where the table does not exist, the rebuild finds no index of it and does nothing for it.
 const SearchKeywordTable = "public.search_items_bm25"
 
-// KeywordIndex is one bm25 index of a partition of SearchKeywordTable, by schema-qualified name,
-// with its partition's.
+// SearchKeywordPublicTable is the table of the public projects' rows, one per row, whose bm25
+// indexes count only rows that every reader of every public project may read; the scheduled
+// rebuild keeps its indexes too, and first deletes its rows of every project that is not public
+// now (PruneKeywordPublicRows), so that a rebuild counts none of them. Where the table does not
+// exist, the rebuild finds no index of it and does nothing for it.
+const SearchKeywordPublicTable = "public.search_items_bm25_public"
+
+// KeywordIndex is one bm25 index the scheduled rebuild keeps, by schema-qualified name, with its
+// table's: a partition of SearchKeywordTable, or SearchKeywordPublicTable.
 type KeywordIndex struct {
 	Index string
 	Table string
@@ -56,34 +63,38 @@ const (
 // keywordIndexErrorBytes bounds the error text a failed rebuild records.
 const keywordIndexErrorBytes = 1000
 
-// keywordIndexesQuery lists the valid bm25 indexes of the direct partitions of $1, by name.
+// keywordIndexesQuery lists the valid bm25 indexes of the direct partitions of $1 and of the table
+// $2, by name.
 const keywordIndexesQuery = `select format('%I.%I', ni.nspname, ci.relname), format('%I.%I', nt.nspname, ct.relname)
-  from pg_inherits h
-  join pg_class ct on ct.oid = h.inhrelid
+  from pg_index i
+  join pg_class ct on ct.oid = i.indrelid
   join pg_namespace nt on nt.oid = ct.relnamespace
-  join pg_index i on i.indrelid = ct.oid
   join pg_class ci on ci.oid = i.indexrelid and ci.relkind = 'i'
   join pg_namespace ni on ni.oid = ci.relnamespace
   join pg_am am on am.oid = ci.relam and am.amname = 'bm25'
- where h.inhparent = to_regclass($1) and i.indisvalid
+ where (ct.oid in (select h.inhrelid from pg_inherits h where h.inhparent = to_regclass($1))
+        or ct.oid = to_regclass($2))
+   and i.indisvalid
  order by 1`
 
 // keywordLeftoversQuery lists the invalid indexes a REINDEX INDEX CONCURRENTLY that did not finish
-// left on the partitions of $1: PostgreSQL names the index it builds <index>_ccnew, with a digit
-// after it where that name is taken, and leaves it invalid when the rebuild fails or is cancelled.
+// left on the partitions of $1 or on the table $2: PostgreSQL names the index it builds
+// <index>_ccnew, with a digit after it where that name is taken, and leaves it invalid when the
+// rebuild fails or is cancelled.
 const keywordLeftoversQuery = `select format('%I.%I', ni.nspname, ci.relname)
-  from pg_inherits h
-  join pg_index i on i.indrelid = h.inhrelid
+  from pg_index i
   join pg_class ci on ci.oid = i.indexrelid and ci.relkind = 'i'
   join pg_namespace ni on ni.oid = ci.relnamespace
   join pg_am am on am.oid = ci.relam and am.amname = 'bm25'
- where h.inhparent = to_regclass($1) and not i.indisvalid and ci.relname ~ '_ccnew[0-9]*$'
+ where (i.indrelid in (select h.inhrelid from pg_inherits h where h.inhparent = to_regclass($1))
+        or i.indrelid = to_regclass($2))
+   and not i.indisvalid and ci.relname ~ '_ccnew[0-9]*$'
  order by 1`
 
-// KeywordIndexes lists the valid bm25 indexes of SearchKeywordTable's partitions, by name; none
-// where the table does not exist.
+// KeywordIndexes lists the valid bm25 indexes of SearchKeywordTable's partitions and of
+// SearchKeywordPublicTable, by name; none of a table that does not exist.
 func KeywordIndexes(ctx context.Context, db *Pool) ([]KeywordIndex, error) {
-	rows, err := db.Query(ctx, keywordIndexesQuery, SearchKeywordTable)
+	rows, err := db.Query(ctx, keywordIndexesQuery, SearchKeywordTable, SearchKeywordPublicTable)
 	if err != nil {
 		return nil, fmt.Errorf("list the keyword indexes: %w", err)
 	}
@@ -98,9 +109,9 @@ func KeywordIndexes(ctx context.Context, db *Pool) ([]KeywordIndex, error) {
 }
 
 // KeywordLeftovers lists the invalid indexes an unfinished rebuild left on SearchKeywordTable's
-// partitions (keywordLeftoversQuery).
+// partitions or on SearchKeywordPublicTable (keywordLeftoversQuery).
 func KeywordLeftovers(ctx context.Context, db *Pool) ([]string, error) {
-	rows, err := db.Query(ctx, keywordLeftoversQuery, SearchKeywordTable)
+	rows, err := db.Query(ctx, keywordLeftoversQuery, SearchKeywordTable, SearchKeywordPublicTable)
 	if err != nil {
 		return nil, fmt.Errorf("list the keyword indexes' leftovers: %w", err)
 	}
@@ -109,6 +120,41 @@ func KeywordLeftovers(ctx context.Context, db *Pool) ([]string, error) {
 		return nil, fmt.Errorf("list the keyword indexes' leftovers: %w", err)
 	}
 	return leftovers, nil
+}
+
+// PruneKeywordPublicRows deletes SearchKeywordPublicTable's rows of every project that is not
+// public now, so that the rebuild of its indexes that follows counts none of them, and answers how
+// many it deleted; none where the table does not exist. It runs in a transaction of its own, on
+// one connection, and takes the lock every writer of search_items takes (lockSearchItemsQuery)
+// before it deletes: a writer that keeps the public table's rows in its batch then never writes
+// or deletes one of them between the prune's read of the projects and its commit, and the two
+// never wait on each other's rows in opposite orders. It commits before it answers, so the rebuild
+// that follows, whose snapshot is taken after, indexes none of the rows it deleted.
+func PruneKeywordPublicRows(ctx context.Context, db *Pool) (int64, error) {
+	var pruned int64
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `select to_regclass($1) is not null`, SearchKeywordPublicTable).Scan(&exists); err != nil {
+			return fmt.Errorf("find the public keyword table: %w", err)
+		}
+		if !exists {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
+			return fmt.Errorf("take the search items lock to prune the public keyword table: %w", err)
+		}
+		tag, err := tx.Exec(ctx, `delete from `+SearchKeywordPublicTable+` x
+		where not exists (select from public.projects p where p.key = x.project_key and p.visibility = 'public')`)
+		if err != nil {
+			return fmt.Errorf("prune the public keyword table: %w", err)
+		}
+		pruned = tag.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return pruned, nil
 }
 
 // KeywordRebuilds reads every row of search_keyword_rebuilds, by index name.

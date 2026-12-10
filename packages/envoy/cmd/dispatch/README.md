@@ -3192,11 +3192,16 @@ A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass siz
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
-**The keyword indexes' scheduled rebuild** (`api.RunSearchKeywordRebuild`) rebuilds each `bm25` index of the keyword table's partitions (`store.SearchKeywordTable`) with `REINDEX INDEX CONCURRENTLY`, once a day an index (`api.SearchKeywordRebuildInterval`), since such an index's word statistics may still count a row that left a reader's access or was deleted until it is rebuilt.
+**The keyword indexes' scheduled rebuild** (`api.RunSearchKeywordRebuild`) rebuilds the keyword tables' physical `bm25` indexes with `REINDEX INDEX CONCURRENTLY`.
+It covers `store.SearchKeywordTable`'s partitions and the nonpartitioned `store.SearchKeywordPublicTable`.
+Each index is rebuilt once a day (`api.SearchKeywordRebuildInterval`).
+A departed or deleted row can remain in an index's word statistics until that rebuild.
 One process holds the hold `search-keyword-rebuild` (TTL 15 s, renewed every 5 s, lost 2 s before it lapses) on the shared pool, and every other process tries for it every minute.
 Each pass drops the invalid `<index>_ccnew` an unfinished rebuild left, records each index it sees for the first time in `search_keyword_rebuilds` (due one interval later), rebuilds each index whose newest rebuild is an interval old, oldest first and one at a time, on a connection of the compaction pool named `dispatch-keyword-rebuild` with no statement bound and a lock wait of 60 s, and records each rebuild's start, end and outcome there; a failed rebuild is tried again an hour later.
 The holder waits for the next index due, 10 minutes at most, so a new partition's index is seen within 10 minutes; the schedule counts from the record, so a restart or another holder does not rebuild every index again.
-Where the keyword table does not exist, each pass finds no index and does nothing.
+Before rebuilding a public index, it deletes the public table's rows of projects that are no longer public.
+This lets the rebuild remove those rows from its word statistics.
+Each table that does not exist contributes no index and needs no work.
 It reserves no connection of the lease pool, and opens no connection beyond the compaction pool's two.
 
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
