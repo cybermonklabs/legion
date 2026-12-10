@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -251,7 +252,7 @@ const ParentAttribute = "parent"
 func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) error {
 	switch attr.Kind {
 	case BlockAttributeString, BlockAttributeBool, BlockAttributeEnum, BlockAttributeStringList,
-		BlockAttributeBlockList, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk:
+		BlockAttributeBlockList, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeMinutes:
 	default:
 		return fmt.Errorf("type %q attribute %q has unknown kind %q", typeName, name, attr.Kind)
 	}
@@ -314,6 +315,10 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 	case BlockAttributeBool:
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("must be a bool, got %T", value)
+		}
+	case BlockAttributeMinutes:
+		if _, ok := minutesAttributeValue(value); !ok {
+			return fmt.Errorf("attribute %q must be a non-negative safe whole number of minutes", name)
 		}
 	case BlockAttributeEnum:
 		text, ok := value.(string)
@@ -429,6 +434,51 @@ func validateBlockPointerValues(values []string) error {
 	return nil
 }
 
+// Minutes use the integer domain JavaScript can hold exactly, including zero. coreNumber also
+// reads the numeric representations JSON and Yjs give back; neither changes the minute count.
+const maxWholeMinutes = 9_007_199_254_740_991
+
+func minutesAttributeValue(value any) (float64, bool) {
+	n, ok := coreNumber(value)
+	if !ok || !(n >= 0 && n <= maxWholeMinutes && math.Trunc(n) == n) {
+		return 0, false
+	}
+	if n == 0 {
+		return 0, true // Normalize negative zero as JavaScript's written form does.
+	}
+	return n, true
+}
+
+var minutesAttributePattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
+
+// parseMinutesAttributeValue is the one reader of written minutes: hours, minutes, or both,
+// without signs, spaces, fractions or days. The editor's minutes-attribute.ts uses the same grammar.
+func parseMinutesAttributeValue(name, raw string) (float64, error) {
+	if raw == "" || !minutesAttributePattern.MatchString(raw) {
+		return 0, fmt.Errorf("attribute %q must use whole hours and minutes (45m, 2h or 1h30m)", name)
+	}
+	hours, minutes, hasHours := strings.Cut(raw, "h")
+	if !hasHours {
+		minutes, hours = hours, ""
+	}
+	var total uint64
+	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
+		if digits == "" {
+			continue
+		}
+		scale := uint64(1)
+		if index == 0 {
+			scale = 60
+		}
+		part, err := strconv.ParseUint(digits, 10, 53)
+		if err != nil || part > (maxWholeMinutes-total)/scale {
+			return 0, fmt.Errorf("attribute %q exceeds the safe whole-minute range", name)
+		}
+		total += part * scale
+	}
+	return float64(total), nil
+}
+
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	text, ok := raw.(string)
 	if !ok {
@@ -446,6 +496,8 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 			return nil, fmt.Errorf("must be true or false")
 		}
 		return value, nil
+	case BlockAttributeMinutes:
+		return parseMinutesAttributeValue(name, text)
 	case BlockAttributeStringList:
 		var value []string
 		if err := json.Unmarshal([]byte(text), &value); err != nil {
@@ -684,6 +736,15 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 			return "", fmt.Errorf("%w: typed block %q attribute %q must be a bool", ErrSchema, blockType, name)
 		}
 		return strconv.FormatBool(flag), nil
+	case BlockAttributeMinutes:
+		minutes, ok := minutesAttributeValue(value)
+		if !ok {
+			return "", fmt.Errorf("%w: typed block %q attribute %q must be a non-negative safe whole number of minutes", ErrSchema, blockType, name)
+		}
+		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
+		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
+		encoded = append(encoded, 'm')
+		return string(encoded), nil
 	case BlockAttributeStringList:
 		items, ok := stringSlice(value)
 		if !ok {
