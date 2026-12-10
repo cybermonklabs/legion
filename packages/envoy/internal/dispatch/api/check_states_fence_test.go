@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -595,7 +596,7 @@ func TestATestHandoffDoesNotWaitForAMarkMadeAfterItsStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the earlier writer: %v", err)
 		}
-		t.Cleanup(func() { _ = earlier.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = earlier.Rollback(context.Background()) })
 		var earlierMark int64
 		if err := earlier.QueryRow(ctx, `insert into check_states_owed (issue_key, due_at) values ($1, now()) returning id`, rig.issue).Scan(&earlierMark); err != nil {
 			t.Fatalf("mark the issue in the earlier writer: %v", err)
