@@ -418,10 +418,8 @@ type inboxQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// myAnswersQuery is the offset page GET /api/v1/me/answers and
-// GET /api/v1/people/{login}/nodes each answer: the page, and nothing else. Neither route
-// takes a kind, a filter or a traversal from its caller, so this struct is the whole of what
-// either reads (answers.go's parseMyAnswersPage, which both parse their page with).
+// myAnswersQuery is GET /api/v1/people/{login}/nodes's offset page.
+// That route takes no history filters or traversal from its caller.
 type myAnswersQuery struct {
 	// Limit is the page size, 1 to 200, default 50.
 	Limit int `query:"limit"`
@@ -541,6 +539,8 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
+	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	CommandOutcomes bool `query:"command_outcomes"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
 	// 400 INVALID_QUERY, and one after the cut answers no items.

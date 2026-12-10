@@ -1,0 +1,114 @@
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "quality/npm/bun.lock",
+        "quality/npm/package.json",
+    ],
+    visibility = [
+        "//tools/quality/internal/tools:__pkg__",
+    ],
+)
+
+# The module files go.work names, for the test that runs go list (textcheck_go_list_test) and
+# for //:go_work, the go.mod the model manifest's test validates, and the two a cache key of the
+# envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs).
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = [
+        "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+    ],
+)
+
+# The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
+# //tools/bazelci's packages read beside their own directory (`../testdata` or
+# `../../testdata`), each named in the data of that test. The glob leaves out capture-ws and
+# capture-ext, the two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to
+# write those fixtures: .bazelrc's --deleted_packages makes their files plain files of this
+# package, and no test reads them.
+# keep
+filegroup(
+    name = "bazelci_testdata",
+    srcs = glob(
+        ["bazelci/testdata/**"],
+        exclude = [
+            "bazelci/testdata/capture-ext/**",
+            "bazelci/testdata/capture-ws/**",
+        ],
+    ),
+    visibility = ["//tools/bazelci:__subpackages__"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//tools/bazelci/bep:all_files",
+        "//tools/bazelci/bucket:all_files",
+        "//tools/bazelci/bucket/bucketfake:all_files",
+        "//tools/bazelci/bytehours:all_files",
+        "//tools/bazelci/cmd/bazel-cache:all_files",
+        "//tools/bazelci/cmd/bazel-capture:all_files",
+        "//tools/bazelci/cmd/bazel-replay:all_files",
+        "//tools/bazelci/cmd/bazel-s3proxy:all_files",
+        "//tools/bazelci/cmd/bazel-sweep:all_files",
+        "//tools/bazelci/execlog:all_files",
+        "//tools/bazelci/github:all_files",
+        "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/s3record:all_files",
+        "//tools/internal/testcheckout:all_files",
+        "//tools/models/cmd/models:all_files",
+        "//tools/models/internal/buildjob:all_files",
+        "//tools/models/internal/checker:all_files",
+        "//tools/models/internal/manifest:all_files",
+        "//tools/models/internal/modeltools:all_files",
+        "//tools/models/internal/report:all_files",
+        "//tools/models/internal/runner:all_files",
+        "//tools/models/internal/selection:all_files",
+        "//tools/models/internal/verdict:all_files",
+        "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/internal/carry:all_files",
+        "//tools/moves/internal/check:all_files",
+        "//tools/moves/internal/gitx:all_files",
+        "//tools/moves/internal/manifest:all_files",
+        "//tools/moves/internal/refuse:all_files",
+        "//tools/moves/internal/splittest:all_files",
+        "//tools/moves/internal/testrepo:all_files",
+        "//tools/moves/internal/transform:all_files",
+        "//tools/moves/internal/tsbridge:all_files",
+        "//tools/moves/internal/vcs:all_files",
+        "//tools/moves/registry:all_files",
+        "//tools/quality/cmd/quality:all_files",
+        "//tools/quality/internal/busy:all_files",
+        "//tools/quality/internal/census:all_files",
+        "//tools/quality/internal/diag:all_files",
+        "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/plant:all_files",
+        "//tools/quality/internal/replay:all_files",
+        "//tools/quality/internal/report:all_files",
+        "//tools/quality/internal/run:all_files",
+        "//tools/quality/internal/runs:all_files",
+        "//tools/quality/internal/testgit:all_files",
+        "//tools/quality/internal/textout:all_files",
+        "//tools/quality/internal/tools:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

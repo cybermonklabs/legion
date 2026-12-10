@@ -768,14 +768,14 @@ type WorkspaceWork struct {
 const StartAtBranchTimeout = 2 * time.Minute
 
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
-// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
-// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
-// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
-// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
-// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
-// merged head: without it the start cannot tell that pull request's commits from work only the
-// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
-// no start.
+// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
+// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
+// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
+// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
+// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
+// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
+// without it the start cannot tell that pull request's commits from work only the workspace holds,
+// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`
@@ -1203,14 +1203,18 @@ const (
 // concatenates them into exactly one text (ComposePrompt), which the agent reads from the one
 // file its one `--append-system-prompt` names — one, because a second occurrence of the flag
 // replaces the first rather than adding to it: the role prompt files, the
-// sentence that tells the agent which claim it is, the operator's deployment instructions, and
-// the instructions of each variant the launch runs in. VariantInstructionsPaths are the daemon's
-// own copies of those files, one per variant that names one, in the order the project's file
-// declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name none
-// and for every launch in no experiment, whose prompt ends at the deployment's own.
+// sentence that tells the agent which claim it is, an owner's plan guidance, the operator's
+// deployment instructions, and the instructions of each variant the launch runs in.
+// PlanGuidancePath is the daemon's own copy of the deployment's plan guidance
+// (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for every
+// launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies of
+// the variants' instructions files, one per variant that names one, in the order the project's
+// file declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name
+// none and for every launch in no experiment, whose prompt ends at the deployment's own.
 type PromptParts struct {
 	RolePromptPaths            []string
 	Addressing                 string
+	PlanGuidancePath           string
 	DeploymentInstructionsPath string
 	VariantInstructionsPaths   []string
 }
