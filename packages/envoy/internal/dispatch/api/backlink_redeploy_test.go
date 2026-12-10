@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,7 +65,7 @@ func startBaseServer(t *testing.T, binary string, database *store.Store, setting
 	}, settings...)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
+	testcleanup.Add(t, transport.CloseIdleConnections)
 	server := &baseServer{process: cmdtest.Start(t, "the base's Dispatch server", cmd), port: held.Port, client: &http.Client{Transport: transport}}
 	server.process.WaitForOutput(t, `msg="dispatch: listening" addr=127.0.0.1:`+strconv.Itoa(held.Port))
 	testwait.Until(t, "the base's Dispatch server to answer /healthz", func() (string, bool) {

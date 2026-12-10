@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,7 +77,7 @@ func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t
 		t.Fatalf("start backlink_count view: %+v", *refusal)
 	}
 	stopOnCleanup(t, "backlink_count", running)
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 
 	testwait.Receive(t, "the backlink_count subscription to reach its initial SendWait", stream.entered)
 	rig.listening(t)

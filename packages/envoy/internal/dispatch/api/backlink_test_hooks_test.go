@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -100,7 +101,7 @@ func TestTheNodeVisibilityHookKeepsAConcurrentWritersStateAndAttributes(t *testi
 	backend := rig.callBackend(t, ctx)
 	answered := make(chan error, 1)
 	finished := make(chan struct{})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		release()
 		testwait.Receive(t, "the visibility request to finish during cleanup", finished)
 	})

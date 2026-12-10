@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The route's half of refs's checks of a catalog change (refs, backlink_definition_test.go):
@@ -279,7 +280,7 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 	rig.identity = fresh
 	rig.deps.BacklinkCounts = fresh
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), rig.deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), rig.deps).Wait)
 	rig.handler = mux
 	requireRouteKeeps(t, rig, logged, "the fresh identity's first serving reads after Refresh")
 	if after := catalogRouteProgress(t, rig); after != before {

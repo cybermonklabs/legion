@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -453,7 +454,7 @@ func TestBacklinkCountView(t *testing.T) {
 		host := rig.issue(t, "ACME", "Discussion host", nil)
 		rig.settle(t)
 		other := httptest.NewServer(secondProcessHandler(t, rig.database))
-		t.Cleanup(other.Close)
+		testcleanup.Add(t, other.Close)
 		here := rig.dial(t, asUser("alice"))
 		there := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(other.URL, "http")+"/ws/live", asUser("bob")).servedBy(rig.database).read()
 		here.subscribeBacklink(t, "here", target)
@@ -670,7 +671,7 @@ func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
 			t.Fatalf("the stored read of %s on a process that holds no definition answers %s, want null", target, got)
 		}
 		served := httptest.NewServer(bare)
-		t.Cleanup(served.Close)
+		testcleanup.Add(t, served.Close)
 		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(served.URL, "http")+"/ws/live", asUser("alice")).servedBy(rig.database).read()
 		client.send(t, backlinkSubscribe(t, "b", target))
 		requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, "null")
@@ -830,7 +831,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		read, proceed := make(chan struct{}), make(chan struct{})
 		rig, target, client := newTarget(t, testServerOptions{})
 		release := sync.OnceFunc(func() { close(proceed) })
-		t.Cleanup(release)
+		testcleanup.Add(t, release)
 		var once sync.Once
 		hook := func(int) (func(), error) {
 			var after func()
@@ -858,7 +859,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		retrying, proceed := make(chan struct{}), make(chan struct{})
 		rig, target, client := newTarget(t, testServerOptions{})
 		release := sync.OnceFunc(func() { close(proceed) })
-		t.Cleanup(release)
+		testcleanup.Add(t, release)
 		var reads atomic.Int64
 		hook := func(int) (func(), error) {
 			switch reads.Add(1) {

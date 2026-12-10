@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // baseAnswersWorld is one state the reads of TestEveryReadWithoutTheOptionAnswersAsTheBaseServer
@@ -149,7 +150,7 @@ func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 	if err != nil {
 		t.Fatalf("open the copy: %v", err)
 	}
-	t.Cleanup(clone.Pool.Close)
+	testcleanup.Add(t, clone.Pool.Close)
 	return clone
 }
 
