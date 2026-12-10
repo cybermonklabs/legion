@@ -1782,7 +1782,7 @@
         "a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox @pr": 10.07
       },
       "held-sends.e2e.ts": {
-        "a docked Conversation send refused while the reader is on the Inbox is there on the return @pr": 2.09,
+        "a docked Conversation send refused while the reader is on the Inbox is there on the return": 2.09,
         "a docked Reply on a different comment redirects onto the one whose refusal it holds": 2.1,
         "a thread's own reply refused after the reader left it past the deadline is there when the thread opens again": 3.7,
         "an Agents row send refused while the reader is on the Inbox is there on the return": 2.75

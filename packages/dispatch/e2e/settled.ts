@@ -80,9 +80,9 @@ const landingTimeoutMs = 1_000;
 const landingCompletionTimeoutMs = landingTimeoutMs + 250;
 const postTrialTimeoutMs = 40_000;
 
-/** How long a wait after the trial may take: its own bound, capped by the time left before
- *  `deadline`. Less than one probe window counts as none. A watchdog capped to the deadline can
- *  fire a few milliseconds before `performance.now()` reaches it, and a probe given that
+/** How long a probe or a click after the trial may take: its own bound, capped by the time left
+ *  before `deadline`. Less than one probe window counts as none. A watchdog capped to the deadline
+ *  can fire a few milliseconds before `performance.now()` reaches it, and a probe given that
  *  remainder measures no silence, so it may not name a stopped renderer. */
 function remainingTime(deadline: number, timeoutMs: number): number {
   const left = Math.floor(deadline - performance.now());
@@ -258,13 +258,15 @@ export async function clickExpandedControl(
       performance.now() + (beforeDispatch ? 0 : expectTimeout)
     );
     do {
-      const landingWaitMs = remainingTime(deadline, landingTimeoutMs);
-      if (landingWaitMs === 0) break;
+      // A state read measures what it reads in any time, so it takes whatever time is left. One
+      // reading of the clock gives both its timeout and its watchdog.
+      const leftMs = Math.floor(deadline - performance.now());
+      if (leftMs < 1) break;
       const reached = await settlesWithin(
         expect(expectedElement).toHaveAttribute("aria-expanded", expectedAttribute, {
-          timeout: landingWaitMs,
+          timeout: Math.min(landingTimeoutMs, leftMs),
         }),
-        remainingTime(deadline, landingCompletionTimeoutMs)
+        Math.min(landingCompletionTimeoutMs, leftMs)
       );
       if (reached.state === "finished") return;
 

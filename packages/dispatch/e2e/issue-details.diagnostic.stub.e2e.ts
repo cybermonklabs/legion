@@ -470,3 +470,47 @@ test("a held control with slow answering probes keeps the generic helper's post-
   }
   await expect(button).toHaveAttribute("data-clicks", "0");
 });
+
+// SLOW(>=2s): A held control opens on its retry 39.1 s after its trial, under 1 s before the 40 s post-trial deadline.
+test("clickExpandedControl passes a held control that its retry opens in the last second before the post-trial deadline @pr", async ({
+  page,
+}) => {
+  await drawDetails(page);
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const click = button.click.bind(button);
+  let trialPassedAt: number | undefined;
+  button.click = async (options) => {
+    await click(options);
+    if (!options?.trial) return;
+    trialPassedAt = Date.now();
+    await button.evaluate((element) => {
+      element.setAttribute("disabled", "");
+      setTimeout(() => element.removeAttribute("disabled"), 39_100);
+    });
+  };
+
+  const originalEvaluate = page.evaluate;
+  const evaluate = page.evaluate.bind(page);
+  let queued = false;
+  page.evaluate = (async (...args: Parameters<Page["evaluate"]>) => {
+    if (trialPassedAt !== undefined && !queued) {
+      queued = true;
+      // 9 s of real renderer work ahead of the first probe after the trial starts the retry late
+      // enough that the deadline caps it, so the retry's click lands in the last second.
+      void evaluate(() => {
+        const until = performance.now() + 9_000;
+        while (performance.now() < until) {
+          // The renderer is busy, but answers the queued probe inside its 15 s silence bound.
+        }
+      }).catch(() => undefined);
+    }
+    return evaluate(...args);
+  }) as Page["evaluate"];
+  try {
+    await clickExpandedControl("Details", button, "open");
+  } finally {
+    page.evaluate = originalEvaluate;
+  }
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await expect(button).toHaveAttribute("data-clicks", "1");
+});
