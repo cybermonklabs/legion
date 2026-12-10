@@ -1,10 +1,11 @@
 kind: Changed
 body: |-
-    Plugin interface version 9: the role-claim bridge marks every Legion controller's process
+    Plugin interface version 10: the role-claim bridge marks every Legion controller's process
     (`controllerProcess`) and carries that controller's notice read-back, which pi-envoy reads.
     The redundant watchedWorkflowsRoleOwned bridge flag is removed; controllerProcess also removes
     legacy watched-workflow interests before restoring a resumed controller's other interests.
-    Install it with the `@sjawhar/pi-legion` released beside it.
+    Version 9, the release before it, still carries watchedWorkflowsRoleOwned, so a pi-legion at
+    version 9 is refused beside it. Install it with the `@sjawhar/pi-legion` released beside it.
 time: 2026-12-04T19:43:25Z
 custom:
     Issue: pr7332
