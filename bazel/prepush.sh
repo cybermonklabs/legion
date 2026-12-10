@@ -1,0 +1,764 @@
+#!/usr/bin/env bash
+# bazel/prepush.sh <commit> <default-branch-ref>: the check of one commit before a push, on the
+# selection CI makes for that commit on `main`. The push step runs it for each pushed commit
+# (packages/daemon/docker/githooks/prepush-check, whose header holds the contract this script
+# meets: its arguments, working directory, standard input, environment, statuses, worktrees and
+# native failure records), and a person can run it the same way from the root of a checkout.
+#
+# H and B. H is <commit>. B is `git merge-base H <ref>` where <ref> names a commit here and the
+# two share history. Otherwise the run has no base, and NO_BASE_REASON says why: no ref was given,
+# the ref names no commit here, or H and the ref's commit have no common ancestor. A failed
+# merge-base is incomplete, not a missing base. H is checked out alone, detached, in a private
+# worktree, <PREPUSH_SCRATCH_PARENT>/prepush.<random>/worktrees/head, so nothing of the caller's
+# working tree, index or uncommitted files is read, and every command runs there. Every git
+# command is bounded, and runs with the caller's eight Git context variables cleared; Git's
+# runtime settings (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n, GIT_CONFIG_VALUE_n) pass through.
+#
+# The selection is H's own, through the route of ci.yaml's first job (`changes`) and the verbs of
+# H's bazel/bazel-select.sh, whose header documents each verb and every field of effective.json.
+# This script selects nothing and lists no check of its own:
+#   event-fields --local   the fixed local event, a pull request with no labels;
+#   plan                   with BASE and HEAD, or in the no-base mode with NO_BASE_REASON;
+#   bazel/affected.sh B H  in the plan's query mode, with H's bazel-diff;
+#   answer                 with OUTCOMES, as the select step runs it;
+#   effective              what CI runs on that answer, effective.json.
+# A selection that fails, fails open (selector_failed) or answers for another head, base or event
+# is incomplete, and no check runs.
+#
+# The checks. Those that run are effective.json's pairs that are admitted and complete: each
+# bazel-test step CI runs on this answer, on its leg, the bazel-test steps of the jobs CI runs on
+# every change (always_run) among them. The pairs of one invocation and one environment are one
+# group, and each group is one Bazel command: the invocation verb's argv with --keep_going, the
+# cache's output base, --batch, a compact execution log and a profile, in the pair's env: (its
+# workflow's, its sub-job's and its step's), with LEGION_TEST_RUNTIME_ID the runtime-id verb's
+# value for the pair's workflow (effective.json's runtime_id) and, with no B, CI_COMPARISON_KIND=none,
+# the no-base fact (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). A pair that is
+# not admitted does not run: a slow lane that a pull request without its label holds back, a job
+# CI does not start on this answer. Nor does any step that only CI runs. A plain `run:` step of an
+# always_run job (the lint job's shell steps) is no Bazel target, so it does not run here either:
+# each prints `prepush <H>: not run here: <job>/<step name> (<why>)`, and the commit's verdict is
+# incomplete while any such step remains. A pair CI runs whose invocation or admission this run
+# cannot read is incomplete, with its reason.
+#
+# Bazel. Bazel and bazelisk are H's pins, installed by H's .github/actions/setup-bazel/bootstrap.sh
+# (setup_bazel_install, with bazel-diff in the query mode) as CI installs them, into a cache that
+# outlives the push: $PREPUSH_CACHE, else ${XDG_CACHE_HOME:-$HOME/.cache}/legion-prepush, keyed by
+# H's pin files. Since that cache outlives the push, the install reuses a cached binary once it
+# matches its row, and fetches only what is missing. Every Bazel command, those of the selection
+# among them, runs in batch mode on that cache's one output base, with its disk and repository
+# caches and no system or home rc file.
+#
+# Verdicts come from native results alone. H's //tools/bazelci/cmd/bazel-cache, built with that
+# Bazel, reads each group's BEP: `verdict --command <command> --requested <targets>
+# --follow --failure-marker <group>/native-failures <bep>` on Linux, while Bazel runs, so each
+# failed check is recorded as it happens; the same reading of the finished BEP elsewhere. Statuses:
+#   0  PASS: every requested check passed, and nothing is incomplete;
+#   1  FAIL: a group's build events show a failed check. A known FAIL outranks anything incomplete;
+#   3  INCOMPLETE: no B; a plain step not run; a selection or a preparation that failed; a result
+#      that is missing, unreadable or cancelled; an interruption; or a Bazel exit other than 0, exit
+#      1 among them, with no failed check in its build events;
+#   2  usage.
+# It prints on standard error alone: H and B, or why there is no B; each group with its target
+# count and verdict, and each target's native verdict; each step not run; the evidence directory;
+# and the verdict.
+#
+# Its environment: PREPUSH_SCRATCH_PARENT (default $TMPDIR, else /tmp) holds this run's directory,
+# prepush.<random>, whose tmp is every child's TMPDIR; PREPUSH_FAILURE_MARKER (default
+# <that directory>/native-failures) receives each group's native failure records, which the
+# follower writes to <that directory>/groups/<n>/native-failures as each check fails and this
+# script then joins into it; PREPUSH_EVIDENCE_DIR (default <cache>/evidence/<H>/prepush.<random>)
+# receives each group's native files (bep.json, profile.json.gz, execution-log.binpb.zst,
+# verdict.json), the selection's files (select/) and bazel-diff's (affected/). Nothing else of the
+# caller's environment chooses anything: every GITHUB_*, ACTIONS_*, RUNNER_*, CI and each variable
+# the selection, the bazel-test action or this script reads as an input is taken out first. When
+# it ends it removes its worktree and its directory, unless a native failure record there may not
+# yet be joined into the marker (an interruption), where it leaves the directory and says so.
+#
+# It needs python3, PyYAML (for bazel-select.sh), jq, git and coreutils' timeout. Its harness is
+# bazel/prepush.test.sh; packages/daemon/internal/leakguard/prepush_consumer_test.go pushes commits
+# that hold it through the pod's wrappers, pre-push hook and push step.
+exec >&2
+if [ "$#" -ne 2 ]; then
+  echo 'usage: bazel/prepush.sh <commit> <default-branch-ref>'
+  exit 2
+fi
+# The caller's Git context: no Git command of this script, of H's helpers or of a check reads it.
+git_context=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS)
+unset "${git_context[@]}"
+export PYTHONDONTWRITEBYTECODE=1
+PREPUSH_GIT_COMMAND=$(command -v git) || exit 3
+PREPUSH_RM_COMMAND=$(command -v rm) || exit 3
+export PREPUSH_GIT_COMMAND PREPUSH_RM_COMMAND
+# A git command that reads metadata has 3 seconds. One that writes or removes a whole tree (the
+# checkout of H, H's helpers, which check out a base in the worktree, and the removal of the
+# worktree) has 60, inside the push step's 215-second work bound.
+tree_bound=60
+bounded_git() { timeout -k 1 3 "$PREPUSH_GIT_COMMAND" "$@"; }
+root=$(bounded_git rev-parse --show-toplevel) && [ -n "$root" ] || {
+  echo 'prepush: INCOMPLETE: the caller has no readable working repository'
+  exit 3
+}
+head=$(bounded_git rev-parse --verify --quiet --end-of-options "$1^{commit}") && [ -n "$head" ] || {
+  echo 'prepush: INCOMPLETE: the pushed object names no readable commit'
+  exit 3
+}
+echo "prepush: H=$head"
+base= no_base= tip=
+if [ -z "$2" ]; then
+  no_base='no default-branch ref was given'
+elif ! tip=$(bounded_git rev-parse --verify --quiet --end-of-options "$2^{commit}"); then
+  no_base="the default-branch ref $2 names no commit here"
+elif base=$(bounded_git merge-base "$head" "$tip"); then
+  echo "prepush: B=$base (merge base with T=$tip)"
+else
+  merge_status=$?
+  base=
+  if [ "$merge_status" -eq 1 ]; then
+    no_base="H and the default-branch tip $tip have no common ancestor"
+  else
+    echo "prepush: INCOMPLETE: merge-base preparation exited $merge_status"
+    exit 3
+  fi
+fi
+[ -z "$no_base" ] || echo "prepush: no B: $no_base"
+
+# No trap can remove anything until mktemp has returned a nonempty owned directory.
+scratch=$(mktemp -d "${PREPUSH_SCRATCH_PARENT:-${TMPDIR:-/tmp}}/prepush.XXXXXX") && [ -n "$scratch" ] || {
+  echo 'prepush: INCOMPLETE: no scratch directory could be made; nothing removed'
+  exit 3
+}
+case "$scratch" in /*) ;; *) scratch="$PWD/$scratch" ;; esac
+child=
+consumer_started=false
+preserve_scratch=false
+cleanup() {
+  local result=$? physical common entry gitdir owned cleanup_failed=false
+  # Both reads must succeed before removing a worktree, registration or directory.
+  physical=$(cd "$scratch" && pwd -P) && [ -n "$physical" ] || {
+    echo "prepush: INCOMPLETE: scratch physical path unreadable; left $scratch"
+    [ "$result" -ne 0 ] || exit 3
+    return
+  }
+  common=$(bounded_git -C "$root" rev-parse --path-format=absolute --git-common-dir) && [ -n "$common" ] || {
+    echo "prepush: INCOMPLETE: Git common directory unreadable; left $scratch"
+    [ "$result" -ne 0 ] || exit 3
+    return
+  }
+  for entry in "$common"/worktrees/*; do
+    [ -f "$entry/gitdir" ] || continue
+    IFS= read -r gitdir < "$entry/gitdir" || continue
+    case "$gitdir" in
+      "$scratch"/worktrees/*/.git | "$physical"/worktrees/*/.git)
+        owned=${gitdir%/.git}
+        timeout -k 1 "$tree_bound" "$PREPUSH_GIT_COMMAND" -C "$root" worktree remove --force --force "$owned" || true
+        if ! timeout -k 1 3 "$PREPUSH_RM_COMMAND" -rf -- "$entry"; then
+          echo "prepush: INCOMPLETE: registration left $entry"
+          cleanup_failed=true
+        fi
+        ;;
+    esac
+  done
+  if [ "$preserve_scratch" = true ] || [ -e "$scratch/retain" ] ||
+    { [ "$consumer_started" = true ] && [ ! -e "$scratch/aggregation-complete" ]; }; then
+    echo "prepush: recovery scratch retained: $scratch (groups/*/native-failures)"
+  elif ! timeout -k 1 "$tree_bound" "$PREPUSH_RM_COMMAND" -rf -- "$scratch"; then
+    echo "prepush: INCOMPLETE: scratch left $scratch"
+    cleanup_failed=true
+  fi
+  if [ "$result" -eq 0 ] && [ "$cleanup_failed" = true ]; then
+    exit 3
+  fi
+}
+stop() {
+  local child_status=0 native_marker
+  trap '' INT TERM HUP
+  # Do not erase records a killed follower has not yet aggregated, even if the disk is full.
+  preserve_scratch=true
+  touch "$scratch/retain" || true
+  if [ -n "$child" ]; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" || child_status=$?
+  fi
+  echo 'prepush: INCOMPLETE: interrupted; native records remain available for recovery'
+  # Only the consumer's exit 1 is a FAIL; no status of the checkout child is a verdict.
+  [ "$consumer_started" != true ] || [ "$child_status" -ne 1 ] || exit 1
+  for native_marker in "$scratch"/groups/*/native-failures; do
+    [ ! -s "$native_marker" ] || exit 1
+  done
+  [ ! -s "${PREPUSH_FAILURE_MARKER:-$scratch/native-failures}" ] || exit 1
+  exit 3
+}
+trap cleanup EXIT
+trap stop INT TERM HUP
+mkdir -p "$scratch/worktrees" "$scratch/bounded" "$scratch/groups" "$scratch/tmp" || exit 3
+printf '%s\n' "$head" > "$scratch/head" || exit 3
+echo "prepush: scratch=$scratch; failure marker=${PREPUSH_FAILURE_MARKER:-$scratch/native-failures}"
+# The checkout runs as the child stop ends, since bash runs a trap only after a foreground command
+# ends.
+timeout -k 1 "$tree_bound" "$PREPUSH_GIT_COMMAND" -C "$root" worktree add --quiet --detach "$scratch/worktrees/head" "$head" &
+child=$!
+wait "$child"
+checkout_status=$?
+child=
+if [ "$checkout_status" -ne 0 ]; then
+  echo "prepush: INCOMPLETE: private H worktree preparation exited $checkout_status"
+  exit 3
+fi
+# H's helpers find git and rm on PATH: these bounded wrappers come first, and embed the command
+# paths, so they hold whatever PATH or environment a helper gives its own children. The caller's
+# Git context was cleared at the top; each helper's own context and Git's runtime settings pass
+# through. These wrappers remain in the work session.
+bounded_timeout=$(command -v timeout) || exit 3
+printf '#!/usr/bin/env bash\nexec %q -k 1 %q %q "$@"\n' \
+  "$bounded_timeout" "$tree_bound" "$PREPUSH_GIT_COMMAND" > "$scratch/bounded/git"
+printf '#!/usr/bin/env bash\nexec %q -k 1 3 %q "$@"\n' \
+  "$bounded_timeout" "$PREPUSH_RM_COMMAND" > "$scratch/bounded/rm"
+chmod +x "$scratch/bounded/git" "$scratch/bounded/rm" || exit 3
+export PATH="$scratch/bounded:$PATH"
+consumer_started=true
+python3 - "$scratch" "$head" "$base" "$no_base" <<'PY' &
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+
+scratch, head, base, no_base = sys.argv[1:]
+scratch = Path(scratch)
+workspace = scratch / "worktrees/head"
+cache = Path(os.environ.get("PREPUSH_CACHE") or (Path(os.environ.get("XDG_CACHE_HOME") or
+             str(Path.home() / ".cache")) / "legion-prepush")).absolute()
+marker = Path(os.environ.get("PREPUSH_FAILURE_MARKER") or scratch / "native-failures").absolute()
+evidence = Path(os.environ.get("PREPUSH_EVIDENCE_DIR") or cache / "evidence" / head / scratch.name).absolute()
+select_dir, reached_dir, affected_dir = scratch / "select", scratch / "reached", scratch / "affected"
+active = set()
+incomplete = bool(no_base)
+failed = False
+interrupted = False
+aggregated = set()
+
+# What the selection, the bazel-test action and this script read as their inputs. A caller's value
+# of one of them, as of any GITHUB_*, ACTIONS_*, RUNNER_* or CI, would choose this run's event,
+# base, invocation or paths, so none reaches a child: this script sets those it needs.
+INPUTS = ("CI", "CI_COMPARISON_KIND", "CI_TOOLS_MANIFEST", "BASE", "HEAD", "NO_BASE_REASON",
+          "EVENT_FIELDS", "EVERY_JOB", "TWO_BUILDS_ALONE", "FORMAL_MODELS_ALONE", "OUTCOMES",
+          "BAZEL", "BAZEL_DIFF", "BAZEL_SELECT_DIR", "BAZEL_REACHED_DIR", "BAZEL_AFFECTED_DIR",
+          "COMMAND", "STARTUP_FLAGS", "FLAGS", "GO_CPU_EXEC", "LEGION_TEST_RUNTIME_ID",
+          "BAZELISK_HOME", "BAZELISK_VERIFY_SHA256", "PREPUSH_BAZEL", "PREPUSH_BAZEL_RC",
+          "PREPUSH_OUTPUT_BASE", "PREPUSH_CACHE", "PREPUSH_EVIDENCE_DIR")
+env = {name: value for name, value in os.environ.items()
+       if not name.startswith(("GITHUB_", "ACTIONS_", "RUNNER_")) and name not in INPUTS}
+env.update(TMPDIR=str(scratch / "tmp"), HEAD=head, BASE=base, EVENT_FIELDS=str(scratch / "event-fields.json"),
+           BAZEL_SELECT_DIR=str(select_dir), BAZEL_REACHED_DIR=str(reached_dir),
+           BAZEL_AFFECTED_DIR=str(affected_dir), CI_TOOLS_MANIFEST=str(workspace / ".github/ci-tools.yaml"))
+if no_base:
+    # The no-base fact every base-reading checker honours, and the plan's no-base reason.
+    env.update(NO_BASE_REASON=no_base, CI_COMPARISON_KIND="none")
+
+
+def say(text):
+    print(f"prepush: {text}", file=sys.stderr, flush=True)
+
+
+def missing(why):
+    global incomplete
+    incomplete = True
+    say(f"INCOMPLETE: {why}")
+
+
+def keep_scratch():
+    # Absence of aggregation-complete also fences cleanup when no file can be written.
+    try:
+        (scratch / "retain").touch()
+    except OSError:
+        pass
+
+
+class Stopped(Exception):
+    pass
+
+
+def stop(_number, _frame):
+    global interrupted
+    interrupted = True
+    keep_scratch()
+    raise Stopped()
+
+
+for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(signum, stop)
+
+
+def start(argv, environment=None, **options):
+    # Process groups, not new sessions: the hook can still end the entire work session.
+    process = subprocess.Popen([str(word) for word in argv], cwd=workspace,
+                               env=env if environment is None else environment,
+                               preexec_fn=os.setpgrp, **options)
+    active.add(process)
+    return process
+
+
+def finish(process):
+    status = process.wait()
+    active.discard(process)
+    return status
+
+
+def run(argv, output=None, environment=None):
+    return finish(start(argv, environment, stdin=subprocess.DEVNULL, stdout=output or sys.stderr, stderr=sys.stderr))
+
+
+def end_children():
+    # Stop and join followers and producers before aggregating or removing any of their files.
+    for process in active:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for process in list(active):
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        active.discard(process)
+
+
+def aggregate():
+    global failed
+    for path in sorted((scratch / "groups").glob("*/native-failures")):
+        if path in aggregated:
+            continue
+        data = path.read_bytes()
+        if data:
+            failed = True
+            # Native JSONL bytes only. No event interpretation, cache or receipt is added.
+            with marker.open("ab", buffering=0) as target:
+                if target.write(data) != len(data):
+                    raise OSError("short native failure-marker append")
+                os.fsync(target.fileno())
+        aggregated.add(path)
+
+
+def select(verb, output=None):
+    return run(["bash", workspace / "bazel/bazel-select.sh", *verb.split()], output=output)
+
+
+def bootstrap(with_diff):
+    """H's Bazel and bazelisk (and bazel-diff where with_diff), as setup-bazel installs them, in the
+    cache's directory of H's pin bytes: the installation's root, or None where it failed."""
+    try:
+        pins = b"\0".join((workspace / path).read_bytes() for path in (".bazelversion", ".github/ci-tools.yaml"))
+    except OSError as error:
+        missing(f"Bazel's preparation failed: H's pins cannot be read: {error}")
+        return None
+    # Installations are keyed by H's pin bytes, not by a second version or digest table: a pin
+    # change gets its own, and the installer verifies each cached binary against its row before it
+    # reuses it (its fifth argument), since this cache outlives the push.
+    tool_root = cache / "tools" / hashlib.sha256(pins).hexdigest() / f"{sys.platform}-{os.uname().machine}"
+    shell = '''source "$1" || exit 1
+setup_bazel_install "$2" "$3" "$4" "$5" "$6" || exit $?
+printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$7"
+'''
+    exported = scratch / "bootstrap-env"
+    status = run(["bash", "-c", shell, "prepush-bootstrap", workspace / ".github/actions/setup-bazel/bootstrap.sh",
+                  workspace, tool_root / "bin", tool_root / "bazelisk", "true" if with_diff else "false", "true",
+                  exported])
+    if status:
+        missing(f"Bazel's preparation failed: setup-bazel's setup_bazel_install exited {status}")
+        return None
+    values = exported.read_bytes().split(b"\0")
+    if len(values) != 4 or values[-1]:
+        missing("Bazel's preparation failed: setup_bazel_install left no PATH, BAZELISK_HOME and BAZELISK_VERIFY_SHA256")
+        return None
+    env.update(zip(("PATH", "BAZELISK_HOME", "BAZELISK_VERIFY_SHA256"), (os.fsdecode(value) for value in values[:3])))
+    if with_diff:
+        env["BAZEL_DIFF"] = str(tool_root / "bin/bazel-diff")
+    return tool_root
+
+
+def bazel_wrapper(tool_root):
+    # One verified launcher, one batch output base and the cache's disk and repository caches for
+    # every Bazel command: the selection's queries, bazel-diff's, the reader's build and the checks.
+    # The invocation verb supplies its own --batch and --output_base; the wrapper never repeats them.
+    rc = scratch / "cache.bazelrc"
+    rc.write_text("".join(f"common --{name}={shlex.quote(str(cache / directory))}\n"
+                          for name, directory in (("disk_cache", "disk-cache"), ("repository_cache", "repository-cache"))))
+    wrapper = scratch / "bounded/bazel"
+    wrapper.write_text('''#!/usr/bin/env python3
+import os
+import sys
+args = sys.argv[1:]
+commands = {"query", "cquery", "aquery", "build", "test", "run", "info", "clean", "mod", "version", "shutdown"}
+index = next((i for i, word in enumerate(args) if word in commands), None)
+if index is None:
+    sys.exit("prepush: unsupported Bazel command plumbing")
+startup = args[:index]
+extra = ["--nosystem_rc", "--nohome_rc", "--bazelrc=" + os.environ["PREPUSH_BAZEL_RC"]]
+if not any(word == "--batch" for word in startup):
+    extra.append("--batch")
+if not any(word == "--output_base" or word.startswith("--output_base=") for word in startup):
+    extra.append("--output_base=" + os.environ["PREPUSH_OUTPUT_BASE"])
+os.execv(os.environ["PREPUSH_BAZEL"], [os.environ["PREPUSH_BAZEL"], *extra, *args])
+''')
+    wrapper.chmod(0o700)
+    env.update(BAZEL=str(wrapper), PREPUSH_BAZEL=str(tool_root / "bin/bazel"), PREPUSH_BAZEL_RC=str(rc),
+               PREPUSH_OUTPUT_BASE=str(cache / "output-base"))
+
+
+def words(value):
+    """Whether value is a list of words that round-trip through the invocation verb, which splits
+    its inputs on white space."""
+    return isinstance(value, list) and all(isinstance(word, str) and word.split() == [word] for word in value)
+
+
+def groups_of(record):
+    """The groups of checks CI runs on this answer, from effective.json: each admitted, complete
+    pair's labels, grouped by invocation inputs and environment. A pair CI runs whose admission or
+    invocation this run cannot read is incomplete; a pair CI does not run is counted, not run."""
+    if type(record.get("schema")) is not int or record["schema"] != 1:
+        raise ValueError("H's effective.json has a schema this script does not read")
+    decision = record["decision"]
+    say(f"selection at H: event {decision.get('event')}, mode {decision.get('mode')}: {decision.get('why')}")
+    if decision.get("event") != "local" or decision.get("head") != head or decision.get("base") != (base or None):
+        raise ValueError(f"H's selection answered for event {decision.get('event')}, head {decision.get('head')} "
+                         f"and base {decision.get('base')}, not this run's")
+    if no_base and decision.get("base_fact") != no_base:
+        raise ValueError(f"H's selection records the no-base fact {decision.get('base_fact')!r}, not {no_base!r}")
+    if decision.get("selector_failed") is not False:
+        raise ValueError(f"H's selection failed open, which CI's ci-ok fails: {decision.get('why')}")
+    if decision.get("changes_unresolved") is not None or not isinstance(decision.get("changes_outputs"), dict):
+        raise ValueError(f"ci.yaml's changes outputs cannot be read on this run: {decision.get('changes_unresolved')}")
+    pairs = record["pairs"]
+    if not isinstance(pairs, list):
+        raise ValueError("H's effective.json holds no list of pairs")
+    held = unknown = 0
+    grouped = {}
+    go_environments = {}
+    for pair in pairs:
+        name = f"{pair['job']}/{pair['unit']} leg {pair.get('leg')}"
+        admitted = pair.get("admitted")
+        if admitted is False:
+            held += 1
+            continue
+        if admitted is not True:
+            unknown += 1
+            why = [gate.get("unresolved") for gate in pair.get("admission") or [] if gate.get("admitted") is None]
+            missing(f"{name}: whether CI runs it cannot be read on this run: {'; '.join(map(str, why))}")
+            continue
+        if pair.get("complete") is not True:
+            missing(f"{name}: CI runs it, and its invocation is not known here: unresolved {pair.get('unresolved')}"
+                    f"{'; ' + pair['why'] if pair.get('why') else ''}")
+            continue
+        labels = pair.get("labels")
+        if not isinstance(labels, list) or any(not isinstance(label, str) or not label for label in labels):
+            missing(f"{name}: its targets are not a list of labels")
+            continue
+        if not labels:
+            say(f"{name}: its leg takes no target ({pair.get('why') or pair.get('source')})")
+            continue
+        inputs = pair["inputs"]
+        if not words(inputs["startup-flags"]) or not words(inputs["flags"]):
+            missing(f"{name}: its flags cannot round-trip through the invocation verb without changing its argv")
+            continue
+        if inputs["command"] not in ("test", "build") or not isinstance(inputs["go-cpu-exec"], str):
+            missing(f"{name}: unsupported invocation inputs {inputs}")
+            continue
+        if any(word.split("=", 1)[0] in ("--output_base", "--batch", "--nobatch") for word in inputs["startup-flags"]):
+            missing(f"{name}: CI's startup flags conflict with this run's batch output base")
+            continue
+        blocks = pair["env"]
+        if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str)
+               for level in ("workflow", "job", "step") for key, value in blocks[level].items()):
+            missing(f"{name}: its env: is not known here")
+            continue
+        started = {**env, **blocks["workflow"], **blocks["job"]}
+        setup = pair.get("setup_bazel_calls") or []
+        if any(type(call.get("export_go_env")) is not bool for call in setup):
+            missing(f"{name}: setup-bazel's export of the Go environment is not known here")
+            continue
+        if any(call["export_go_env"] for call in setup):
+            # setup-bazel exports the host go's GOCACHE, GOMODCACHE and GOROOT for such a job.
+            key = json.dumps(started, sort_keys=True)
+            if key not in go_environments:
+                read = subprocess.run(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOROOT"], cwd=workspace,
+                                      env=started, stdin=subprocess.DEVNULL, capture_output=True)
+                go_environments[key] = json.loads(read.stdout) if read.returncode == 0 else {}
+            go_env = go_environments[key]
+            if not all(isinstance(go_env.get(field), str) and go_env[field] for field in ("GOCACHE", "GOMODCACHE", "GOROOT")):
+                missing(f"{name}: setup-bazel exports the host go's environment, and no host go answers here")
+                continue
+            started.update(go_env)
+        started.update(blocks["step"])
+        if inputs["go-cpu-exec"] and not all(started.get(field) for field in ("GITHUB_JOB", "GITHUB_ACTION")):
+            missing(f"{name}: its CPU record wrapper reads GITHUB_JOB and GITHUB_ACTION, which only a CI runner gives")
+            continue
+        runtime = pair.get("runtime_id")
+        if not isinstance(runtime, str) or not runtime:
+            missing(f"{name}: no test runtime identity (the runtime-id verb's) for its workflow")
+            continue
+        started["LEGION_TEST_RUNTIME_ID"] = runtime
+        key = json.dumps([inputs, started], sort_keys=True)
+        group = grouped.setdefault(key, {"inputs": inputs, "env": started, "labels": [], "names": []})
+        group["labels"].extend(label for label in labels if label not in group["labels"])
+        group["names"].append(name)
+    say(f"CI's bazel-test steps on this answer: {len(pairs)} on their legs; {len(pairs) - held - unknown} admitted, "
+        f"{held} not admitted (CI does not run them on this run), {unknown} whose admission this run cannot read")
+    return list(grouped.values())
+
+
+def plain_steps(record):
+    """Each plain `run:` step of the jobs CI runs on every change, which no Bazel target runs yet:
+    one line each, and the verdict incomplete while any remains."""
+    always = record.get("always_run")
+    if not isinstance(always, dict):
+        missing("ci-ok's classes of H's ci.yaml cannot be read, so the checks CI runs on every change are not known")
+        return
+    lines = []
+    for job_id, job in sorted(always.items()):
+        if job.get("admitted") is False:
+            continue
+        for sub in job.get("runs") or []:
+            if sub.get("admitted") is False:
+                continue
+            for step in sub.get("steps") or []:
+                if step.get("admitted") is False or (step.get("run") is None and "run" not in step.get("unresolved", [])):
+                    continue
+                name = step.get("name") or step.get("id") or f"step {step.get('index')} of {sub.get('workflow')} job {sub.get('job')}"
+                why = ("a plain workflow step, which no Bazel target runs yet" if step.get("admitted") is True else
+                       "a plain workflow step, which no Bazel target runs yet, whose if: reads a fact a run outside CI does not give")
+                line = f"prepush {head}: not run here: {job_id}/{name} ({why})"
+                if line not in lines:
+                    lines.append(line)
+    for line in lines:
+        print(line, file=sys.stderr, flush=True)
+    if lines:
+        missing(f"{len(lines)} plain step(s) of the jobs CI runs on every change are not run here")
+
+
+def report_native(path, labels):
+    """The reader's report: (whether a check failed, what is incomplete), each target's verdict
+    printed."""
+    report = json.loads(path.read_text())
+    if (report.get("outcome") not in ("PASS", "FAIL", "INCOMPLETE") or type(report.get("complete")) is not bool
+            or not isinstance(report.get("targets"), list)):
+        raise ValueError("malformed native verdict")
+    seen, confirmed, gaps = set(), report["outcome"] == "FAIL", []
+    for target in report["targets"]:
+        if target["label"] not in labels or target["label"] in seen:
+            raise ValueError("native verdict has an unexpected or duplicate requested target")
+        seen.add(target["label"])
+        for configuration in target["configurations"]:
+            say(f"{target['label']} configuration={configuration['configuration']}: "
+                f"{configuration['outcome']}; complete={configuration['complete']}; reasons={configuration['reasons']}")
+        say(f"{target['label']}: {target['outcome']}; complete={target['complete']}; reasons={target['reasons']}")
+        if target["outcome"] == "FAIL":
+            confirmed = True
+        elif target["outcome"] != "PASS" or target["complete"] is not True:
+            gaps.append(f"{target['label']}: {target.get('reasons')}")
+    if seen != set(labels) or report["complete"] is not True or report["outcome"] == "INCOMPLETE":
+        gaps.append(f"native result incomplete: {report.get('reasons')}; missing={sorted(set(labels) - seen)}")
+    return confirmed, gaps
+
+
+def native_reader():
+    """H's //tools/bazelci/cmd/bazel-cache, built with H's Bazel: its path, or None."""
+    status = run([env["BAZEL"], "build", "--config=ci", "//tools/bazelci/cmd/bazel-cache"])
+    if status:
+        missing(f"the preparation of H's native verdict reader failed: bazel build exited {status}")
+        return None
+    output = scratch / "bazel-bin"
+    with output.open("wb") as written:
+        status = run([env["BAZEL"], "info", "--config=ci", "bazel-bin"], output=written)
+    if status:
+        missing(f"the preparation of H's native verdict reader failed: bazel info exited {status}")
+        return None
+    reader = Path(os.fsdecode(output.read_bytes()).strip()) / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+    if not reader.is_file() or not os.access(reader, os.X_OK):
+        missing(f"the preparation of H's native verdict reader failed: no program at {reader}")
+        return None
+    return reader
+
+
+def execute(groups):
+    global failed
+    reader = native_reader()
+    if reader is None:
+        return
+    for number, group in enumerate(groups, 1):
+        inputs, labels, command = group["inputs"], group["labels"], group["inputs"]["command"]
+        gaps, group_failed = [], False
+        directory = scratch / "groups" / str(number)
+        directory.mkdir()
+        requested, bep, verdict = directory / "requested.txt", directory / "bep.json", directory / "verdict.json"
+        native_marker, argv_path, cpu = directory / "native-failures", directory / "argv", directory / "cpu"
+        requested.write_text("".join(label + "\n" for label in labels))
+        cpu.mkdir()
+        say(f"group {number}: {len(labels)} target(s) of {', '.join(group['names'])}: bazel {command} "
+            f"{' '.join(inputs['flags'])}".rstrip())
+        # The bazel-test action's step environment: its inputs beside the pair's env:.
+        step_env = dict(group["env"], COMMAND=command, STARTUP_FLAGS=" ".join(inputs["startup-flags"]),
+                        FLAGS=" ".join(inputs["flags"]), GO_CPU_EXEC=inputs["go-cpu-exec"])
+        with argv_path.open("wb") as output:
+            status = run(["bash", workspace / "bazel/bazel-select.sh", "invocation", "--workspace", workspace,
+                          "--go-cpu-dir", cpu, "--bep-file", bep, "--target-pattern-file", requested,
+                          "--output_base", cache / "output-base", "--batch", "--keep_going",
+                          "--execution_log_compact_file", directory / "execution-log.binpb.zst",
+                          "--profile", directory / "profile.json.gz"], output=output, environment=step_env)
+        raw = argv_path.read_bytes()
+        if status or not raw.endswith(b"\0"):
+            missing(f"group {number}: the invocation verb gave no argv (exit {status})")
+            say(f"group {number}: INCOMPLETE")
+            continue
+        argv = [os.fsdecode(word) for word in raw.split(b"\0")[:-1]]
+        # A regular, stable inode exists before the native Linux follower starts.
+        bep.touch()
+        with verdict.open("wb") as output:
+            if sys.platform.startswith("linux"):
+                read_fd, write_fd = os.pipe()
+                try:
+                    follower = start([reader, "verdict", "--command", command, "--requested", requested, "--follow",
+                                      "--failure-marker", native_marker, bep],
+                                     stdin=read_fd, stdout=output, stderr=sys.stderr)
+                    producer = start([env["BAZEL"], *argv], step_env, stdin=subprocess.DEVNULL,
+                                     stdout=sys.stderr, stderr=sys.stderr)
+                    producer_status = finish(producer)
+                except BaseException:
+                    end_children()
+                    raise
+                finally:
+                    os.close(read_fd)
+                    os.close(write_fd)  # EOF follows the producer's exit and reap, cancellation included.
+                reader_status = finish(follower)
+            else:
+                producer_status = run([env["BAZEL"], *argv], environment=step_env)
+                reader_status = run([reader, "verdict", "--command", command, "--requested", requested, bep],
+                                    output=output)
+        if not sys.platform.startswith("linux") and reader_status == 0:
+            # A completed-BEP platform has no live marker: keep the native records before output.
+            report = json.loads(verdict.read_text())
+            native_marker.write_text("".join(
+                json.dumps({"label": target["label"], "configuration": configuration["configuration"],
+                            "reasons": configuration["reasons"]}) + "\n"
+                for target in report["targets"] for configuration in target["configurations"]
+                if configuration["outcome"] == "FAIL"))
+        aggregate()
+        group_failed = native_marker.is_file() and native_marker.stat().st_size > 0
+        if reader_status == 3 and sys.platform.startswith("linux"):
+            failed = group_failed = True
+            keep_scratch()
+            say(f"FAIL: group {number}: the native reader confirmed a failure but could not record it (exit 3)")
+        elif reader_status:
+            gaps.append(f"the native verdict reader exited {reader_status}")
+        else:
+            try:
+                confirmed, read_gaps = report_native(verdict, labels)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                confirmed, read_gaps = False, [f"unreadable native verdict: {error}"]
+            if confirmed:
+                failed = group_failed = True
+            gaps.extend(read_gaps)
+        if producer_status and not group_failed:
+            gaps.append(f"Bazel exited {producer_status} with no failed check in its build events")
+        for name in ("bep.json", "profile.json.gz", "execution-log.binpb.zst"):
+            path = directory / name
+            if not path.is_file() or path.stat().st_size == 0:
+                gaps.append(f"no native {name}")
+        for gap in gaps:
+            missing(f"group {number}: {gap}")
+        say(f"group {number}: {'FAIL' if group_failed else 'INCOMPLETE' if gaps else 'PASS'}")
+
+
+def main():
+    cache.mkdir(parents=True, exist_ok=True)
+    with open(env["EVENT_FIELDS"], "wb") as output:
+        event_status = select("event-fields --local", output=output)
+    plan_status = select("plan") if event_status == 0 else None
+    plan = json.loads((select_dir / "plan.json").read_text()) if plan_status == 0 else {}
+    mode = plan.get("mode")
+    tool_root = bootstrap(mode == "query")
+    if tool_root is not None:
+        bazel_wrapper(tool_root)
+    setup = affected = "skipped"
+    if mode == "query":
+        setup = "success" if tool_root is not None else "failure"
+    if mode == "query" and tool_root is not None:
+        affected_dir.mkdir(exist_ok=True)
+        with (affected_dir / "reached.txt").open("wb") as output:
+            affected_status = run(["bash", workspace / "bazel/affected.sh", base, head], output=output)
+        affected = "success" if affected_status == 0 else "failure"
+        if affected_status:
+            missing(f"bazel/affected.sh exited {affected_status}")
+    env["OUTCOMES"] = f"plan={'success' if plan_status == 0 else 'failure'} setup={setup} affected={affected}"
+    answer_status = select("answer") if event_status == 0 else None
+    effective_status = select("effective") if answer_status == 0 and tool_root is not None else None
+    if event_status or plan_status or answer_status or effective_status != 0:
+        missing(f"H's selection did not complete: event-fields exited {event_status}, plan {plan_status}, "
+                f"answer {answer_status}, effective {effective_status}")
+        return
+    record = json.loads((select_dir / "effective.json").read_text())
+    groups = groups_of(record)
+    plain_steps(record)
+    if groups:
+        execute(groups)
+    else:
+        say("no check of CI's selection runs on this commit")
+
+
+try:
+    main()
+except Stopped:
+    missing("interrupted; no new check verdict issued")
+except Exception as error:
+    missing(f"{type(error).__name__}: {error}")
+finally:
+    # Cancellation can arrive again while ending children; keep recovery records intact.
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, signal.SIG_IGN)
+    end_children()
+    if not interrupted:
+        try:
+            aggregate()
+            (scratch / "aggregation-complete").touch()
+        except OSError as error:
+            keep_scratch()
+            missing(f"native failure aggregation failed: {error}")
+    try:
+        evidence.mkdir(parents=True, exist_ok=False)
+        for name in ("groups", "select", "affected"):
+            source = scratch / name
+            if source.exists():
+                shutil.copytree(source, evidence / name)
+        shutil.copy2(scratch / "head", evidence / "head")
+        say(f"native evidence: {evidence}")
+    except OSError as error:
+        keep_scratch()
+        missing(f"native evidence could not be retained: {error}; left {scratch}")
+if not interrupted:
+    say("FAIL" if failed else "INCOMPLETE" if incomplete else "PASS")
+sys.exit(1 if failed else 3 if incomplete or interrupted else 0)
+PY
+child=$!
+wait "$child"
+status=$?
+child=
+case "$status" in
+  0 | 1 | 3) ;;
+  *)
+    echo "prepush: INCOMPLETE: consumer process ended with status $status"
+    status=3
+    for native_marker in "$scratch"/groups/*/native-failures; do
+      [ ! -s "$native_marker" ] || status=1
+    done
+    ;;
+esac
+exit "$status"

@@ -1255,8 +1255,11 @@ exports_files(
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
 # ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# and the scripts bazel/bazel-select.sh reads (ci-ok-classes.jq, ci_ok_classes.py,
+# ci_router_outputs.py, fetch-depth-if-shallow.sh), which the leak guard's push-step harness
+# commits beside the head's bazel/prepush.sh.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1339,6 +1342,7 @@ exports_files(
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",

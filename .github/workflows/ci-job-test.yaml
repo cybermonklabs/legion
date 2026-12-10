@@ -284,6 +284,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
+      # It builds the head's native verdict reader (//tools/bazelci/cmd/bazel-cache) with the Go
+      # that setup-go installs above, since a native run has no Bazel runfiles to take it from.
+      - name: Test the check of a pushed commit on CI's selection
+        run: .github/scripts/harness-pool.sh start bazel/prepush.test.sh bash bazel/prepush.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)
