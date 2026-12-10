@@ -4814,7 +4814,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// view takes it from the machines' memory, and only where the stored claim records the
 	// incarnation the deadline watches, so a deadline of another launch of the claim never shows
 	// over this one (api.WithRegistrations). The failed launches beside it are the stored claim's.
-	// The issue record is a member of this body (issueRecordRoute), so it shows the same deadline.
+	// The issue record is built by Record, which lays the same timers over its own projection.
 	// The observed view carries each claim's state alone, so ObservedState reads none of it.
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, claims, s.registrations())
@@ -4950,16 +4950,27 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	// The claims the projection read for key's entry, which its claim views are views of, kept
+	// for the registration timers laid over those views below.
+	var entryClaims []supervise.Claim
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			entryClaims = claims
+			return claims, err
 		},
 	})
 	if err != nil {
 		return api.State{}, nil, err
+	}
+	// The registration deadline each machine watches its claim's process by, laid over the stored
+	// claims the entry's views were projected from, as State lays it over the whole state, so the
+	// record shows the deadline and the failed launches the state's entry for key shows.
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, entryClaims, s.registrations())
 	}
 	view, shown := state.Issues[key]
 	if !shown {
