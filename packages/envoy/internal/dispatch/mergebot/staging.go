@@ -147,7 +147,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	} else {
 		members = slices.Clone(group.Members)
 	}
-	excluded, err := b.Store.ExcludedHeads(ctx, repo)
+	excluded, err := b.Store.ExcludedHeads(ctx, repo, members)
 	if err != nil {
 		return false, err
 	}
