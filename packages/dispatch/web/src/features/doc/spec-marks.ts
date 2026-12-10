@@ -1,5 +1,11 @@
 import type { BlockMark } from "@legion/proof-editor";
-import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api, documentReadRequest } from "../../api/client";
@@ -42,15 +48,53 @@ export interface ChangedSinceRead {
   readonly version: number;
 }
 
+/**
+ * The structural sharing of the decisions read, the whole read's and the new issue page's
+ * outline's, by each entry's address (`ref`) rather than by its place. An answer can hold an entry
+ * at another place than the answer before it did, as when an edit of one decision moves that
+ * decision after the others, and TanStack's own sharing, which matches the old answer to the new
+ * one place by place, would then hand each entry that moved a new object: a card drawn from it
+ * makes the readings of its heading and its text again and paints them again, which replaces the
+ * nodes a reader has scrolled, selected or focused in. Here each entry whose new value is
+ * deep-equal to the one the read held under its address keeps that object, and one that changed
+ * keeps the parts the two hold alike (`replaceEqualDeep`). The new answer alone says which entries
+ * there are and in what order, so an entry it no longer holds is gone. Every other member of the
+ * read is shared as TanStack shares it, and so is an answer where either side holds no list of
+ * entries.
+ */
+function shareEntriesByRef(previous: unknown, next: unknown): unknown {
+  const before = previous as IssueDecisions | undefined;
+  const after = next as IssueDecisions | undefined;
+  const held = before?.entries;
+  const fresh = after?.entries;
+  if (after === undefined || !Array.isArray(held) || !Array.isArray(fresh)) {
+    return replaceEqualDeep(previous, next);
+  }
+  const byRef = new Map<string, DecisionEntry>();
+  for (const entry of held) byRef.set(entry.ref, entry);
+  const entries = fresh.map((entry) => {
+    const old = byRef.get(entry.ref);
+    return old === undefined ? entry : replaceEqualDeep(old, entry);
+  });
+  // The held entries stand in for the new ones, so the rest of the read is shared without
+  // matching the entries place by place.
+  const rest = replaceEqualDeep(previous, { ...after, entries: held });
+  return entries.length === held.length && entries.every((entry, index) => entry === held[index])
+    ? rest
+    : { ...rest, entries };
+}
+
 /** The decisions view, which today's page - its Decisions tab, the margin's decision cards and the
  *  spec's marks - reads under one key: the read with its `entries`, whichever release's server
- *  answered it (`withEntries`). */
+ *  answered it (`withEntries`), each entry shared with the answer before by its address
+ *  (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
   queryFn: async (): Promise<IssueDecisions> =>
     // kept for one release: compat-objects
     withEntries(await api.getIssueDecisions(issueKey), issueKey),
   queryKey: ["decisions", issueKey] as const,
+  structuralSharing: shareEntriesByRef,
 });
 
 /** The decisions view as the new issue page reads it, under a key of its own beside the whole
@@ -59,12 +103,14 @@ export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
  *  page reads it - the tree, the views, Keep and Change, the count of what waits, and the margin's
  *  cards and the spec's marks once a document's editor is drawn - so the page reads the decisions
  *  once. A server that does not know the option answers its whole read, whose entries it keeps
- *  (`outlineEntries`). */
+ *  (`outlineEntries`). Each entry is shared with the answer before by its address, as the whole
+ *  read's are (`shareEntriesByRef`). */
 export const issueDecisionsOutlineQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
   queryFn: async (): Promise<DecisionEntries> =>
     outlineEntries(await api.getIssueDecisionsOutline(issueKey), issueKey),
   queryKey: ["decisions", issueKey, { outline: true }] as const,
+  structuralSharing: shareEntriesByRef,
 });
 
 /** The decisions view a reader shared by both pages reads: the outline on the new issue page
