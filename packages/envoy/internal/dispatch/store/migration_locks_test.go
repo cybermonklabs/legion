@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -338,18 +339,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 
 		// A non-transactional migration builds or drops an index concurrently. A third connection
-		// holds ROW EXCLUSIVE on every table the census reads for the migration
-		// (pgmigrate.CensusTables), the table of an index a drop drops among them, so the statement
-		// waits on that transaction after it takes its own lock. The test reads pg_locks from
-		// db.Pool while the statement waits, then releases the holder and waits for the migration
-		// to finish.
-		reading, err := pgmigrate.CensusTables(ctx, db.Pool, m.SQL)
-		if err != nil {
-			t.Fatalf("read the tables %s locks: %v", m.Name, err)
-		}
-		tables := make([]string, 0, len(reading))
-		for _, table := range reading {
-			tables = append(tables, table.Name)
+		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
+		// so the statement waits on that transaction after it takes its own lock. The test reads
+		// pg_locks from db.Pool while the statement waits, then releases the holder and waits for
+		// the migration to finish.
+		tables := pgmigrate.TouchedTables(m.SQL)
+		if dropped := droppedConcurrentIndex.FindStringSubmatch(m.SQL); dropped != nil {
+			var table string
+			if err := db.Pool.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", dropped[1]).Scan(&table); err != nil {
+				t.Fatalf("read the table of the index %s drops: %v", m.Name, err)
+			}
+			tables = append(tables, table)
 		}
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)
@@ -447,3 +447,6 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 	}
 	return older
 }
+
+// droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
+var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
