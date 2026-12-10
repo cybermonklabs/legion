@@ -191,6 +191,7 @@ go_test(
         "followed_wake_inventory_test.go",
         "forced_order_dedupe_window_test.go",
         "forced_order_mode_test.go",
+        "forced_order_restart_handover_test.go",
         "forced_order_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
