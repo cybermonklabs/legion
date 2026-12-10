@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,10 +37,10 @@ type inboxDocument struct {
 // fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
 // fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment           `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []shapedComment                  `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 

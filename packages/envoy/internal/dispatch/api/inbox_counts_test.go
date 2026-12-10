@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -253,7 +254,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			if err := json.Unmarshal(read("/api/v1/me/asks/by-session"), &bySession); err != nil {
 				t.Fatalf("decode the per-session read as %s: %v", login, err)
 			}
-			var unread, replies model.MyRepliesResponse
+			var unread, replies displaymodel.MyRepliesResponse
 			if err := json.Unmarshal(read("/api/v1/me/replies?kind=reply,agent&limit=1"), &unread); err != nil {
 				t.Fatalf("decode the unread count as %s: %v", login, err)
 			}

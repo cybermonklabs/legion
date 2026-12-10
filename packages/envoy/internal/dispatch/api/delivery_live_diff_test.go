@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -415,7 +416,7 @@ func liveInboxAsk(id, question string, created time.Time, key string, priority i
 		Issue:    &inboxIssue{Key: key, Title: "The " + key + " issue", Assignee: new(liveAlice.ID)},
 		Priority: new(priority), ResolvedPriority: new(priority),
 		Thread: askThread{
-			Replies: []shapedComment{}, Edits: []askEditRead{}, Answers: []model.AskAnswerWithTree{}, Followers: []model.AskFollower{},
+			Replies: []shapedComment{}, Edits: []askEditRead{}, Answers: []displaymodel.AskAnswerWithTree{}, Followers: []model.AskFollower{},
 		},
 	}
 }
@@ -456,11 +457,11 @@ func liveAgentPane(window string, index int) listenerwire.TmuxPlace {
 }
 
 // liveTextTree is text as the display tree of one paragraph.
-func liveTextTree(text string) model.DisplayTree {
+func liveTextTree(text string) displaymodel.DisplayTree {
 	tree, _ := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{
 		"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": text}},
 	}}})
-	return model.DisplayTree(tree)
+	return displaymodel.DisplayTree(tree)
 }
 
 // liveKindClasses is kind's classes, of a delivery view kind or a list view kind (everyLiveKind).

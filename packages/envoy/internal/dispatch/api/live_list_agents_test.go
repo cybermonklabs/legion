@@ -1004,7 +1004,7 @@ func TestAnAgentsViewFrameIsHeldToEveryMemberItNames(t *testing.T) {
 		{"a null query alone", `{"kind":"agents","query":null}`, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.sendText(t, []byte(`{"type":"subscribe","sub":"v","view":`+test.view+`}`))
 			refusal := client.refusal(t, "v", "INVALID_FRAME")
 			for _, words := range test.naming {
@@ -1022,7 +1022,7 @@ func TestAnAgentsViewFrameIsHeldToEveryMemberItNames(t *testing.T) {
 		{"a Query with SEEN true", `{"kind":"agents","Query":"id=ses-frame-a","SEEN":true}`, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.sendText(t, []byte(`{"type":"subscribe","sub":"v","view":`+test.view+`}`))
 			body := rosterBodyOf(t, client.snapshot(t, "v").Body)
 			if !slices.Equal(body.ids(), []string{"ses-frame-a"}) {

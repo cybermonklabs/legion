@@ -236,7 +236,7 @@ func TestAListMarkComesAtCommitWhileAnOlderEventWriteStaysOpen(t *testing.T) {
 		}
 	}
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 	client.snapshot(t, "l")
 	testwait.Receive(t, "the list hub's mark intake to take the relay's mark feed", taken)

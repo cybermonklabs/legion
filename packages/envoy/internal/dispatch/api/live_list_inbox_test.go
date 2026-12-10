@@ -349,7 +349,7 @@ func TestAnInboxViewEqualsTheRouteForTheSameReader(t *testing.T) {
 	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n\nA passage.\n")
 	openDocumentAsk(t, handler, document.ID, "Is the passage right?")
 
-	client := rig.dial(t, asUser(inboxReader))
+	client := rig.dialBuild(t, "dev", asUser(inboxReader))
 	client.send(t, liveSubscribe("i", inboxView(), ""))
 	snapshot := client.snapshot(t, "i")
 

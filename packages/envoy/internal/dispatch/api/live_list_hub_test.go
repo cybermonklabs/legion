@@ -295,7 +295,7 @@ func TestAListViewAnswersASnapshotWithSeqOneATotalAndARevisionPerRow(t *testing.
 	body := testListBody{Rows: []testListRow{{ID: "a", Title: "first", Rank: 1}, {ID: "b", Title: "second", Rank: 2}}, Total: 3}
 	kind := newTestListKind(body)
 	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 
 	client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 	snapshot := client.snapshot(t, "l")
@@ -330,7 +330,7 @@ func TestAListViewSendsTheRowsThatChangedWholeAndTheIdsThatLeft(t *testing.T) {
 	a, b, c := testListRow{ID: "a", Title: "a", Rank: 1}, testListRow{ID: "b", Title: "b", Rank: 2}, testListRow{ID: "c", Title: "c", Rank: 3}
 	kind := newTestListKind(rows(a, b, c))
 	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 	client.snapshot(t, "l")
 
@@ -371,7 +371,7 @@ func TestTabsOfOneReaderShareOneViewAndCountTheirOwnSeq(t *testing.T) {
 	t.Parallel()
 	kind := newTestListKind(rows(testListRow{ID: "a", Title: "v0"}))
 	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
-	first := rig.dial(t, asUser("alice"))
+	first := rig.dialBuild(t, "dev", asUser("alice"))
 	first.send(t, liveSubscribe("first", testListLiveView(testListView), ""))
 	first.snapshot(t, "first")
 	for version := 1; version <= 3; version++ {
@@ -385,7 +385,7 @@ func TestTabsOfOneReaderShareOneViewAndCountTheirOwnSeq(t *testing.T) {
 		t.Fatalf("%d reads for the first tab's snapshot and three deltas, want 4", got)
 	}
 
-	second := rig.dial(t, asUser("alice"))
+	second := rig.dialBuild(t, "dev", asUser("alice"))
 	second.send(t, liveSubscribe("second", testListLiveView(testListView), ""))
 	snapshot := second.snapshot(t, "second")
 	if snapshot.Seq != "1" {
@@ -518,7 +518,7 @@ func TestAResumeIsAnsweredWithOneDeltaAtItsSeqPlusOne(t *testing.T) {
 			t.Parallel()
 			kind := newTestListKind(rows(a, b))
 			rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
-			before := rig.dial(t, asUser("alice"))
+			before := rig.dialBuild(t, "dev", asUser("alice"))
 			before.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 			held := before.snapshot(t, "l")
 			// The page's socket ends, and its view with it, so the resume is answered by a read of its
@@ -527,7 +527,7 @@ func TestAResumeIsAnsweredWithOneDeltaAtItsSeqPlusOne(t *testing.T) {
 			awaitNoListView(t, rig.served.listHub)
 
 			kind.set(test.after)
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.send(t, liveSubscribe("l", testListLiveView(testListView), listResumeFrame(t, "6", held.Revs)))
 			delta := client.delta(t, "l")
 			if delta.Seq != "7" {
@@ -575,7 +575,7 @@ func TestAResumeThatCannotBeReadGetsASnapshotForThatViewAlone(t *testing.T) {
 			rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{
 				testListView: kind.kind(), otherTestListView: other.kind(),
 			}}, nil)
-			before := rig.dial(t, asUser("alice"))
+			before := rig.dialBuild(t, "dev", asUser("alice"))
 			before.send(t, liveSubscribe("a", testListLiveView(testListView), ""))
 			before.send(t, liveSubscribe("b", testListLiveView(otherTestListView), ""))
 			held := framesBySub(t, before, "a", "b")
@@ -583,7 +583,7 @@ func TestAResumeThatCannotBeReadGetsASnapshotForThatViewAlone(t *testing.T) {
 			awaitNoListView(t, rig.served.listHub)
 
 			kind.set(rows(a, came))
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			readable := held["a"].(DeliveryLiveSnapshot)
 			client.send(t, liveSubscribe("a", testListLiveView(testListView), listResumeFrame(t, readable.Seq, readable.Revs)))
 			client.send(t, liveSubscribe("b", testListLiveView(otherTestListView), unreadable(held["b"].(DeliveryLiveSnapshot).Revs)))
@@ -844,7 +844,7 @@ func TestAListViewReadWaitsOnNoDeliveryRecompute(t *testing.T) {
 	}
 	releaseRecompute := func() { released.Do(func() { close(release) }) }
 	testcleanup.Add(t, releaseRecompute)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, deliverySubscribe("d", presetView(deliveryLiveTimeline, 7, "")))
 	testwait.Receive(t, "the delivery hub's recompute to begin", began)
 
@@ -862,7 +862,7 @@ func TestAListViewThatNamesAnotherMemberIsRefused(t *testing.T) {
 	t.Parallel()
 	kind := newTestListKind(rows(testListRow{ID: "a"}))
 	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	preset, query, at, project, session := 7, "search=x", "2026-01-01", "ACME", "ses-1"
 	for _, test := range []struct {
 		sub, member string
@@ -931,14 +931,14 @@ func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *
 		{"an agents view naming seen as an array", `{"kind":"agents","all":true,"seen":[]}`, "seen"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.sendText(t, []byte(`{"type":"subscribe","sub":"l","view":`+test.view+`}`))
 			if refusal := client.refusal(t, "l", "INVALID_FRAME"); !strings.Contains(refusal.Message, test.member) {
 				t.Errorf("the refusal of %s says %q, which does not name %s", test.view, refusal.Message, test.member)
 			}
 		})
 	}
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.sendText(t, []byte(`{"type":"subscribe","sub":"l","view":{"kind":"`+testListView+`"}}`))
 	client.snapshot(t, "l")
 	if got := kind.count.Load(); got != 1 {
@@ -972,7 +972,7 @@ func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *
 		{"an agent view ignores seen as an array", `{"kind":"agent","session_id":"` + session + `","seen":[]}`, wantAgentResponder},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.sendText(t, []byte(`{"type":"subscribe","sub":"legacy","view":`+test.view+`}`))
 			test.check(t, client)
 		})
@@ -986,7 +986,7 @@ func TestTheLastSubscriptionsEndStopsItsView(t *testing.T) {
 	t.Parallel()
 	kind := newTestListKind(rows(testListRow{ID: "a"}))
 	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
-	first, second := rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))
+	first, second := rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))
 	first.send(t, liveSubscribe("a", testListLiveView(testListView), ""))
 	first.snapshot(t, "a")
 	second.send(t, liveSubscribe("b", testListLiveView(testListView), ""))
@@ -1052,7 +1052,7 @@ func TestTheListViewCountersCountReadsFramesAndBytes(t *testing.T) {
 					offerNote(ended, note)
 				}
 			}
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 			snapshot := takeFrameBytes(t, client, "the snapshot")
 			testwait.Receive(t, "the end of the read that sent the snapshot", ended)

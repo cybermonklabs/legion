@@ -260,7 +260,7 @@ func TestACredentialViewListsTheReadersOwnRequestsInTheViewsOrder(t *testing.T) 
 		credentialRow("rec-c", "pending", noon.Add(time.Hour)),
 		credentialRow("rec-a", "", noon),
 	)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, liveSubscribe("c", credentialRequestsView(), ""))
 	snapshot := client.snapshot(t, "c")
 	rig.nextRead(t, "the view's broker read")
@@ -624,7 +624,7 @@ func TestCredentialViewWithNoBroker(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	rig := newLiveSocketRig(t, testServerOptions{metrics: registry, testHooks: true}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, liveSubscribe("c", credentialRequestsView(), ""))
 	snapshot := client.snapshot(t, "c")
 	var body map[string]json.RawMessage

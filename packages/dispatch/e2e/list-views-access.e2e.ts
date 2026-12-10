@@ -6,6 +6,7 @@ import type {
   DeliveryLiveBody,
   LiveServerFrame,
 } from "@legion/contracts";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 
 import { listViewName } from "../web/src/api/live-socket";
 import type { Ask, Issue } from "../web/src/api/types";
@@ -132,18 +133,23 @@ async function openViews(context: BrowserContext) {
     { sub: "credentials", view: { kind: "credential_requests" } },
   ];
   const loaded = Date.now();
-  await page.evaluate(async (subscriptions) => {
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const socket = new WebSocket(new URL("/ws/live", location.href));
-    socket.addEventListener("error", () => reject(new Error("the access socket failed")));
-    socket.addEventListener("open", () => {
-      for (const { sub, view } of subscriptions) {
-        socket.send(JSON.stringify({ sub, type: "subscribe", view }));
-      }
-      resolve();
-    });
-    await promise;
-  }, views);
+  await page.evaluate(
+    async ({ subscriptions, webBuildParam }) => {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const url = new URL("/ws/live", location.href);
+      url.searchParams.set(webBuildParam, "dev");
+      const socket = new WebSocket(url);
+      socket.addEventListener("error", () => reject(new Error("the access socket failed")));
+      socket.addEventListener("open", () => {
+        for (const { sub, view } of subscriptions) {
+          socket.send(JSON.stringify({ sub, type: "subscribe", view }));
+        }
+        resolve();
+      });
+      await promise;
+    },
+    { subscriptions: views, webBuildParam: LIVE_SOCKET_WEB_BUILD_PARAM }
+  );
   await byDeadline(
     "UNKNOWN: all five access views must answer their first snapshot",
     loaded,

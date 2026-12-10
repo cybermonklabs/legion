@@ -33,7 +33,7 @@ func TestAnOverflowedSoleMarkFeedRecoversItsViewsWhileTheHorizonIsHeld(t *testin
 			}
 		}
 	}
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 	client.snapshot(t, "l")
 	testwait.Receive(t, "the sole mark feed, held before its first receive", taken)
