@@ -231,9 +231,11 @@ func monitoredBuckets(copied []string, known *session.KnownSessions) []string {
 
 // openExisting opens a store with open, which opens its buckets only if they exist, and when one
 // went missing after the start's wait found it (bus.ErrBucketMissing) waits for it again with
-// wait (awaitCopiedBuckets) and opens it again, so a bucket deleted between the wait and the open
-// holds the start at its gates, every route answering 503 and /healthz naming the bucket, and
-// never ends it. Any other error is the open's, and wait's error ends the wait.
+// wait (awaitCopiedBuckets) and opens it again. A bucket deleted between the wait and the open holds
+// the start behind the gates still shut when the open runs: /v1 for every store, and the webhook
+// routes too for the CI store, which opens before them. Those routes answer 503 while /healthz
+// names the bucket; the missing bucket never ends the start. Any other error is the open's, and
+// wait's error ends the wait.
 func openExisting[T any](wait func() error, open func() (T, error)) (T, error) {
 	for {
 		opened, err := open()

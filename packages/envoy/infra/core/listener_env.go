@@ -74,6 +74,11 @@ type ListenerConfig struct {
 	// operator's envoy-infra streams update makes them). False leaves the variable unset, and the
 	// listener makes and reconciles its streams as before.
 	StreamsOperatorMade bool
+	// HostListener renders ENVOY_LISTENER_ROLE=host (bus.ListenerRoleEnvVar): the listener of a
+	// host, connecting as the NATS user that host's sessions share (HostPermissions), which runs
+	// fixed consumer names for good and reads no cutover marker its user may not read. host:Listener
+	// sets it only under its hostUser input; every other listener leaves it false and renders no role.
+	HostListener bool
 	// ConsumerNames is how the listener names the JetStream consumers it creates,
 	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then
 	// runs fixed. CheckConsumerNames holds the rule.
@@ -241,7 +246,8 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 
 // Check refuses a config the listener cannot run on. Each refusal is an InputError.
 //
-// CheckMachineID owns the machine-id rule and CheckAllowedHosts the allowed-host rule.
+// CheckMachineIDInMode owns the machine-id rule, in the config's own consumer-name mode
+// (ConsumerNames), and CheckAllowedHosts the allowed-host rule.
 // Port is always given, since a health check calls it. No value may hold a control
 // character: a watchdog writes the environment, one variable per line, into a heredoc of a script
 // that runs as root on the host, where a line break would end the heredoc and run what follows it.
@@ -260,7 +266,7 @@ func (c ListenerConfig) Check() error {
 	if bus.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
 	}
-	if err := CheckMachineID("machineId", c.MachineID); err != nil {
+	if err := CheckMachineIDInMode("machineId", c.MachineID, c.ConsumerNames); err != nil {
 		return err
 	}
 	if c.Port < 1 || c.Port > 65535 {
@@ -321,11 +327,11 @@ func (c ListenerConfig) Check() error {
 // bus.SenderMessagesPerMinuteEnvVar then bus.SenderMessageBurstEnvVar, each only when its field
 // is above 0 too. aws/rendering's ListenerEnv sets no NATSReplicas here and writes its own
 // ENVOY_NATS_REPLICAS after all of Env's variables, the sender limit's included. The broker check
-// follows, in brokerVars's order — ENVOY_AGENT_SECRETS_URL,
+// comes next, in brokerVars's order — ENVOY_AGENT_SECRETS_URL,
 // ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, ENVOY_PUBLIC_URL — and only on a config that sets it; then
-// ENVOY_STREAMS_OPERATOR_MADE=1, only on a config that sets StreamsOperatorMade; and
-// EnvConsumerNames comes last, only on a config that sets it too, so a listener without any of
-// them renders what it always rendered, byte for byte.
+// ENVOY_STREAMS_OPERATOR_MADE=1, only on a config that sets StreamsOperatorMade; then the host
+// role, only on a host's listener; and EnvConsumerNames last, only on a config that sets it too,
+// so a listener without any of them renders what it always rendered, byte for byte.
 func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if err := c.Check(); err != nil {
 		return nil, err
@@ -390,6 +396,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.StreamsOperatorMade {
 		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
+	}
+	if c.HostListener {
+		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)

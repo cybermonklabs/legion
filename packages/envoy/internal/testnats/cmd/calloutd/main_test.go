@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -123,7 +124,7 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "calloutd")
 	services := "jsread/-/*=" + jsreadAccount
-	listed, err := config.ParseNATSServices(services)
+	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
 	jsread := listed[0]
 	tokens := writeTokens(t, map[string]string{jsreadAccount: jsreadToken, unlistedAccount: unlistedToken})

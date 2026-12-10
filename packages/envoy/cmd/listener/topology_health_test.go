@@ -170,7 +170,7 @@ func (r *topologyHealthRig) health(t *testing.T, starting bool) (int, topologyHe
 	recorder := httptest.NewRecorder()
 	if starting {
 		var deps atomic.Pointer[listenerDeps]
-		healthzHandler(&deps, r.missing, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		healthzHandler(&deps, r.missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	} else {
 		answer := healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthHealthy}}
 		r.missing.topology.health(&answer, false)

@@ -425,6 +425,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatal("the granted bucket did not open and clear the backoff")
 	}
 
+	// EndWatch waits for the watcher's read of the stream in flight, so none is refused after the revoke.
 	known.EndWatch(t.Context())
 	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
 		t.Fatalf("revoke the known-session bucket: %v", err)

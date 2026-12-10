@@ -53,6 +53,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

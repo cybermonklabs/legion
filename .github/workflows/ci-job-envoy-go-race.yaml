@@ -377,10 +377,12 @@ jobs:
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
   # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
   # stream.signal regressions against Postgres. Each target's 900 s includes the host Go
-  # compilation and the package runs, each with GO_TEST_TIMEOUT=10m. The three non-exclusive
-  # targets can overlap; forced_order_v2_10_29_test runs alone after them. Keep the 45-minute job
-  # ceiling for those actions, service startup, setup and Bazel analysis, without extending any
-  # test's deadline.
+  # compilation and the package runs. The linked and v2.15.3 runs, which also hold the session
+  # consumers' and the naming protocol's rows, give forced-order.sh -timeout 12m. That leaves
+  # three minutes of the 900-second target bound for compilation and listing. The other targets
+  # use GO_TEST_TIMEOUT=10m. The three non-exclusive targets can overlap; the exclusive
+  # forced_order_v2_10_29_test runs alone after them. The 45-minute job ceiling also covers
+  # service startup, setup and Bazel analysis.
   # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order share)

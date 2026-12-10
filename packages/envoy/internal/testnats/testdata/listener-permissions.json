@@ -81,7 +81,9 @@
       "$JS.API.STREAM.MSG.GET.KV_legion_tasks",
       "$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
       "$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
-      "$JS.FC.KV_legion_tasks.>"
+      "$JS.FC.KV_legion_tasks.>",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+      "$KV.envoy_session_consumers.>"
     ],
     "deny": [
       "notifications.dispatch.>",

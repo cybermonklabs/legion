@@ -16,8 +16,9 @@ import (
 // is the replacement pod's lag to Ready behind its /v1 open plus that grace. For the clustered
 // hub's listener that lag is its startup probe's, at most one 10 s period, since the probe passes
 // only once /v1 serves. gcp:Dispatch's listener turns Ready on /healthz, which the listener
-// answers 200 "starting" from its first answer, before /v1 opens, so that pod is Ready before its
-// bind's clock starts and has no such lag.
+// answers 200 "starting" from its first answer once its required copied buckets exist (503
+// "waiting" while one is missing), before /v1 opens, so that pod is Ready before its bind's clock
+// starts and has no such lag.
 const listenerDurableBindDeadlineSeconds = 135.0
 
 // One assertion spans two components here because the clustered hub's listener pod and

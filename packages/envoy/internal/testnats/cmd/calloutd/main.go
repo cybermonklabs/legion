@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -76,7 +77,7 @@ func run(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	services, err := config.ParseNATSServices(*listed)
+	services, err := config.ParseNATSServices(*listed, boot.Settings{})
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
 	}

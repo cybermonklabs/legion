@@ -4,7 +4,7 @@ body: |-
   The startup wait, self-health monitor, keeper and known-session store share one ten-minute backoff for a refused bucket read. For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN per bucket and request kind until the server answers a request of that kind for that bucket. A refused read waits out that backoff even across a NATS reconnect; once the grant covers the bucket, the next answered read can open it without a listener restart.
   When only the bucket is missing, the known-session store retries after 1 s, doubling to five minutes. A reconnect wakes the retry immediately, as does the 30-second self-health check once a read finds the bucket. A reconnect still moves an open watcher at once.
   A hub whose buckets all exist sees no change at the upgrade, and a new deployment runs `envoy-infra buckets create` before its first listener starts. A test or dev rig provisions its own NATS server with `internal/bus/bustest` or the `fixturebuckets` command before it starts a listener.
-  The AWS webhook listener refuses log group names longer than 256 characters, including the default `/ecs/<name>`, before resource registration. Set a shorter `logGroupName` or shorten the component's name to 251 characters when using that default.
+  The AWS webhook listener refuses log group names longer than 100 characters, including the default `/ecs/<name>`, before resource registration. Set a shorter `logGroupName` or shorten the component's name to 95 characters when using that default.
 time: 2026-11-17T02:14:15Z
 custom:
     Issue: pr4296

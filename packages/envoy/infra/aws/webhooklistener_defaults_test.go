@@ -547,19 +547,19 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 	}
 }
 
-// The default log group /ecs/<name> is refused past 256 characters and not at exactly 256.
+// The default log group /ecs/<name> is refused past 100 characters and not at exactly 100.
 func TestWebhookListenerRefusesANameTooLongForItsDefaultLogGroup(t *testing.T) {
 	args := exampleListenerArgs()
 	args.LogGroupName = ""
 	m := newMocks()
 	err := m.Run(func(ctx *pulumi.Context) error {
-		_, err := envoyaws.NewWebhookListener(ctx, strings.Repeat("l", 252), args)
+		_, err := envoyaws.NewWebhookListener(ctx, strings.Repeat("l", 96), args)
 		return err
 	})
 	requireInputError(t, err, "logGroupName")
 	require.Empty(t, m.Registrations(), "a refused component registers nothing")
 
-	name := strings.Repeat("l", 251)
+	name := strings.Repeat("l", 95)
 	m = newMocks()
 	err = m.Run(func(ctx *pulumi.Context) error {
 		provider, err := newAWSProvider(ctx)

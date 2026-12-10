@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#
+# Starts NATS, provisions the buckets a listener copies, then starts a development OIDC issuer
+# and the listener. --binaries must hold executable listener, natsd, fixturebuckets and
+# dev-oidc-issuer binaries.
 set -euo pipefail
 
 # fail names the first failed capture step.
@@ -20,7 +24,7 @@ while (($#)); do
   esac
 done
 [[ -n "$binaries" ]] || fail "--binaries is required"
-for binary in listener natsd dev-oidc-issuer; do
+for binary in listener natsd fixturebuckets dev-oidc-issuer; do
   [[ -f "$binaries/$binary" && -x "$binaries/$binary" ]] || fail "not an executable: $binaries/$binary"
 done
 
@@ -75,6 +79,10 @@ env -i PATH="$PATH" "$binaries/natsd" -p -1 -store_dir "$work/nats-store" >"$wor
 nats_pid=$!
 nats_address=$(await "$nats_pid" "$work/nats.log" 'the NATS client address' reported_address \
   'Listening for client connections on (?<address>127\.0\.0\.1:[0-9]+)$' "$work/nats.log")
+if ! "$binaries/fixturebuckets" -url "nats://$nats_address" >"$work/fixturebuckets.log" 2>&1; then
+  cat -- "$work/fixturebuckets.log" >&2
+  fail "fixturebuckets failed to provision nats://$nats_address with the buckets a listener copies"
+fi
 
 audience=legion-envoy-listener
 dispatch_account=system:serviceaccount:fixture:dispatch
