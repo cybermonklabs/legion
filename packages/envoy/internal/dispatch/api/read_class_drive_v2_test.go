@@ -104,6 +104,9 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
+	readRowDrives["GET /api/v2/openapi"] = rowDrive{
+		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
+	}
 	// The reads of a person's definitions and of a reader's words are rows served at both versions
 	// by one declaration, so each version's mount takes the same drive.
 	for _, both := range []struct{ pattern, target, sql string }{

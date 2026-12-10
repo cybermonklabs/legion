@@ -61,7 +61,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
+			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"dropped words with one … in its place. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
 			"where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +

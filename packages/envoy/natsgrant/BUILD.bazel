@@ -11,6 +11,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
@@ -22,6 +23,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",
@@ -45,6 +47,7 @@ go_test(
         ":natsgrant",
         "//packages/envoy/cievidence",
         "//packages/envoy/cievidence/kvask",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
