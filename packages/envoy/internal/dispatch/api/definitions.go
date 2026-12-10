@@ -43,8 +43,7 @@ import (
 //     key kept it (replayDefinitionAnswer). A selection the ask's own text does not hold, and
 //     words in a document of an issue or a project, get the record's definition alone. A keyed
 //     Define commits its definition as its key's recovery point, so a repeat whose answer was
-//     lost is answered that definition (replayDefinition), and the whole run ends within
-//     defineBound.
+//     lost is answered that definition (replayDefinition).
 //   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
 //     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
 //     another's: a definition is kept for the person who asked for it.
