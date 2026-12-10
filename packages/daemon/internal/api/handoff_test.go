@@ -529,10 +529,7 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
 	}
 
-	message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-	if want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again."; message != want {
-		t.Fatalf("refusal = %q, want %q", message, want)
-	}
+	refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
 	}

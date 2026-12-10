@@ -1048,6 +1048,10 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
+/** The reads of an issue the Dispatch client sends: `getIssue` asks for no backlink count. */
+const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
+const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
+
 /**
  * A Dispatch holding the root LEGION-208 and its ancestor LEGION-100, each with a spec and a
  * Verification document. The root's spec holds one ask block, as `block` gives it, and none
@@ -1158,7 +1162,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   await expect(run("spec")).resolves.toMatchObject({ details: {} });
   await expect(run(ROOT_SPEC)).resolves.toMatchObject({ details: {} });
   expect(registrations(calls)).toEqual([registration, registration]);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ]);
 
   // A reference the lookup refuses registers nothing, and so does one in a pane with no
   // Dispatch. So does a call from anyone but the tree root's own architect, refused before any
@@ -1182,7 +1186,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208", "/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ, ROOT_READ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
@@ -1223,9 +1227,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
   };
 
   expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
+    ANCESTOR_READ,
   ]);
   expect(
     await register(
@@ -1235,13 +1239,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
   ]);
 
@@ -1310,11 +1310,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},
@@ -1414,7 +1410,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
   // The root's document was read as the approval request reads it; the ancestor never was.
   expect([...paths].sort()).toEqual(
     [
-      "/api/v1/issues/LEGION-208",
+      ROOT_READ,
       `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
       "/api/v1/issues/LEGION-208/asks",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
