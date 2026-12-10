@@ -217,17 +217,14 @@ func (b *auditBurst) awaitActive(deadline time.Time) (bool, error) {
 
 // activeNow takes one readiness sample: every relay must have armed, and each broker must have
 // ActiveWanted active work backends, each counted by the class of its own sampled query
-// (backendWorkClass), as the monitor's observation counts them. Unrelated pages and run FETCHes
-// can supply the count alone.
+// (backendWorkClass) and only under the PID of one of its relay connections open at the sample
+// (openRelayPIDs), as the monitor's observation counts them: a PID another broker's backend took
+// after this broker's connection closed counts none. Unrelated pages and run FETCHes can supply
+// the count alone.
 func (b *auditBurst) activeNow() (bool, error) {
 	all := true
 	for slot, relay := range b.relays {
-		var pids []int32
-		for _, c := range relay.Connections() {
-			if c.PID != 0 && !c.Cancel {
-				pids = append(pids, int32(c.PID))
-			}
-		}
+		pids := openRelayPIDs(relay.Connections())
 		rows, err := b.db.Query(b.ctx, `select left(query,64) from pg_stat_activity where pid=any($1) and state='active'`, pids)
 		if err != nil {
 			return false, err
@@ -245,6 +242,18 @@ func (b *auditBurst) activeNow() (bool, error) {
 		all = all && b.armed[slot].Load() && b.Active[slot] >= b.ActiveWanted
 	}
 	return all, nil
+}
+
+// openRelayPIDs answers the backend PIDs of conns that carry a session, not a cancel request, and
+// are still open, in conns' order.
+func openRelayPIDs(conns []pgrelay.Connection) []int32 {
+	var pids []int32
+	for _, c := range conns {
+		if c.PID != 0 && !c.Cancel && c.Closed.IsZero() {
+			pids = append(pids, int32(c.PID))
+		}
+	}
+	return pids
 }
 
 // Armed answers a copy of each relay's armed state, in the relays' order, for the evidence.

@@ -521,6 +521,20 @@ func TestABackendCountsByTheQueryItsProbeSampled(t *testing.T) {
 	})
 }
 
+// Readiness counts a backend only under the PID of a relay connection open at its sample, as the
+// monitor does: a PID a closed connection gave up, which another broker's backend may now hold,
+// counts none, nor does the PID a cancel request named.
+func TestReadinessCountsOnlyOpenRelayConnections(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	conns := burstConns(at, 11, 12, 13)
+	conns[1].Closed = at.Add(-time.Second)
+	conns[2].Cancel = true
+	if got := openRelayPIDs(conns); !slices.Equal(got, []int32{11}) {
+		t.Errorf("an open session connection, a closed one and an open cancel request = PIDs %v, want only the open session's [11]", got)
+	}
+}
+
 // The observation's window starts at the burst's start: a probe sent at that moment counts, one
 // sent a millisecond before it does not.
 func TestTheBurstObservationWindowStartsAtItsStart(t *testing.T) {
