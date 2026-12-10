@@ -43,6 +43,8 @@ go_test(
         "account_test.go",
         "callout_test.go",
         "close_report_test.go",
+        "cutoff_connz_test.go",
+        "cutoff_writers_test.go",
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
@@ -80,6 +82,7 @@ go_test(
     ],
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
+        "//packages/envoy/scripts:lib/selection-ttl-cutoff-writer-kinds.json",  # keep
     ],
     embed = [":natscallout"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

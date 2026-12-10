@@ -1828,6 +1828,40 @@ CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy
 of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
 
+## selection-ttl-cutoff.sh
+
+The read of the writer cutoff of `envoy_session_consumers`: whether every connection of the
+clustered hub whose grant writes a key of the bucket runs the build that writes each record with a
+`Nats-TTL`. `cmd/cipherd/README.md` ("The writer cutoff of `envoy_session_consumers`") says when each
+of its two reads is made; the script's header says every condition it holds.
+
+```sh
+# after the TTL build is deployed everywhere, before BROKER_NATS_REQUIRE_SELECTION_TTL is on:
+packages/envoy/scripts/selection-ttl-cutoff.sh pre-switch --context <kube-context> \
+  --namespace <namespace> --statefulset <name> --ttl-commit <commit> --auth-conf auth.conf
+# at least an hour after the setting was turned on, at <time> (UTC, YYYY-MM-DDTHH:MM:SSZ):
+packages/envoy/scripts/selection-ttl-cutoff.sh final --context <kube-context> \
+  --namespace <namespace> --statefulset <name> --ttl-commit <commit> --auth-conf auth.conf \
+  --switched-at <time>
+```
+
+`--namespace` and `--statefulset` name the hub's StatefulSet, whose pods are its servers;
+`--auth-conf` is the hub's `auth.conf` as its pods mount it, the `auth.conf` key of the ConfigMap
+the StatefulSet mounts. Each read reads every pod twice through `kubectl port-forward` to its
+monitoring port, 8222: `/connz?auth=true&state=open` page by page to its last, each next page asked
+from the last connection of the page before, then `/routez` and `/leafz`. It classes each
+connection by its `authorized_user` (`lib/selection-ttl-cutoff-writer-kinds.json` for the auth
+service's `<kind>/<id>`, `--auth-conf` for a static user's nkey), and asks GitHub's compare about
+each build a writer names. It prints one line per finding (`FAIL:`, `UNKNOWN:`, `STATIC WRITER:` or
+`PASS:`) and last `selection-ttl-cutoff: PASS` (exit 0), `FAIL` (exit 1) or `UNKNOWN` (exit 2); a
+usage error exits 2. No line prints a credential.
+
+It needs bash 4, `kubectl` (get of the StatefulSet and create of `pods/portforward` in its
+namespace), `jq`, `curl` and `date`, and `gh` with read access to cybermonklabs/legion.
+
+`selection-ttl-cutoff.test.sh` proves each verdict behind a fake `kubectl`, `curl` and `gh`; CI runs
+it as `//packages/envoy/scripts:selection_ttl_cutoff_test` in the `envoy-go-checks` job.
+
 ## Measuring search on a copy of the corpus
 
 Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
