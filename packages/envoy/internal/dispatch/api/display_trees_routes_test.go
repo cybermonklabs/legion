@@ -609,6 +609,13 @@ var storedTextReads = map[string]storedTextRead{
 	// the other direction, the items the document cites, whose rows carry none.
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
+	// A page of one priority's issues, advances=<id> with a limit and no other filter, is answered
+	// by a statement and a handler of its own (listPriorityPage) once priority_members is filled,
+	// which newStoredTextWorld's fills are, and the drive reads the listing of a project. The
+	// target names the priority alone: read as it asks, it is the listing of that priority's
+	// issues, and its limit variant (shapeVariants) is the page.
+	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a handler of its own"},
 	// The lenses the seed writes stand on the spec, and the drive reads the lenses on the issue,
 	// which holds none. The read answers a lens whole only where on names the lens itself, so
 	// each of the two is read too: the trade-off with its finding and the pre-mortem with its risk.
@@ -647,7 +654,11 @@ func routeNamed(name string) (apiRoute, bool) {
 // answer on one route alone (shapeVariants): `limit` on GET /api/v1/issues, whose answer is the
 // bare list to a request naming neither limit nor offset and the page wrapper to one that names
 // either (issue_page.go, and the route's own Also answer).
-// A row this test never reads is a row of the same shape as the rows it reads.
+// A row this test never reads is a row of the same shape as the rows it reads, from the same
+// handler. The one filter that hands its rows to a handler of their own is `advances` naming one
+// priority with `limit` on GET /api/v1/issues (listPriorityPage, once priority_members is
+// filled), so a target of the route names that priority (storedTextReads), and its limit variant
+// reads the page.
 
 // variantKeys are the query keys whose values change which fields an answer holds.
 var variantKeys = []string{"include", "order", "thread", "blocks"}
@@ -1502,10 +1513,15 @@ func holdsKeyedTrees(index map[reflect.Type]map[string]storedTextField, row refl
 // records this walk needs beside it: the drive's seed writes an issue with its spec, documents in
 // two versions, comments with a reply and a correction, messages with a correction, asks, a
 // broadcast, a handoff, a priority, references and check results, and seedStoredTexts adds the
-// texts no row of that seed holds.
+// texts no row of that seed holds. The fills of priority_members and issue_resolved run before
+// the seed's first write, as a deployment's stand once they are done, so a page of one
+// priority's issues is answered by its own handler (priorityPageSource, listPriorityPage) and
+// the walk reads it (storedTextReads).
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
+	fillPriorityMembers(t, world.raw)
+	fillIssueResolved(t, world.raw)
 	world.seed(t)
 	world.seedStoredTexts(t)
 	awaitSettledDocuments(t, world.raw)
