@@ -1877,8 +1877,12 @@ failed):
 
 `--checkout` asks for checkout mode, which the script then takes only when all three conditions hold; without it, every build runs in a directory of its own, a build of `HEAD` too.
 Only CI's `dispatch-two-builds-same` job opts into `--checkout` through `//packages/envoy/scripts:dispatch_same_build`, and nothing else runs in that checkout while it builds.
+That target takes its `--out` directory from `DISPATCH_PREVIOUS_BUILD`.
 The build warms the native Go build cache reused by `cmdtest.Build` inside the Bazel-run twobuild suite; Bazel's `rules_go` compiles the suite's test binary separately.
+That job's unit `same` holds the target too, so its later `bazel-test` step runs the target again, and the script finds the matching `COMMIT` in `DISPATCH_PREVIOUS_BUILD` and returns without rebuilding.
 `dispatch-two-builds` runs `dispatch_previous_build` and `dispatch_first_rollout_build` concurrently in archive mode, so neither build writes the checkout's dashboard or generated Go files.
+Both targets declare `build-dispatch-build.sh` and `.github/scripts/repo-paths.sh` as inputs.
+CI runs each of the three targets with `--test_env=GITHUB_REPOSITORY`, so `repo-paths.sh envoy_image` derives the release image path from the calling repository.
 `dispatch-browser.yaml`'s multiprocess job places its own dashboard in `web/dist` after its previous build and refuses one it finds there.
 With `--resolve`, `--checkout` changes only the mode note.
 

@@ -2907,6 +2907,8 @@ That tag is lightweight and can move, so the commit is the pin: the test fails a
 The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
 The CI job `dispatch-two-builds-same` builds this tree with the same script in its own checkout, and runs the two-build test with that build as the previous build.
+The test builds this tree's server with `cmdtest.Build`, which resolves its source directory through `testcheckout.Find()`, so under Bazel its native `go build` runs in the checkout rather than in Bazel's runfiles tree.
+Go keys each compile made without `-trimpath` on its package's directory, so this `go build` can reuse a compile that a build in the same checkout made, as in `dispatch-two-builds-same`, but never one made in an archive directory.
 
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.

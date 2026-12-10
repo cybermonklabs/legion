@@ -411,7 +411,6 @@ jobs:
   # runs the unit whole. The job runs only where that unit has a leg file to run, not where the
   # tool reached only the Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-  # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-admits-dispatches-only-on-main
   dispatch-two-builds-same:
     if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ref_is_main == 'true')) && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
@@ -498,7 +497,6 @@ jobs:
       # No cache: the head is a new commit in every run. //packages/envoy/scripts:dispatch_same_build
       # runs build-dispatch-build.sh --checkout --commit HEAD in the checkout after bun install.
       # //.github/ci/jobs:dispatch-two-builds-same_steps holds the HEAD source/input closure.
-      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-builds-in-its-checkout
       - name: Build this tree as the previous build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same

@@ -3302,7 +3302,7 @@ it the same way.
 `//packages/envoy/scripts:dispatch_previous_build` and `//packages/envoy/scripts:dispatch_first_rollout_build` run concurrently in archive mode, even when their commit is `HEAD`.
 On a cache miss, the script first tries the release image's server and web app through optional Docker, using `.github/scripts/repo-paths.sh` for the image path.
 If the image cannot supply them, it builds both from archive source and prints the reason.
-The archive supplies the other parts either way, and `ORIGIN` records the source of the server and web app (.github/ci-notes/ci-job-dispatch-two-builds.md#archive-mode-takes-the-server-and-web-app-from-the-release-image).
+The archive supplies the other parts either way, and `ORIGIN` records the source of the server and web app (packages/envoy/scripts/README.md, "build-dispatch-build.sh").
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
@@ -3353,7 +3353,7 @@ twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
 dispatch-two-builds-same's "Build this tree as the previous build" runs `//packages/envoy/scripts:dispatch_same_build` in the job's checkout after `bun install`.
 It warms the native Go build cache reused by `cmdtest.Build` inside the Bazel-run twobuild suite, whose `testcheckout.Find()` resolves that same checkout.
-This cache reuse is separate from Bazel's compilation of the test binary (.github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-builds-in-its-checkout).
+This cache reuse is separate from Bazel's compilation of the test binary (packages/envoy/scripts/README.md, "build-dispatch-build.sh").
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
