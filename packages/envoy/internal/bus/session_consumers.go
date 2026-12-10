@@ -193,7 +193,8 @@ type SessionConsumers struct {
 	// the server while it runs sets the expiry past the test binary's deadline.
 	pullExpires, pullHeartbeat time.Duration
 	// pullClock is the clock every pull it starts marks the server heard on, times its stall by
-	// (SessionPull.take) and reads the minute of its line for a dropped message on
+	// (SessionPull.take), measures how long ago it last heard the server on
+	// (SessionPull.HeardServer) and reads the minute of its line for a dropped message on
 	// (SessionPull.drop): the client's (WithPullClock), where nil, production's, is the real clock.
 	// A test that holds a pull waiting across heartbeats, or moves past that minute, sets a fake it
 	// moves itself, and a test of a program over this package a fake nothing moves, so how long the
