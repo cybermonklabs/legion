@@ -2,14 +2,15 @@
 // display tree was stored one, and the retention that keeps the text_trees table to the two
 // newest display parser versions (texttrees, migration 20261105121325).
 //
-// Every path that stores a text has stored that text's display tree beside it since INFRA-635
-// (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the
-// stored bytes instead of reading the markdown again. Two sets of texts have no row even so: the
-// ones written before that change - 140,622 of them, holding 5.8 GB of markdown, when it shipped
-// - and, after a parser change raises pmdoc.DisplayTreeVersion, every text there is, since a
-// stored tree is served only at the version that stored it. A read of one of those still reads
-// the markdown and stores what it read, which is the fallback this pass does not touch; what the
-// pass adds is that no reader has to be the first to open a text for its tree to exist.
+// Every path of the server that stores a text stores that text's display tree beside it
+// (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
+// bytes instead of reading the markdown again. Three sets of texts have no row even so: the ones
+// written before their path stored trees; the lens catalogue's, which its migrations and
+// `envoy-dispatch lens-kind-add` write with no tree; and, after a parser change raises
+// pmdoc.DisplayTreeVersion, every text there is, since a stored tree is served only at the version
+// that stored it. A read of one of those still reads the markdown and stores what it read, which
+// is the fallback this pass does not touch; what the pass adds is that no reader has to be the
+// first to open a text for its tree to exist.
 //
 // Each text is stored in the display mode its reader is shown it in (texttrees.ModeOfKind): a
 // comment's, a message's and a broadcast's body in pmdoc.DisplayBody, which drops the HTML
@@ -17,17 +18,18 @@
 // pass reads every stored text, so a new display mode raises pmdoc.DisplayTreeVersion: that raise
 // is what gives the texts stored before the mode existed their trees in it.
 //
-// A result's observed text is the one kind that joined the pass after a version's pass had run:
-// that pass runs once (fillVersion returns at once for a version openCursor reads as done), so a
-// result recorded before its write stored the tree gets one from this pass only once
-// pmdoc.DisplayTreeVersion is raised again. Until then the first results read of its issue reads
-// the text and stores its tree (api/results.go), the fallback above.
+// A version's pass runs once (fillVersion returns at once for a version openCursor reads as done),
+// so a stored text that holds no tree at a version whose pass has run gets one from this pass only
+// at the next raise of pmdoc.DisplayTreeVersion. Until then a read that answers the whole text
+// stores its tree, the fallback above: the results read of an issue does so for a result's
+// observed text (api/results.go), and the lens read, the constraint list and the block schema
+// read, with `Dispatch-Trees: 1`, for the node model's texts in graph_nodes. No read answers a
+// run's words whole, so those wait for that raise.
 //
 // It is a package of its own for the reason texttrees is: the texts it reads back belong to api
-// (comments, messages, broadcasts, asks, reviews and results), to docs (document versions) and to
-// architecture (component prose), and no one of those three can import the other two. It reads
-// the rows directly, which is also the only way to reach the stored texts no API list answers -
-// a broadcast's body and a direct message's are two of them.
+// (comments, messages, broadcasts, asks, reviews, results and node-model texts), to docs (document
+// versions) and to architecture (component prose), and no one of those three can import the
+// other two. It reads the rows directly, which also reaches texts no API list answers.
 package texttreefill
 
 import (
@@ -37,6 +39,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,8 +47,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -132,21 +137,35 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 // versions (docs/ledger.go), review reasons (api/reviews.go), a result's observed text
 // (api/results.go) and component prose (architecture/importer.go). The first three are bodies,
 // whose trees are stored in the body mode (texttrees.ModeOfKind).
+//
+// The last six are rows of graph_nodes, each named by the kind the graph addresses it by, whose
+// texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
+// interaction) and a lens kind, each holding its texts in its row's attributes
+// (nodeTextAttributes; api/reasoning_routes.go, api/constraint_routes.go, api/going.go, and the
+// lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, found from its
+// lens through its part_of tuple, whose text is the newest value of its `text` tuple
+// (findingTextHeld, refs.FindingTextSQL; api/reasoning_routes.go).
 const (
-	kindComment   = "comment"
-	kindMessage   = "message"
-	kindBroadcast = "broadcast"
-	kindAsk       = "ask"
-	kindVersion   = "version"
-	kindReview    = "review"
-	kindResult    = "result"
-	kindComponent = "component"
+	kindComment     = "comment"
+	kindMessage     = "message"
+	kindBroadcast   = "broadcast"
+	kindAsk         = "ask"
+	kindVersion     = "version"
+	kindReview      = "review"
+	kindResult      = "result"
+	kindComponent   = "component"
+	kindRisk        = graphstore.KindRisk
+	kindConstraint  = graphstore.KindConstraint
+	kindLens        = graphstore.KindLens
+	kindInteraction = graphstore.KindInteraction
+	kindLensKind    = graphstore.KindLensKind
+	kindFinding     = graphstore.KindLensBlock
 )
 
 // treeSource is one kind of row that holds stored texts, as the pass walks it: by keyset over the
-// table's primary key, the one index every such table has (none has one on its time), so a batch
-// reads the index pages and the heap pages of the rows it takes, and no others, wherever the pass
-// stands. The pass walks the kinds in treeSources' order, each from its first key to its last, and
+// table's primary key, the one index every such table has. No time index covers all rows the pass
+// reads. A batch reads the index and heap pages of its rows wherever the pass stands. The pass
+// walks the kinds in treeSources' order, each from its first key to its last, and
 // keeps the kind and the last key it stored in its cursor row (text_tree_rebuild.kind,
 // after_owner and after_id, migration 20261210035042).
 //
@@ -177,6 +196,48 @@ type treeSource struct {
 	firstQuery, afterQuery, countFirstQuery, countAfterQuery string
 }
 
+// nodeTextAttributes names the text attributes answered by node-model readers.
+var nodeTextAttributes = map[string][]string{
+	kindRisk:        {graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention},
+	kindConstraint:  {graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement, graphstore.AttributeValue, graphstore.AttributeTakenWhere},
+	kindLens:        {graphstore.AttributeVerdict},
+	kindInteraction: {graphstore.AttributeWords},
+	kindLensKind:    {graphstore.AttributeWords},
+}
+
+// nodeSource walks a fixed graph kind by the id suffix of its (kind, id) primary key.
+func nodeSource(kind string) treeSource {
+	attributes := nodeTextAttributes[kind]
+	quoted := make([]string, 0, len(attributes))
+	for _, attribute := range attributes {
+		quoted = append(quoted, "'"+attribute+"'")
+	}
+	keys := `array[` + strings.Join(quoted, ",") + `]::text[]`
+	texts := `array(select held.value from jsonb_each_text(stored.attributes) held where held.key = any(` + keys + `) and held.value <> '')`
+	return treeSource{kind: kind, columns: `'', stored.id, ` + texts, from: `graph_nodes stored`,
+		filter: `stored.kind = '` + kind + `' and stored.made_at < $1 and cardinality(` + texts + `) > 0`,
+		key:    `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
+}
+
+// findingSource follows the same part_of and finding-text predicates as the node-model reader.
+func findingSource() treeSource {
+	text := refs.FindingTextSQL("stored")
+	filter := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
+		select placed.from_id from graph_nodes lens
+		join graph_tuples placed on placed.to_kind = '` + graphstore.KindLens + `' and placed.to_id = lens.id
+		 and placed.kind = '` + graphstore.TuplePartOf + `' and placed.from_kind = '` + refs.BlockNodeKind + `'
+		 and placed.to_kind <> '` + graphstore.KindValue + `'
+		where lens.kind = '` + graphstore.KindLens + `'
+	) and ` + graphstore.FindingIDSQL("stored.id") + ` and ` + text + ` <> '' and stored.made_at < $1`
+	return treeSource{kind: kindFinding, columns: `'', stored.id, ` + text, from: `graph_nodes stored`,
+		filter: filter, key: `stored.id`, after: `stored.id > $2::text`, scan: scanText}
+}
+
+func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) {
+	err = rows.Scan(&owner, &id, &texts)
+	return
+}
+
 // treeSources is every kind of row that holds stored texts, in the order the pass walks them.
 var treeSources = withTreeStatements([]treeSource{
 	textSource(kindComment, "comments", "body"),
@@ -193,6 +254,12 @@ var treeSources = withTreeStatements([]treeSource{
 		filter: `stored.prose <> '' and snapshot.imported_at < $1`,
 		key:    `stored.project_key, stored.id`, after: `(stored.project_key, stored.id) > ($2, $3)`,
 		pair: true, scan: scanText},
+	nodeSource(kindRisk),
+	nodeSource(kindConstraint),
+	nodeSource(kindLens),
+	nodeSource(kindInteraction),
+	nodeSource(kindLensKind),
+	findingSource(),
 })
 
 // textSource is the source of a kind whose rows each hold one text, in column, keyed by a uuid id,

@@ -1,11 +1,10 @@
 -- 20261210035042_text_tree_rebuild_keyset.up.sql — the key the display tree fill's pass has
 -- reached, beside the time bound it already keeps (text_tree_rebuild, 20261105121325).
 --
--- No table that holds a stored text has an index on its time (comments, messages, broadcasts,
--- asks, artifact_versions, artifact_reviews, check_results, components), so a batch picked by
--- time reads each of those tables whole, a cost that grows with the tables and not with the
--- batch. Each of them has its primary key, so the pass walks the kinds one after another, each by
--- keyset over that key (texttreefill's treeSources), a batch reading about as many index and heap
+-- No time index covers all the rows the fill reads from comments, messages, broadcasts, asks,
+-- artifact_versions, artifact_reviews, check_results, components and graph_nodes, so picking a
+-- batch by time scans those rows. Each has a primary key, so the pass walks the kinds one after
+-- another by keyset over that key (texttreefill's treeSources), reading about as many index and heap
 -- pages as it takes rows wherever it stands. A keyset needs the last key a batch stored, which a
 -- timestamp cannot hold, so the row keeps it here:
 --

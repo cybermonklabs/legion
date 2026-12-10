@@ -106,6 +106,11 @@ func (startup *startupState) startStoreLoops() {
 	// fields from the table once `priority_members_fields_fill.done` reads true
 	// (api.RunPriorityMembersFieldsFill).
 	go api.RunPriorityMembersFieldsFill(ctx, database)
+	// The rank and the creation time priority_members stores on each row (migrations
+	// 20261206095642 to 20261206095644), which a page of one priority's issue list reads its order
+	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
+	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
+	go api.RunPriorityMembersOrderFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
