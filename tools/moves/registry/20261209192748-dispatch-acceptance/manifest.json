@@ -1,0 +1,46 @@
+{
+  "id": "20261209192748-dispatch-acceptance",
+  "kind": "file_rename",
+  "sources": [
+    "packages/dispatch/e2e/acceptance"
+  ],
+  "destinations": [
+    "packages/envoy/scripts/dispatch-acceptance"
+  ],
+  "non_go_targets": [
+    ".github/workflows/ci-job-envoy-go-checks.yaml",
+    "docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md",
+    "docs/testing/bun-tests.md",
+    "knip.jsonc",
+    "packages/dispatch/BUILD.bazel",
+    "packages/envoy/cmd/dispatch/README.md",
+    "packages/envoy/scripts/BUILD.bazel",
+    "packages/envoy/scripts/README.md"
+  ],
+  "symbols": {
+    "//packages/dispatch:e2e/acceptance": "//packages/envoy/scripts:dispatch-acceptance"
+  },
+  "reads": [
+    "packages/dispatch/e2e/acceptance/**",
+    ".github/workflows/ci-job-envoy-go-checks.yaml",
+    "docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md",
+    "docs/testing/bun-tests.md",
+    "knip.jsonc",
+    "packages/dispatch/BUILD.bazel",
+    "packages/envoy/cmd/dispatch/README.md",
+    "packages/envoy/scripts/BUILD.bazel",
+    "packages/envoy/scripts/README.md"
+  ],
+  "writes": [
+    "packages/dispatch/e2e/acceptance",
+    "packages/envoy/scripts/dispatch-acceptance",
+    ".github/workflows/ci-job-envoy-go-checks.yaml",
+    "docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md",
+    "docs/testing/bun-tests.md",
+    "knip.jsonc",
+    "packages/dispatch/BUILD.bazel",
+    "packages/envoy/cmd/dispatch/README.md",
+    "packages/envoy/scripts/BUILD.bazel",
+    "packages/envoy/scripts/README.md"
+  ]
+}
