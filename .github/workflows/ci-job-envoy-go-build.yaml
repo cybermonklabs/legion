@@ -28,12 +28,11 @@ name: CI job envoy-go-build
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
 # setup-go and the three cache restores (every pooled command inherits the PATH, installed tools and
-# caches they leave); "Write the migration base the edited-migrations check and the pmdoc
-# differential compare with" before the differential is queued (it is the job's one command that
-# fetches with a depth, through .github/scripts/edited-migrations-base.sh and
-# .github/scripts/fetch-depth-if-shallow.sh, and it writes GITHUB_OUTPUT, which a pooled command
-# cannot write for later steps); and every step that runs bazel, since one Bazel server runs one
-# command at a time and a second waits for the first.
+# caches they leave); the migration-base step before the differential and migration lint are
+# queued (it is the job's one command that fetches with a depth, through
+# .github/scripts/edited-migrations-base.sh and .github/scripts/fetch-depth-if-shallow.sh, and
+# writes GITHUB_OUTPUT, which a pooled command cannot write for later steps); and every step that
+# runs bazel, since one Bazel server runs one command at a time and a second waits for the first.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -51,9 +50,9 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The
-          migration-base step uses it as the base and hands it to the edited-migrations check and
-          the pmdoc differential. A dispatch on main must name it; a dispatch on another branch that
-          names none compares with the branch's merge base with main.
+          migration-base step uses it as the base and hands it to the edited-migrations check,
+          the migration lint and the pmdoc differential. A dispatch on main must name it.
+          A dispatch on another branch that names none compares with the branch's merge base with main.
         type: string
         required: false
         default: ''
@@ -183,7 +182,7 @@ jobs:
           fi
           echo "The spec-check action read $COUNT statements."
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -218,11 +217,11 @@ jobs:
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
       # Each is queued as soon as what it needs has run: the pack and the format check right after
-      # the three cache restores, longest first, and the pmdoc differential right after the step that
-      # writes its base. A multi-line script is the body of a shell function, pooled_<entry>, which
-      # the step exports and queues under `bash -e`, as GitHub runs a step's own script: nothing of
-      # it expands before the pool runs it, and actionlint's ShellCheck reads it as code
-      # (.github/ci-notes/ci.md#the-harness-pool says why).
+      # the three cache restores, longest first, and the pmdoc differential and migration lint right
+      # after the step that writes their base. A multi-line script is the body of a shell function,
+      # pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs a step's
+      # own script: nothing of it expands before the pool runs it, and actionlint's ShellCheck
+      # reads it as code (.github/ci-notes/ci.md#the-harness-pool says why).
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
         run: |
@@ -252,14 +251,14 @@ jobs:
           }
           export -f pooled_gofmt
           .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
-      # The base the edited-migrations check and the pmdoc differential compare with: what this
-      # run's tree lands onto, which .github/scripts/edited-migrations-base.sh picks, fetches into
-      # this checkout and prints (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+      # The base the edited-migrations check, migration lint and pmdoc differential compare with:
+      # what this run's tree lands onto, which .github/scripts/edited-migrations-base.sh picks,
+      # fetches into this checkout and prints (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
       # This stays a plain step: it is the job's one command that fetches with a depth
       # (edited-migrations-base.sh through fetch-depth-if-shallow.sh), and it writes GITHUB_OUTPUT
-      # for the two checks below, which a pooled command cannot write.
+      # for the three checks below, which a pooled command cannot write.
       - id: migration-base
-        name: Write the migration base the edited-migrations check and the pmdoc differential compare with
+        name: Write the migration base the edited-migrations check, migration lint and pmdoc differential compare with
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
@@ -281,6 +280,22 @@ jobs:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: ../../../../../.github/scripts/harness-pool.sh start --minutes 3 pmdoc-differential bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
         working-directory: packages/envoy/internal/dispatch/pmdoc
+      # Squawk lints each migration the change adds under packages/envoy, and none the base already
+      # holds (.github/scripts/squawk-migrations.sh says which files and in which transaction mode;
+      # .squawk.toml names each rule it turns off and why). The image is .github/ci-images.yaml's
+      # squawk row by digest, assigned in the script, where .github/scripts/check-ci-images.sh reads
+      # it, with no network and the checkout mounted read-only at /data, since the lint only reads
+      # the files; a finding fails the pooled command.
+      - name: Lint the migrations this change adds with Squawk
+        env:
+          BASE: ${{ steps.migration-base.outputs.base }}
+        run: |
+          pooled_squawk_migrations() {
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
+            SQUAWK="docker run --rm --network none -v $GITHUB_WORKSPACE:/data:ro $image" .github/scripts/squawk-migrations.sh
+          }
+          export -f pooled_squawk_migrations
+          .github/scripts/harness-pool.sh start --minutes 3 squawk-migrations bash -e -c pooled_squawk_migrations
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -349,7 +364,7 @@ jobs:
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
-      # queued all three, so a wait that finds none fails it; one that failed before its pooled
+      # queued all four, so a wait that finds none fails it; one that failed before its pooled
       # steps has nothing to judge, and --allow-none keeps that from adding a second error to the
       # first. `!cancelled()` rather than `always()`: the runner signals a running step on a cancel
       # only when its condition no longer holds, and the wait answers that signal by naming each

@@ -10,8 +10,7 @@
 // anything, a database whose version table records a version under an identity other than the
 // file's own and other than one the file replaces; Exec applies each migration with its lock waits
 // bounded by LockTimeout, and names the lock a migration gave up on and the sessions that held
-// it; Census reads, before a deployment applies the migrations a database has not, what they
-// would lock and the rows their own censuses count, and writes nothing.
+// it.
 package pgmigrate
 
 import (
@@ -52,28 +51,19 @@ type Migration struct {
 	// first statement, -- pgmigrate:statement-timeout <Go duration>, read by Load and LoadBuilt
 	// (statementTimeoutDeclaration): Exec sets it for the migration's own statements alone, and
 	// ExecNonTransactional for its concurrent index statement's session, in place of IndexBuildStatementTimeout.
-	// Zero where the file declares none: a transactional migration then runs under the
-	// statement_timeout its session starts with, which in Dispatch's database is the default its
-	// role has there (store.RoleStatementTimeout), and in the broker's none.
+	// Zero where the file declares none: a transactional migration then runs under
+	// MigrationStatementTimeout, and a concurrent build or drop under IndexBuildStatementTimeout.
 	StatementTimeout time.Duration
-	// Census is the text of <version>_<name>.census.sql when the migration declares one: one
-	// select answering one integer, the number of existing rows the migration would refuse or
-	// rewrite, which a deployment reads with Census before it applies the migration. Empty when
-	// the migration declares none. No runner runs it.
-	Census string
-	// CensusName is the census file's name, for messages; empty when Census is.
-	CensusName string
 }
 
 // Load reads every entry of dir in fsys and returns the forward migrations in version order.
 //
-// An entry is <version>_<name>.up.sql, a forward migration, <version>_<name>.down.sql, a
-// rollback script an operator runs by hand and no runner applies, or <version>_<name>.census.sql,
-// the migration's census (Migration.Census), which a deployment reads with Census and no runner
-// runs. <version> is decimal digits naming a positive number the runners' bigint version column
-// holds: a number throughout the broker's set; in Dispatch's set, one of the numbers it grew up
-// with or, for every migration added since its numbered series closed, the UTC moment its author
-// created it, 14 digits YYYYMMDDHHMMSS. Load refuses the whole set, naming the files, when:
+// An entry is <version>_<name>.up.sql, a forward migration, or <version>_<name>.down.sql, a
+// rollback script an operator runs by hand and no runner applies. <version> is decimal digits
+// naming a positive number the runners' bigint version column holds: a number throughout the
+// broker's set; in Dispatch's set, one of the numbers it grew up with or, for every migration added
+// since its numbered series closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
+// Load refuses the whole set, naming the files, when:
 //
 //   - two forward migrations share a version: a runner records a migration by its version, so it
 //     would apply the first, pass over the rest as already applied, and report success;
@@ -87,14 +77,12 @@ type Migration struct {
 //     alone on its line with one Go duration, its duration is not a positive whole number of
 //     milliseconds Postgres takes as a statement_timeout, or the file declares two
 //     (statementTimeoutDeclaration);
-//   - a rollback script or a census has no forward migration of its name;
-//   - a census is not one select, holds a Unicode escape, or names pg_terminate_backend,
-//     pg_cancel_backend, pg_sleep, an advisory-lock function or a function that runs a query
-//     given as text (checkCensus);
+//   - a rollback script has no forward migration of its name;
+//   - an entry is a .census.sql file: the pre-deploy migration census was removed;
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
-//   - a forward migration or a census cannot be read.
+//   - a forward migration cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
 // calls it before opening a transaction applies nothing from a set it refuses. The order is the
@@ -135,30 +123,14 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	var problems []error
 	migrations := make([]Migration, 0, len(entries))
-	// A census can be listed before its migration, so the texts are kept by stem and attached
-	// once every migration is read.
-	censuses := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() {
 			problems = append(problems, fmt.Errorf("%s is a directory, not a migration named <version>_<name>.up.sql", name))
 			continue
 		}
-		if stem, ok := strings.CutSuffix(name, ".census.sql"); ok {
-			if !present[stem+".up.sql"] {
-				problems = append(problems, fmt.Errorf("census %s has no forward migration %s.up.sql", name, stem))
-				continue
-			}
-			text, err := fs.ReadFile(fsys, path.Join(dir, name))
-			if err != nil {
-				problems = append(problems, fmt.Errorf("read census %s: %w", name, err))
-				continue
-			}
-			if err := checkCensus(string(text)); err != nil {
-				problems = append(problems, fmt.Errorf("census %s: %w", name, err))
-				continue
-			}
-			censuses[stem] = string(text)
+		if strings.HasSuffix(name, ".census.sql") {
+			problems = append(problems, fmt.Errorf("%s: the pre-deploy migration census was removed; delete this file", name))
 			continue
 		}
 		if stem, ok := strings.CutSuffix(name, ".down.sql"); ok {
@@ -170,7 +142,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		stem, ok := strings.CutSuffix(name, ".up.sql")
 		if !ok {
 			problems = append(problems, fmt.Errorf(
-				"%s is not named <version>_<name>.up.sql, <version>_<name>.down.sql or <version>_<name>.census.sql, so no runner would apply it", name))
+				"%s is not named <version>_<name>.up.sql or <version>_<name>.down.sql, so no runner would apply it", name))
 			continue
 		}
 		version, err := parseVersion(stem)
@@ -204,13 +176,6 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			}
 		}
 		migrations = append(migrations, migration)
-	}
-	for i := range migrations {
-		stem := strings.TrimSuffix(migrations[i].Name, ".up.sql")
-		if text, ok := censuses[stem]; ok {
-			migrations[i].Census = text
-			migrations[i].CensusName = stem + ".census.sql"
-		}
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
@@ -295,4 +260,13 @@ func joinNames(migrations []Migration) string {
 	}
 	last := len(names) - 1
 	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// Thousands writes n with , separators for counts in reports.
+func Thousands(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }

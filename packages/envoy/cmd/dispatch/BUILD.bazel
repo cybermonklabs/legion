@@ -183,6 +183,7 @@ go_test(
         "backfill_form_test.go",
         "block_index_lease_test.go",
         "caller_share_test.go",
+        "census_removed_test.go",
         "census_statement_timeout_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
