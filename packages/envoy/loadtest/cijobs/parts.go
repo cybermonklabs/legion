@@ -2,12 +2,14 @@ package cijobs
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -204,6 +206,49 @@ func atomicJSON(path string, v any) error {
 	defer os.Remove(tmp)
 	if err = f.Chmod(0600); err == nil {
 		err = json.NewEncoder(f).Encode(v)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// atomicStreamedJSON writes v as atomicJSON does, byte for byte: encoding/json's own options and
+// its trailing newline, to a temporary file synced and renamed into place. Its encoder writes to
+// the file through a buffer as it goes, where atomicJSON's builds the whole document in memory
+// first, so it suits a value whose document runs to hundreds of megabytes, such as a paused
+// stream pass's progress with its compressed records as base64.
+func atomicStreamedJSON(path string, v any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".ci-save-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err = f.Chmod(0600); err == nil {
+		w := bufio.NewWriterSize(f, 1<<20)
+		err = jsonv2.MarshalWrite(w, v, json.DefaultOptionsV1())
+		if err == nil {
+			err = w.WriteByte('\n')
+		}
+		if err == nil {
+			err = w.Flush()
+		}
 	}
 	if err == nil {
 		err = f.Sync()

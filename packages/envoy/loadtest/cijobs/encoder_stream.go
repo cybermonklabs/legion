@@ -653,7 +653,7 @@ func WriteEncoderStream(o EncoderStreamOptions) (*EncoderStreamManifest, bool, e
 		}
 		progress.Line, progress.Parts, progress.Open = w.line, slices.Clone(parts.parts), open
 		progress.Represented = w.representedProgress()
-		return atomicJSON(filepath.Join(o.Out, encoderProgressFile), progress)
+		return atomicStreamedJSON(filepath.Join(o.Out, encoderProgressFile), progress)
 	}
 	pause := func() bool { return now().Sub(start) >= budget }
 	for progress.Installation < len(pinned.states) {
@@ -730,7 +730,7 @@ func WriteEncoderStream(o EncoderStreamOptions) (*EncoderStreamManifest, bool, e
 		return nil, false, err
 	}
 	progress.Done, progress.Line, progress.Open, progress.Represented = true, w.line, DataPart{}, w.representedProgress()
-	if err = atomicJSON(filepath.Join(o.Out, encoderProgressFile), progress); err != nil {
+	if err = atomicStreamedJSON(filepath.Join(o.Out, encoderProgressFile), progress); err != nil {
 		return nil, false, err
 	}
 	return &m, true, nil
