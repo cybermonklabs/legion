@@ -1227,11 +1227,7 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([
-    ROOT_READ,
-    `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`,
-    ANCESTOR_READ,
-  ]);
+  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
     ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
@@ -1302,11 +1298,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([
-    ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    ANCESTOR_READ,
-  ]);
+  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},
