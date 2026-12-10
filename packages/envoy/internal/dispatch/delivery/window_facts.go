@@ -630,9 +630,9 @@ func windowReviewer(login string) string {
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
 // the open merge groups and the merge queue the last queue read recorded (merge_window_queues). It
 // closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
-// request's linking issue (WindowPullRequest.linkedFrom), whose read takes the process's rename
-// pairs, and takes no approval check, so it answers every repository as one in review mode:
-// Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
+// request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
+// every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
+// both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{})
 }
