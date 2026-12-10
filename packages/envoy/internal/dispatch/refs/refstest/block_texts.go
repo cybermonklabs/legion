@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Database is what the block-text helpers below need of a test's database: the store's pool
@@ -70,7 +72,7 @@ func ContractFile(t testing.TB, name string) string {
 	if !ok {
 		t.Fatal("find the source of refstest to read the contract migrations beside it")
 	}
-	contract, err := os.ReadFile(filepath.Join(filepath.Dir(source), "..", "..", "store", "testdata", name))
+	contract, err := os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "..", "store", "testdata", name))
 	if err != nil {
 		t.Fatalf("read the contract migration %s: %v", name, err)
 	}

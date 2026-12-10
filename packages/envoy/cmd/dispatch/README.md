@@ -4210,7 +4210,7 @@ The second release removes the old table once no process serves it, and the guar
 
 C1's explicit precondition query, `internal/dispatch/store/testdata/block_texts_contract_1_drained.census.sql`, counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes`, live or not, with no `server_process_block_spans` row.
 It counts those rows itself, since C1's guard function does not exist before C1.
-No pre-deploy migration census runs it: the release that carries C1 runs it and requires `0` before C1 applies.
+No pre-deploy migration census runs it: it is the first of the three reads below, which must hold before the pull request that carries C1 and C2 merges.
 The query also counts `1` where the copy row is missing, a state C1's checks on that table pass, since a check validates no row.
 Boot applies C1 without the query, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
 The second migration, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`.

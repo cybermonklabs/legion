@@ -250,11 +250,7 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 	requireRelations := func(want bool, names ...string) {
 		t.Helper()
 		for _, name := range names {
-			var exists bool
-			if err := s.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+name).Scan(&exists); err != nil {
-				t.Fatalf("read whether %s exists: %v", name, err)
-			}
-			if exists != want {
+			if exists := tableExists(t, s, "public."+name); exists != want {
 				t.Fatalf("%s exists = %v, want %v", name, exists, want)
 			}
 		}
@@ -363,10 +359,7 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		t.Fatalf("apply this build's later migrations: %v", err)
 	}
 	requireOldTexts("this build's later migrations")
-	if CopyBlockTextsToTheEnd == nil {
-		t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
-	}
-	CopyBlockTextsToTheEnd(t, s)
+	copyBlockTextsToTheEnd(t, s)
 	requireOldTexts("the background copy")
 	if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
 		"77777777-7777-4777-8777-777777777777", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
@@ -391,20 +384,28 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 			                                      'public.document_block_spans_copy'::regclass)),
 			to_regprocedure('public.block_texts_contract_unregistered_processes()')::text
 		)::text`
-	for i, name := range []string{"block_texts_contract_1_drained.sql", "block_texts_contract_2_drop.sql"} {
+	apply := func(m pgmigrate.Migration) error {
+		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return s.locking.Exec(ctx, tx, m, s.Pool.Config().BeforeConnect)
+		})
+	}
+	for _, contract := range []struct {
+		name      string
+		committed func()
+	}{
+		{"block_texts_contract_1_drained.sql", func() {
+			requireC1LeftNoGuard(t, s)
+			requireOldTexts("committed C1")
+		}},
+		{"block_texts_contract_2_drop.sql", func() { requireContractDropped(t, s) }},
+	} {
+		name := contract.name
 		migration := pgmigrate.Migration{Name: name, SQL: readBlockSpansTestdata(t, name)}
 		shape := readText(t, s, contractShape)
 		rows := readRegistryRows(t, s)
-		apply := func(m pgmigrate.Migration) error {
-			return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return s.locking.Exec(ctx, tx, m, s.Pool.Config().BeforeConnect)
-			})
-		}
 		failed := migration
 		failed.SQL += "\nselect 1 / 0;"
-		err := apply(failed)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		if err := apply(failed); !isSQLState(err, "22012") {
 			t.Fatalf("%s's final-statement control = %v, want division by zero after its SQL", name, err)
 		}
 		if got := readText(t, s, contractShape); got != shape {
@@ -420,12 +421,7 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		if err := apply(migration); err != nil {
 			t.Fatalf("commit %s through Locking.Exec: %v", name, err)
 		}
-		if i == 0 {
-			requireC1LeftNoGuard(t, s)
-			requireOldTexts("committed C1")
-		} else {
-			requireContractDropped(t, s)
-		}
+		contract.committed()
 		if got := readBlockHistory(t, s); !equalHistoryRows(got, wantHistory) {
 			t.Fatalf("history after %s = %+v, want %+v", name, got, wantHistory)
 		}
@@ -700,10 +696,7 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 		}
 		err := execSQLTx(ctx, s, c1SQL)
 		requireConstraintError(t, err, "document_block_spans_copy_done")
-		if CopyBlockTextsToTheEnd == nil {
-			t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
-		}
-		CopyBlockTextsToTheEnd(t, s)
+		copyBlockTextsToTheEnd(t, s)
 		if err := execSQLTx(ctx, s, c1SQL); err != nil {
 			t.Fatalf("apply C1 once the copy has ended: %v", err)
 		}
@@ -724,6 +717,16 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 // an external test of this package, which may import docs, where this package's own tests may not,
 // since docs imports store.
 var CopyBlockTextsToTheEnd func(t *testing.T, s *Store)
+
+// copyBlockTextsToTheEnd runs CopyBlockTextsToTheEnd on s, failing t where this test binary holds
+// no copy arm.
+func copyBlockTextsToTheEnd(t *testing.T, s *Store) {
+	t.Helper()
+	if CopyBlockTextsToTheEnd == nil {
+		t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
+	}
+	CopyBlockTextsToTheEnd(t, s)
+}
 
 func TestARemovedDocumentLeavesNothingOwed(t *testing.T) {
 	t.Parallel()
@@ -1137,10 +1140,7 @@ func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
 			if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 1, []string{"b-outer", "b-inner"}, []string{"alpha beta", "beta"}); err != nil {
 				t.Fatalf("write block texts as an earlier build does: %v", err)
 			}
-			if CopyBlockTextsToTheEnd == nil {
-				t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
-			}
-			CopyBlockTextsToTheEnd(t, s)
+			copyBlockTextsToTheEnd(t, s)
 			if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
 				"99999999-9999-4999-8999-999999999999", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
 				t.Fatalf("register a process of this build: %v", err)

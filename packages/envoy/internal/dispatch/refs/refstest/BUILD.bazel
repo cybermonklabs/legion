@@ -23,6 +23,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
