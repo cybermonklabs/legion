@@ -652,25 +652,56 @@ func ghRelayFailures(relays *ghRelays) []string {
 	return slices.Clone(relays.failures)
 }
 
+// ghRelayPatternBody is n bytes, each its offset's low bits mixed with its higher ones, so that a
+// byte out of place compares unequal.
+func ghRelayPatternBody(n int) []byte {
+	body := make([]byte, n)
+	for i := range body {
+		body[i] = byte(i ^ i>>8 ^ i>>16)
+	}
+	return body
+}
+
+// ghRelayCheckBody fails t unless the body reader read is gh's body want, and names the first
+// offset at which they differ.
+func ghRelayCheckBody(t *testing.T, reader string, read, want []byte) {
+	t.Helper()
+	if bytes.Equal(read, want) {
+		return
+	}
+	at := 0
+	for at < min(len(read), len(want)) && read[at] == want[at] {
+		at++
+	}
+	t.Errorf("%s read %d bytes of gh's %d, the first that differs at offset %d", reader, len(read), len(want), at)
+}
+
 // GitHub's HTTP/2 server may refuse a stream with RST_STREAM REFUSED_STREAM, which says it
 // processed none of it. Go's HTTP/2 transport then sends the request again by itself, but only
 // when it can replay the body: without GetBody, a POST (every GraphQL read is one) fails with
 // "http2: Transport: cannot retry err [...] after Request.Body was written". The relay reads a
 // body with a Content-Length into exactly that many bytes and one without it up to the bound, so
-// the POST is sent both ways.
+// the POST is sent both ways, a body of exactly ghRelayReplayBound bytes too.
 func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
 	t.Parallel()
+	query := []byte(`{"query":"query { viewer { login } }"}`)
+	atBound := ghRelayPatternBody(ghRelayReplayBound)
 	for _, row := range []struct {
 		name  string
+		body  []byte
 		known bool
-	}{{"with its Content-Length", true}, {"with its length unknown", false}} {
+	}{
+		{"with its Content-Length", query, true},
+		{"with its length unknown", query, false},
+		{"of exactly the replay bound with its Content-Length", atBound, true},
+		{"of exactly the replay bound with its length unknown", atBound, false},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const query = `{"query":"query { viewer { login } }"}`
 			const answer = `{"data":{"viewer":{"login":"octocat"}}}`
 			upstream, roots, streams := ghRelayH2Upstream(t, 1, answer)
 			relays, config := ghRelayPeer(t, roots)
-			request, err := http.NewRequest(http.MethodPost, upstream.URL+"/graphql", strings.NewReader(query))
+			request, err := http.NewRequest(http.MethodPost, upstream.URL+"/graphql", bytes.NewReader(row.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -686,14 +717,18 @@ func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
 			if got.response.StatusCode != http.StatusOK || string(got.body) != answer {
 				t.Errorf("gh read %d %q, want the answer to the second stream: 200 %q", got.response.StatusCode, got.body, answer)
 			}
+			if failures := ghRelayFailures(relays); len(failures) != 0 {
+				t.Errorf("the relay recorded %q for a POST the upstream answered, want no failure", failures)
+			}
 			seen := streams()
 			if len(seen) != 2 {
 				t.Fatalf("the upstream read %d streams of the POST, want 2: the refused one and its resend", len(seen))
 			}
 			for i, stream := range seen {
-				if stream.method != http.MethodPost || stream.path != "/graphql" || string(stream.body) != query {
-					t.Errorf("stream %d of the POST was %s %s with body %q, want POST /graphql with gh's body %q", i+1, stream.method, stream.path, stream.body, query)
+				if stream.method != http.MethodPost || stream.path != "/graphql" {
+					t.Errorf("stream %d of the POST was %s %s, want POST /graphql", i+1, stream.method, stream.path)
 				}
+				ghRelayCheckBody(t, "stream "+strconv.Itoa(i+1)+" of the POST", stream.body, row.body)
 			}
 		})
 	}
@@ -705,12 +740,7 @@ func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
 // every byte in order, in one stream.
 func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 	t.Parallel()
-	// Twice ghRelayReplayBound and 7 bytes, each byte its offset's low bits mixed with its higher
-	// ones, so that a byte out of place compares unequal.
-	body := make([]byte, 2*ghRelayReplayBound+7)
-	for i := range body {
-		body[i] = byte(i ^ i>>8 ^ i>>16)
-	}
+	body := ghRelayPatternBody(2*ghRelayReplayBound + 7)
 	for _, row := range []struct {
 		name  string
 		known bool
@@ -739,13 +769,89 @@ func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 			if len(seen) != 1 {
 				t.Fatalf("the upstream read %d streams of the body, want 1", len(seen))
 			}
-			if read := seen[0].body; !bytes.Equal(read, body) {
-				at := 0
-				for at < min(len(read), len(body)) && read[at] == body[at] {
-					at++
-				}
-				t.Errorf("the upstream read %d bytes of gh's %d, the first that differs at offset %d", len(read), len(body), at)
-			}
+			ghRelayCheckBody(t, "the upstream", seen[0].body, body)
 		})
+	}
+}
+
+// One byte past ghRelayReplayBound, the relay holds no whole copy of the body and sets no GetBody,
+// so Go's HTTP/2 transport cannot send it again once the upstream refused its stream: gh gets no
+// answer, and the relay records the transport's "cannot retry" error. The upstream read the whole
+// body once.
+func TestTheRelayCannotResendARefusedBodyPastItsReplayBound(t *testing.T) {
+	t.Parallel()
+	body := ghRelayPatternBody(ghRelayReplayBound + 1)
+	for _, row := range []struct {
+		name  string
+		known bool
+	}{{"with its length unknown", false}, {"with its Content-Length", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			upstream, roots, streams := ghRelayH2Upstream(t, 1, `{"id":1}`)
+			relays, config := ghRelayPeer(t, roots)
+			request, err := http.NewRequest(http.MethodPost, upstream.URL+"/upload", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !row.known {
+				request.ContentLength = -1 // request.Write sends it chunked.
+			}
+			_, received := ghRelayStartRequest(t, config, request)
+			got := testwait.Receive(t, "the relay's end of a refused body past its replay bound", received)
+			if got.err == nil {
+				t.Errorf("gh read %d %q, want no answer to a refused body past the replay bound", got.response.StatusCode, got.body)
+			}
+			// The relay records a failure before it drops gh's connection.
+			if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], "cannot retry") {
+				t.Errorf("the relay recorded %q, want one failure holding Go's HTTP/2 transport's \"cannot retry\"", failures)
+			}
+			seen := streams()
+			if len(seen) != 1 {
+				t.Fatalf("the upstream read %d streams of the body, want 1", len(seen))
+			}
+			ghRelayCheckBody(t, "the upstream", seen[0].body, body)
+		})
+	}
+}
+
+// gh stays connected while its chunked body fails to read (a chunk length that is not hex): the
+// relay records one failure naming the read's error and sends nothing upstream. It is gh staying
+// connected that makes this a failure: the relay records nothing for a gh that went away. Go's own
+// request reader names the error the relay's read meets.
+func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T) {
+	t.Parallel()
+	upstream, roots, streams := ghRelayH2Upstream(t, 0, `{}`)
+	relays, config := ghRelayPeer(t, roots)
+	raw := "POST /graphql HTTP/1.1\r\nHost: " + upstream.Listener.Addr().String() +
+		"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nzz\r\n"
+	parsed, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.ReadAll(parsed.Body)
+	if readErr == nil {
+		t.Fatal("Go's request reader read a chunk length that is not hex")
+	}
+	want := "read gh's request body: " + readErr.Error()
+	conn, err := net.Dial("unix", ghRelaySocket(t, config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if deadline, ok := testwait.Context(t).Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if _, err := io.WriteString(conn, raw); err != nil {
+		t.Fatal(err)
+	}
+	// The relay records the failure before it drops gh's connection.
+	if answer, err := io.ReadAll(conn); err != nil || len(answer) != 0 {
+		t.Errorf("gh read %q (%v), want its connection closed with no answer", answer, err)
+	}
+	if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], want) {
+		t.Errorf("the relay recorded %q, want one failure holding %q", failures, want)
+	}
+	if seen := streams(); len(seen) != 0 {
+		t.Errorf("the upstream read %d streams, want none", len(seen))
 	}
 }
