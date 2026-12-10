@@ -656,14 +656,16 @@ func readyHeldProjectReplace(t *testing.T) heldWaitCall {
 // again and answers as it does with no holder. Every sample of the route's backend shows no
 // transaction older than storetest.HeldWaitTransactionBound and a wait on the row statement, and
 // the waiting request and the write the owner's lock protects ran in different
-// virtualtransactions.
+// virtualtransactions. The routes that write documents do so under docs.Service.WithPrepared,
+// which waits for a busy legacy row on its document service's pool, so the route's handler shares
+// its one connection with its document service (oneConnectionHandlerAndDocs).
 func TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over
 	// a hold of 5.5 s.
 	for _, route := range legacyRoutes() {
 		t.Run(route.name, func(t *testing.T) {
 			call := route.ready(t)
-			handler, _, pid := heldWaitHandler(t, call.deps)
+			handler, _, pid := oneConnectionHandlerAndDocs(t, call.deps)
 			registerEarlierBuildProcess(t, call.database)
 			statement := legacyOwnerRowWait(t, call.owner)
 			served := call.request(context.Background())
@@ -685,7 +687,8 @@ func TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions(t *testi
 // request while it waits, outside its transaction, for its owner's row that a writer of a build
 // before owner locks holds: the route answers no success, writes nothing, its backend holds no lock
 // of any kind once it has answered and its connection is back in its pool, and the row is free for
-// another session once the holder lets go.
+// another session once the holder lets go. Its handler shares its one connection with its
+// document service, as TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions's does.
 func TestAProjectionWriteCancelledWhileItWaitsForALegacyOwnerRowHoldsNothing(t *testing.T) {
 	t.Parallel()
 	for _, route := range legacyRoutes() {
@@ -693,7 +696,7 @@ func TestAProjectionWriteCancelledWhileItWaitsForALegacyOwnerRowHoldsNothing(t *
 			t.Parallel()
 			ctx := context.Background()
 			call := route.ready(t)
-			handler, callStore, pid := heldWaitHandler(t, call.deps)
+			handler, callStore, pid := oneConnectionHandlerAndDocs(t, call.deps)
 			registerEarlierBuildProcess(t, call.database)
 			lock := storetest.HeldOwnerRow(t, call.database, call.owner, legacyOwnerRowWait(t, call.owner))
 			holder, _ := earlierPriorityPatch(t, call.database)
@@ -752,7 +755,9 @@ func TestAProjectionWriteCancelledWhileItWaitsForALegacyOwnerRowHoldsNothing(t *
 // transaction open; every sample of its backend shows no transaction older than
 // storetest.HeldWaitTransactionBound and a wait on the row statement, its wait and its write ran
 // in different virtualtransactions, and once the row is let go it writes the issue's ask block
-// resolved.
+// resolved. The sweep's attempt runs under docs.Service.WithPrepared, which waits for the busy row
+// on its document service's pool, so the sweep's server shares its one connection with its
+// document service (oneConnectionServerAndDocs), which the stored block is read back through.
 func TestAClosedIssuesSweepWaitsForALegacyOwnerRowOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over a hold
 	// of 5.5 s.
@@ -775,7 +780,7 @@ func TestAClosedIssuesSweepWaitsForALegacyOwnerRowOutsideItsTransaction(t *testi
 	if _, err := fixture.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, fixture.issueKey); err != nil {
 		t.Fatal(err)
 	}
-	call, pid := oneConnectionServer(t, fixture.deps)
+	call, pid := oneConnectionServerAndDocs(t, fixture.deps)
 	registerEarlierBuildProcess(t, fixture.database)
 	owner := store.IssueOwner(fixture.issueKey)
 	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwnerRow(t, fixture.database, owner, issueOwnerRowWait), func() error {
@@ -785,7 +790,7 @@ func TestAClosedIssuesSweepWaitsForALegacyOwnerRowOutsideItsTransaction(t *testi
 	if got != nil {
 		t.Fatalf("the sweep after the legacy row's hold: %v", got)
 	}
-	markdown, _, err := fixture.deps.Docs.TextWithToken(context.Background(), fixture.artifactID)
+	markdown, _, err := call.deps.Docs.TextWithToken(context.Background(), fixture.artifactID)
 	if err != nil || !strings.Contains(markdown, `state="resolved"`) {
 		t.Fatalf("the sweep's stored block state = %q, %v, want resolved", markdown, err)
 	}

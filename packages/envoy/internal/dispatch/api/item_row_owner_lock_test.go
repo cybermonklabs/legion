@@ -406,10 +406,8 @@ func (f itemRowFixture) routeWriteAndDocs(
 	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
 ) lockedItemWrite {
 	t.Helper()
-	deps, pid := oneConnectionProcess(t, f.deps)
-	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
-	return f.routeWriteOn(mux, pid, writes, send, wrote)
+	handler, _, pid := oneConnectionHandlerAndDocs(t, f.deps)
+	return f.routeWriteOn(handler, pid, writes, send, wrote)
 }
 
 // routeWriteOn is the row routeWrite readies on handler, whose one connection's backend is pid.
@@ -1175,12 +1173,25 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 // and their document service share, as one process serves both on one pool, and the backend of
 // that connection. A document transaction that meets a busy legacy owner row
 // (docs.Service.WithPrepared) waits for the row on its document service's pool, so here it waits
-// on the backend the test watches.
+// on the backend the test watches. The service judges the carry of an approval through deps' form
+// of The Spec, whose gate NewSpecForm set on the fixture's document service.
 func oneConnectionProcess(t *testing.T, deps Deps) (Deps, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
-	deps.Store, deps.Docs = callStore, docsOn(t, deps, callStore)
+	service := docsOn(t, deps, callStore)
+	service.SetFormGate(deps.SpecForm.formGate())
+	deps.Store, deps.Docs = callStore, service
 	return deps, pid
+}
+
+// oneConnectionHandlerAndDocs is oneConnectionHandler whose document service shares its one
+// connection (oneConnectionProcess), and the store of that connection.
+func oneConnectionHandlerAndDocs(t *testing.T, deps Deps) (http.Handler, *store.Store, uint32) {
+	t.Helper()
+	callDeps, pid := oneConnectionProcess(t, deps)
+	mux := http.NewServeMux()
+	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
+	return mux, callDeps.Store, pid
 }
 
 // docsOn is a document service on callStore that serves the same event broker, identity and
