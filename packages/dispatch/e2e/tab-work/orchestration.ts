@@ -171,10 +171,7 @@ export async function boundedTabCall<T>(
   what: string,
   call: Promise<T>,
   ms: number,
-  loseHung: (
-    what: string,
-    settle?: Omit<SettleAtBound, "probes">
-  ) => Promise<TabProbeResult>,
+  loseHung: (what: string, settle?: Omit<SettleAtBound, "probes">) => Promise<TabProbeResult>,
   settle?: SettleCall
 ): Promise<T> {
   const startedAtMs = performance.now();
