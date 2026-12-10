@@ -121,10 +121,10 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			StepTask: "b", StepPlace: 1, Entry: 2, EntryRaisedAt: observedAt.Add(time.Second)}); err != nil {
 			return err
 		}
-		if err := records.MarkRunStarted(ctx, tx, key, 1, "LEGION-300", observedAt); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, key, 1, "LEGION-300", observedAt, true); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(ctx, tx, key, 1, "LEGION-300", observedAt); err != nil {
+		if err := records.MarkRetroStarted(ctx, tx, key, 1, observedAt); err != nil {
 			return err
 		}
 		return records.OpenRetroAfterClose(ctx, tx, key, 1, "LEGION-300", observedAt.Add(time.Minute),
