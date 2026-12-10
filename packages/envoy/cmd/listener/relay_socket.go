@@ -478,7 +478,9 @@ type relaySocket struct {
 	replyOrder []forwardedReply
 	// strayLogged is set once this socket has logged a message on its relay subject that was no
 	// relay frame.
-	strayLogged atomic.Bool
+	strayLogged        atomic.Bool
+	controlFrameHeld   atomic.Bool
+	controlRefusalHeld atomic.Bool
 	// unknownNaks counts the GitHub frames this socket has answered nak for want of a fresh
 	// repository answer since a fresh answer last decided one (withhold, endUnknownNaks), so a run
 	// of them is logged when it starts and when it ends, not at every delivery the relay makes again.
@@ -610,6 +612,7 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 	sid := *frame.SID
 	subject := bus.DeliverSubject(socket.session)
 	if frame.Subject != subject {
+		socket.controlLiveWrongSubscription(frame)
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
@@ -722,6 +725,9 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict)
+		return
+	}
+	if !socket.controlLiveHoldFrame() {
 		return
 	}
 	socket.enqueue(sid, msg)
@@ -897,6 +903,9 @@ func (f fragments) Write(p []byte) (int, error) {
 
 // refuse answers a frame the socket did not take, under sid when it named one.
 func (socket *relaySocket) refuse(sid *int64, code string) {
+	if socket.controlLiveDelayRefusal(sid, code) {
+		return
+	}
 	if err := socket.write(relayErrFrame{Op: "err", SID: sid, Code: code}); err != nil && !errors.Is(err, errRelaySocketEnded) {
 		socket.end(0, "")
 	}

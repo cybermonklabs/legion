@@ -1,0 +1,7 @@
+//go:build natslive
+
+package main
+
+func init() {
+	controlMutantRun = "^(TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant|TestARelaySocketRefusesAnotherSessionsSubjects|TestAProbeOfASocketSessionReadsConnected|TestAnOpenSocketClosesWhenItsTokenExpires|TestAnOpenSocketClosesWhenItsPersonIsHeld|TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses)$"
+}
