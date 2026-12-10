@@ -125,9 +125,11 @@ export type PaintMarkdown = (
 ) => void;
 
 export interface RenderedMarkdown {
-  /** The references the element's portals were last drawn from: the `references` of the paint
-   *  that last set them, the pending source's included, and undefined before the first. A caller
-   *  whose references have changed since has portals still to mount (`MarkdownBody`). */
+  /** The references the element's portals were last drawn from, where the caller asked for them
+   *  (`tracksDrawnReferences`): the `references` of the paint that last set them, the pending
+   *  source's included, and undefined before the first. A caller whose references have changed
+   *  since has portals still to mount (`MarkdownBody`). Always undefined for a caller that did not
+   *  ask, so painting its body sets no state for it. */
   drawnReferences: ReferenceLinking | undefined;
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
@@ -264,6 +266,9 @@ export type RenderedMarkdownOptions = {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
+  /** Whether to report the references each paint drew its portals from (`drawnReferences`);
+   *  off by default. Only a body on a page that gathers its reads waits on it (`MarkdownBody`). */
+  tracksDrawnReferences?: boolean;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
@@ -631,11 +636,14 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    tracksDrawnReferences = false,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
+  const tracksDrawn = useRef(tracksDrawnReferences);
+  tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
@@ -726,7 +734,7 @@ export function useRenderedMarkdown(
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
-      setDrawnReferences(references);
+      if (tracksDrawn.current) setDrawnReferences(references);
     }
 
     function showSource(): void {

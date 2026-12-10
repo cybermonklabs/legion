@@ -53,8 +53,8 @@ var referenceReadRoutes = []string{
 
 // referenceReadsAtOnce is how many of one request's reads run at one time, each on a connection
 // of its own (store.ForConcurrentRead). It is the most requests a browser keeps open to one origin
-// over HTTP/1.1, so a page whose links were read one request each could hold as many reads at
-// once as one read of several now does, and no more.
+// over HTTP/1.1, so one read of several holds no more reads at once than a page sending each read
+// as a request of its own could.
 const referenceReadsAtOnce = 6
 
 // referenceReadsMux is the mux of the single reads a read of several records answers: each route
@@ -129,25 +129,19 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("the read of several records is served by a server register built"))
 		return
 	}
-	total := len(query.Read)
-	limit := query.Limit
-	if limit == 0 {
-		limit = total
-	}
-	start := min(query.Offset, total)
-	reads := query.Read[start : start+min(limit, total-start)]
+	listed := pageOf(query.Read, query.pageQuery)
 	ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
-	answers := make([]referenceRead, len(reads))
+	answers := make([]referenceRead, len(listed.Items))
 	var group errgroup.Group
 	group.SetLimit(referenceReadsAtOnce)
-	for index, read := range reads {
+	for index, read := range listed.Items {
 		group.Go(func() error {
 			answers[index] = s.referenceRead(ctx, r, read)
 			return nil
 		})
 	}
 	_ = group.Wait()
-	WriteJSON(w, http.StatusOK, newPage(answers, total, pageQuery{Limit: limit, Offset: query.Offset}))
+	WriteJSON(w, http.StatusOK, newPage(answers, listed.Total, pageQuery{Limit: listed.Limit, Offset: listed.Offset}))
 }
 
 // referenceRead answers one member: the single read read names, run through s.referenceReads on a

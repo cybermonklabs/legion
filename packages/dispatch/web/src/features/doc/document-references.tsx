@@ -173,14 +173,18 @@ export function DocumentReferences({
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
   // How many times the editor has reported its candidates, and the report the rendered titles
   // were drawn from: the page's reads are let go once the titles of the editor's last report have
-  // mounted (below).
+  // mounted (below). They are counted only until then (`opened`): letting the reads go a second
+  // time does nothing, so a later report that names the same candidates renders nothing.
   const reports = useRef(0);
+  const opened = useRef(false);
   const [drawnReport, setDrawnReport] = useState(0);
   const together = useReadsTogether();
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
-    reports.current += 1;
-    setDrawnReport(reports.current);
+    if (!opened.current) {
+      reports.current += 1;
+      setDrawnReport(reports.current);
+    }
     setOffered((current) =>
       current.length === keys.length &&
       current.every(
@@ -314,7 +318,9 @@ export function DocumentReferences({
   // or the graph read answers, which `useTextReferences` and `useWholeRouteRead` hold the page's
   // last request for, so they join it.
   useEffect(() => {
-    if (editor !== undefined && drawnReport === reports.current) together?.open();
+    if (editor === undefined || drawnReport !== reports.current) return;
+    opened.current = true;
+    together?.open();
   }, [drawnReport, editor, together]);
 
   // One mount per reference, since a title is a query of its own, read through the page's reads

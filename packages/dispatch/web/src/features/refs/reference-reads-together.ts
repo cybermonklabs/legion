@@ -21,8 +21,8 @@ import {
  * (`GET /api/v1/reference-reads`), which answers each member as that record's own route answers
  * it, rather than sending a hundred requests. The record each link reads stays under its own
  * query key (`reference-target.ts`), so the hover card, the Conversation and every event refresh
- * rule share it as before; only the request that fetches it changes, and only under a page that
- * gathers its reads (`ReadTogether`). A read is named by the path and query its single read is
+ * rule share it; under a page that gathers its reads (`ReadTogether`) only the request that
+ * fetches it differs. A read is named by the path and query its single read is
  * sent at (`meta.referenceRead`, which each query builder writes), and is answered with that
  * single read's body, or rejected with the `ApiError` its refusal is. A query of such a page
  * that is read again - an event's refresh, a window focus after it failed, the whole-cache
@@ -54,13 +54,13 @@ import {
  * Every request is one kind, a read of several records, whatever it holds. A flush packs the reads
  * a reader may hold for that go through the page's reads - a question map, a block's graph read -
  * first, then the records, in the order they came, so the first request carries those reads and
- * is filled with records. Every full request goes at once. The last request, the one that may not
- * be full, goes once no reader holds, so the reads of every later wave join it and only the
- * page's last request is not full - unless it carries a read a reader holds for, which goes at
- * once with whatever else that request holds: a reader waits on its answer, so holding it would
- * hold the page for ever, and a page whose every read fits one request then sends the reads its
- * answers make in one more. A page that unmounts sends whatever it still holds, so no query waits
- * on a page that is gone.
+ * is filled with records. Every request of a flush but its last goes at once. The last, full or
+ * not, goes once no reader holds, so the reads of every later wave join it and only the page's
+ * last request is not full - unless it carries a read a reader holds for, which goes at once with
+ * whatever else that request holds: a reader waits on its answer, so holding it would hold the
+ * page for ever, and a page whose every read fits one request then sends the reads its answers
+ * make in one more. A page that unmounts sends whatever it still holds, so no query waits on a
+ * page that is gone.
  */
 
 /** What a read of several records answers, as the client reads `GET /api/v1/reference-reads`. */
@@ -74,7 +74,7 @@ export type ReadSeveralAnswer = Pick<ReadSeveralPage, "items">;
 export type ReadMember = NonNullable<ReadSeveralPage["items"]>[number];
 
 /** The read of several records a page sends. */
-export type ReadSeveral = (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
+type ReadSeveral = (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
 
 interface Waiting {
   readonly resolve: (answer: unknown) => void;
@@ -265,7 +265,7 @@ export class ReadsTogether {
 
 /** The reads of the page this is drawn on, gathered (`ReadTogether`); undefined on a page that
  *  sends each read alone. */
-export const ReadsTogetherContext = createContext<ReadsTogether | undefined>(undefined);
+const ReadsTogetherContext = createContext<ReadsTogether | undefined>(undefined);
 
 /** The reads the calling surface's page gathers, or undefined where it gathers none. */
 export function useReadsTogether(): ReadsTogether | undefined {

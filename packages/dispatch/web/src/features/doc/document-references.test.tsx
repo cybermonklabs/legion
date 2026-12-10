@@ -648,23 +648,12 @@ const LINKED_COMMENTS = [
 ];
 
 /** The read of several records a document view sends, answering each comment's single read as
- *  the server answers it: the comment, by alice, with no replies. */
+ *  the server answers it (`commentReadOf`): the comment, by alice, with no replies. */
 function answerCommentReadsTogether() {
   return spyOn(api, "getReferenceReads").mockImplementation((reads) =>
     Promise.resolve({
       items: reads.map((read) => ({
-        body: {
-          comment: {
-            author: { id: "alice", kind: "user" },
-            body: "A remark.",
-            deleted_at: null,
-            deleted_by: null,
-            edited_at: null,
-            id: read.slice(read.lastIndexOf("/") + 1),
-            issue_key: "CORE-1",
-          },
-          replies: [],
-        },
+        body: commentReadOf(read.slice(read.lastIndexOf("/") + 1)),
         read,
         status: 200,
       })),
@@ -717,11 +706,11 @@ test("a document's link titles read their records together, and a refresh of one
 const SHORTENED = "dispatch://CORE-1/comment/5e6f7a8b";
 const SHORTENED_WHOLE = "5e6f7a8b-0000-4000-8000-000000000009";
 
-// A link written with a shortened id is resolved by its own graph read, as it always was, and the
-// record behind it is read under its whole id with the page's other records. The page's reads
-// wait for that graph read however late it answers - here a minute, far past any quiet time a
-// loader could guess - so the document's links still take one read of several records, and the
-// record the graph read named is in it rather than in a second request or a read of its own.
+// A link written with a shortened id is resolved by its own graph read, and the record behind it
+// is read under its whole id with the page's other records. The page's reads wait for that graph
+// read however late it answers - here a minute, far past any quiet time a loader could guess - so
+// the document's links still take one read of several records, and the record the graph read
+// named is in it rather than in a second request or a read of its own.
 test("a shortened link's record is read with the page's records, however late its graph read answers", async () => {
   jest.useFakeTimers();
   await warmMarkdownRenderer();

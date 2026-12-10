@@ -17,11 +17,7 @@ import (
 
 // referenceReadsOf is the path of one read of several records, under version, of reads in order.
 func referenceReadsOf(version string, reads ...string) string {
-	query := url.Values{}
-	for _, read := range reads {
-		query.Add("read", read)
-	}
-	return "/api/" + version + "/reference-reads?" + query.Encode()
+	return "/api/" + version + "/reference-reads?" + url.Values{"read": reads}.Encode()
 }
 
 // compactJSON is body as one line of JSON, so two answers of the same value compare equal

@@ -458,13 +458,17 @@ export const referencesQuery = (reference: string | undefined) =>
  *  that gathers its reads puts it first in its next request and sends it whatever holds
  *  (`singleRead`'s `enables`), and the reader of a post's block holds the page's last request
  *  until it answers. */
-export const blockQuery = (reference: string | undefined) =>
-  queryOptions({
-    ...referencesQuery(reference),
-    ...singleRead("/api/v1/references", {}, { to: reference }, true),
+export const blockQuery = (reference: string | undefined) => {
+  const graphRead = referencesQuery(reference);
+  return queryOptions({
+    ...graphRead,
+    ...(graphRead.meta === undefined
+      ? {}
+      : { meta: { ...graphRead.meta, referenceReadEnables: true as const } }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
+};
 
 /** `GET /api/v1/references/questions?kind=&id=` for one source: the server's own question map
  *  for that source's text (`refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap`
@@ -521,14 +525,10 @@ export function useQuestionMap(source: TextSource | undefined, enabled: boolean)
   const sourceRead = useReferenceQuery(
     enabled && source !== undefined && known === undefined ? questionsQuery(source) : undefined
   );
-  const document =
-    source?.kind === "artifact"
-      ? undefined
-      : known === undefined
-        ? sourceRead?.data?.document
-        : enabled
-          ? known
-          : undefined;
+  // A document's own text is that document's read. Any other source names its document in its
+  // own read's answer, which it makes only where the page does not already hold the document.
+  const named = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
+  const document = enabled && known !== undefined ? known : named;
   const documentRead = useReferenceQuery(
     document === undefined
       ? undefined
@@ -791,11 +791,10 @@ export interface WholeRouteRead {
  * `.route`. `observer` is the caller's own options for that read: a drawn reference passes
  * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Under a hold
  * (`ReferenceReadsHeld`) the read's observer stays unsubscribed until the hold ends. It is a read
- * of its own on every page, a page that gathers its reads (`ReadTogether`) among them: a
- * shortened id is resolved as it always was. On such a page it holds the page's reads while it
- * is out (`useHoldReadsTogether`), so the record behind it, read under its whole id in the render
- * the answer lands in, goes in the page's last request, which it held back, however late it
- * answers.
+ * of its own on every page, a page that gathers its reads (`ReadTogether`) among them, never a
+ * member of a read of several records. On such a page it holds the page's reads while it is out
+ * (`useHoldReadsTogether`), so the record behind it, read under its whole id in the render the
+ * answer lands in, goes in the page's last request, which it held back, however late it answers.
  */
 export function useWholeRouteRead(
   route: DispatchReferenceRoute | undefined,
@@ -871,15 +870,14 @@ export function useReferenceData(
   // cannot be read, leaves the block merely gone. The post is read only on that 404, so a block
   // whose read answers still reads its node alone, and never for a part of an ask, which no
   // delete marks.
-  const goneBlockPost =
-    blockGone && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
+  const postBlock = blockItem !== undefined && blockItem.kind !== "ask";
+  const goneBlockPost = blockGone && postBlock ? blockItem : undefined;
   // On a page that gathers its reads, that post read is one the block read's answer makes, so
   // the reader of a block of a comment or a message holds the page's last request while its block
   // read is out, and the post read, made in the render the 404 lands in, joins the request the
   // hold kept back (`useHoldReadsTogether`). A block read that answers releases it
   // with no post read at all.
   const held = useContext(ReferenceReadsHeld);
-  const postBlock = blockItem !== undefined && blockItem.kind !== "ask";
   useHoldReadsTogether(!held && postBlock && answerStillOut(block));
   const message =
     record?.kind === "message"
