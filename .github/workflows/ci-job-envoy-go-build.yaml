@@ -110,6 +110,7 @@ jobs:
         //packages/contracts:check_go
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
+        //packages/envoy/internal/dispatch/pmdoc/gen:differential_test
         //packages/envoy:pack_envoy_binaries
         //packages/envoy:gofmt
         //packages/envoy/cmd/dispatch:openapi_check
