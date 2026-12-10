@@ -1910,6 +1910,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if !errors.As(err, &tooLarge) {
 		return err
 	}
+	m.framesMu.Lock()
+	delete(m.frames, token)
+	m.framesMu.Unlock()
 	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
 }
 
