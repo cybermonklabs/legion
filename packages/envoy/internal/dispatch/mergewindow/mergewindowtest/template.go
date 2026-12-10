@@ -10,8 +10,8 @@ import (
 )
 
 // template is the origin Run built for this test binary, nil outside Run. A run of
-// testdata/origin.sh takes seconds (about 8 s on a loaded machine), most of the time of a test
-// that makes an origin, so NewOrigin and Clone copy the template's rather than build their own.
+// testdata/origin.sh takes seconds, most of the time of a test that makes an origin, so NewOrigin
+// and Clone copy the template's rather than build their own.
 var template *originTemplate
 
 // originTemplate is the origin Run built: in dir, the tree testdata/origin.sh writes (server/ is
