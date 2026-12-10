@@ -3149,9 +3149,11 @@ of 0, which would read as a step that began with an empty database.
 
 ## The tables
 
-`TABLES.md` has nineteen tables, and a twentieth, Replay, when a step replayed. Each has one row
-per step, but Live reconnects (one row per step and resume kind), Requests by route (one row per
-route) and Recovery windows (one row per window). The
+`TABLES.md` has nineteen tables, and two more when a step needs them: Each population of a
+two-population step, when a step drove two populations, and Replay, when a step replayed. Each has
+one row per step, but Advisory locks (one row per step and lock), Live reconnects (one row per step
+and resume kind), Requests by route (one row per route), Recovery windows (one row per window) and
+Each population of a two-population step (one row per population). The
 window is the measured window (`--duration`). "Cores" means CPU-seconds per second. A cell is `-`
 when it has no value, and also when the read that it comes from failed; a failed read also marks
 the step name with `(commit rows not read)`, `(1 failed read)` or `(<n> failed reads)` (below), so
