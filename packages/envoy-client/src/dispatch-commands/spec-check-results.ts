@@ -2,7 +2,7 @@
 //
 // The project forms of `dispatch result` and `dispatch results`: CI jobs record spec-check
 // results or Bazel target/selection observations through specCheckResultCommand. The list form
-// reads stored spec-check results. issues.ts and job-result.ts route calls here.
+// reads stored spec-check results. result-commands.ts and job-result.ts route calls here.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
 import { DispatchCIReportNoRouteError, type DispatchClient } from "../dispatch-http";

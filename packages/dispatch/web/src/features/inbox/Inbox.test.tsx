@@ -101,6 +101,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  secretRequest,
   withWaitingOnPerson,
 } from "./inbox-fixture";
 import {
@@ -717,20 +718,6 @@ test("below 1280 px with no row open, `y` reads as moving nobody on a thread row
     getInbox.mockRestore();
   }
 });
-
-function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
-  return {
-    approve_url: "https://secrets.example.com/approve/record-1",
-    dispatch_scopes: null,
-    identifiers: ["DEMO_API_KEY"],
-    kind: "agent_secret",
-    reason: "",
-    record_id: "record-1",
-    requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
-    session: { enrollment: null, request: null },
-    ...overrides,
-  };
-}
 
 test("a credential request alone is listed and counted by the Blocked on you control, and nothing says nothing needs you", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);

@@ -52,6 +52,16 @@ func (e Element) String() string {
 	}
 }
 
+// unknownName names an unknown enum value by its block and attribute, never by its text.
+// These names reach logs, whereas a refusal returned to the writer still quotes the value.
+// Other elements retain their names so an operator can identify what a newer build added.
+func (e Element) unknownName() string {
+	if e.Kind == ChoiceElement {
+		return e.Block + " " + e.Attribute + " " + string(ChoiceElement)
+	}
+	return e.Name
+}
+
 // Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
 // says none, and false when the manifest does not declare e.
 func (e Element) Versions() (BlockElementVersions, bool) {
@@ -656,7 +666,7 @@ func unknownBeside(doc *Node, err error) error {
 	}) {
 		return err
 	}
-	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.Name)
+	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.unknownName())
 }
 
 // refuseUncreatable is the refusal of a write that makes nodes holding an element this build reads

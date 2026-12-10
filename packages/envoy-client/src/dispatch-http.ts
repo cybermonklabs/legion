@@ -131,7 +131,9 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
+  IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
+  IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
@@ -145,7 +147,12 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
+import {
+  isAttachment,
+  mayHaveReachedServer,
+  outage,
+  retryAfterMs,
+} from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
@@ -404,10 +411,11 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
  * `last` (also the `cause`) is what ended it, so a caller still reads a 5xx's code and status
  * there. `key` is the `Idempotency-Key` every attempt of the write carried, each attempt that may
  * have landed as one identity: a resend under it, as that identity, is answered from what
- * Dispatch stored, never written twice; a write of `#send`'s carries none. The message of a keyed
- * write always says Dispatch finishes an attempt it received, and that a resend is a new
- * command's, under a new key, so the write is to be read back first; one of `#send`'s says to
- * check whether it took effect before retrying it.
+ * Dispatch stored, never written twice; a write of `#send`'s carries none. A named deadline that
+ * ends the wait for Dispatch's run sets `running`: the message says the write is still running
+ * where Dispatch said so (`running.told`), or may still be running after silence alone, and that
+ * the same request under its key collects the outcome. Other endings tell the caller to read the
+ * write back before sending a new command under a new key.
  */
 export class DispatchWriteUnsettledError extends Error {
   override readonly name = "DispatchWriteUnsettledError";
@@ -429,7 +437,9 @@ export class DispatchWriteUnsettledError extends Error {
      * `<METHOD> <url>` (the URL as `requestForText` names it) and how it ended. `last`'s own
      * message otherwise.
      */
-    unanswered?: string
+    unanswered?: string,
+    /** A deadline ended the wait for a run Dispatch may still be making of this write. */
+    readonly running?: WriteRunning
   ) {
     let answer: string;
     // A 5xx or a 408 can itself come after Dispatch committed the write (`mayHaveReachedServer`),
@@ -467,11 +477,47 @@ export class DispatchWriteUnsettledError extends Error {
         ? ": check whether it did before retrying it."
         : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
           "write back before you send it again: a new command sends it under a new key.";
-    super(`${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`, {
-      cause: last,
-    });
+    super(
+      running === undefined
+        ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
+        : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
+            `this side does, and the same request sent again under Idempotency-Key ${key} ` +
+            "returns its outcome once Dispatch's run ends.",
+      { cause: last }
+    );
     this.answer = answer;
   }
+}
+
+/** Why a write is taken to be still running on Dispatch (`DispatchWriteUnsettledError.running`). */
+export interface WriteRunning {
+  /** Dispatch answered `409 KEY_IN_FLIGHT`, rather than silence alone suggesting a run. */
+  readonly told: boolean;
+}
+
+/** A write a deadline ended while Dispatch is, or may be, still running it: the same request
+ *  under its key collects the outcome, so a caller sends nothing else in its place. Only a keyed
+ *  write's ending is running, so its key is always there. */
+export function writeStillRunning(error: unknown): error is DispatchWriteUnsettledError & {
+  readonly key: string;
+  readonly running: WriteRunning;
+} {
+  return (
+    error instanceof DispatchWriteUnsettledError &&
+    error.key !== undefined &&
+    error.running !== undefined
+  );
+}
+
+/** Whether Dispatch confirmed a run (`409 KEY_IN_FLIGHT`), or silence alone suggests one. */
+export function stillRunningText(told: boolean): string {
+  return told ? "is still running" : "may still be running";
+}
+
+/** What Dispatch finishes whatever the client does: the write it said it runs, or an attempt of it
+ *  that silence alone suggests it received. */
+export function finishedWriteText(told: boolean): string {
+  return told ? "the write" : "an attempt of the write it received";
 }
 
 /**
@@ -564,18 +610,6 @@ function isJson(response: Response): boolean {
     mediaType === "application/json" ||
     (mediaType.length > "+json".length && mediaType.endsWith("+json"))
   );
-}
-
-/**
- * Whether an answer's `Content-Disposition` names the disposition type `attachment`, with or
- * without parameters and letter case aside, as RFC 6266 reads it. Dispatch sets it on every
- * stored file version and on a document version read with `?download=true`
- * (`attachmentDisposition`, packages/envoy/internal/dispatch/api/artifact_files.go): stored
- * content, whatever its Content-Type says.
- */
-function isAttachment(response: Response): boolean {
-  const [type = ""] = (response.headers.get("content-disposition") ?? "").split(";");
-  return type.trim().toLowerCase() === "attachment";
 }
 
 /** Check decoded JSON keys and strings as well: an escape in the source can hide a credential
@@ -880,8 +914,14 @@ export interface IssueReadOptions {
  *  `limit` (`parseEventLimit` in packages/envoy/internal/dispatch/api/events.go). */
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
-/** A client's own deadline, counted from when it was made, where its maker names none. */
+/** The default client deadline. A write Dispatch may still be running waits for its run instead;
+ *  a deadline the caller names remains that caller's budget (`DispatchWriteRetry`). */
 export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
+
+/** The minute a delivery reply or an AskGate record gives its write, so an agent's turn or delivery
+ *  queue never waits for Dispatch's whole run. A write still running at this named deadline says
+ *  so, with its key. */
+export const DISPATCH_IN_PROCESS_DEADLINE_MS = DISPATCH_TOOL_DEADLINE_MS;
 
 /**
  * The `User-Agent` of a client made with no program named (a test, an operator script):
@@ -925,15 +965,25 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
  * waited on for the call's whole deadline. A body of `STREAMED_BODY_MIN` or more is read a chunk at
  * a time as the connection's buffers take it, and they hold megabytes, so an upload on a slow line
  * can be cut off while it is still going out: when its next read, or the rest of its bytes and the
- * answer after its last read, take longer than `silenceMs` (README, "Dispatch"). Once an attempt of
- * a body under `STREAMED_BODY_MIN` was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch
- * may still be running the write, and its keyed layer finishes that run whatever the client does,
- * so the write keeps asking until it gets the run's stored answer:
- * every `inFlightPauseMs` at most, unless a shorter pause of the schedule's or a longer
- * `Retry-After` applies, with no retry starting once `inFlightWithinMs` has passed. An upload keeps
- * the schedule alone, since each repeat sends its whole body again. No retry of any write starts
- * more than `inFlightWithinMs` after the client was made, since the client's deadline counts from
- * there. `pause` and `now` are the timer and the monotonic clock, which a test replaces.
+ * answer after its last read, take longer than `silenceMs` (README, "Dispatch").
+ *
+ * Once an attempt of a call that stores, with a body under `STREAMED_BODY_MIN`, was cut off for
+ * silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it. The client asks every
+ * `inFlightPauseMs` at most until `inFlightWithinMs` after it was made, then every `runPauseMs`,
+ * unless a shorter scheduled pause or longer `Retry-After` applies. It asks until `runWithinMs`
+ * after the latest attempt not answered `KEY_IN_FLIGHT` when it entered that wait (the first
+ * attempt if every answer was in flight), never less than `inFlightWithinMs` after construction.
+ * The bound is read once, so a server that never answers holds the write for one run window.
+ * The first such write extends a default deadline once, to that bound plus one silence interval
+ * for the final answer, and every later request of the client shares that deadline; a named
+ * deadline or signal still ends the wait. `runWithinMs: 0` keeps the in-flight window.
+ * A body of `STREAMED_BODY_MIN` or more keeps the schedule alone, since each repeat sends it whole
+ * again: an upload, and the round trip of a large text or file, which stores nothing.
+ * A call that stores nothing, with a body under `STREAMED_BODY_MIN`, keeps only the in-flight
+ * asking: once its attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, it asks every
+ * `inFlightPauseMs` at most until `inFlightWithinMs`, with no run window, no deadline extension
+ * and no run-wait notice.
+ * `pause` and `now` are the timer and monotonic clock, which a test replaces.
  * `armSilence` is an attempt's silence cut, which a test replaces to see each time an attempt's
  * progress disarms its cut and arms another, and to say itself when the silence has lasted.
  */
@@ -943,6 +993,8 @@ export interface DispatchWriteRetry {
   readonly silenceMs: number;
   readonly inFlightPauseMs: number;
   readonly inFlightWithinMs: number;
+  readonly runPauseMs: number;
+  readonly runWithinMs: number;
   /** Waits `ms`, or rejects with the signal's reason once it aborts. */
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
@@ -953,10 +1005,10 @@ export interface DispatchWriteRetry {
 /**
  * At most five attempts, 1, 2, 4 and 8 s apart, none starting more than 30 s after the first, so a
  * write whose every attempt fails at once settles in about 15 s and a `Retry-After` can stretch that
- * to 30 s. A write Dispatch may still be running is asked every 3 s at most (longer only when a
- * `Retry-After` asks) until 55 s, so an attempt cut off for silence at 20 s still has 35 s in which
- * Dispatch can finish it, two silent attempts and the ask that collects the answer fit, and the
- * last ask has 5 s before the client's 60 s deadline.
+ * to 30 s. A write Dispatch may still be running is asked every 3 s at most until 55 s, then every
+ * 10 s until Dispatch's run limit and one lease after the attempt that could have started it
+ * (`IDEMPOTENCY_RUN_LIMIT_MS` and `IDEMPOTENCY_LEASE_MS`). Dispatch stops renewing the lease at its
+ * run limit, so the wait covers the run and the time its key can stay held after it.
  *
  * Measured from the transcript store over 3,612 `dispatch` write commands that succeeded between
  * 2026-10-31 21:00Z and 2026-11-02 07:30Z, Dispatch's busiest days so far: p50 1.8 s, p90 10.5 s,
@@ -971,7 +1023,19 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   silenceMs: 20_000,
   inFlightPauseMs: 3_000,
   inFlightWithinMs: 55_000,
+  runPauseMs: 10_000,
+  runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
 };
+
+/** The notice sent once for each write that enters the wait for a run Dispatch may still be
+ *  making. */
+export interface DispatchRunWait {
+  readonly key: string;
+  /** The most time left on the wait's deadline, in milliseconds. */
+  readonly withinMs: number;
+  /** Dispatch answered `409 KEY_IN_FLIGHT`; false after silence alone. */
+  readonly toldRunning: boolean;
+}
 
 function pauseFor(ms: number, signal: AbortSignal): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -1076,7 +1140,12 @@ class WriteAttemptSilent extends Error {
  * out names the request and the failure's own message, which for `DispatchUnreachableError` names
  * the server, the failure's class and the advice for a moved URL.
  */
-function unansweredClause(event: WriteEvent, request: string, last: Error): string {
+function unansweredClause(
+  event: WriteEvent,
+  request: string,
+  last: Error,
+  running?: WriteRunning
+): string {
   switch (event) {
     case "silence":
       return `${request} ${last.message}`;
@@ -1087,7 +1156,9 @@ function unansweredClause(event: WriteEvent, request: string, last: Error): stri
       return `${request} could not present its credential for another attempt (${last.message})`;
     case "deadline":
     case "deadline-in-flight":
-      return `${request} had no definitive answer when its deadline ended it`;
+      return running === undefined
+        ? `${request} had no definitive answer when its deadline ended it`
+        : `${request} ${stillRunningText(running.told)} on Dispatch, and its deadline ended the wait for its outcome`;
     case "cancelled":
     case "cancelled-in-flight":
       return `${request} was stopped by its caller with no definitive answer`;
@@ -1096,15 +1167,16 @@ function unansweredClause(event: WriteEvent, request: string, last: Error): stri
   }
 }
 
-/** What a write's attempts have shown, apart from its table state (`WriteState`): what the
- *  pacing and the unsettled message read. */
+/** What the write's ending and run-wait notice read from its attempts. The run window itself
+ *  belongs to `#sendWrite`. */
 interface WriteProgress {
   /** How many attempts went out: a credential that could not present one sent nothing. */
   sent: number;
-  /** Whether Dispatch may still be running an attempt: one was cut off for silence (an upload's
-   *  excepted, which keeps the schedule) or answered 409 KEY_IN_FLIGHT. The pacing asks again
-   *  sooner and for longer while it is. */
+  /** The call stores, its body is no upload, and an attempt cut off for silence or answered
+   *  `409 KEY_IN_FLIGHT` opened the run window. */
   running: boolean;
+  /** Dispatch answered `409 KEY_IN_FLIGHT`, rather than silence alone suggesting a run. */
+  toldRunning: boolean;
 }
 
 /** A POST or PATCH call: its one `Idempotency-Key`, its row (whether it stores anything is the
@@ -1299,7 +1371,7 @@ async function refusalToWaitOut(
 }
 
 /**
- * One attempt of a write as the loop reads it (`#write`): the table's event, and what its ending,
+ * One attempt of a write as the loop reads it (`#sendWrite`): the table's event, and what its ending,
  * its resend and the loop's own state are read from. A wait the deadline or the caller's stop
  * ended is one too, with only its event and its stop.
  */
@@ -1315,11 +1387,12 @@ interface WriteAttempt {
   /** The credential's own failure, where its presentation failed for a reason other than the
    *  call's stop. */
   readonly credentialFailure?: unknown;
-  /** The identity the attempt went out as (`RequestCredential.identity`) and its headers, where
-   *  it went out: a dead-token answer names those headers to the credential (`stale`). */
+  /** The attempt's identity, headers and start on the write clock: a dead-token answer names the
+   *  headers to the credential, and the run window counts from the attempt that could start it. */
   readonly sent?: {
     readonly as: string | undefined;
     readonly with: Readonly<Record<string, string>>;
+    readonly at: number;
   };
   /** The answer's `Retry-After`, where headers came even when its body did not. */
   readonly heard?: { readonly retryAfterMs: number };
@@ -1868,8 +1941,12 @@ function keyNamedBack(response: Response): string {
 export interface DispatchClientOptions {
   readonly signal?: AbortSignal | undefined;
   /** The client's own deadline, counted from now: `DISPATCH_TOOL_DEADLINE_MS` when absent. A
-   *  maker with a budget of its own names it here rather than as a timed `signal`, so the
-   *  credential is given that budget less the request's reserve (`#credentialSignal`). */
+   *  named deadline ends every request, including a write Dispatch is still running, which ends
+   *  with `DispatchWriteUnsettledError.running` set. The default deadline extends once to the first
+   *  such write's run window; later requests share that fixed deadline, never renew it.
+   *  Delivery replies and AskGate records name `DISPATCH_IN_PROCESS_DEADLINE_MS`; accept clients
+   *  name their own 10 s.
+   *  A credential gets this budget less the request's reserve (`#credentialSignal`). */
   readonly deadlineMs?: number | undefined;
   readonly writeRetry?: DispatchWriteRetry | undefined;
   readonly sleep?: Sleep | undefined;
@@ -1882,6 +1959,8 @@ export interface DispatchClientOptions {
   /** The `User-Agent` every request sends, the program that made this client and its release
    *  (`<program>/<release>`); `DISPATCH_CLIENT_USER_AGENT` when unset. */
   readonly userAgent?: string | undefined;
+  /** Told once when a write waits for a run Dispatch may still be making of it. */
+  readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
 }
 
 /**
@@ -1904,7 +1983,12 @@ export interface DispatchClientOptions {
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
-  readonly #signal: AbortSignal;
+  #signal: AbortSignal;
+  /** The caller's own signal, which an extended default deadline keeps (`#extendOnce`). */
+  readonly #stop: AbortSignal | undefined;
+  /** The client names no deadline of its own, and no run wait has extended its default yet. */
+  #extendable: boolean;
+  readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
   readonly #credential: RequestCredential;
   /** The tokens this client presented lately, which every excerpt of an answer redacts beside the
    *  credential's secret now (`SentTokens`). */
@@ -1914,15 +1998,14 @@ export class DispatchClient {
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
   /**
-   * When this client was made, on the write clock (`#now`): its deadline counts from here, so
-   * no write asks again later than `writeRetry.inFlightWithinMs` after it, however late in the
-   * client's life the write began.
+   * When this client was made, on the write clock: asks stop `inFlightWithinMs` after it, unless
+   * Dispatch may still be running the write.
    */
   readonly #madeAt: number;
-  /** When the client's own deadline ends, on the process's monotonic clock, which the deadline's
-   *  timer keeps too: the time a credential is given to present is read off it
-   *  (`#credentialSignal`). */
-  readonly #deadlineAt: number;
+  /** When the client's own deadline ends, on the process's monotonic clock. The first run wait
+   *  may extend the default deadline once; every later request shares that finite budget.
+   *  A credential's remaining budget is read off it (`#credentialSignal`). */
+  #deadlineAt: number;
   /**
    * `fetchImpl`, with a transport failure named by the Dispatch URL as `urlForText` names it and
    * the failure's class (`errorClass`), never the runtime's message: that message repeats the host
@@ -1973,6 +2056,9 @@ export class DispatchClient {
     );
     const deadlineMs = options.deadlineMs ?? DISPATCH_TOOL_DEADLINE_MS;
     this.#signal = requestSignal(options.signal, deadlineMs);
+    this.#extendable = options.deadlineMs === undefined;
+    this.#stop = options.signal;
+    this.#onRunWait = options.onRunWait;
     this.#deadlineAt = performance.now() + deadlineMs;
     this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
     this.#sleep = options.sleep ?? sleep;
@@ -4004,7 +4090,7 @@ export class DispatchClient {
       key: key ?? crypto.randomUUID(),
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
-      progress: { sent: 0, running: false },
+      progress: { sent: 0, running: false, toldRunning: false },
     };
   }
 
@@ -4128,7 +4214,7 @@ export class DispatchClient {
     for (const credential of credentials) {
       if (raw.includes(credential)) throw new DispatchCredentialEchoError(response.status);
     }
-    if (!isAttachment(response) && isJson(response)) {
+    if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
       const json = parsedJson(response, text);
       if (json !== undefined) {
@@ -4412,9 +4498,13 @@ export class DispatchClient {
    * CONNECT the proxy refused as one it wrote before anything left it (`proxyEvent`:
    * `proxy-refused`, `proxy-failed`, `proxy-unsettled`), whether the write names the proxy (`via`)
    * or a CI job's `HTTPS_PROXY` does; one through `via` ends with the proxy's refusal
-   * (`#proxyRefusal`). An upload (a body of `STREAMED_BODY_MIN` or more, sent as a stream) keeps
-   * the schedule alone: it never enters the in-flight asking. No ask starts later than
-   * `writeRetry.inFlightWithinMs` after the client was made.
+   * (`#proxyRefusal`). An upload (a body of `STREAMED_BODY_MIN` or more, sent as a stream, the
+   * round trip of a large text or file among them) keeps the schedule alone. A call that stores
+   * nothing with a smaller body asks sooner once an attempt may still be running, until
+   * `inFlightWithinMs`, and keeps the client's deadline. The first run wait of a
+   * call that stores extends the default client's deadline once. Later requests share that
+   * finite deadline, with no extension for another run wait. A maker's named deadline or signal
+   * is never extended. `onRunWait` is told once per write (`DispatchWriteRetry`).
    */
   async #sendWrite(
     method: string,
@@ -4426,7 +4516,7 @@ export class DispatchClient {
     via?: ProxyTransport,
     beforeFirstSend?: () => void
   ): Promise<WriteAnswer> {
-    const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
     const stores = rowStores(write.row);
     // What every attempt presents: the client's credential, or the placeholder's in its place for
@@ -4434,7 +4524,15 @@ export class DispatchClient {
     const credential = via?.credential ?? this.#credential;
     const headers: Record<string, string> = { Accept: accept, [IDEMPOTENCY_KEY_HEADER]: key };
     if (body !== undefined) headers["Content-Type"] = body.type;
-    const { pausesMs, withinMs, silenceMs, inFlightPauseMs, inFlightWithinMs } = this.writeRetry;
+    const {
+      pausesMs,
+      withinMs,
+      silenceMs,
+      inFlightPauseMs,
+      inFlightWithinMs,
+      runPauseMs,
+      runWithinMs,
+    } = this.writeRetry;
     const pause = this.writeRetry.pause ?? pauseFor;
     const bodyBytes =
       body === undefined
@@ -4450,6 +4548,15 @@ export class DispatchClient {
     // The write's pacing round: a no-route retry starts a new one, as a new build may answer it.
     let started = this.#now();
     let paced = 1;
+    // Only an attempt not answered KEY_IN_FLIGHT can have started Dispatch's run. The first
+    // stands in when every answer is in flight, from an earlier call under the same key.
+    let mayStartRunAt: number | undefined;
+    // Read once on entering the wait: repeated silence never extends the run window.
+    let runUntil: number | undefined;
+    let toldRunWait = false;
+    // A call that stores nothing, with a body that is no upload, whose attempt may still be
+    // running: it asks sooner, until `inFlightWithinMs`.
+    let inFlight = false;
     // The latest failure of the credential's own, never the call's stop (`limit.reason`), since a
     // presentation last answered. Before anything may have landed, it is why nothing was sent, so
     // a deadline or a stop that ends the wait for the next presentation ends the write with it,
@@ -4496,7 +4603,7 @@ export class DispatchClient {
       }
       // A local refusal before the first POST is not a failed transport attempt to retry.
       if (progress.sent === 0) beforeFirstSend?.();
-      const sent = { as: identity, with: presented };
+      const sent = { as: identity, with: presented, at: this.#now() };
       progress.sent += 1;
       let response: Response;
       try {
@@ -4555,7 +4662,13 @@ export class DispatchClient {
       const result = await attempt();
       if (result.presented !== undefined) credentialFailure = undefined;
       if (result.credentialFailure !== undefined) credentialFailure = result.credentialFailure;
-      if (result.sent !== undefined) login = result.sent.as;
+      if (result.sent !== undefined) {
+        login = result.sent.as;
+        if (result.event !== "in-flight" || mayStartRunAt === undefined) {
+          mayStartRunAt = result.sent.at;
+        }
+      }
+      if (result.event === "in-flight") progress.toldRunning = true;
       return result;
     };
     // A pause or a rolling-release wait the deadline or the caller's stop ended: nothing was in
@@ -4574,7 +4687,16 @@ export class DispatchClient {
     for (;;) {
       const step = writeStep(state, event, stores);
       state = step.state;
-      if ((event === "silence" || event === "in-flight") && !upload) progress.running = true;
+      if ((event === "silence" || event === "in-flight") && !upload) {
+        if (!stores) {
+          inFlight = true;
+        } else if (runUntil === undefined && mayStartRunAt !== undefined) {
+          runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
+          progress.running = true;
+          this.#extendOnce(runUntil - this.#now() + silenceMs);
+          limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+        }
+      }
       switch (step.action) {
         case "settle":
           // The table settles only on an answer read whole (`applied`, `judged`).
@@ -4624,18 +4746,35 @@ export class DispatchClient {
           continue;
         }
         case "retry": {
-          const scheduled = progress.running
-            ? Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs)
-            : pausesMs[paced - 1];
+          const now = this.#now();
+          const inFlightPace = Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs);
+          let scheduled: number | undefined;
+          let latest: number;
+          if (runUntil !== undefined) {
+            scheduled = now < lastAsk ? inFlightPace : runPauseMs;
+            latest = runUntil;
+            if (latest > now) scheduled = Math.min(scheduled, latest - now);
+          } else if (inFlight) {
+            // `started` is never before `#madeAt` on the write clock, so `lastAsk` is the bound.
+            scheduled = inFlightPace;
+            latest = lastAsk;
+          } else {
+            scheduled = pausesMs[paced - 1];
+            latest = Math.min(started + withinMs, lastAsk);
+          }
           const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
-          const latest = Math.min(
-            started + (progress.running ? inFlightWithinMs : withinMs),
-            lastAsk
-          );
-          const again = scheduled !== undefined && this.#now() + wait <= latest;
+          const again = scheduled !== undefined && now + wait <= latest;
           if (!again) {
             event = "exhausted";
             continue;
+          }
+          if (runUntil !== undefined && !toldRunWait) {
+            toldRunWait = true;
+            this.#onRunWait?.({
+              key,
+              withinMs: Math.max(0, this.#deadlineAt - performance.now()),
+              toldRunning: progress.toldRunning,
+            });
           }
           try {
             await pause(wait, limit);
@@ -4660,11 +4799,27 @@ export class DispatchClient {
   /**
    * The signal a credential presents within: the call's `limit`, and the time left on the
    * client's own deadline less the request's reserve (`credentialDeadline`). For the 60 s
-   * default the credential waits 59 s and the request has 1 s. A caller's own `signal` ends
-   * `limit` where it ends first, and its length is the caller's, so no reserve is taken from it.
+   * default the credential waits 59 s and the request has 1 s; after a run wait extended that
+   * default (`#extendOnce`), the time left is the extended deadline's. A caller's own `signal`
+   * ends `limit` where it ends first, and its length is the caller's, so no reserve is taken
+   * from it.
    */
   #credentialSignal(limit: AbortSignal): AbortSignal {
     return credentialDeadline(limit, Math.max(1, this.#deadlineAt - performance.now()));
+  }
+
+  /**
+   * Extends a default deadline once, to `spanMs` from now where that is later, for the first
+   * write that waits for a run Dispatch may still be making. Every later request of this client
+   * shares that finite deadline, and no later run wait moves it. A deadline the maker named is
+   * never extended, and the maker's own signal still ends every request.
+   */
+  #extendOnce(spanMs: number): void {
+    if (!this.#extendable) return;
+    this.#extendable = false;
+    const now = performance.now();
+    this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
+    this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
   }
 
   /** The write clock: `writeRetry.now`, or the process's monotonic one. */
@@ -4812,12 +4967,16 @@ export class DispatchClient {
     }
     if (own instanceof DispatchWriteLandedError || state === "nothing-sent") return own;
     const last = own instanceof Error ? own : new Error(String(own));
+    const running =
+      progress.running && (event === "deadline" || event === "deadline-in-flight")
+        ? { told: progress.toldRunning }
+        : undefined;
     // An answer the proxy wrote itself is no answer of Dispatch's: its text names the request too.
     const unanswered =
-      answer === undefined || answer.proxy !== undefined
-        ? unansweredClause(event, request, last)
+      running !== undefined || answer === undefined || answer.proxy !== undefined
+        ? unansweredClause(event, request, last, running)
         : undefined;
-    return new DispatchWriteUnsettledError(last, progress.sent, write.key, unanswered);
+    return new DispatchWriteUnsettledError(last, progress.sent, write.key, unanswered, running);
   }
 
   /**
@@ -4943,7 +5102,7 @@ export class DispatchClient {
    * `#routeAnswer` gives them back as they came.
    */
   async #response<T>(method: string, url: string, response: Response): Promise<T> {
-    if (response.ok && isAttachment(response)) {
+    if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
         `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)} answered ` +
