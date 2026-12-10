@@ -1142,8 +1142,8 @@ test("after a reload whose new send of a kept answer Dispatch refuses, the card 
   }
 });
 
-/** Answers the ask its card draws in `container` with `pick` and `words`; the caller's
- *  `answerAsk` refuses it as an answer to a question that changed under it (ASK_EDITED). */
+/** Answers the ask its card draws in `container` with `pick` and `words`: picks, writes and
+ *  presses the action, leaving what the caller's `answerAsk` answers to the caller. */
 async function pressAnswer(container: HTMLElement, pick: string, words: string): Promise<void> {
   const user = userEvent.setup();
   const card = within(container);

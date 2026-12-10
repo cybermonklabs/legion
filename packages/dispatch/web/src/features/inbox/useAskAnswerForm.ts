@@ -178,7 +178,7 @@ export interface AskAnswerForm {
    *  dropped the reader's pick, or on a draft a build that kept no pick kept - until the reader
    *  picks or edits; and, whatever the reader writes, on an ask whose own answer landed: on the
    *  ask this form's answer landed on (`landedOn`) until the card leaves, and on any card of the
-   *  ask while the Inbox's read after that answer is out (`useInboxSendHold`). */
+   *  ask until the Inbox adopts its read after that answer (`useInboxSendHold`). */
   readonly pickHeld: boolean;
   /** Whether a question back of this ask is out: the form's own, or a kept one made again. Ask
    *  back says "Sending…" while it is, and the answer box takes no Quote reply. */
@@ -327,8 +327,8 @@ export function useAskAnswerForm({
     }));
   const setOtherSelected = (other: boolean) =>
     setPick((current) => ({ ...current, held: false, other }));
-  // The Inbox's own hold on the ask after its answer landed and while its read after the answer is
-  // out: pending, with the write itself no longer out.
+  // The Inbox's own hold on the ask once its answer landed and until the Inbox adopts its read
+  // after the answer: pending, with the write itself no longer out.
   const inboxReadsAfterAnswer = inboxHold?.pending === true && !inboxHold.writing;
   const pickHeld =
     (pick.held || landedOn === ask.id || inboxReadsAfterAnswer) &&
