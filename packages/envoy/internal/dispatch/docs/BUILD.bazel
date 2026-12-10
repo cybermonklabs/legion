@@ -573,7 +573,13 @@ go_test_part(
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
     },
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from docs_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )
 
 # The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot

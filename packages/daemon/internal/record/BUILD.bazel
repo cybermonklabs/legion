@@ -220,6 +220,9 @@ go_test(
         "//packages/daemon:tree",  # keep
     ],
     embed = [":record"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

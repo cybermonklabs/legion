@@ -233,6 +233,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    # store_group1_test takes these tags.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
