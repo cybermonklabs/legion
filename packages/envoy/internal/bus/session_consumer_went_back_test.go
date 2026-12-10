@@ -92,7 +92,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	// The start reports the stream's last sequence after the delete, held[1], the consumer it
 	// created again, as its info read after the restart reports it, and, as its prior consumer,
 	// the one the cut left, as info read it before the restart.
-	want := SessionConsumerStart{Created: true, StartSeq: 1, StreamID: id, AckFloor: 0, LastSeq: held[1],
+	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, StreamID: id, AckFloor: 0, LastSeq: held[1],
 		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer,
 		ConsumerCreated: consumerInfo(t, consumers, session).Created}
 	if restarted != want {

@@ -218,7 +218,7 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 //
 // The check takes the lifecycle serializer (treelifecycle.Serialize) before it touches a row of the
 // issue, as every writer of the issue's lifecycle does: a clean read that deleted the decline row
-// before ReleaseIdleIssue took the serializer would hold that row while waiting for the serializer,
+// before ReleaseIdleIssueTx took the serializer would hold that row while waiting for the serializer,
 // and a decline written under the serializer by the lane that holds the row now would wait for that
 // row, a deadlock. The decline itself, and the claim states a launcher's decline names, are read
 // before the transaction.
@@ -289,7 +289,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 			if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
 				return err
 			}
-			closed, err := r.trees.ReleaseIdleIssue(ctx, r.project, row.Issue, leftPodStopsAfterCheck(now, payload.TurnStart, readPod(payload, work)))
+			closed, err := r.trees.ReleaseIdleIssueTx(ctx, tx, r.project, row.Issue, leftPodStopsAfterCheck(now, payload.TurnStart, readPod(payload, work)))
 			if err != nil {
 				return err
 			}

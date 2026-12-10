@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,7 +75,7 @@ func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 			reads.mu.Unlock()
 		}
 	}
-	t.Cleanup(reads.release)
+	testcleanup.Add(t, reads.release)
 	return reads
 }
 
@@ -543,7 +544,7 @@ func countEventsRead(t *testing.T, database *store.Store, project string) func()
 	if err != nil {
 		t.Fatalf("open the connection that counts the reads of events: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
 		var refreshed bool
 		if err := conn.QueryRow(t.Context(), `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
@@ -868,7 +869,7 @@ func holdEventInsert(t *testing.T, database *store.Store) (id int64, release fun
 			}
 		})
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return id, release
 }
 
@@ -906,7 +907,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	readSince := countEventsRead(t, database, "TEST")
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	sendEventsSubscribe(t, client, "events", nil)
 	awaitRelayStart(t, relay)
