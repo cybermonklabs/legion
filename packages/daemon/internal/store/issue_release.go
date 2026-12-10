@@ -357,13 +357,20 @@ var overtakenClaimsQuery = builtSQL(`select exists (
 
 // claimWorkedSince is the one SQL condition, over a claims row, that its claim went on working
 // after the moment the SQL expression since names: it started a turn after that moment
-// (claims.last_turn_start), or it is live in a turn now, starting, or of a launch not yet known —
-// a state the idle rule releases no pod in (workflow's idleStateReleasable). A release's mark is
-// overtaken on it (releaseOvertaken), and a left pod's close records no decline from a read a claim
-// went on working beside (Store.LeftPodTurned).
+// (claims.last_turn_start), or it is in a turn now (claimInTurn). A release's mark is overtaken on
+// it (releaseOvertaken), and a left pod's close records no decline from a read a claim went on
+// working beside (Store.LeftPodTurned).
 func claimWorkedSince(since string) string {
-	return `(last_turn_start > ` + since + ` or state not in ('ready', 'idle', 'suspended', 'failed', 'retired'))`
+	return `(last_turn_start > ` + since + ` or ` + claimInTurn + `)`
 }
+
+// claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now,
+// starting, or of a launch not yet known: a state the idle rule releases no pod in (workflow's
+// idleStateReleasable over a live claim, IdleHoldInTurn). It reads the claim's state alone, so a
+// failed, retired or suspended claim whose last turn never recorded its end is in no turn. A
+// person's confirmation of a pod's release is refused while a claim of its issue that records a
+// process is in one (Store.ConfirmPodRelease).
+const claimInTurn = `state not in ('ready', 'idle', 'suspended', 'failed', 'retired')`
 
 // IssueReleaseStop decides what one role stop of a release may do, and is the one place the
 // release's boundary is read. The boundary is the row that stops the first role process of the
@@ -516,6 +523,40 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 		return ReleaseDecision{}, fmt.Errorf("authorize the workspace check of %s's release: %w", issue, err)
 	}
 	return decision, nil
+}
+
+// NoteConfirmedIssueReleaseTx records that explicit no-reader confirmation let the release's
+// workspace check proceed, on the teardown row of the current mark that holds checkRow. The
+// caller is in the check's transaction and supplies the pod and owed stops in fence, with
+// AllHeadsClean false. The serializer and the mark's update lock precede the fence's issue pause
+// lock, in the same order as CommitIssueRelease. A stale check, a release already committed or
+// taken, a stop covering the pod or a missing teardown row returns false; the caller must not
+// consume the confirmation or forget its decline unless this returns true.
+func NoteConfirmedIssueReleaseTx(ctx context.Context, tx pgx.Tx, project, issue string, checkRow int64, fence PauseStopFence) (bool, error) {
+	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for update`,
+		project, issue); err != nil {
+		return false, fmt.Errorf("lock the release mark of %s: %w", issue, err)
+	}
+	mark, held, err := readReleaseMark(ctx, tx, project, issue, checkRow)
+	if err != nil || !held {
+		return false, err
+	}
+	if mark.committed || mark.released != 0 {
+		return false, nil
+	}
+	stopped, err := fence.refusesTx(ctx, tx, project, issue)
+	if err != nil || stopped {
+		return false, err
+	}
+	result, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{readConfirmed}', 'true'::jsonb)
+		where id = $1 and issue = $2 and kind = 'issue_release'`, mark.last, issue)
+	if err != nil {
+		return false, fmt.Errorf("note the confirmed workspace check of %s's release: %w", issue, err)
+	}
+	return result.RowsAffected() == 1, nil
 }
 
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short

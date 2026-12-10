@@ -1884,7 +1884,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 // connectRunning is a fake launcher connection for token whose launcher already runs generation
 // running (0 for none), as one that survived a daemon restart reports its child at once. It returns
 // once the runtime has read the launcher's first state, so the session is ready: a read of the
-// pod's workspace takes only a ready launcher and waits for none (launchers.workspaceReader), and a
+// pod's workspace takes only a ready launcher and waits for none (launchers.podLaunchers), and a
 // launch that read before the server goroutine had read that state found no launcher connected.
 // The rig calls it from the fake controller's goroutine too (createPod), so a launcher that never
 // gets ready is an error of the test, not a stop of the goroutine.
@@ -2031,7 +2031,7 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 
 // workspaceReadsSent is every workspace read any fake launcher of the rig received, each
 // launcher's in the order it received them, the launchers in their tokens' order: which launcher
-// of a pod a read goes to is the runtime's choice (launchers.workspaceReader), and a test of what a
+// of a pod a read goes to is the runtime's choice (launchers.podLaunchers), and a test of what a
 // read carries reads it wherever it went.
 func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
 	g.commandsMu.Lock()

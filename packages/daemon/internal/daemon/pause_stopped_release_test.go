@@ -394,8 +394,8 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 				}
 				return
 			}
-			if check.Launcher || check.AllHeads || check.Role == "" || teardown.PodUID != "" || teardown.ReadScope != shimwire.ReadScopeOrdinary {
-				t.Errorf("control: the marked check = %+v and teardown = %+v, want a role's ordinary read and a teardown bound to no pod",
+			if check.Launcher || check.AllHeads || check.Role == "" || teardown.PodUID != stoppedReleasePod || teardown.ReadScope != shimwire.ReadScopeOrdinary {
+				t.Errorf("control: the marked check = %+v and teardown = %+v, want a role's ordinary read and a teardown bound to P",
 					check, teardown)
 			}
 		})
@@ -603,9 +603,9 @@ func TestAPauseStopAfterTheIdleReleasesCheckCancelsItsTeardown(t *testing.T) {
 			rig.queuedPayload(t, record.OutboxKindIssueBundle, &check)
 			var teardown record.IssueRelease
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
-			if check.Launcher || check.AllHeads || check.Role != claim.RoleImplementer || teardown.PodUID != "" ||
+			if check.Launcher || check.AllHeads || check.Role != claim.RoleImplementer || teardown.PodUID != stoppedReleasePod ||
 				teardown.ReadScope != shimwire.ReadScopeOrdinary {
-				t.Fatalf("the marked check = %+v and teardown = %+v, want the implementer's ordinary read and a teardown bound to no pod: no stop covered P at the pass",
+				t.Fatalf("the marked check = %+v and teardown = %+v, want the implementer's ordinary read and a teardown bound to P: no stop covered P at the pass",
 					check, teardown)
 			}
 

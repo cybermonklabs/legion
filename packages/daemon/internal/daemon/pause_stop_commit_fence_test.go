@@ -75,8 +75,8 @@ func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheReleas
 			}
 			var teardown record.IssueRelease
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
-			if teardown.PodUID != "" || teardown.ReadScope != shimwire.ReadScopeOrdinary {
-				t.Fatalf("the marked teardown = %+v, want one bound to no pod after the ordinary read: no stop covered P at the pass", teardown)
+			if teardown.PodUID != stoppedReleasePod || teardown.ReadScope != shimwire.ReadScopeOrdinary {
+				t.Fatalf("the marked teardown = %+v, want one bound to P after the ordinary read: no stop covered P at the pass", teardown)
 			}
 
 			rig.drain(t)

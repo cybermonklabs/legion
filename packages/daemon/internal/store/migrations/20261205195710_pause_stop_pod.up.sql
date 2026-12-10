@@ -12,12 +12,14 @@
 -- a read of every head of its disk finds nothing that origin lacks. The partial index serves the
 -- reads of an issue's stopped rows with their pods (store.Store.PauseStopPodsOf, the idle view)
 -- and the binding of the rows among them that name no pod. Every row the upgrade finds reads NULL.
--- It changes no outbox kind. Its release adds one outbox payload key: readScope on an
--- issue_release row (record.IssueRelease.ReadScope), the scope of the workspace read the release
--- made before its teardown, which the teardown's line names. Every other row it queues carries
--- only keys the release before knows: the idle release's read of every head of a pod a stop
--- covers is a workspace check with launcher, allHeads and podUid, as the release of a pod no claim
--- owns already queued one.
+-- It changes no outbox kind. Its release adds two outbox payload keys on issue_release rows:
+-- readScope (record.IssueRelease.ReadScope), the scope of the workspace read the release made
+-- before its teardown, which the teardown's line names; and readConfirmed
+-- (record.IssueRelease.ReadConfirmed), true when explicit no-reader confirmation let the check
+-- proceed rather than a read proving the workspace clean. Missing or false preserves existing
+-- clean checks. Every other row it queues carries only keys the release before knows: the idle
+-- release's read of every head of a pod a stop covers is a workspace check with launcher, allHeads
+-- and podUid, as the release of a pod no claim owns already queued one.
 --
 -- idle_release_declines.told_reason is the reason of the last update-stalled notice the issue's
 -- decline row queued for the project's controller (store's recordDecline): a Kept decline whose
@@ -47,16 +49,19 @@
 -- hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
 -- block B only where that release does not hold 20261201223437 either. The release before reads
 -- no pod_uid and no told_reason, and it decodes outbox rows strictly, so it refuses an
--- issue_release row that carries readScope on every attempt and the issue's lifecycle lane stalls
--- behind it. So this way back takes readScope off each queued issue_release row, which leaves the
--- teardown the same teardown with no scope to name, drops the index and both columns and deletes
--- this migration's schema_version row, so the roll forward applies this file again: every stop row
--- then names no pod, and the daemon binds each to the issue's live pod at its first read, as it
--- binds a row the upgrade found, and each decline row's told_reason is set again as the upgrade
--- sets it. Each statement runs again with no error.
+-- issue_release row that carries readScope or readConfirmed on every attempt and the issue's
+-- lifecycle lane stalls behind it. So this way back takes both keys off each queued issue_release
+-- row, which leaves the teardown in the shape the release before decodes, with no scope or
+-- confirmation flag, drops the index and both columns and deletes this migration's schema_version
+-- row, so the roll forward applies this file again: every stop row then names no pod, and the
+-- daemon binds each to the issue's live pod at its first read, as it binds a row the upgrade found,
+-- and each decline row's told_reason is set again as the upgrade sets it. Each statement runs
+-- again with no error.
 --
 -- begin;
--- update outbox set payload = payload - 'readScope' where kind = 'issue_release' and payload ? 'readScope';
+-- update outbox
+-- set payload = payload - 'readScope' - 'readConfirmed'
+-- where kind = 'issue_release' and (payload ? 'readScope' or payload ? 'readConfirmed');
 -- drop index if exists project_pause_stops_stopped_pods;
 -- alter table project_pause_stops drop column if exists pod_uid;
 -- alter table idle_release_declines drop column if exists told_reason;
