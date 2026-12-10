@@ -347,12 +347,10 @@ func (w *workflowRuntime) sourceTodoReadings(ctx context.Context, observed []int
 		// One read for the issue on this turn, whatever else of the turn names it.
 		delete(readings, status.Key)
 		events, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
-		if err != nil {
-			w.log.Warn("the controller tick could not read the event log behind a closed member's newer todo; the todo holds its parent",
-				"issue", issue.Key, "seq", status.Seq, "error", err)
-			continue
+		var source *intake.TodoSource
+		if err == nil {
+			source, err = w.todoReadingSource(reading, issue.LastDispatchSeq, events)
 		}
-		source, err := w.todoReadingSource(reading, issue.LastDispatchSeq, events)
 		if err != nil {
 			w.log.Warn("the controller tick could not read the event log behind a closed member's newer todo; the todo holds its parent",
 				"issue", issue.Key, "seq", status.Seq, "error", err)
@@ -363,11 +361,14 @@ func (w *workflowRuntime) sourceTodoReadings(ctx context.Context, observed []int
 	return observed
 }
 
-// todoReadingSource selects the bounded status source and completes a listing's unknown links
-// from the same fetched history. It uses the newest event in (after, V] whose native decoder names
-// known links. With no such event the links did not change since after, and LinksKnown stays false.
-// An unreadable new event or links field makes the reading inconclusive; no record advances past
-// it. A single-issue reading keeps its own links. Decoding supplies no actor or movement authority.
+// todoReadingSource answers the source of reading: the newest status change of the issue's event
+// log at or below reading.Seq (intake.NewestStatusChange). A listing's reading takes the links of
+// the newest event in (after, reading.Seq] that names them, decoded by the live decoder
+// (intake.DecodeDispatchEvent), and keeps them unknown where none does; a single-issue reading
+// keeps its own links. Decoding grants no actor or movement authority. It returns an error, and
+// the reading then carries no source, where the log ends before reading.Seq, where an event in
+// that range cannot be decoded or names links that cannot be read, and where the log's status at
+// reading.Seq is not the reading's status.
 func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after int64, events []json.RawMessage) (*intake.TodoSource, error) {
 	change, err := intake.NewestStatusChange(events, reading.Seq)
 	if err != nil {

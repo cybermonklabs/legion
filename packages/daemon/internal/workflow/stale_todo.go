@@ -90,10 +90,9 @@ func (e *Engine) keepStaleTodoReading(ctx context.Context, tx pgx.Tx, key string
 	}
 	if id == nil {
 		e.logOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
-			"source_seq", change.Seq, "write", change.WriteID, "reason", "the change names no identity of the issue's own next change")
+			"source_seq", change.Seq, "write", change.WriteID, "reason", "no kept identity of the issue's own next change proves the change")
 		return nil
 	}
-	reading.WriteID, reading.WriteSeq = change.WriteID, change.Seq
 	if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
 		return err
 	}

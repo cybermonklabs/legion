@@ -354,16 +354,14 @@ Current done with NextChange zero therefore follows either the change's end in `
 `enterChild` is that fresh-generation writer for ReenterChild and adoption's todo branch.
 Adoption's non-todo branch copies NextChange, and a person's or owner's done during an open change leaves it set.
 `readmit` clears it but makes an own root with HandedOverFrom, which this predicate excludes.
-No timestamp comparison, StoredWait.Ended assumption, schema, close flag or status cache supplies this order proof.
 
 The durable result is the actual Dispatch observation recorded through `recordOwnWrite`/`keepStatus`, not a stored permission.
 The original summary or single-issue reading retains its title, rank, priority, resolved priority, parent and hand-over.
 A single-issue reading keeps its known links.
 For a summary, the same fetched history supplies the newest known links in `(L, V]` through the native issue decoder; no links event there leaves LinksKnown false, and an unreadable links field makes the read inconclusive.
 `takeLinks` applies known links before the observation advances LastDispatchSeq, so the shared fence loses no unseen links edit.
-The mirror still contains only values Dispatch read, with its AppliedSeq/catch-up behavior unchanged.
+The mirror still contains only values Dispatch read.
 `IssueStatus.Source` and `TodoSource` live only in the in-process ControllerTick between preparation and its transaction; they are neither decoded client fields nor serialized API/event/database state.
-No contract entry or coordinated client rollout is needed.
 Mirror status grants no move, person-confirmation or readmission authority.
 
 In `stale-marked-todo`, the failed after-merge HTTP result starts generation 2 and its real marked request creates the kept identity.

@@ -113,14 +113,11 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 			if row.Kind == record.OutboxKindCloseRead && r.holdReads.Load() {
 				return true
 			}
-			if write, ok := statusWriteOf(row); ok && r.holdChangeWrites.Load() && write.Kind != record.NextChangeStatusRow {
+			write, ok := statusWriteOf(row)
+			if ok && r.holdChangeWrites.Load() && write.Kind != record.NextChangeStatusRow {
 				return true
 			}
-			if !r.holdDone.Load() {
-				return false
-			}
-			write, ok := statusWriteOf(row)
-			return ok && write.Status == "done"
+			return ok && r.holdDone.Load() && write.Status == "done"
 		}
 		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
 			write, ok := statusWriteOf(row)
