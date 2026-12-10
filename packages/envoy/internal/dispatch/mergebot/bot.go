@@ -125,9 +125,6 @@ const (
 	// keeps rechecking results and ended heads. OnPass refreshes it even when the
 	// window has no new judgement.
 	ActiveFor = time.Hour
-	// StepInterval is the bot's tick: a step between evaluations decides the ended heads whose
-	// merge-group runs had not completed at the last step.
-	StepInterval = time.Minute
 	// The print-only day is compared the next day and OutcomeReach is 24 hours,
 	// so minutes of latency change no outcome. Eight reads per seven-minute
 	// claim permit about 70 reads/hour/repository: above the measured six runs

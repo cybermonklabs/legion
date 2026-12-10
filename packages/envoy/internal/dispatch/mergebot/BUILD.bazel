@@ -7,6 +7,8 @@ go_library(
         "cause.go",
         "departure_evidence.go",
         "group.go",
+        "intervals.go",
+        "intervals_fast.go",  # keep
         "modes.go",
         "order.go",
         "outcome_cause.go",
@@ -121,4 +123,11 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
     ],
+)
+
+# Shared by the whole-process staging proof.
+# keep
+exports_files(
+    ["testdata/main-record.json"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

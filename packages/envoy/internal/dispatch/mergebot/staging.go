@@ -14,8 +14,6 @@ import (
 )
 
 const (
-	StagingInterval           = 2 * time.Minute
-	StagingRunGrace           = 10 * time.Minute
 	StagingRefsKeep           = 6 * time.Hour
 	CancelLimit               = 3
 	StagingTransitionsPerStep = 8
