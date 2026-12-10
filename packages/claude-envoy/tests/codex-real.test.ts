@@ -15,6 +15,7 @@ import { join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
@@ -181,14 +182,10 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       )
       // The record lands under the codex process, the hook's parent.
       const recordFile = codexSessionRecordFile(pluginData, exec.pid)
-      const deadline = Date.now() + WAIT_MS
-      let record = await readCodexSessionRecord(recordFile)
-      while (record === undefined && Date.now() < deadline) {
-        await Bun.sleep(100)
-        record = await readCodexSessionRecord(recordFile)
-      }
+      const record = await until("the SessionStart hook's session record", () =>
+        readCodexSessionRecord(recordFile),
+      )
       expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
-      if (record === undefined) return
       expect(record.transcript_path).toContain(record.session_id)
       const inbox = codexInboxDirectory(pluginData, record.session_id)
       const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })

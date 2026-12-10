@@ -24,7 +24,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled as waitSettled } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
   codexServersDirectory,
@@ -777,16 +777,24 @@ describe("a shared owner's standby startup failures", () => {
       listener.stop(true)
       await hub.stop()
     })
-    const snapshot = async (count: number) => {
-      while (snapshots.length < count) {
-        if (owner.exitCode !== null)
-          throw new Error(`the owner exited ${owner.exitCode}; stderr: ${stderr}`)
+    // Waits to the row's deadline (`until`) for what `read` finds in the owner's reports. The probe
+    // waits on the owner's next report, a snapshot over IPC or its exit, rather than at the wait's
+    // own pace, since the backoff row sends the owner a thousand ticks; an owner that exited ends
+    // the wait at once.
+    const report = <T>(what: string, read: () => T | undefined) =>
+      until(what, async () => {
+        const seen = read()
+        if (seen !== undefined) return seen
+        if (owner.exitCode !== null || owner.signalCode !== null) {
+          throw new Error(
+            `the owner exited ${owner.exitCode ?? owner.signalCode}; stderr: ${stderr}`,
+          )
+        }
         await polled.promise
-      }
-      const seen = snapshots[count - 1]
-      if (seen === undefined) throw new Error("the owner's poll has no snapshot")
-      return seen
-    }
+        return read()
+      })
+    const snapshot = (count: number) =>
+      report(`the owner's poll snapshot #${count}`, () => snapshots[count - 1])
     const first = await snapshot(1)
     await waitFor(
       async () => registrations.includes(thread),
@@ -811,17 +819,15 @@ describe("a shared owner's standby startup failures", () => {
         await markSharedCodexThreadEnded(threadFile, generation)
       },
       shutdown: async (inFlight: boolean, mode: Mode = "recover") => {
-        let count = snapshots.length + 1
+        const before = snapshots.length
         shutdownRequested = true
         owner.send({ time: 250, mode, shutdown: true, inFlight })
-        for (;;) {
-          const seen = await snapshot(count++)
-          if (seen.stopped === true) {
-            await owner.exited
-            await readStderr
-            return seen
-          }
-        }
+        const seen = await report("the owner's stopped snapshot after the shutdown", () =>
+          snapshots.slice(before).find((each) => each.stopped === true),
+        )
+        await waitSettled("the owner's exit after its stopped snapshot", owner.exited)
+        await waitSettled("the end of the owner's stderr", readStderr)
+        return seen
       },
       whoami: () =>
         callSharedCodexTool(

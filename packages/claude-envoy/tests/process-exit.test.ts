@@ -6,6 +6,7 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
 
 const helper = resolve(import.meta.dir, "..", "src", "process-exit.ts")
 const MIB = 1024 * 1024
@@ -29,14 +30,18 @@ test("a process ended by exitProcess first writes out everything queued on stdou
   `
   // This process's own Bun, by its path: PATH need not name a `bun` at all.
   const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
-  while (!existsSync(exiting) && child.exitCode === null && child.signalCode === null) {
-    await Bun.sleep(10)
-  }
-  const [out, err, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ])
+  await until(
+    "the child to write its exiting mark, or to exit",
+    () => existsSync(exiting) || child.exitCode !== null || child.signalCode !== null,
+  )
+  const [out, err, code] = await settled(
+    "the child's exit and everything it wrote",
+    Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]),
+  )
   expect(code).toBe(0)
   expect(out.length).toBe(MIB)
   expect(err.length).toBe(MIB)

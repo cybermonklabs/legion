@@ -8,6 +8,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { fakeHost } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -292,21 +293,22 @@ function exitEvent(started: Started): string {
 }
 
 /**
- * Waits until `ready` holds, looking every 50 ms, with no deadline of its own: the row's timeout is
- * its only bound, so a start that a loaded machine slows takes what it takes. A server that exits
- * first ends the wait at once, naming its exit code and what it wrote to stderr.
+ * Waits until `ready` holds (`until`), to the row's deadline and with no duration of its own, so a
+ * start that a loaded machine slows takes what it takes. A server that exits first ends the wait at
+ * once, naming its exit code and what it wrote to stderr.
  */
 async function startedTo(started: Started, ready: () => boolean, what: string): Promise<void> {
   let exited: number | undefined
   void started.server.exited.then((code) => {
     exited = code
   })
-  while (!ready()) {
+  await until(`the server to start (${what})`, () => {
+    if (ready()) return true
     if (exited !== undefined) {
       throw new Error(`the server exited ${exited} before ${what}: ${started.stderr()}`)
     }
-    await Bun.sleep(50)
-  }
+    return false
+  })
 }
 
 test("a start the hub refuses closes the mod socket and exits non-zero, naming the setting", async () => {

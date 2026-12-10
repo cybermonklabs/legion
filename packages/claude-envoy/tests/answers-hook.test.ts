@@ -14,6 +14,7 @@ import {
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -256,36 +257,34 @@ async function scratch(): Promise<{
 
 /** Waits until the session's refresher (the process an answers hook starts to run a `!` token
  *  command) has finished: what it read written after `since` (epoch ms), and its lock gone. The
- *  row's hang guard is the only bound. */
+ *  refresher is another process, detached from the hook, that tells nobody it ended: its files
+ *  are the only signal, so the wait polls them (`until`) to the row's deadline, and stops at once
+ *  when the row has ended (`rowGoesOn`). */
 async function refresherFinished(state: string, since: number): Promise<void> {
   const directory = join(state, "sessions", SESSION)
-  for (;;) {
+  await until(`a refresher's outcome from ${since} on, its lock gone`, async () => {
     rowGoesOn()
     const outcome = await readFile(join(directory, "answers-refresh.json"), "utf8").then(
       (text): { finished_at: number } => JSON.parse(text),
       () => undefined,
     )
-    if (
+    return (
       outcome !== undefined &&
       outcome.finished_at >= since &&
       !existsSync(join(directory, "answers-refresh.lock"))
-    ) {
-      return
-    }
-    // The refresher is another process, detached from the hook, that tells nobody it ended: its
-    // files are the only signal, so the wait polls them on the real clock.
-    await Bun.sleep(50)
-  }
+    )
+  })
 }
 
 /** Waits until `file` exists: the mark another process writes once it got there, and which it
- *  tells nobody of, so the wait polls it on the real clock. The case's own timeout is the only
- *  bound. */
+ *  tells nobody of, so the wait polls it (`until`) to the row's deadline, and stops at once when
+ *  the row has ended (`rowGoesOn`). */
 async function fileWritten(file: string): Promise<void> {
-  while (!existsSync(file)) {
+  await until(`the mark ${file}`, () => {
+    if (existsSync(file)) return true
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 /** `file`'s text, or undefined when there is no such file. */
@@ -354,13 +353,15 @@ function ended(known: StartedProcess): boolean {
   )
 }
 
-/** Waits until `known` has ended. It tells nobody it ended, so the wait polls it on the real
- *  clock; one that ended answers at once. The row's hang guard is the only bound. */
+/** Waits until `known` has ended. It tells nobody it ended, so the wait polls it (`until`) to the
+ *  row's deadline, and stops at once when the row has ended (`rowGoesOn`); one that ended answers
+ *  at once. */
 async function processEnded(known: StartedProcess): Promise<void> {
-  while (!ended(known)) {
+  await until(`process ${known.pid} to end`, () => {
+    if (ended(known)) return true
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 /** The start the test read from /proc for a refresher whose hook named it with none (its own
@@ -397,20 +398,23 @@ async function refreshersEnded(owner: Row = currentRow()): Promise<void> {
 /** Waits until one refresher the case's hooks named holds the session's lock (its pid in
  *  `answers-refresh.lock`) and every other one they named has ended, having lost the lock to it.
  *  From then until that refresher ends, no hook starts one, and none the hooks named can take the
- *  lock after it. */
+ *  lock after it. The wait (`until`) ends at the row's deadline, at once when the row has ended
+ *  (`rowGoesOn`), and at once when every named refresher ended with none holding the lock. */
 async function refresherHoldsLock(state: string): Promise<void> {
   const lock = join(state, "sessions", SESSION, "answers-refresh.lock")
-  for (;;) {
+  await until("one named refresher to hold the session's lock, the others ended", async () => {
     rowGoesOn()
     const named = await namedRefreshers()
     const pid = Number((await textOf(lock)) ?? "")
     const holder = named.find((refresher) => refresher.pid === pid && !ended(refresher))
-    if (holder !== undefined && named.every((other) => other === holder || ended(other))) return
+    if (holder !== undefined && named.every((other) => other === holder || ended(other))) {
+      return true
+    }
     if (named.every(ended)) {
       throw new Error("every refresher the hooks started ended, and none took the lock")
     }
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 /** The start of a `!` token command that leaves a process behind: a subshell, started in the

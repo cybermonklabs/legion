@@ -99,16 +99,3 @@ export async function recordFor(
     transcript_path: null,
   })
 }
-
-export async function until(
-  condition: () => boolean,
-  what: string,
-  ms: number,
-  state: () => string,
-): Promise<void> {
-  const deadline = performance.now() + ms
-  while (!condition()) {
-    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}: ${state()}`)
-    await Bun.sleep(50)
-  }
-}

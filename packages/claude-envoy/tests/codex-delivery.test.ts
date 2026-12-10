@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { settled as waitSettled } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
@@ -39,16 +39,12 @@ function waitingLines(directory: string): number {
 
 /**
  * Waits until a line waits in `directory`'s inbox, the point a write made during a turn reaches
- * once its file is in place. A fixed sleep stood here, and under load the file was not in place by
- * its end. Polled on the real clock: the file is the write's own filesystem work, which no fake
- * clock advances. Fails after 10 s, well inside the test's own timeout, naming what it waited for.
+ * once its file is in place. Under load the file is not in place after any fixed delay, so the wait
+ * polls on the real clock (`until`) to the row's deadline: the file is the write's own filesystem
+ * work, which no fake clock advances. Its failure names what it waited for.
  */
 async function untilWaiting(directory: string): Promise<void> {
-  const deadline = performance.now() + 10_000
-  while (waitingLines(directory) === 0) {
-    if (performance.now() > deadline) throw new Error(`no line waited in ${directory} within 10 s`)
-    await Bun.sleep(5)
-  }
+  await until(`a line waiting in ${directory}`, () => waitingLines(directory) > 0)
 }
 
 describe("the Codex inbox", () => {
@@ -307,9 +303,10 @@ describe("createCodexDelivery", () => {
     expect(readdirSync(join(directory, "waiting"))).toHaveLength(1)
     delivery.stop()
     await expect(written).rejects.toThrow("stopped before the message was taken")
-    for (let i = 0; i < 50 && readdirSync(join(directory, "waiting")).length > 0; i++) {
-      await Bun.sleep(10)
-    }
+    await until(
+      "the stopped line's removal from the inbox",
+      () => readdirSync(join(directory, "waiting")).length === 0,
+    )
     expect(readdirSync(join(directory, "waiting"))).toEqual([])
     expect(await takeInbox(directory, "hook")).toEqual([])
   })

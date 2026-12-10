@@ -255,18 +255,19 @@ function listedAs(pid: number, argv: readonly string[]): boolean {
  * Linux, Bun.spawn returns from a vfork while the child is still inside its execve, and until that
  * exec has laid out the new arguments, /proc/<pid>/cmdline reads the test process's own arguments
  * or nothing at all: right after a spawn, on a loaded box, the read was empty in most of a
- * thousand tries. The child tells nobody when its exec is done, so the wait polls. The row's own
- * deadline is its only bound, and a child that ends first fails the row by name.
+ * thousand tries. The child tells nobody when its exec is done, so the wait polls (`until`) to the
+ * row's deadline, and a child that ends first ends the wait at once by name.
  */
 async function untilListedAs(child: Subprocess, argv: readonly string[]): Promise<void> {
-  while (!listedAs(child.pid, argv)) {
+  await until(`the machine to list ${JSON.stringify(argv)} as running`, () => {
+    if (listedAs(child.pid, argv)) return true
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         `${JSON.stringify(argv)} ended (${child.exitCode ?? child.signalCode}) before the machine listed it as running`,
       )
     }
-    await Bun.sleep(5)
-  }
+    return false
+  })
 }
 
 function fakeConnection() {

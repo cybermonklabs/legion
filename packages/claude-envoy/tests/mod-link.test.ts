@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -128,9 +128,10 @@ async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
 }
 
 /** Wait until the link has a poll in hand, which `connected()` reports: the server's own signal,
- *  rather than a delay long enough to hope the poll arrived. */
+ *  rather than a delay long enough to hope the poll arrived. The wait ends at the row's deadline
+ *  (`until`). */
 async function untilPolled(link: ModLink): Promise<void> {
-  while (!link.connected()) await Bun.sleep(5)
+  await until("the link to hold the mod's poll", () => link.connected())
 }
 
 /** A socket file with nothing behind it, as a server killed before it could unlink one leaves: a

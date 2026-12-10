@@ -17,7 +17,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type {
   CommandRunInput,
   CommandRunResult,
@@ -477,16 +477,6 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
-/** Poll until `holds`, which is how this file waits on work the mod does off a hook: the
- *  prompt at unread rows goes out after `turn.complete` has returned. */
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (holds()) return
-    await Bun.sleep(5)
-  }
-  throw new Error(`timed out waiting for ${what}`)
-}
-
 /** `prompt` with the mark it carries put aside, so a prompt the mod submitted and the prompt
  *  it should be compare equal: the mark is minted fresh for every prompt and checked absent
  *  from the messages it quotes (`unreadRowPrompt`), so this leaves every other character of
@@ -556,7 +546,7 @@ beforeAll(async () => {
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
   // The mod probes the socket off the hook, so the link is up a moment after `session.start`
   // returns; the server says when, rather than this file guessing a delay.
-  while (!server.connected()) await Bun.sleep(5)
+  await until("the mod's first poll of the link", () => server.connected())
 })
 
 afterAll(async () => {
@@ -1265,10 +1255,10 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
       { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
       async (e) => ({ text: e.answer }),
     )
-    await waitUntil("the withdrawal note's append", () => holdNextAppend === undefined)
+    await until("the withdrawal note's append", () => holdNextAppend === undefined)
     heldCallResult = taken
     const cancel = server.request("session.withdraw-cancel", { token: turnId })
-    await waitUntil("the mod's take of the cancel", () => taken.id !== undefined)
+    await until("the mod's take of the cancel", () => taken.id !== undefined)
     note.resolve()
     const stop = { token: turnId, withdrawn: [MESSAGE] }
     expect(await cancel).toEqual({ cancelled: false, stop })
@@ -1788,15 +1778,12 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
       if (failure === "lost admission reply") {
         await settled("the lost admission's reply at the held boundary", held.reached.promise)
       }
-      await waitUntil(
-        "the unanswered admission's failed delivery",
-        () => delivery.posts.length === 1,
-      )
+      await until("the unanswered admission's failed delivery", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
       expect(delivery.posts[0]?.followUp).not.toBe(true)
       expect(delivery.calls.some(({ call }) => call === "composer.run")).toBe(false)
       expect(executed).toBe(0)
-      await waitUntil("the expired composer restoring the draft", () => draft === saved)
+      await until("the expired composer restoring the draft", () => draft === saved)
       expect((await server.request("session.state", undefined)).idle).toBe(true)
       const prepared = delivery.calls.find(({ call }) => call === "composer.prepare")?.args
       if (typeof prepared !== "object" || prepared === null || !("token" in prepared)) {
@@ -1902,7 +1889,7 @@ test.each(["ordinary", "recovered"] as const)(
       expect(delivery.session.runsCommandRow("native-late-echo")).toBe(true)
       expect(delivery.posts).toEqual([])
       held.release.resolve()
-      await waitUntil("the real event-owned stdout reply", () => delivery.posts.length === 1)
+      await until("the real event-owned stdout reply", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.body).toBe("real late stdout")
     } finally {
       nativeOutput.resolve({})
@@ -1944,7 +1931,7 @@ test.each(["newer input", "refused restoration"] as const)(
         })
         if (failure === "newer input") draft = newer
       })
-      await waitUntil("the refused admission's delivery error", () => delivery.posts.length === 1)
+      await until("the refused admission's delivery error", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
       expect(delivery.calls.some(({ call }) => call === "composer.run")).toBe(false)
       expect(executed).toBe(false)

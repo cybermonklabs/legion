@@ -7,6 +7,7 @@ import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { settled } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { FakeNatsServer } from "./fake-nats-server"
 
@@ -494,8 +495,13 @@ async function runWorker(options: {
   let buffered = ""
   let sent = 1
   let ended = 0
+  // Each read of stdout, the wait for the pane's readiness and the wait for the worker's exit end
+  // at the row's deadline (`settled`), each naming what had not happened.
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await settled(
+      `the worker's next stdout, after ${events.length} events`,
+      reader.read(),
+    )
     if (done) break
     buffered += decoder.decode(value, { stream: true })
     for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
@@ -514,11 +520,11 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      await ready.promise
+      await settled("the daemon stand-in to be told the pane is ready", ready.promise)
       prompt(next)
     }
   }
-  await child.exited
+  await settled("the worker to exit after its stdin closed", child.exited)
 
   const debug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
