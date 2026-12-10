@@ -20,55 +20,65 @@ Two runs of that command at the baseline wrote byte-identical files, and so did 
 Run that command only at the baseline, since the file holds main's counts: at a later tree it writes that tree's counts.
 The command names its test with `-run` because the package's one `-update` flag, which `recipients_main_counts_test.go` declares, also has `TestTheProjectWakeFixtureIsTheListenersEnvelope` write `packages/contracts/fixtures/legion-wake-envelopes.json`, which `packages/contracts/fixtures/legion-wake-envelopes.README.md` describes.
 
-### The baseline's cost
+### The count's cost
 
-`BenchmarkRecipientCountsOnBroadTopics` (`recipients_bench_test.go`) at the same baseline, with the benchmark file copied in, from `packages/envoy`:
+`BenchmarkRecipientCountsOnBroadTopics` (`recipients_bench_test.go`) times `recipientCounts` on the topics of `broadTopics`, which 50 live sessions follow, beside 20,000 or 200,000 remembered sessions that stopped a day ago and follow neither topic, with the interest rows on 1 or 50 machines.
+The count's work grows with the followers of the topic, and not with the remembered sessions that do not follow it, nor with the machines.
+The bound is that, at the head, the median at 200000 sessions is at most 1.25 times the median at 20000 at each machine count, and the median at 50 machines is at most 1.25 times the median at 1 machine at each size.
+
+One Kubernetes Job of 4 CPUs (request equal to limit) under gVisor, on Spot nodes, ran four arms, each from its own copy of a tree:
+
+- the baseline, main at `6ca92815b54f911aedaa2c14521377f41a752a48` with this tree's `recipients_bench_test.go` copied in;
+
+- the head, `b9f6f993afd6d7870110985c69d95af9e0473077`, whose count code this tree holds unchanged;
+
+- a copy of the head whose count walks every record of the known-session copy in place of the topic index (`internal/session/known.go`);
+
+- a copy of the head whose interest index walks the tree of each machine in turn (`internal/store/subject_index.go`).
+
+Every arm ran the benchmark file with SHA-256 `b3a9255685ee7a0a8da731db0e7911694cb58939efc567a0e118655672ef7c81`, which is the file this tree holds.
+The image was `golang:1.27.3-bookworm`, the CPU `Intel(R) Xeon(R) CPU @ 2.20GHz`, with `GOMAXPROCS=4` and `GOFLAGS=-p=2`; the sub-benchmarks' suffix was `-4`.
+The Job ran 15 rounds, and each round ran the four arms once, in the order above, each with this command from that arm's `packages/envoy`:
 
 ```sh
-go test -run '^$' -bench '^BenchmarkRecipientCountsOnBroadTopics$' -benchmem -count=5 ./cmd/listener/
+go test -run '^$' -bench '^BenchmarkRecipientCountsOnBroadTopics$' -benchmem -count=1 -timeout 60m ./cmd/listener/
 ```
 
-It ran in a Kubernetes Job of 4 CPUs (request equal to limit) under gVisor, `AMD EPYC 7B12`, with the benchmark file as this tree holds it, which collects the fill's garbage before it times the counts.
-Each line is one sub-benchmark's five `ns/op` readings and their median; every run made 230,8xx B/op in 3,154 allocations.
+The Job wrote that schedule down before its first timed run.
+Before and after each run it compared every file of the arm's copy, and the benchmark file's hash, with the tree the copy was made from; every comparison matched, and each control's copy differed from the head in its one file alone.
+All 60 runs exited 0, and each gave one reading of each sub-benchmark.
+The head and the machine-tree control made 79,9xx B/op in 540 allocations; the baseline made 230,8xx B/op in 3,154.
+Each row gives the 15 `ns/op` readings in round order and their median:
 
-| Sub-benchmark | ns/op, five runs | Median |
-| --- | --- | --- |
-| `remembered=20000/machines=1` | 407925, 411342, 423306, 430764, 411405 | 411405 |
-| `remembered=20000/machines=50` | 435158, 479906, 458036, 448701, 433282 | 448701 |
-| `remembered=200000/machines=1` | 616590, 613157, 649400, 455876, 423349 | 613157 |
-| `remembered=200000/machines=50` | 537339, 641652, 630326, 648861, 704175 | 641652 |
-
-### The changed count and the baseline in one run
-
-The same command measured the baseline above and the changed count at `898614bd8cfe0747cb69c25794704fcb52bf98ae` in one Kubernetes Job.
-Both ran on Linux/amd64, `AMD EPYC 7B12`; the sub-benchmarks' suffix was `-4`.
-The baseline used the changed tree's benchmark file.
-Each row gives all five `ns/op` readings and their median:
-
-| Run | Sub-benchmark | ns/op, five runs | Median |
+| Arm | Sub-benchmark | ns/op, rounds 1 to 15 | Median |
 | --- | --- | --- | --- |
-| Baseline | `remembered=20000/machines=1` | 421342, 430058, 466681, 420111, 461381 | 430058 |
-| Baseline | `remembered=20000/machines=50` | 427661, 466685, 452336, 473461, 494237 | 466685 |
-| Baseline | `remembered=200000/machines=1` | 506001, 390314, 401710, 374196, 399520 | 399520 |
-| Baseline | `remembered=200000/machines=50` | 462796, 401903, 419514, 405692, 445446 | 419514 |
-| Changed count | `remembered=20000/machines=1` | 132888, 138078, 145568, 130083, 162506 | 138078 |
-| Changed count | `remembered=20000/machines=50` | 128431, 154209, 138555, 139913, 132974 | 138555 |
-| Changed count | `remembered=200000/machines=1` | 175882, 118076, 115548, 122015, 122331 | 122015 |
-| Changed count | `remembered=200000/machines=50` | 148023, 125262, 128163, 115544, 125777 | 125777 |
+| Baseline | `remembered=20000/machines=1` | 500530, 601302, 652090, 570223, 520225, 526243, 523460, 716873, 561385, 577255, 581526, 549718, 541109, 516881, 536223 | 549718 |
+| Baseline | `remembered=20000/machines=50` | 574680, 644490, 660735, 743755, 583265, 587294, 590778, 850374, 614711, 689232, 616942, 582538, 570668, 573014, 552787 | 590778 |
+| Baseline | `remembered=200000/machines=1` | 544456, 679581, 654633, 601936, 551709, 585457, 607786, 683709, 626417, 601500, 595584, 604039, 478160, 540156, 562930 | 601500 |
+| Baseline | `remembered=200000/machines=50` | 529188, 592110, 679579, 630680, 542278, 562247, 594951, 622160, 756626, 684681, 545333, 521518, 533135, 555430, 557101 | 562247 |
+| Head | `remembered=20000/machines=1` | 162477, 182456, 199740, 164471, 156643, 169834, 170575, 218296, 230329, 295585, 211352, 167795, 169832, 158679, 160291 | 169834 |
+| Head | `remembered=20000/machines=50` | 167166, 196853, 178967, 165396, 162473, 174793, 171692, 216160, 220303, 246054, 203272, 172744, 165096, 165113, 162842 | 172744 |
+| Head | `remembered=200000/machines=1` | 290120, 176856, 200478, 159448, 163618, 170665, 166895, 190193, 181454, 227518, 202264, 161446, 160504, 159429, 167672 | 170665 |
+| Head | `remembered=200000/machines=50` | 154800, 181472, 175919, 163221, 150797, 158655, 155246, 194742, 180984, 197444, 289806, 154899, 164291, 157122, 165268 | 164291 |
+| Walk every known-session record | `remembered=20000/machines=1` | 68003847, 91238328, 96623734, 70908795, 69656265, 79572972, 75849783, 94474280, 84408335, 84092616, 83286430, 80872353, 72848739, 73391122, 68175525 | 79572972 |
+| Walk every known-session record | `remembered=20000/machines=50` | 80126004, 94111920, 106101046, 72872590, 72927320, 70261928, 76993721, 101062638, 82569913, 94153343, 85555354, 81477182, 75217683, 81521431, 77794527 | 81477182 |
+| Walk every known-session record | `remembered=200000/machines=1` | 1039831959, 1051593822, 1355465381, 948128716, 845753818, 907482810, 874163434, 1134851083, 1133633294, 1128944098, 1205969562, 921099266, 849363674, 904176886, 856945222 | 948128716 |
+| Walk every known-session record | `remembered=200000/machines=50` | 1042055734, 1151725318, 1219304525, 909384573, 915624941, 1025290993, 983442008, 1096193045, 1731262450, 1112322579, 1160905610, 928305354, 879089604, 862631437, 917791971 | 1025290993 |
+| Walk each machine's tree | `remembered=20000/machines=1` | 247024, 173755, 193614, 166336, 168827, 173615, 175011, 192881, 205965, 179567, 177745, 159780, 159585, 161469, 167316 | 173755 |
+| Walk each machine's tree | `remembered=20000/machines=50` | 315710, 226100, 264254, 219752, 203656, 221239, 335322, 249501, 251193, 223621, 226467, 214700, 211343, 209971, 218181 | 223621 |
+| Walk each machine's tree | `remembered=200000/machines=1` | 211047, 176214, 174507, 172333, 150614, 157722, 190090, 182138, 190567, 184500, 327317, 159101, 151386, 162620, 167348 | 174507 |
+| Walk each machine's tree | `remembered=200000/machines=50` | 239443, 231596, 250062, 199431, 205058, 198736, 231453, 227168, 215682, 244129, 230625, 199604, 200832, 201274, 219324 | 219324 |
 
-The ratios below divide medians.
-The changed count's four ratios are at most 1.25.
-The baseline is a reading, not a pass condition.
-The same Job measured each control from a separate copy of the changed tree:
+The ratios below divide medians:
 
-| Run | 200000 / 20000, 1 machine | 200000 / 20000, 50 machines | 50 / 1 machines, 20000 sessions | 50 / 1 machines, 200000 sessions |
+| Arm | 200000 / 20000, 1 machine | 200000 / 20000, 50 machines | 50 / 1 machines, 20000 sessions | 50 / 1 machines, 200000 sessions |
 | --- | --- | --- | --- | --- |
-| Baseline | 0.929 | 0.899 | 1.085 | 1.050 |
-| Changed count | 0.884 | 0.908 | 1.003 | 1.031 |
-| Walk every known-session record | 21.099 | 14.242 | 1.079 | 0.728 |
-| Walk each machine's tree | 0.894 | 0.951 | 1.204 | 1.281 |
+| Baseline | 1.094 | 0.952 | 1.075 | 0.935 |
+| Head | 1.005 | 0.951 | 1.017 | 0.963 |
+| Walk every known-session record | 11.915 | 12.584 | 1.024 | 1.081 |
+| Walk each machine's tree | 1.004 | 0.981 | 1.287 | 1.257 |
 
-The whole-known-copy control grows by more than 5 at both machine counts.
-The per-machine-tree control exceeds 1.25 at 200000 sessions, though not at 20000.
-Each therefore fails the bound it is meant to test.
-The baseline fixture rewritten in that Job equals the committed fixture byte for byte; changing one committed count makes the comparison fail.
+The head's four ratios are at most 1.25.
+The baseline is a reading, not a pass condition.
+The control that walks every known-session record grows by more than 5 at both machine counts, and the control that walks each machine's tree exceeds 1.25 at both sizes: each fails the bound it is meant to test.
+The same Job ran the fixture command above at the baseline: the file it wrote equals the committed fixture byte for byte, and a copy whose committed fixture has one count changed fails the comparison.
