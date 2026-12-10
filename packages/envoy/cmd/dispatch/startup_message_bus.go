@@ -179,3 +179,17 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	}
 	return extra
 }
+
+// warnRetiredSettings writes one WARN at the server's start for each setting of the retired owning
+// mode the environment still sets (bus.RetiredServingSettings), to any value - an empty one too,
+// since an operator still sets it - naming it, saying why it changes nothing
+// (bus.RetiredServingSettingReason) and asking for its removal from the deployment, as
+// envoy-listener's line for the same settings does. resolveBootConfig has already refused an
+// ENVOY_STREAMS_OPERATOR_MADE that asks for the owning mode (bus.CheckStreamsOperatorMade).
+func warnRetiredSettings(env settingValues) {
+	for _, name := range bus.RetiredServingSettings() {
+		if value, set := env.lookup(name); set {
+			slog.Warn("dispatch: "+name+" is set and ignored: "+bus.RetiredServingSettingReason+"; remove it from the deployment", "value", value)
+		}
+	}
+}
