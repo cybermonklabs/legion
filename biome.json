@@ -37,6 +37,7 @@
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
+      "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!.github/scripts/testdata/go-cpu",
       "!!bazel/testdata/coverage-list",
