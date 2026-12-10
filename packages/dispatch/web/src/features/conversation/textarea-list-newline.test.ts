@@ -2487,6 +2487,53 @@ for (const [before, after, caret, items] of [
   });
 }
 
+// Where the content an item goes on with after blank lines is a sublist whose first item cannot
+// interrupt a paragraph, an empty item or one numbered other than 1, the words typed on a new
+// marker line right before that sublist would read its first item as more of their paragraph. So
+// the newline key at the end of the item's words puts the new marker line right after the item's
+// line and the blank lines stay between it and the sublist, as the editor's Enter writes them, and
+// once `More` is typed on that line GFM reads the items of the Markdown the editor writes after
+// its Enter and the same typing: the new item holds the sublist. `editor` is that Markdown.
+for (const [before, after, caret, editor] of [
+  [
+    "- Alpha\n- \n- Zed\n\n  - \n- Charlie",
+    "- Alpha\n- \n- Zed\n- \n\n  - \n- Charlie",
+    19,
+    "* Alpha\n*\n* Zed\n* More\n\n  *\n* Charlie\n",
+  ],
+  [
+    "1. Alpha\n2. \n3. Zed\n\n   1. \n4. Charlie",
+    "1. Alpha\n2. \n3. Zed\n4. \n\n   1. \n4. Charlie",
+    23,
+    "1. Alpha\n2.\n3. Zed\n4. More\n\n   1.\n5. Charlie\n",
+  ],
+  [
+    "- [ ] Alpha\n- [ ] \n- [ ] Zed\n\n  - \n- [ ] Charlie",
+    "- [ ] Alpha\n- [ ] \n- [ ] Zed\n- [ ] \n\n  - \n- [ ] Charlie",
+    35,
+    "* [ ] Alpha\n* \\[ ]\n* [ ] Zed\n* [ ] More\n\n  *\n* [ ] Charlie\n",
+  ],
+  [
+    "> - Alpha\n> - \n> - Zed\n>\n>   - \n> - Charlie",
+    "> - Alpha\n> - \n> - Zed\n> - \n>\n>   - \n> - Charlie",
+    27,
+    "> * Alpha\n> *\n> * Zed\n> * More\n>\n>   *\n> * Charlie\n",
+  ],
+  [
+    "- Alpha\n- Zed\n\n  2. Kid\n- Charlie",
+    "- Alpha\n- Zed\n- \n\n  2. Kid\n- Charlie",
+    16,
+    "* Alpha\n* Zed\n* More\n\n  2. Kid\n* Charlie\n",
+  ],
+] as const) {
+  test(`the newline key keeps the blank lines before a sublist whose first item cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });
+    const typed = `${after.slice(0, caret)}More${after.slice(caret)}`;
+    expect(gfmItems(typed)).toEqual(gfmItems(editor));
+    expect(gfmItems(typed).some(([, parent]) => parent === "More")).toBe(true);
+  });
+}
+
 // On an empty item of the first level, one that holds nothing beyond its marker line, the newline
 // key ends the list wherever the caret stands on the line, as the editor's Enter does: the item's
 // marker goes, a task's box with it, and a blank line goes between the emptied line and each line

@@ -1025,19 +1025,32 @@ function shiftLaterLines(
   }
 }
 
-/** Where the newline key's new marker line goes in the item whose marker line ends at `lineEnd`
- *  and which ends at `end` inside `quotes` quotes: right there, or, where blank lines follow that
- *  line and the item goes on after them, at the end of the last blank line. A marker that ends
- *  its line before a blank line starts an empty item, which would hold none of what follows. */
-function newItemPlace(text: string, lineEnd: number, end: number, quotes: number): number {
-  let place = lineEnd;
-  let at = text.indexOf("\n", lineEnd) + 1;
+/** Where the newline key's new marker line goes in the item whose marker `head` reads, whose
+ *  marker line ends at `head.end`, and which ends at `end` inside `quotes` quotes: right there, or,
+ *  where blank lines follow that line and the item goes on after them, at the end of the last
+ *  blank line. A marker that ends its line before a blank line starts an empty item, which would
+ *  hold none of what follows. Where what follows them is a sublist whose first item cannot
+ *  interrupt a paragraph (`interruptsParagraph`), such as an empty item, the new marker line goes
+ *  right after the item's line and the blank lines stay after it, as the Proof editor's Enter
+ *  writes them: the words typed on a marker line right before that sublist would read its first
+ *  item as more of their paragraph. */
+function newItemPlace(text: string, head: ListMarker, end: number, quotes: number): number {
+  let place = head.end;
+  let at = text.indexOf("\n", head.end) + 1;
   while (at > 0 && at < end) {
-    if (holdsWords(text, at, quotes)) return place;
+    if (holdsWords(text, at, quotes)) {
+      // A marker indented less than code past the item's content column opens a sublist.
+      const next = markerLine(text, at, quotes);
+      return next !== undefined &&
+        next.indent < contentIndent(head) + 4 &&
+        !interruptsParagraph(next)
+        ? head.end
+        : place;
+    }
     place = text.indexOf("\n", at);
     at = place + 1;
   }
-  return lineEnd;
+  return head.end;
 }
 
 /** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
@@ -1478,10 +1491,11 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
  *  number is wider, or blanks widen the padding, they and the item's later lines at or past its
  *  content column move right by as much, so all of them stay in the new item. Where blank lines
  *  follow the item's marker line and the item goes on after them, a new marker line with no
- *  words goes after them, right before that content (`newItemPlace`). An empty item, one that
- *  holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined after item 999999999,
- *  the largest number CommonMark reads, and where a split of a mark would leave it nothing but
- *  blanks on one side: there the newline is the browser's own. */
+ *  words goes after them, right before that content, but before them where that content is a
+ *  sublist whose first item cannot interrupt a paragraph, as the editor writes it (`newItemPlace`).
+ *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined
+ *  after item 999999999, the largest number CommonMark reads, and where a split of a mark would
+ *  leave it nothing but blanks on one side: there the newline is the browser's own. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
@@ -1543,7 +1557,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       closed = closers.length;
     }
     // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
-    const split = head.empty ? words : newItemPlace(text, head.end, end, found.quotes);
+    const split = head.empty ? words : newItemPlace(text, head, end, found.quotes);
     const line = `${newMarker}${emptyBox}`;
     edits.push({ end: split, start: split, text: line });
     // The caret ends at the end of the new marker line, after the box a blank marker line passes on.
