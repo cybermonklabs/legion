@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The package `cievidence` is Envoy's public CI evidence contract, and imports only the standard
+  library: the record of a pull request head's check runs and commit statuses, the revision of
+  that record and its strict decoder (`DecodeRevision`), the read request for a head and its
+  answer, the order of two observations of one check run or status context (`CompareRun`,
+  `CompareStatus`, `RevisionNewer`), the one table of GitHub's conclusion classes, and the names
+  of the CI store (`envoy_ci_state`), the revisions stream (`ENVOY_CI_REVISIONS`, subjects
+  `envoy.ci.revisions.<owner>.<repository>.<head SHA>`) and Dispatch's durable
+  (`dispatch-ci-revisions`). `cievidence/kvask` puts a read request into the CI store over a
+  JetStream KV handle. Nothing publishes a revision or answers a read request yet.
+time: 2026-12-09T21:13:24Z
+custom:
+    Issue: ci-evidence-contract

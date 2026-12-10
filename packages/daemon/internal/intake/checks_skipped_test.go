@@ -80,8 +80,9 @@ func runNamed(t *testing.T, runs []record.AttemptRun, name string) record.Attemp
 // the lists, as before. On both shared fixtures, as the listener's own tests publish them: on the
 // head of this repository whose held-back suites skipped, the 28 runs GitHub concluded skipped are
 // skipped with their word and every other run carries its word, success, with no conclusion; on
-// the fixture of the listener's rules, docs is skipped, advice carries neutral and future a word
-// GitHub may add later, passed on as it is.
+// the fixture of the listener's rules, docs is skipped, advice is skipped with its word neutral,
+// since the listener groups a neutral run skipped, and future carries a word GitHub may add later,
+// passed on as it is.
 //
 // A word is kept only when it is lower-case letters and underscores, one to 32 of them, as each
 // of GitHub's words and the one it may add later are; anything else, which no listener writes, is
@@ -149,7 +150,7 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 			case "listener-rules.json":
 				for _, want := range []record.AttemptRun{
 					{Name: "docs", ID: 117, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
-					{Name: "advice", ID: 118, GitHubConclusion: "neutral"},
+					{Name: "advice", ID: 118, Conclusion: record.RunSkipped, GitHubConclusion: "neutral"},
 					{Name: "future", ID: 115, GitHubConclusion: "a_conclusion_github_adds_later"},
 				} {
 					if got := runNamed(t, checks.CheckRuns, want.Name); got != want {
