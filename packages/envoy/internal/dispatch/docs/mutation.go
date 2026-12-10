@@ -968,7 +968,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
-		if !repairing && currentMarkdown == canonical {
+		// Equal bytes leave the document alone only in the same grammar, as applyLiveOperation
+		// weighs a write: on a build that creates no math, `Pay \$y\$.` uploaded over the formula y
+		// is the text `Pay $y$.`, which the base grammar writes in the bytes the math grammar
+		// writes the formula in, and the room takes that text.
+		if !repairing && currentMarkdown == canonical && pmdoc.WritesMath(current) == layout.WritesMath() {
 			unchanged = true
 			return nil
 		}

@@ -825,7 +825,10 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 // An upload that re-saves existing math without changing it has no rendered write tree, but its
 // parse holds the real read-back. Its version must keep the writer's grammar without borrowing
 // the read-back's block ids as the live document's token. The saved row rebuilds with both the
-// formula and the literal dollars intact on every pair of builds.
+// formula and the literal dollars intact on every pair of builds. On a build that creates no
+// math, an upload that spells a held formula's bytes as text renders those bytes in the other
+// grammar, so it is no unchanged upload: the room takes the text, and its version reads as text
+// by its stamp.
 func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	const markdown = "Pay $y$ beside \\$x\\$.\n"
@@ -882,6 +885,51 @@ func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 			})
 		}
 	}
+	t.Run("the formula's bytes uploaded as text on the reading build", func(t *testing.T) {
+		const text = "Pay $y$."
+		service, artifactID, database, _, _ := seedRebuildableMath(t, text+"\n")
+		snapshotAndCommitVersion(t, service, artifactID, alice)
+		var uploaded WrittenText
+		if err := joinedWrite(service, func(ctx context.Context) (err error) {
+			uploaded, err = WriteDocumentText(ctx, service, artifactID, "Pay \\$y\\$.\n", alice, nil, false, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// readsAsText reports whether tree holds the text `Pay $y$.` and no formula.
+		readsAsText := func(tree *pmdoc.Node) bool {
+			formula := false
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				formula = formula || node.Type == "math_inline"
+				return true
+			})
+			return !formula && pmdoc.TextContent(tree) == text
+		}
+		room := liveTree(t, service, artifactID)
+		if room == nil {
+			t.Fatal("the room holds no tree after the upload")
+		}
+		if !readsAsText(room) {
+			got, _ := room.JSON()
+			t.Errorf("the room holds %s after the upload, want the text %q and no formula", got, text)
+		}
+		var stored string
+		var renderer *int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2
+		`, artifactID, uploaded.Version.Number).Scan(&stored, &renderer); err != nil {
+			t.Fatal(err)
+		}
+		read, err := pmdoc.ParseStoredRendering(stored, renderer)
+		if err != nil {
+			t.Fatalf("read the upload's version %q stamped %v by its stamp: %v", stored, renderer, err)
+		}
+		if !readsAsText(read) {
+			got, _ := read.JSON()
+			t.Errorf("the upload's version stores %q stamped %v, which its stamp reads as %s, want the text %q",
+				stored, renderer, got, text)
+		}
+	})
 }
 
 // Window reconstruction reads stored text by its stamp and compares each dollar-bearing block

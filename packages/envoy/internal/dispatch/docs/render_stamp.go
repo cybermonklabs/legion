@@ -94,9 +94,11 @@ func RendererVersionFor(math bool) int {
 // and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
-// A whole-text write that changed nothing holds only its parse's read-back (ReadBackOf): its
-// grammar is the writer's too, so the row keeps the renderer but no token, since the parse's
-// block ids need not be the live tree's. Markdown neither tree accounts for takes the empty stamp.
+// A whole-text write that changed nothing holds only its parse's read-back (ReadBackOf). Its
+// grammar is the writer's too, because ReplaceText takes a write as unchanged only where the
+// replacement renders the live tree's bytes in the live tree's grammar: so the row keeps the
+// renderer but no token, since the parse's block ids need not be the live tree's. Markdown neither
+// tree accounts for takes the empty stamp.
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	rendered := l.writtenRendering(artifactID)
 	if rendered.tree != nil && rendered.markdown == markdown {
