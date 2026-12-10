@@ -269,8 +269,9 @@ func (r *podGateAtStop) Suspend(ctx context.Context, loc runtime.Locator) error 
 // Suspend's bound, the boot timeout and the termination grace), and a try that held the pod's start
 // meanwhile would keep the pod's other roles from starting. So the pod's start is free when the
 // stop is made, and the try is granted it at once after. A stale registration comes while the
-// load of the process that registered still holds the pod, within its settle: that load ends
-// before the stop, as the try's ask would end it, so the tester waiting behind it is let in first.
+// load of the process that registered still holds the pod, within its settle: the try ends that
+// load before its stop, as the end of the process it let go, so the tester waiting behind it is
+// let in first.
 func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testing.T) {
 	t.Run("load-ended", func(t *testing.T) {
 		h := podHarness(t, "")
