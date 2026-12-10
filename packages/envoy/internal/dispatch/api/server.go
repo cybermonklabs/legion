@@ -167,9 +167,10 @@ type Deps struct {
 	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
-	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
+	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
-	// the removal of a queue's tail for these repositories alone, with that cap.
+	// the removal of a queue's tail for these repositories alone, with the effective cap: 0 unless
+	// the recorded base-branch required checks include merge-window.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
