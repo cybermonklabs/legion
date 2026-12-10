@@ -122,7 +122,7 @@ var landingQuery = `
 
 // MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
 // merged, and false where no merged row of it is stored: the read the delivery reconcile makes of
-// an owed merged pull request before and after its refresh (Attributor.RefreshPullRequestHead,
+// an owed merged pull request before and after its refresh (Attributor.refreshPullRequestHead,
 // which answers only whether the refresh failed, and nothing where GitHub answered 404 and the
 // row was stamped), to learn whether the row holds both its merge time and its merge commit
 // (mergeStored): before it, where a row that holds both asks GitHub nothing, and after it, in the

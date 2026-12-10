@@ -38,22 +38,26 @@ const (
 	BranchUnknown BranchAnswer = iota
 	BranchCarries
 	BranchDoesNotCarry
-	// BranchUnseen is the App not being able to see that branch of that repository at all:
-	// exactly cannotSeeRepository — GitHub's 403 or 404 to the compare read
-	// (githubapp.CheckRepositoryResponse, which makes a rate limit behind either status the
-	// *githubapp.RateLimitError instead, so a rate limit is a failed read that stays owed) and a
-	// deployment holding no App key — as branch_compare_refusals keeps it for the branch
-	// (storeBranchRefusal).
+	// BranchUnseen is a compare read of that branch of that repository that Dispatch cannot make
+	// or GitHub refuses, as branch_compare_refusals keeps the refusal for the branch
+	// (storeBranchRefusal): exactly the refusals compareRefused names, which the delivery
+	// reconcile stores from an owed compare read (readOwedCommitOnBranch). Those are
+	// cannotSeeRepository — no installation covering the repository, GitHub's 403 or 404 to the
+	// compare read (githubapp.CheckRepositoryResponse, which makes a rate limit behind either
+	// status the *githubapp.RateLimitError instead, so a rate limit is a failed read that stays
+	// owed) and a deployment holding no App key — and GitHub's 422 "No commit found" for the
+	// compared pair (githubapp.ErrCompareNotFound).
 	//
 	// GitHub answers 403 or 404 for a branch it no longer holds, for a repository the
-	// installation has lost, and for a commit the repository does not hold. All three are
-	// honest grounds for saying that this branch does not carry this commit: a branch that is
-	// gone carries nothing, a repository Dispatch may not read carries nothing Dispatch can
-	// show, and a commit GitHub cannot find one side of the comparison at is on no branch it
-	// could name. That is why an earlier branch answering this way lets the walk go on to the
-	// next branch, as a plain "not on it" does. None of the three is a reason to believe
-	// anything about a later branch, though — the branch asked about next may be one GitHub
-	// answers perfectly well for — which is why it is unknown wherever it is the last word.
+	// installation has lost, and for a commit the repository does not hold, which it can answer
+	// with 422 "No commit found" too. All three are honest grounds for saying that this branch
+	// does not carry this commit: a branch that is gone carries nothing, a repository Dispatch may
+	// not read carries nothing Dispatch can show, and a commit GitHub cannot find one side of the
+	// comparison at is on no branch it could name. That is why an earlier branch answering this way
+	// lets the walk go on to the next branch, as a plain "not on it" does. None of the three is a
+	// reason to believe anything about a later branch, though — the branch asked about next may be
+	// one GitHub answers perfectly well for — which is why it is unknown wherever it is the last
+	// word.
 	BranchUnseen
 )
 

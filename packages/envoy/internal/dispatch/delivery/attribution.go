@@ -89,7 +89,7 @@ import (
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
 // the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
 // commit and merge time stored: raising it offers each merged row stored before once more, and
-// that refresh stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3,
+// that refresh stores both from GitHub's answer (refreshPullRequestHead, headRow). It is 6, not 3,
 // because cybermonklabs/legion#4230 numbers its own rules 3 to 5.
 // 8 is the rule of 6 with a tie between candidates broken by issue key in byte order
 // (collate "C"). It is 8, not 7, because cybermonklabs/legion#4230 numbers its own rule 7.

@@ -963,7 +963,7 @@ A queue read answers every queue move recorded before it began, and a move recor
 The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
 A direct read that finds a retained pull request closed removes its reviews, so it is read once.
 An open pull request gets a head row if none exists.
-If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.RefreshPullRequestHead`.
+If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.refreshPullRequestHead`.
 An agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
@@ -5542,7 +5542,7 @@ One GitHub repository under two names was two repositories to Dispatch:
 The pair lives on this row because this row is where Dispatch already held the old name, the operator set it through the settings route of the release that added it, under the authority that set a mapping, and Dispatch asks GitHub nothing:
 a name a repository was renamed away from cannot be read at all, so a rename is declared, never discovered.
 The canonical name of a repository is the new name of its pair, else the name itself, compared case-insensitively (`refs.Renames.Canonical`, and `refs.CanonicalRepoSQL` inside a statement), over the pairs the server reads once at boot (below), and these sites read it:
-both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results read compares in and owes reads of, and the record route asks GitHub about (`checkIssueRepository`), and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.RefreshPullRequestHead`, `Attributor.readCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
+both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results read compares in and owes reads of, and the record route asks GitHub about (`checkIssueRepository`), and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.refreshPullRequestHead`, `Attributor.readCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
 A column check refuses a repository renamed to itself, and the route that wrote the pairs refused a pair whose target was itself renamed and a rename of a repository another mapping already pointed at, so the canonical name is one step away and no cycle exists.
 The listener holds the other half of a rename:
 `ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, so the operator configures there each pair the rows hold (`packages/envoy/deploy/README.md`, "Listener configuration").
@@ -5603,7 +5603,7 @@ So a row that a failed pass left on an old name still attaches its pull requests
 
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it owes a commit-pulls lookup:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
-A `before_merge` result whose commit heads no stored pull request can owe a lookup that the delivery reconcile reads through GitHub (`delivery.Attributor.ReadThroughCommitPulls`).
+A `before_merge` result whose commit heads no stored pull request can owe a lookup that the delivery reconcile reads through GitHub, on the reconcile's own clock (`delivery.Attributor.readThroughCommitPulls`).
 This lets a result recorded before its pull request opened come to stand at that head.
 A stored head needs no such lookup: its events keep it current, and the reconcile reads it when a write leaves it unread or an older rule judged it.
 So a child's result on its parent's tab whose commit heads the child's own pull request owes no lookup (`comparisonReader.owePulls`, `headStoredAt`).
@@ -9747,7 +9747,7 @@ Each item below names a path with its method and identity, then its purpose.
     It answers `unknown` with `read_failed` until an answered lookup is stored.
     This repairs a result recorded before its pull request opened even when no event told Dispatch of that pull request.
 
-  - The delivery reconcile makes `GET /repos/{owner}/{repo}/commits/{sha}/pulls` and stores the returned heads (`delivery.Attributor.ReadThroughCommitPulls`).
+  - The delivery reconcile makes `GET /repos/{owner}/{repo}/commits/{sha}/pulls` and stores the returned heads, on its own clock (`delivery.Attributor.readThroughCommitPulls`).
     It uses `check_results.commit_repo` for a linked result, and the issue's resolved repository otherwise.
 
   - A stored open or merged head at the commit, whatever its issue, needs no lookup.

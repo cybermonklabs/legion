@@ -1,7 +1,8 @@
 -- 20261205172055_branch_compare_refusals.up.sql
 --
 -- The branches of a repository that GitHub last refused a compare read of as unseen (a 403 or a
--- 404, delivery.RepositoryUnreadable, or no App key), shared by every process. The results read
+-- 404, delivery.RepositoryUnreadable, no App key, or GitHub's 422 "No commit found" for the
+-- compared pair, githubapp.ErrCompareNotFound), shared by every process. The results read
 -- answers a commit of such a branch that branch_commits holds no row of as delivery.BranchUnseen
 -- for delivery.BranchCommitStaleAfter after refused_at, and owes a read of an older refusal
 -- (comparison_reads_owed). The delivery reconcile writes a row when GitHub refuses its read of a

@@ -197,7 +197,7 @@ type firstSourcePicks struct {
 
 // attributeEachWay runs pull, as pull request number of acme/gadgets, through each of the three
 // places the pick is made, which must answer alike: the head row the reconcile's refresh writes
-// (RefreshPullRequestHead, through headAttribution and attributeHead, the one path that reads the
+// (refreshPullRequestHead, through headAttribution and attributeHead, the one path that reads the
 // commit messages from GitHub, and only where it must), one stored pull request's pick
 // (resolveStoredIssueKey), and the stored rows' pick in SQL (AttributePullRequests).
 func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull) firstSourcePicks {
@@ -214,7 +214,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 	fake := newFakeGitHub(t)
 	commitReads := serveFirstSourcePull(t, fake, number, &pull)
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := unrenamed().refreshHeadOnRealClock(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -494,7 +494,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 			client := fake.newTestClient()
 			credited := ""
 			if tc.earlier != "" {
-				if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+				if err := unrenamed().refreshHeadOnRealClock(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 					t.Fatalf("read #%d before its edit: %v", tc.number, err)
 				}
 				credited = issues.bystander

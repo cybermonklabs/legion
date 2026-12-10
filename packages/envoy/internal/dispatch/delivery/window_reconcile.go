@@ -12,7 +12,7 @@ package delivery
 // authorCanPushToRepository evidence. For approved pull requests, and those with a run of the
 // approval check read at their head, it reads the checks from the listener's CI record, not
 // GitHub's check rollup. An open pull request with no head row gets one through
-// Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
+// Attributor.refreshPullRequestHead, and so do an open pull request whose head row holds another
 // head, head branch or base than the read answered, a pull request the read answered closed or
 // merged over an open head row (headRow), and an open pull request an issue link changed
 // (readLinkedHeads). Where an approval check is configured (WithApprovalCheck), each read of a pull
@@ -1784,9 +1784,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // headRow writes the head row of an open pull request the read returned and no open head row
 // holds, and repairs an open row whose head, head branch or base branch this read disagrees
 // with, or whose pull request this read found closed or merged, all through the App, as the
-// delivery reconcile writes one (Attributor.RefreshPullRequestHead), stamped with the reconcile's
-// clock's moment and its page reads waiting between their tries on that clock
-// (refreshPullRequestHead). ReadWindow starts from the
+// delivery reconcile writes one (Attributor.refreshPullRequestHead), stamped with this
+// reconcile's clock's moment and its page reads waiting between their tries on that clock.
+// ReadWindow starts from the
 // open head rows, so a pull request whose events never wrote one (a rate limit during its
 // attribution, a delivery the listener lost) would otherwise be no subject and no holder; one
 // whose push or retarget no event carried would be judged at the head and the base its last event
@@ -1939,7 +1939,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 }
 
 // readLinkedHeads reads through the App, as the delivery reconcile reads a head row
-// (Attributor.RefreshPullRequestHead), on the reconcile's clock (refreshPullRequestHead), pull
+// (Attributor.refreshPullRequestHead), on this reconcile's clock, pull
 // requests of repo an issue link owes the window a read of (pull_request_link_reads, which the
 // issue write's own transaction writes,
 // Attributor.QueueLinkedReads), the longest owed first and at most windowHeadReads of them, and no

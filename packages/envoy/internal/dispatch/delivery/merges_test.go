@@ -271,7 +271,7 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	client := fake.newTestClient()
 	now := time.Now()
 	for _, number := range []int{31, 32} {
-		if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
+		if err := unrenamed().refreshHeadOnRealClock(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
 			t.Fatalf("refresh #%d: %v", number, err)
 		}
 	}

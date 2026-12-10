@@ -428,9 +428,13 @@ func TestAnOwePastTheBoundLogsEachIssueKeyItLeavesOut(t *testing.T) {
 		t.Errorf("the owes past the bound logged the issue keys left out as %v, want each one once: %v\n%s", leftOut, want, logs.String())
 	}
 	owed := rig.owed()
-	if len(owed) != 1 || len(owed[0].issues) != owedReadIssueKeys || slices.Contains(owed[0].issues, "BOUND-1000") || slices.Contains(owed[0].issues, "LATE-1") {
-		t.Errorf("after the owes past the bound comparison_reads_owed holds %d rows, the first owed by %d issues, want one row owed by "+
-			"BOUND-0 through BOUND-999", len(owed), len(owed[0].issues))
+	if len(owed) != 1 {
+		t.Fatalf("after the owes past the bound comparison_reads_owed holds %d rows, want one row owed by BOUND-0 through BOUND-999: %+v",
+			len(owed), owed)
+	}
+	if issues := owed[0].issues; len(issues) != owedReadIssueKeys || slices.Contains(issues, "BOUND-1000") || slices.Contains(issues, "LATE-1") {
+		t.Errorf("after the owes past the bound comparison_reads_owed's one row is owed by %d issues, want BOUND-0 through BOUND-999; "+
+			"it holds BOUND-1000: %t, LATE-1: %t", len(issues), slices.Contains(issues, "BOUND-1000"), slices.Contains(issues, "LATE-1"))
 	}
 }
 

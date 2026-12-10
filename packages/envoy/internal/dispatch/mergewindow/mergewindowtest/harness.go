@@ -327,7 +327,7 @@ type PullRead struct{ Path, Token string }
 
 // ServePullReads makes the fake answer the REST read of each pull request it holds, and of its
 // commits, as GitHub does, where it answers 404 otherwise: the one read of a pull request
-// Dispatch's attribution makes (delivery.Attributor.RefreshPullRequestHead). The pull request is
+// Dispatch's attribution makes (delivery.Attributor.refreshPullRequestHead). The pull request is
 // open at the head it holds, its head repository Repo unless it is a fork's, its title Title and
 // its body empty, and it has no commits to list. A number the fake does not hold is 404.
 func (g *GitHub) ServePullReads() {

@@ -221,7 +221,7 @@ func markHeadNotStored(err error) error {
 //   - an event or refresh whose attribution a change of what it reads from Dispatch, a link most
 //     often, overtook before its write (UpsertPullRequestHead, leaveUnreadIfOvertaken).
 //
-// The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
+// The reconcile's refresh (refreshPullRequestHead) stamps every other read it makes, one whose
 // commit messages could not be read included, which keeps such a row from coming back every pass.
 // An event's copy no newer than the row that agrees with its state and its head keeps the row's
 // read time, complete or not. Keeping an earlier read's time over a write that carried none
@@ -281,7 +281,7 @@ func markHeadNotStored(err error) error {
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
 // else. The two writers that hold one hand it over — the `pull_request` envelope the intake's
 // (recordPullRequestHead) and the reconcile's refresh and owed reads the reconcile's
-// (RefreshPullRequestHead, ReadThroughCommitPulls) — so every move either of them makes is
+// (refreshPullRequestHead, readThroughCommitPulls) — so every move either of them makes is
 // recorded, and so does the result write's read-through (api/results.go). A test is the caller
 // that passes nil.
 //
@@ -1023,7 +1023,7 @@ const PullRequestHeadBatch = 200
 // The bound is one offer per write that left the row unread and one per rule version, and the
 // read ends the offer whatever it concluded, but for a read that itself leaves the row unread
 // (headReadConflict). Only a reader of GitHub stamps attribution_rule and checked_at — the
-// reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
+// reconcile's own refresh (refreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
 // not read at all, the read-through, and an envelope only when its payload was a complete read
 // that said the state. So the refresh stamps a row at AttributionRuleVersion
 // whether or not GitHub's answer attributed it, or let it read every source, and the row comes
@@ -1565,43 +1565,6 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 	}
 }
 
-// RefreshPullRequestHead reads one pull request through the App and writes its head row: the
-// reconcile's per-row step. A pull request GitHub cannot find, and a repository the App cannot
-// read (no installation, or a repository or resource its token is refused), leave the row as it
-// is, stamped so the batch moves on and does not warn about the same row every pass. A canonical
-// name GitHub does not allow (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same
-// way, before any GitHub call, and comes back as that error, so the reconcile warns of the row on
-// the pass that stamps it and not on every pass; a rate limit remains available through
-// githubapp.AsRateLimit and stops the batch. The row is stamped even when the commit
-// messages could not be read, so it is not read again at every pass, and that write, being
-// incomplete, leaves any attribution the row already carries standing; the pull request's next
-// event reads the commit messages again where its attribution needs them.
-//
-// repoFull is the key ListStalePullRequestHeads read off the row, which may be a name the
-// repository has been renamed away from, and every step here but the stamp works on the
-// canonical name instead (refs.Renames.Canonical): the token is minted for it, since GitHub
-// answers 404 for the installation of a name no longer in use; the attribution holds the pull
-// request's issue to it; and the row is written under it, with the row under the old key
-// dropped in the same step (upsertHeadUnderCanonicalName). The stamp stays on the key the batch
-// handed over, since that is the row the batch must stop offering: a canonical repository the
-// App cannot read teaches this row nothing under either name.
-//
-// broker is the reconcile's own, so a row this pass re-judges under a newer attribution rule
-// records the move on both issues (UpsertPullRequestHead).
-//
-// Once the row is written, the pull request is judged again from the same read
-// (leaveUnreadIfOvertaken), and the row is left unread where a change in Dispatch, such as a
-// link, overtook the read's attribution, so the next read applies it. Its reads wait between
-// their tries on the real clock (readGitHubPage); the reconcile's own refresh and the merge
-// window reconcile's head reads wait on that reconcile's clock (refreshPullRequestHead).
-func (a *Attributor) RefreshPullRequestHead(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
-	repoFull string, number int, now time.Time,
-) error {
-	_, err := a.refreshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false)
-	return err
-}
-
 // FreshHead is one pull request as a read of GitHub answered it a moment ago, after its row was stored.
 type FreshHead struct {
 	PullRequestHead
@@ -1619,7 +1582,7 @@ func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadR
 // FreshPullRequestHead reads and stores a pull request with the App's read token.
 // If it only stamps an existing row, it returns no head and false.
 // Callers can recognize rate limits with githubapp.AsRateLimit. Its reads wait between their
-// tries on the real clock, as RefreshPullRequestHead's do.
+// tries on the real clock (clock.Real).
 func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
@@ -1631,13 +1594,44 @@ func (a *Attributor) servesWindow(repo string) bool {
 	return slices.ContainsFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
-// refreshPullRequestHead also reports whether the read completed attribution.
+// refreshPullRequestHead reads one pull request through the App and writes its head row: the
+// reconcile's per-row step (reconcilePullRequestHeads), which the reconcile's read of an owed
+// merged pull request (readOwedMergedPullRequest) and the merge window reconcile's head reads
+// (WindowReconcile.headRow, WindowReconcile.readLinkedHeads) make too. A pull request GitHub
+// cannot find, and a repository the App cannot read (no installation, or a repository or
+// resource its token is refused), leave the row as it is, stamped so the batch moves on and does
+// not warn about the same row every pass. A canonical name GitHub does not allow
+// (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same way, before any GitHub
+// call, and comes back as that error, so the reconcile warns of the row on the pass that stamps
+// it and not on every pass; a rate limit remains available through githubapp.AsRateLimit and
+// stops the batch. The row is stamped even when the commit messages could not be read, so it is
+// not read again at every pass, and that write, being incomplete, leaves any attribution the row
+// already carries standing; the pull request's next event reads the commit messages again where
+// its attribution needs them.
+//
+// repoFull is the key the caller holds (for the reconcile's per-row step, the one
+// ListStalePullRequestHeads read off the row), which may be a name the repository has been
+// renamed away from, and every step here but the stamp works on the canonical name instead
+// (refs.Renames.Canonical): the token is minted for it, since GitHub answers 404 for the
+// installation of a name no longer in use; the attribution holds the pull request's issue to it;
+// and the row is written under it, with the row under the old key dropped in the same step
+// (upsertHeadUnderCanonicalName). The stamp stays on the key handed over, since that is the row
+// the reconcile's batch must stop offering: a canonical repository the App cannot read teaches
+// this row nothing under either name.
+//
+// broker is the caller's own, so a row this read re-judges under a newer attribution rule
+// records the move on both issues (UpsertPullRequestHead).
+//
+// Once the row is written, the pull request is judged again from the same read
+// (leaveUnreadIfOvertaken), and the row is left unread where a change in Dispatch, such as a
+// link, overtook the read's attribution, so the next read applies it.
+//
+// It also reports whether the read completed attribution.
 // A stamp-only answer or a payload missing a required attribution input does not
 // settle the merge window's pending link read.
 // An owed read keeps the generation it already holds so its refusal can delay it.
 // Its reads wait between their tries on waits, the caller's clock: the reconcile's
-// (Reconcile.clock), the merge window reconcile's (WindowReconcile.clock), or the real clock
-// (clock.Real) RefreshPullRequestHead passes.
+// (Reconcile.clock) or the merge window reconcile's (WindowReconcile.clock).
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,

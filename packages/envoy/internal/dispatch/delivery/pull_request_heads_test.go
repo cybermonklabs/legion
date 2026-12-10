@@ -99,6 +99,17 @@ func unrenamed() *Attributor {
 	return NewAttributor(refs.Renames{})
 }
 
+// refreshHeadOnRealClock is refreshPullRequestHead, the reconcile's per-row step, as a read no
+// link owes (owedRead false) whose reads wait between their tries on the real clock (clock.Real):
+// how a test reads one pull request and writes its head row.
+func (a *Attributor) refreshHeadOnRealClock(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	repoFull string, number int, now time.Time,
+) error {
+	_, err := a.refreshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false)
+	return err
+}
+
 // seedGadgetsIssueUnderTheOldName is seedGadgetsIssue with the issue's own repo set to
 // gadgetsOldRepo: an issue recorded under the name its repository was renamed away from, which
 // 243 of INFRA's issues are. It sets the repository rather than leaving it, so the issue
@@ -1647,7 +1658,7 @@ func TestAPullRequestIsAttributedToAnIssueRecordedUnderTheOldName(t *testing.T) 
 	const head = "4141414141414141414141414141414141414141"
 	fake := gadgetsFake(t, 521, issue+": the work, on the new name", head)
 	attributor := NewAttributor(renamesOf(t, ctx, pool))
-	if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, 521, time.Now()); err != nil {
+	if err := attributor.refreshHeadOnRealClock(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, 521, time.Now()); err != nil {
 		t.Fatalf("refresh %s#521: %v", gadgetsRepo, err)
 	}
 
@@ -1679,7 +1690,7 @@ func TestAPullRequestOnTheNewNameIsAttributedByALinkStoredUnderTheOldName(t *tes
 
 	const head = "5353535353535353535353535353535353535353"
 	fake := gadgetsFake(t, 523, "Work that names no issue", head)
-	if err := NewAttributor(renamesOf(t, ctx, pool)).RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, 523, time.Now()); err != nil {
+	if err := NewAttributor(renamesOf(t, ctx, pool)).refreshHeadOnRealClock(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, 523, time.Now()); err != nil {
 		t.Fatalf("refresh %s#523: %v", gadgetsRepo, err)
 	}
 	row := readHead(t, ctx, pool, gadgetsRepo, 523)
@@ -1723,7 +1734,7 @@ func TestOnePullRequestStoredUnderBothNamesEndsAsOneRow(t *testing.T) {
 		t.Fatalf("#522 is stored under %v once it has arrived under both names, want both rows", repos)
 	}
 
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, gadgetsOldRepo, 522, now); err != nil {
+	if err := attributor.refreshHeadOnRealClock(ctx, pool, client, nil, gadgetsOldRepo, 522, now); err != nil {
 		t.Fatalf("refresh the row stored under the old name: %v", err)
 	}
 	if repos := headRepos(t, ctx, pool, 522); len(repos) != 1 || repos[0] != gadgetsRepo {
@@ -1753,7 +1764,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	const head = "2424242424242424242424242424242424242424"
 	client := gadgetsFake(t, 524, issue+": the work, with repo_projects gone", head).newTestClient()
 	now := time.Now()
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, 524, now); err != nil {
+	if err := attributor.refreshHeadOnRealClock(ctx, pool, client, nil, gadgetsRepo, 524, now); err != nil {
 		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
 	}
 	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
