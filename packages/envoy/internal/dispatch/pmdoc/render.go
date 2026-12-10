@@ -25,10 +25,12 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 7 writes a line ending inside a code span as a space, a CRLF as one space, where the
-// line after it would change the paragraph (writeCodeSpanText, codeLinesWritten); version 6 wrote
+// Version 8 writes a line ending inside a code span as a space, a CRLF as one space, where the
+// line after it would change the paragraph (writeCodeSpanText, codeLinesWritten); version 7 wrote
 // each of those line endings as the tree holds it, so a reader read that line as a block of its
 // own or refused it.
+//
+// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.
@@ -42,7 +44,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 7
+const RendererVersion = 8
 
 type renderer struct {
 	b                bytes.Buffer
@@ -67,9 +69,9 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
-	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
-	// their later lines.
+	// break node opens, in a paragraph outside a table cell or in a heading of level 1 or 2, in the
+	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
+	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).

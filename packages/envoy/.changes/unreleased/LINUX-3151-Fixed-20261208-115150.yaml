@@ -15,7 +15,7 @@ body: |-
   retaining a summary for each joined line. An upload of a document's own markdown keeps an ask
   that a browser edit left unreadable, also where code earlier in the document reached that bound.
   Stored display trees are read again (display tree version 9), and stored renderings are rendered
-  again (renderer version 7).
+  again (renderer version 8).
 time: 2026-12-08T11:51:50Z
 custom:
   Issue: LINUX-3151
