@@ -95,7 +95,7 @@ func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	writer := newIdleWriterHold(t)
 	rig.served.liveWriterBeforePick = writer.beforePick
 	writer.holdNext()
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	writer.waitHeld(t)
 	socket := rig.sockets(t, 1)[0]
 	client.subscribeAgent(t, "agent", plannerSessionID)
@@ -236,7 +236,7 @@ func TestAgentStreamReportsASessionNobodyAnswersFor(t *testing.T) {
 	source := agentstream.NewMemory()
 	source.SetResponder(plannerSessionID, false)
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":false}` {
@@ -277,7 +277,7 @@ func TestAgentStreamRearmsTheSessionAndDeliversItsReplayOnItsFirstAnswer(t *test
 		fake.Set(at)
 		waitUntil(t, "the re-arm's watch of the session", func() bool { return source.Watches(plannerSessionID) > watched })
 	}
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":false}` {
 		t.Fatalf("the first frame's data is %s, want the no-responder verdict", data)
@@ -314,7 +314,7 @@ func TestAgentStreamWritesNothingToPostgres(t *testing.T) {
 	// down, so the proof is that not one row changes anywhere while frames flow.
 	before := databaseFingerprint(t, rig.database)
 
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", "responder")
 	client.agentFrame(t, "agent", "replay")
@@ -396,7 +396,7 @@ func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 func TestAgentStreamReportsADeploymentWithNoRelay(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.refusal(t, "agent", "STREAM_UNAVAILABLE")
 }
@@ -408,7 +408,7 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 
 	ids := []string{"*", ">", "planner-session", plannerSessionID + ".>", " "}
 	for index, id := range ids {
@@ -434,7 +434,7 @@ func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", plannerSessionID
 	for _, frame := range []LiveSubscribe{
 		liveSubscribe("a", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveAgentView, Window: &DeliveryLiveWindow{Preset: &preset}}, SessionID: &session}, ""),
@@ -591,7 +591,7 @@ func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testi
 	proxy := testnats.StartProxy(t, url)
 	conn := dialShutdownAgentStream(t, proxy.URL())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn), clock: clocktest.New(time.Now())}, nil)
-	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	arrivals := make([]<-chan socketArrival, len(clients))
 	for index, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
@@ -625,7 +625,7 @@ func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 	source := agentstream.NewMemory()
 	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"first-replay"}`))
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", "responder")
 	client.agentFrame(t, "agent", "replay")
@@ -669,7 +669,7 @@ func TestAFrameThatIsNotJSONIsSkipped(t *testing.T) {
 	source := agentstream.NewMemory()
 	source.SetReplay(plannerSessionID, agentstream.Frame(`replay-secret not json`))
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the first frame's data is %s, want the session responding", data)
@@ -708,7 +708,7 @@ func TestTwoAgentViewsShareOneSocket(t *testing.T) {
 	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"planner-replay"}`))
 	source.SetResponder(reviewerSessionID, true)
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "planner", plannerSessionID)
 	client.subscribeAgent(t, "reviewer", reviewerSessionID)
 
@@ -834,7 +834,7 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 	source := &heldReplaySource{Memory: memory, held: plannerSessionID, asked: make(chan *heldReplay, 4), release: make(chan struct{})}
 	fake := clocktest.New(time.Now())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, clock: fake}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 
 	// retrying subscribes sub, lets its first replay request time out, reads the responder verdict
 	// of a session that answers, moves the clock to the view's first re-arm, and publishes the live
@@ -913,7 +913,7 @@ func TestAnAgentViewAsksForItsReplayOffTheReadLoop(t *testing.T) {
 	// the binary's deadline, where testwait ends it by name.
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, clock: clocktest.Held()}, nil)
 
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "planner", plannerSessionID)
 	replay := testwait.Receive(t, "the planner's view's request for its replay", source.asked)
 	client.subscribeAgent(t, "reviewer", reviewerSessionID)

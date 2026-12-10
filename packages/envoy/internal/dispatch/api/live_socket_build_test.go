@@ -88,8 +88,8 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 // The line a socket closed as retired writes says which page was closed: web_build, the build the
 // page named on its upgrade, cut as the request's own line cuts it (accesslog.Clip), beside
 // live_entry, the entry chunk of the build the fleet serves. A socket that is served writes no
-// such line: the live build's own, one naming no build, and one naming an entry chunk longer than
-// 256 bytes, which retiredBuild never retires, so no retired page's build is long enough to cut.
+// such line: the live build's own, a bearer naming no build, and one naming an entry chunk longer
+// than 256 bytes, which retiredBuild never retires, so no retired page's build is long enough to cut.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
@@ -115,12 +115,15 @@ func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
 		return lines
 	}
 
-	for _, row := range []struct{ name, build string }{
-		{"the live build's own", "/assets/index-new.js"},
-		{"an entry chunk longer than 256 bytes", "/assets/index-" + strings.Repeat("x", 256) + ".js"},
-		{"no build", ""},
+	for _, row := range []struct {
+		name, build string
+		header      http.Header
+	}{
+		{"the live build's own", "/assets/index-new.js", asUser("alice")},
+		{"an entry chunk longer than 256 bytes", "/assets/index-" + strings.Repeat("x", 256) + ".js", asUser("alice")},
+		{"a bearer naming no build", "", withBearer("agent-token")},
 	} {
-		client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, row.build), asUser("alice")).
+		client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, row.build), row.header).
 			servedBy(rig.database).read()
 		// A served socket answers a frame it cannot read with an error frame and stays open. The
 		// retirement line is written before a socket is served, so once the refusal arrives a line
@@ -158,10 +161,10 @@ func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
 	}
 }
 
-// Every other page is served as before: the live build's own, one that names a value no build's
-// entry chunk spells (Vite's dev server names its build id) or one longer than any entry chunk,
-// one that names none (an agent's, or a page from before pages named their build), and any page
-// while two builds are live (a rolling update or a rollback), while the one live build first
+// Every other served socket is served as before: the live build's own, one that names a value no
+// build's entry chunk spells (Vite's dev server names its build id) or one longer than any entry
+// chunk, a bearer that names none, and any page while two builds are live (a rolling update or a
+// rollback), while the one live build first
 // started less than an hour ago, or within an hour of the fleet last serving another build: the
 // end of a rollout that kept two builds live past an hour, a rollback to a build that first
 // started days ago, and the undo of a rollout stopped halfway, whose process left by deregistering
@@ -177,7 +180,7 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 		{"the live build's own", "/assets/index-new.js", asUser("alice"), oneSettledBuild},
 		{"an entry chunk longer than 256 bytes", "/assets/index-" + strings.Repeat("x", 256) + ".js", asUser("alice"), oneSettledBuild},
 		{"a value that is no entry chunk", "1764470000000", asUser("alice"), oneSettledBuild},
-		{"no build", "", asUser("alice"), oneSettledBuild},
+		{"the dev build", "dev", asUser("alice"), oneSettledBuild},
 		{"a bearer that names no build", "", withBearer("agent-token"), oneSettledBuild},
 		{"two live builds", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)

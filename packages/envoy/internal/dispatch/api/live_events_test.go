@@ -262,7 +262,7 @@ func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
-	person := rig.dial(t, asUser("alice"))
+	person := rig.dialBuild(t, "dev", asUser("alice"))
 	bearer := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, person, "feed", nil)
 	subscribeEvents(t, bearer, "feed", nil)
@@ -1034,7 +1034,7 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	for _, test := range []struct {
 		name  string

@@ -32,7 +32,6 @@ go_test(
         "depcruise_test.go",
         "env_test.go",
         "exec_test.go",
-        "jsenv_test.go",
         "knip_test.go",
         "markdownlint_test.go",
         "ryl_test.go",
