@@ -36,9 +36,9 @@ const c8a44f97Rows = 184
 // TestAV1OnlyRowOutsideTheFrozenListFails rejects a route file without a list entry and a list
 // entry without a route file. Restoring a removed row in both makes the count too high.
 var v1RowsMainRemoved = map[string]int{
-	"#4457":        2, // Dispatch writes no repository mapping.
-	"#6497":        1, // Dispatch reads no repository mapping.
-	"ci-reconcile": 1, // Dispatch runs no CI reconcile pass.
+	"#4457": 2, // Dispatch writes no repository mapping.
+	"#6497": 1, // Dispatch reads no repository mapping.
+	"#8646": 1, // Dispatch runs no CI reconcile pass.
 }
 
 // readV1OnlyRoutes reads the frozen list: by "<METHOD> <path>", whether the row is one other work
