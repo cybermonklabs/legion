@@ -321,10 +321,10 @@ func checkerWaitOpenRetro(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 	read := readIssue(t, r.pool, issue.key)
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, issue.key, read.Generation, issue.tree, started.Add(-time.Hour)); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, issue.key, read.Generation, issue.tree, started.Add(-time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.key, read.Generation, issue.tree, started); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.key, read.Generation, started); err != nil {
 			return err
 		}
 		return r.records.OpenRetroAfterClose(ctx, tx, issue.key, read.Generation, issue.tree, started, started.Add(workflow.RetroAfterCloseBound), r.token(issue), 0)
