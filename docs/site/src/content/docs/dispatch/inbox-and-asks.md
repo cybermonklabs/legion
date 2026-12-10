@@ -470,8 +470,9 @@ The box's checks read only your own lines: a quote alone is no answer.
 
 An answer you gave stays yours to change. Its card shows **Change answer**, to you and nobody
 else. Choose it and the form opens with your current pick and note filled in; change them and
-choose **Save answer**, or **Cancel** to keep the answer you had. Approvals have no Change answer:
-record a new review on the document instead.
+choose **Save answer**, or **Cancel** to keep the answer you had.
+The first control has focus and is fully visible when the form opens.
+Approvals have no Change answer: record a new review on the document instead.
 
 The agent that asked receives the new answer as it received the first, with the answer it
 replaces. Every earlier answer stays on the ask: the card reads `Changed <time>` and **Show 1

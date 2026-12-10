@@ -7,7 +7,7 @@ import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
 import { dsControlBox, dsGhostControlStart } from "../../components/design-controls";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn, landWhole } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -395,11 +395,13 @@ export function AskBody({
   });
   // The change form takes the press's focus once, after its controls enter the page: its first
   // control wherever it stands, which in the card is the option the answer was recorded on,
-  // since the card draws its options outside the form's element (`firstControlOf`).
+  // since the card draws its options outside the form's element (`firstControlOf`). Show it
+  // whole through the page's recorded scroll (`landWhole`), not the engine's focus scroll.
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstControlOf(node)?.focus();
+      const first = firstControlOf(node);
+      if (first !== undefined) landWhole(first);
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
