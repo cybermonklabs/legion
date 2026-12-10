@@ -626,7 +626,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t))); err != nil {
 		t.Fatalf("close the socket: %v", err)
 	}
-	testwait.Receive(t, "B's answer to the client's close frame on client.closed", client.closed)
+	<-client.closed
 	var state string
 	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
 		state = send()
