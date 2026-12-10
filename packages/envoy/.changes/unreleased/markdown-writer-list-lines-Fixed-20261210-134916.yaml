@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch's Markdown writer keeps a list whose line would hold list markers alone. Enter before
+  `Bravo` in `- Alpha` / `- - - Bravo` leaves an empty item under two empty items, which was
+  stored as `- - - `: that reads back as a horizontal rule, with the rest of the list as code. Such
+  an item is now written as its marker alone, with its list on the lines after it, as the document
+  editor writes it. A line of markers alone right after an item's words, or an ordered sublist
+  past 1 there, now takes the blank line it needs to stay a list. Inside a quote, the line that a
+  paragraph's final line feed leaves empty keeps the quote's `>`, so the quote no longer splits in
+  two. A paragraph's final hard breaks are written as nothing, where a backslash was written that
+  read back as text. The renderer version is now 7, so renderings stored before this release are
+  rendered again.
+time: 2026-12-10T13:49:16Z
+custom:
+    Issue: markdown-writer-list-lines
