@@ -3,11 +3,18 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
-# bun_test_worker_tar). Eight
-# workers. held-port.test.ts builds the listener with the host go, which reads the job's module
-# and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
-# GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the worker
-# image's Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+# bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the worker image's
+# Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+# unread-proc.test.ts uses sudo to make mount and PID namespaces, so the target stays outside the
+# sandbox. source-scan.ts builds its parser with the host go: a `go install` of the shfmt module
+# version it pins, which the checksum database verifies. That go reads the job's module and build
+# caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so
+# source-scan.test.ts and start-settings.test.ts need the host go and the module proxy, which also
+# keeps the target outside the sandbox. They also read the shell libraries the e2e scripts source
+# from other packages (exec-env.sh, clients.sh).
+# dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
+# the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -18,6 +25,7 @@ bun_test(
             "worker-tar.test.ts",
         ],
     ),
+    before = GEN_API,
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
@@ -26,7 +34,6 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "//:go_work",
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -37,7 +44,8 @@ bun_test(
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
         "//packages/envoy/internal/testnats:nats.go",
-        "//packages/envoy:listener_go_srcs",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",

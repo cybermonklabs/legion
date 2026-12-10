@@ -149,6 +149,11 @@ so each resolves the same version of every module it shares with another. Its `r
 (`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
 documentation site are Bun workspaces of the root `package.json`.
 
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
+
 ```sh
 bun install                                                  # every workspace
 .github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
@@ -167,7 +172,7 @@ bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or h
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
 bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
-go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
@@ -227,18 +232,24 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
-`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
+`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
-`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
-on ports no other role of the pod holds. That server's JetStream store must be on this host,
-writable by the user running the tests, and named by an absolute path
-(`nats-server -js -sd /abs/path`): one `testnats` row
-plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
-an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
+(`go test -p 1`).
+Where the host has `nats-server` 2.15.3 or later installed,
+start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise as
+`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+on ports no other role of the pod holds.
+That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
+an older server's stream delete can start a cleanup of the account's directories after it answers,
+and a create that comes before that cleanup has run can lose its stream's directory to it.
+Both commands above end in `&` and start the server in the background, and `go run` builds it before it listens:
+start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
+Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
+Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and

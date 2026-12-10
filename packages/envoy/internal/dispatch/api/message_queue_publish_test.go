@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/normalize"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -204,7 +205,7 @@ func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listen
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, func() []listenerSendBody {
 		mu.Lock()
 		defer mu.Unlock()
@@ -295,7 +296,7 @@ func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
 		t.Fatal("the exiting sender did not leave attempt 1 pending with its claim released")
 	}
 	successor := register(http.NewServeMux(), ctx, deps)
-	t.Cleanup(func() { waitBackgroundOf(t, successor) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, successor) })
 	if err := successor.resumeOwedDeliveries(ctx); err != nil {
 		t.Fatalf("sweep the attempt the exiting sender left: %v", err)
 	}
@@ -501,7 +502,7 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 			live := false
 			sent := []map[string]any{}
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			return listener
 		}},
 		{name: "the send finds no record", listener: func(t *testing.T) *httptest.Server {
@@ -556,7 +557,7 @@ func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T
 					_, _ = w.Write([]byte(`{"error":"not found"}`))
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 
 			created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
@@ -615,7 +616,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	var deps Deps
 	var fake *clocktest.Fake
 	handler, database, deps, fake = newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
@@ -681,14 +682,14 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// A window shorter than the first backoff leaves one try, so the send held here is the last;
 	// the unmoved fake keeps the listener client's five-second call window from ending the held send.
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(answerSend)
+	testcleanup.Add(t, answerSend)
 	issue := createInteractionIssue(t, handler, "TEST", "A message deleted during its last try", "before")
 
 	created := make(chan *httptest.ResponseRecorder, 1)
@@ -753,7 +754,7 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 					_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 			issue := createInteractionIssue(t, handler, "TEST", "A role whose holder is gone", "before")
 
@@ -817,7 +818,7 @@ func TestTheQueuedTestHookListsWhatThisProcessQueued(t *testing.T) {
 	live := false
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{
 		envoyURL: listener.URL, testHooks: true,
 	})

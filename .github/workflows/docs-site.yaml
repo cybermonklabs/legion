@@ -63,6 +63,7 @@ env:
 
 jobs:
   build:
+    name: build-share
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -84,13 +85,13 @@ jobs:
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -137,7 +138,7 @@ jobs:
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
       - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       # The screenshots' Chromium, under the runner's HOME, which the site's target reads
       # (--test_env=HOME below).
       - name: Install Playwright Chromium
@@ -182,6 +183,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: docs
           changes: ${{ inputs.ci-ok-changes }}
           unit: docs
@@ -197,6 +199,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: docs
           changes: ${{ inputs.ci-ok-changes }}
           unit: site

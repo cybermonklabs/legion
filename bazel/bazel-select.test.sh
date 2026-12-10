@@ -611,24 +611,33 @@ for row in "workflow_dispatch|{\"inputs\": {\"as-pull-request-labels\": \"\", \"
 done
 
 echo "case: the event-fields verb refuses as-pull-request-labels where no pull request selects so, and a value no list of labels"
-for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|and every-job are given together" \
-  "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|and two-builds-previous are given together" \
-  "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|and formal-models-deep are given together" \
-  "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|is given on a dispatch of main" \
-  "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|is given on refs/tags/v1, which is no branch" \
-  "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|is \"lane:envoy_go\", which is no JSON array of label names" \
-  "refs/heads/x|{\"as-pull-request-labels\": \"[\\\"lane:envoy_go\\\", 1]\"}|which is no JSON array of label names"; do
-  IFS='|' read -r ref inputs said <<<"$row"
+for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|every-job" \
+  "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|two-builds-previous" \
+  "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|formal-models-deep" \
+  "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|main" \
+  "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|refs/tags/v1" \
+  "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|lane:envoy_go" \
+  "refs/heads/x|{\"as-pull-request-labels\": \"[\\\"lane:envoy_go\\\", 1]\"}|lane:envoy_go"; do
+  IFS='|' read -r ref inputs condition <<<"$row"
   printf '{"inputs": %s}\n' "$inputs" > "$work/refused.json"
   : > "$work/refused.out"
   set +e
   err=$(GITHUB_EVENT_PATH="$work/refused.json" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=$ref GITHUB_SHA=abc \
-    GITHUB_OUTPUT="$work/refused.out" "$select_script" event-fields 2>&1 >/dev/null)
+    GITHUB_OUTPUT="$work/refused.out" "$select_script" event-fields 2>&1 >"$work/refused.stdout")
   status=$?
   set -e
   check "$ref $inputs: exits 1" "$(is "$status" 1)"
-  check "  with one ::error:: saying why" "$(contains "$err" "^::error::bazel/bazel-select.sh event-fields: as-pull-request-labels .*$said")"
-  check "  and writes no output" "$(is "$(cat "$work/refused.out")" "")"
+  # Check the error channel and the relevant input/ref/value, not the English explanation.
+  check "  one error annotation identifies the refused input and condition" "$(
+    if [[ $err == ::error::* && $err != *$'\n'* && $err == *as-pull-request-labels* && $err == *"$condition"* ]]; then
+      echo true
+    else
+      echo false
+    fi
+  )"
+  check "  and writes no stdout or step output" "$(
+    [ ! -s "$work/refused.stdout" ] && [ ! -s "$work/refused.out" ] && echo true || echo false
+  )"
 done
 
 echo "case: workflow_dispatch of main, or with every-job: every job, every target, no Bazel"
@@ -1010,6 +1019,87 @@ check "a unit that names no job of ci.yaml: exit 1" "$(is "$units_status" 1)"
 check "  naming the unit and why" \
   "$(contains "$units_err" "::error::bazel-select units: the units cannot be read: .github/workflows/ci-job-daemon-go.yaml job no-such-job BAZEL_UNIT names no-such-job, which is no job of .github/workflows/ci.yaml that runs .github/workflows/ci-job-daemon-go.yaml")"
 
+echo "case: finite runner matrices retain irrelevant runtime-selected leg axes and every setup call"
+matrix_root=$(repo unit-matrices)
+cat > "$matrix_root/.github/workflows/ci.yaml" <<'YAML'
+on: pull_request
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  daemon-go:
+    needs: changes
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      job: daemon-go
+YAML
+cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+        default: '{}'
+      job:
+        type: string
+jobs:
+  daemon-go-legs:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        config: [race]
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}
+    env:
+      BAZEL_UNIT: daemon-go/legs[3]
+      BAZEL_TARGETS: //packages/daemon/...
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+          restore-disk-cache: 'false'
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: 'false'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          changes: ${{ inputs.ci-ok-changes }}
+          leg: ${{ matrix.leg }}
+          flags: --config=${{ matrix.config }}
+YAML
+matrix_units=$(cd "$matrix_root" && "$select_script" units)
+check "both finite runners remain in the inventory without selected-leg outputs" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.runs_on)' <<<"$matrix_units")" '["ubuntu-24.04","ubuntu-24.04-arm"]')"
+check "the unresolved leg axis remains symbolic rather than deleting either cache user" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.unresolved_matrix | has("leg"))' <<<"$matrix_units")" '[true,true]')"
+check "the runtime leg axis is not replaced by the fail-open branch's concrete legs" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.matrix | has("leg"))' <<<"$matrix_units")" '[false,false]')"
+check "each raw restore flag is kept per call, including the repository-only restore" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].setup_bazel_calls' <<<"$matrix_units")" '[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":false},{"job":"","restore_cache":false,"restore_disk_cache":true}]')"
+check "the concrete matrix and build configuration are kept on both runs" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.matrix.runner,.steps[0].flags])' <<<"$matrix_units")" '[["ubuntu-24.04",["--config=race"]],["ubuntu-24.04-arm",["--config=race"]]]')"
+
+cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  daemon-go:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: ${{ fromJSON(needs.unknown.outputs.runners) }}
+    env:
+      BAZEL_UNIT: daemon-go/daemon-go
+      BAZEL_TARGETS: //packages/daemon/...
+YAML
+matrix_status=0
+matrix_err=$(cd "$matrix_root" && "$select_script" units 2>&1 >/dev/null) || matrix_status=$?
+check "an unresolved runner axis fails instead of silently dropping a cache user" "$(is "$matrix_status" 1)"
+check "the refusal identifies the unknown run shape" "$(contains "$matrix_err" 'matrix.runner affects the run shape but cannot be resolved')"
+
 echo "case: batched answer: one tests(//...) query for all test units, plus //... only when a build unit needs it"
 root=$(repo batched)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
@@ -1061,6 +1151,11 @@ done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
+# The step hashes the calling workflow (its `workflow` input, the caller's
+# job.workflow_file_path) and the two pin files into the test runtime identity.
+for pins in ci-images ci-tools; do
+  [ -s "$action_root/.github/$pins.yaml" ] || echo "# $pins fixture" > "$action_root/.github/$pins.yaml"
+done
 # run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
 # daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
 # list-only 'false' and the download step's outcome success unless given; sets action_status,
@@ -1076,7 +1171,7 @@ run_action_step() {
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
-      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
+      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
       GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")

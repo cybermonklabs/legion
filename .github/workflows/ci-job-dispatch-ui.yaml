@@ -34,6 +34,7 @@ on:
 
 jobs:
   dispatch-ui:
+    name: dispatch-ui-share
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 17
@@ -62,7 +63,7 @@ jobs:
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
@@ -83,6 +84,7 @@ jobs:
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui
@@ -104,6 +106,7 @@ jobs:
           job-status: ${{ job.status }}
 
   dispatch-ui-harness:
+    name: dispatch-ui-harness-share
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui-harness'] != null
     runs-on: ubuntu-24.04-arm
     # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
@@ -170,6 +173,7 @@ jobs:
       - name: Run the reached dispatch-ui-harness targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui-harness

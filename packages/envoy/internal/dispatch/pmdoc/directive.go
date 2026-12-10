@@ -223,7 +223,8 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-func colonRun(line []byte) int {
+// colonRun is how many colons open line.
+func colonRun[Line string | []byte](line Line) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
 		count++
@@ -290,7 +291,7 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
-	colons := colonRun([]byte(line))
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -336,7 +337,7 @@ func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 // (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
 // it declares holds no space or other character a name cannot.
 func storedBareOpener(line string) (string, bool) {
-	colons := colonRun([]byte(line))
+	colons := colonRun(line)
 	name := strings.TrimRight(line[colons:], " \t")
 	return name, colons >= 3 && IsTypedBlock(name)
 }
@@ -552,18 +553,25 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 			start = lines.At(index - 1).Stop
 		}
 		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
-		switch {
-		case read == ":::" || paragraphTypedOpening.MatchString(read):
-			// Text to that parser.
-		case strings.HasPrefix(read, ":::"):
-			return malformedDirectiveReason, true
-		default:
-			if reason, ok := unsupportedDirectiveReason(read); ok {
-				return reason, true
-			}
+		if reason, ok := browserLineReason(read); ok {
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+// browserLineReason is the browser editor's parser's refusal of a paragraph line, read, as that
+// parser reads it, with the whitespace it opens with trimmed: it reads `:::` alone and a
+// three-colon typed block opening as text, and refuses any other line opening with three colons,
+// a four-colon opening a block would open with included, and a leaf or text directive.
+func browserLineReason(read string) (string, bool) {
+	switch {
+	case read == ":::" || paragraphTypedOpening.MatchString(read):
+		return "", false
+	case strings.HasPrefix(read, ":::"):
+		return malformedDirectiveReason, true
+	}
+	return unsupportedDirectiveReason(read)
 }
 
 // jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the

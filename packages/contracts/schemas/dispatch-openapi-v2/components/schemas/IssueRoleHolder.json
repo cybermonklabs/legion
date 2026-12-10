@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "role": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "session"
+  ],
+  "type": "object"
+}

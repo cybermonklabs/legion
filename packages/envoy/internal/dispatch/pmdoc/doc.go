@@ -15,6 +15,12 @@
 //     one-word edit produces a one-word delta instead of a full-document replace.
 //   - FindQuote, FindMark, MarkRange, Unmark, and Splice locate and edit ranges
 //     within a tree by quoted text or existing marks.
+//   - RenderExchange and ParseExchange write and read the exchange form a caller asks for
+//     explicitly (ExchangeFormat): each block in an envelope of its own carrying its id, its
+//     typed attributes in the JSON form Node.JSON writes them in, and its base revision.
+//     Canonical Markdown carries a typed block's id and its Markdown attributes, and no other
+//     block's id; the exchange carries every block's, and a paragraph's or a heading's text as
+//     the canonical inline projection that Markdown writes.
 //
 // Core node and mark attributes have typed fields. Each field distinguishes a
 // missing value from an explicit null so a document can be sent back as read.
@@ -102,8 +108,9 @@
 // No Go test runs the engine. testdata/engine-answers.json holds the engine's
 // answer to each question the tests ask it (a markdown's reading, an Update
 // result's y-prosemirror decoding, the browser edit of one document, the
-// entity names the engine decodes and the markdown the live Proof editor
-// writes for a document's JSON (serialize)), each beside its input, and gen.ts
+// entity names the engine decodes, the markdown the live Proof editor writes
+// for a document's JSON (serialize) and the markdown its headless engine
+// writes for one (serialize-headless)), each beside its input, and gen.ts
 // writes and checks it with the other fixtures. A test whose question the file
 // does not answer fails; record and answer the questions again with
 //

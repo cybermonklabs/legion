@@ -14,6 +14,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
@@ -754,6 +755,54 @@ test("ProofDocument compares a selected version with the current settled text wh
   }
 });
 
+// A version the read answers with a stored file's bytes rather than text, a version a document
+// keeps from the file it was before a Markdown upload made it one, with the change view asked for:
+// that read is done, so the page draws `VersionView`'s failure for the version, never "Loading
+// version…" for good and never a change view against no text.
+test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
+  const document = {
+    ...artifact,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T00:00:00Z",
+        named: false,
+        number: 1,
+        summary: null,
+      },
+    ],
+  };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "Use Postgres",
+    version: 2,
+    unsettled: false,
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
+      type: "application/json",
+    }),
+    mime: "application/json",
+    version: 1,
+  });
+  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+
+  try {
+    await sync();
+    const version = await within(view.container).findByTestId("version-view");
+    expect(
+      await within(version).findByText("Could not load this document version.")
+    ).toBeInTheDocument();
+    expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
+    expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
+    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
 test("ProofDocument shows the current document when Version changes back to Current", async () => {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -822,6 +871,76 @@ test("a margin block focus request focuses and pulses the block once", async () 
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect(editors[0]?.focusedBlocks).toEqual(["block-1"]);
   } finally {
+    view.unmount();
+  }
+});
+
+// A focus opens the folds that hide its target (`@legion/proof-editor`'s `focusMark` and
+// `focusBlock`), and so does each re-run after a growth of the drawing until one has found the
+// target: the reader asked to go there and has not seen it yet. No re-run after that opens one:
+// in a read-only document a click that folds the target again moves neither the focus nor the
+// selection, so it ends no watch, and a re-run that revealed would open that fold again at the
+// next growth.
+test("a focus in the editor reveals its target until a run has found it, and its re-runs after that do not", async () => {
+  const { editors, margin, sync, view } = renderProofDocument();
+  const sizes = installResizeObserver();
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("expected an editor");
+    // happy-dom lays nothing out, so the drawn root is as tall as this says.
+    let height = 100;
+    editor.root.getBoundingClientRect = () => ({ height, top: 0 }) as DOMRect;
+    // A card drawn late grows the root; the re-run lands in the next frame.
+    const grow = async () => {
+      height += 50;
+      sizes.resize(editor.root);
+      const frame = Promise.withResolvers<void>();
+      requestAnimationFrame(() => frame.resolve());
+      await act(() => frame.promise);
+    };
+    // The fake editor finds the targets the root draws (`document-runtime.ts`).
+    const mark = document.createElement("span");
+    mark.dataset.id = "m-9";
+    const block = document.createElement("p");
+    block.dataset.blockId = "block-1";
+    editor.root.append(mark, block);
+
+    act(() => margin.current?.documentBridge?.focusMark("m-9"));
+    await grow();
+    expect(editor.focuses).toEqual([
+      { id: "m-9", reveal: true },
+      { id: "m-9", reveal: false },
+    ]);
+
+    act(() => margin.current?.focusBlock("block-1"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(3));
+    await grow();
+    expect(editor.focuses.slice(2)).toEqual([
+      { id: "block-1", reveal: true },
+      { id: "block-1", reveal: false },
+    ]);
+
+    // A block not drawn yet: the first focus and the re-run after it find nothing, the re-run
+    // after it is drawn finds it and reveals it, and the next re-run reveals nothing.
+    act(() => margin.current?.focusBlock("block-late"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(5));
+    await grow();
+    const late = document.createElement("p");
+    late.dataset.blockId = "block-late";
+    editor.root.append(late);
+    await grow();
+    await grow();
+    expect(editor.focuses.slice(4)).toEqual([
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: false },
+    ]);
+  } finally {
+    sizes.restore();
     view.unmount();
   }
 });

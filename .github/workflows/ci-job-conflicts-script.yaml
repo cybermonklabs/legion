@@ -26,12 +26,10 @@ on:
 
 jobs:
   conflicts-script:
+    name: conflicts-script-share
     runs-on: ubuntu-24.04-arm
     env:
-      # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait. It is more
-      # than twice the job read as the test target's bound is read (scripts/conflicts/BUILD.bazel):
-      # a green job took 39 s, which at the 65 times of a failed job is 42 min, and the 40 rows each
-      # at that bound would be 67 min.
+      # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait.
       JOB_TIMEOUT_MINUTES: 360
       BAZEL_UNIT: conflicts-script/conflicts-script
       BAZEL_TARGETS: >-
@@ -52,6 +50,7 @@ jobs:
       - name: Run the reached conflict measurement script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: conflicts-script
           changes: ${{ inputs.ci-ok-changes }}
           unit: conflicts-script

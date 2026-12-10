@@ -20,8 +20,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -303,32 +301,22 @@ var p0PriorityFilters = map[string]string{
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
 var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
-// committedOpenAPIDocuments reads every committed dispatch-openapi*.json beside
-// OpenAPIDocumentPath, by its path from the repository root, and fails unless
-// OpenAPIDocumentPath is among them.
+// committedOpenAPIDocuments assembles both versions' committed entries.
 func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	t.Helper()
-	// From this package to the repository root, which OpenAPIDocumentPath is written from.
-	root := filepath.Join("..", "..", "..", "..", "..")
-	paths, err := filepath.Glob(filepath.Join(root, filepath.Dir(filepath.FromSlash(OpenAPIDocumentPath)), "dispatch-openapi*.json"))
-	if err != nil {
-		t.Fatalf("glob the committed OpenAPI documents: %v", err)
-	}
+	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
 	documents := map[string]map[string]any{}
 	for _, path := range paths {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+		version := apiV1
+		if path == OpenAPIV2DocumentPath {
+			version = apiV2
 		}
+		raw := committedOpenAPIOf(t, version)
 		var document map[string]any
 		if err := json.Unmarshal(raw, &document); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
 		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			t.Fatalf("name %s from the repository root: %v", path, err)
-		}
-		documents[filepath.ToSlash(name)] = document
+		documents[path] = document
 	}
 	if _, read := documents[OpenAPIDocumentPath]; !read {
 		t.Fatalf("read %v, which does not hold %s", slices.Sorted(maps.Keys(documents)), OpenAPIDocumentPath)

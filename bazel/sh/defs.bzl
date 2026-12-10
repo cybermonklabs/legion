@@ -30,6 +30,13 @@ passes bash -n, a Python script compiles.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
+def test_tags(tags):
+    """Tests with undeclared filesystem or remote inputs must run even after a cached pass."""
+    tags = list(tags or [])
+    if ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
+        return tags + ["external"]
+    return tags
+
 def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], **kwargs):
     """The harness src.
 
@@ -60,7 +67,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
             srcs = [src],
             data = data + ["//:bazel_pins"],
             args = args,
-            tags = tags,
+            tags = test_tags(tags),
             **kwargs
         )
         return
@@ -79,7 +86,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         srcs = [runner],
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
-        tags = tags,
+        tags = test_tags(tags),
         **kwargs
     )
 
@@ -106,7 +113,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
         srcs = ["//bazel/sh:checkout.sh"],
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
-        tags = tags,
+        tags = test_tags(tags),
         **kwargs
     )
 

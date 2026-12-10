@@ -8,7 +8,9 @@
 // writes), so a missed `pull_request` event reaches the row at that pull request's next event
 // (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries). The intake also
+// Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
+// repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
+// message is acknowledged and which nothing else would write. The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,6 +68,10 @@ type Intake struct {
 	// windowRepos is the merge window's repositories, whose envelopes route also records for the
 	// window (recordWindowFields); StartIntakes sets it, and empty records none.
 	windowRepos []string
+	// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), whose
+	// repositories' merge group events route records for the cancel (recordMergeGroupCancel);
+	// StartIntakes sets it, and empty records none.
+	cancels []cancel.Entry
 	// pushes is what a push of a branch is handed to (handlePushEnvelope): the architecture
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
@@ -92,10 +99,10 @@ type Intake struct {
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
 	in.ciResults.clock = tuning.clock
-	// The key reads the window's repositories when each message arrives: StartIntakes sets them
-	// once the intake is built, before any message can arrive.
+	// The key reads the window's repositories and the cancel's entries when each message arrives:
+	// StartIntakes sets them once the intake is built, before any message can arrive.
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, in.windowRepos)
+		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	return in
 }
@@ -164,7 +171,7 @@ func (in *Intake) Run(ctx context.Context) {
 	in.run(ctx)
 }
 
-// route dispatches one envelope payload by its kind field: a pull request to
+// route dispatches one envelope's payload by its kind field: a pull request to
 // handlePullRequestEnvelope, a workflow run to routeWorkflowEnvelope, a push to
 // handlePushEnvelope, and no other kind to a handler of the delivery timeline. It is the whole
 // filter: the durable is handed every GitHub notification on the bus (githubIntakeSubject), CI
@@ -188,17 +195,33 @@ func (in *Intake) Run(ctx context.Context) {
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
 // request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos) and ignores every other kind and repository. It comes after the
-// handler, so the head row the window reads is this event's. None of its facts is a delivery
-// fact, so a review, a settlement and a merge group are answered not handled. A window write that
-// fails is logged and changes neither answer, so the envelope's delivery facts and freshness stand
-// and the window's reconcile repairs the facts within five minutes.
+// repositories (windowRepos), with the approval check of the intake's Attributor
+// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
+// every other kind and repository. It comes after the handler, so the head row the window reads
+// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
+// group are answered not handled. A window write that fails is logged and changes neither answer,
+// so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
+// facts within five minutes.
+//
+// A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
+// cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
+// route takes the envelope and not its payload alone. That record is no delivery fact either, and
+// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
+//
+// route handles the envelope as the GitHub delivery it carries, its SourceEventID
+// (withDeliveryID). Only the writes made through appliedOnce or claimEffect are written once for
+// that delivery, however often NATS or the redelivery sweep hands the envelope back. The
+// merge-group cancel's record is not one of them: it dedupes by the envelope's own dedupe key
+// (cancel.RecordEvent), and a repeated delivery deliberately opens again an event decided failed
+// or handed_off.
 //
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
 // before its jobs fetch failed may still be the run that shipped a pull request stored earlier.
 // A handler stores such a fact only by the settings, so one that reports it wrote had settings.
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw string) (handled bool, err error) {
+func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
+	ctx = withDeliveryID(ctx, envelope.SourceEventID)
+	raw := envelope.Payload
 	if raw == "" {
 		return false, nil
 	}
@@ -234,10 +257,13 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
+	}
+	if kind == "merge_group" && len(in.cancels) != 0 {
+		err = in.recordMergeGroupCancel(ctx, envelope, payload)
 	}
 	return handled, err
 }
@@ -392,9 +418,8 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 
 // githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays. The
 // subscription's callback reads each message's subject first (intakeKey) and acknowledges every
-// subject that is not a pull request's own, a workflow run's or a push of a branch's without
-// decoding it; the handler decides what to do with the rest (route), and fetches nothing for the
-// ones this slice does not want.
+// message intakeKey does not want; the handler decides what to do with the rest (route), and
+// fetches nothing for the ones this slice does not want.
 //
 // One subject rather than the set this once carried -- the wildcard pull-request subject
 // notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>
@@ -487,8 +512,8 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 // consumerConfigGeneration is the generation of the intakes' consumer configs
 // (deliveryConsumerConfig, jobConsumerConfig), stamped on each durable as its
 // consumerGenerationKey metadata. A take-over that finds a durable of a higher generation
-// recreates it with the deployed config rather than this build's (takeOverConfig), so while two
-// builds run, the older one never reverts what the newer one set.
+// creates it again, or keeps it, with the deployed config rather than this build's
+// (takeOverConfig), so while two builds run, the older one never reverts what the newer one set.
 const consumerConfigGeneration = 2
 
 // consumerGenerationKey is the consumer metadata key that holds the generation of its config. A
@@ -537,12 +562,19 @@ func consumerGenerationMetadata() map[string]string {
 // conflict … do update`), so a redelivery of an envelope whose write had in fact landed writes
 // the same pair again.
 //
+// A merge group event of a repository the merge-group cancel acts on whose record could not be
+// written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
+// same bound, and logged with its delivery GUID: nothing else records it, so an acknowledged
+// envelope loses its group's cancel. A redelivery of an envelope whose record had in fact landed
+// finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
+// opens again one decided failed or handed_off (cancel.RecordEvent).
+//
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
-// has lapsed reaches the durable a take-over recreated under the same name, where it would move
-// the new holder's pending entry for that message and have it delivered a second time. Withheld,
-// the message is not lost: it stays outstanding, and the take-over's recreate at the durable's
-// ack floor hands it to the new holder once. Outside any stop, the hand-back is published;
+// has lapsed reaches the durable a take-over created again or kept under the same name, where it
+// would move the new holder's pending entry for that message and have it delivered a second time.
+// Withheld, the message is not lost: it stays outstanding, and the next take-over hands it to the
+// new holder once. Outside any stop, the hand-back is published;
 // on a reconnecting link between attempts it is refused at once, and while an
 // attempt holds nats.go's lock it waits until the attempt ends (intakeDelivery.handBackOwn).
 //
@@ -561,16 +593,17 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// headNotStored is set by the one route error NATS must redeliver, which the deferred answer
-	// below reads: every other path acknowledges.
-	headNotStored := false
+	// notStored is set by the two route errors NATS must redeliver, a head row and a merge group
+	// record that were not stored, which the deferred answer below reads: every other path
+	// acknowledges.
+	notStored := false
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
 			d.handBack(msg)
 			return
 		}
-		if headNotStored {
+		if notStored {
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
 			return
 		}
@@ -588,24 +621,21 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
-	// Each effect the handlers write is written once for the GitHub delivery the envelope carries
-	// (appliedOnce), however often NATS or the redelivery sweep hands the envelope back.
-	handled, err := in.route(withDeliveryID(ctx, envelope.SourceEventID), in.settings.Load(), envelope.Payload)
+	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
-		delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-		if spent {
-			in.tuning.log.Error("dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
-				"subject", msg.Subject, "deliveries", delivered, "error", err)
-			return
-		}
-		in.tuning.log.Warn("dispatch delivery: a pull request's head row was not stored; handing the envelope back",
-			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
-			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
-		headNotStored = true
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
+			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+		return
+	case errors.Is(err, errMergeGroupNotRecorded):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
+			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
+			"delivery_guid", envelope.SourceEventID)
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -618,8 +648,25 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}
 }
 
+// notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
+// err (ErrHeadNotStored, errMergeGroupNotRecorded): false once it has spent the deliveries allowed
+// (headWriteMaxDeliveries), logged at ERROR as spent, and true before, logged at WARN as
+// handBack. fields follow the subject in both lines.
+func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
+	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	attrs := append([]any{"subject", msg.Subject}, fields...)
+	if done {
+		in.tuning.log.Error(spent, append(attrs, "deliveries", delivered, "error", err)...)
+		return false
+	}
+	in.tuning.log.Warn(handBack, append(attrs, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
+		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)...)
+	return true
+}
+
 // headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull
-// request's head row could not be stored (deliver). It is not zero because the write that
+// request's head row, or whose merge group event's record for the merge-group cancel, could not be
+// stored (deliver). It is not zero because the write that
 // failed is the same write each time: a plain Nak would have the server redeliver at once, and
 // a database that is refusing writes would then spin the consumer against it as fast as the
 // round trip allows.
@@ -638,8 +685,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 // server's, which no clock of this module reaches.
 const headWriteRedeliverAfter = 10 * time.Second
 
-// headWriteMaxDeliveries is how many deliveries one envelope whose head row could not be
-// stored gets before deliver acknowledges it and logs the loss. Without it there is no bound
+// headWriteMaxDeliveries is how many deliveries one envelope whose head row, or merge group
+// record, could not be stored gets before deliver acknowledges it and logs the loss. A merge
+// group record is held to the same cap for the same reasons; the reasoning below is the head
+// row's, which it was measured for. Without it there is no bound
 // at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in the
 // consumer's ack-pending set, so a write that fails the same way every time is redelivered
 // every headWriteRedeliverAfter for ever and holds an in-flight slot throughout. Four such
@@ -661,15 +710,17 @@ const headWriteRedeliverAfter = 10 * time.Second
 // bounds it: without one the window is held for ever. A database away for anything up to its
 // own case's span still gets the head row written.
 //
-// The count it is measured against is the consumer's, so a take-over starts it afresh: the
-// take-over deletes the durable and creates it again at its ack floor (takeOverConfig), and the
-// recreated consumer has delivered nothing, so an envelope it redelivers arrives at
-// NumDelivered 1 however many deliveries the holder before it spent. That is right for what
+// The count it is measured against is the consumer's. A take-over that creates the durable again
+// at its ack floor starts it afresh: the consumer it creates has delivered nothing, so an envelope
+// it redelivers arrives at NumDelivered 1 however many deliveries the holder before it spent. A
+// take-over that keeps the durable (takeOverStart) keeps its counts, and moving its delivery to the
+// new holder delivers each message it still owes once more. Starting afresh is right for what
 // this cap is for, which is the in-flight window of one consumer (intakeMaxAckPending): the
 // window the new holder must not have held for ever is its own. It does mean the hand-backs are
-// bounded per holder rather than for all time, so a head row nothing can write costs thirty
-// deliveries again after each take-over — at a take-over per rolling release, beside a cap
-// whose whole run is five minutes, that is a cost no reader of this slice can measure.
+// bounded per holder rather than for all time where the take-over creates the durable again, so a
+// head row nothing can write costs thirty deliveries again after each such take-over — at a
+// take-over per rolling release, beside a cap whose whole run is five minutes, that is a cost no
+// reader of this slice can measure.
 //
 // It is the default of the intake's own headWriteMaxDeliveries (intakeTuning), which a test
 // lowers on the intakes it builds: thirty deliveries of one envelope is minutes of wall clock no
@@ -677,18 +728,19 @@ const headWriteRedeliverAfter = 10 * time.Second
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether
-// that is every delivery the intake allows a head write to fail in (allowed, its
-// headWriteMaxDeliveries), writing a metadata read that fails to logger, the intake's.
+// that is every delivery the intake allows a head write, or a merge group record, to fail in
+// (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to logger, the
+// intake's.
 //
 // A message whose metadata cannot be read is not a JetStream message at all (Msg.Metadata
 // answers an error for one with no JetStream reply subject). No count can be read from it and
 // so no cap can be applied, and the answer is "not spent": the caller hands it back, which is
-// the answer that keeps the head row's one chance of being written, and the ack wait bounds a
+// the answer that keeps the write's one chance of being made, and the ack wait bounds a
 // hand-back the server never takes.
 func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint64) (delivered uint64, spent bool) {
 	meta, err := msg.Metadata()
 	if err != nil {
-		logger.Error("dispatch delivery: read how often the envelope whose head row was not stored has been delivered",
+		logger.Error("dispatch delivery: read how often the envelope whose write was not stored has been delivered",
 			"subject", msg.Subject, "error", err)
 		return 0, false
 	}
@@ -979,7 +1031,7 @@ func sessionTrailers(messages []string) []string {
 // delivery_runs does not accept, the empty one of a run still in progress among them.
 func mapRunConclusion(raw string) *DeliveryRunConclusion {
 	c := DeliveryRunConclusion(raw)
-	if !slices.Contains(storedRunConclusions, c) {
+	if !slices.Contains(DeliveryRunConclusions, c) {
 		return nil
 	}
 	return &c
@@ -992,7 +1044,7 @@ func mapJobConclusion(raw *string) *DeliveryJobConclusion {
 		return nil
 	}
 	c := DeliveryJobConclusion(*raw)
-	if !slices.Contains(storedJobConclusions, c) {
+	if !slices.Contains(DeliveryJobConclusions, c) {
 		return nil
 	}
 	return &c

@@ -187,6 +187,61 @@ for input in docker/** .dockerignore .github/workflows/image.yaml; do
 done
 check "and names it" "$(contains "$out" 'does not cover .github/workflows/image.yaml')"
 
+echo "case: two callers pass different build paths to the same workflow"
+root=$(fixture called-build-paths)
+mkdir -p "$root/docker/one" "$root/docker/two"
+for image in one two; do
+  printf 'FROM scratch\nCOPY layer /layer\n' > "$root/docker/$image/Image.Dockerfile"
+  printf '%s\n' "$image" > "$root/docker/$image/layer"
+  cat > "$root/.github/workflows/$image.yaml" <<YAML
+name: Build $image
+on:
+  push:
+    paths:
+      - "docker/$image/**"
+      - ".github/workflows/$image.yaml"
+      - ".github/workflows/image.yaml"
+jobs:
+  publish:
+    uses: ./.github/workflows/image.yaml
+    with:
+      context: docker/$image
+      dockerfile: docker/$image/Image.Dockerfile
+YAML
+done
+cat > "$root/.github/workflows/image.yaml" <<'YAML'
+name: Shared image build
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+YAML
+run_check "$root"
+check "each caller only owes its own input set" "$(is "$status" 0)"
+sed -i 's|"docker/two/\*\*"|"docker/two/Image.Dockerfile"|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller missing a file from its own context fails" "$(is "$status" 1)"
+check "names the second caller's missed source" \
+  "$(contains "$out" '.github/workflows/two.yaml on.push.paths .* does not cover layer .* docker/two/layer is built')"
+sed -i 's|context: docker/two|context: ${{ inputs.context }}|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller cannot pass an expression in place of a path" "$(is "$status" 1)"
+check "names the caller and the unreadable input" \
+  "$(contains "$out" '.github/workflows/two.yaml jobs.publish must pass context as a plain repository path')"
+
 echo "case: a negated path filter that drops an input"
 root=$(fixture negated)
 sed -i 's|      - "packages/app/\*\*"|&\n      - "!packages/app/src/**"|' "$root/.github/workflows/image.yaml"
@@ -1216,8 +1271,8 @@ check "a call-mode term in the build step's own if: is refused" "$(is "$status" 
 check "  and quotes the term" "$(contains "$out" "step 'Build image' builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
 
 echo "case: one gate is admitted as data, for one workflow and one job and no other"
-# The live shape: the browser image's build step is skipped where the published image was
-# already built from the tree's Dockerfile, which no path filter can say. The hatch is an entry
+# The live shape: the CI image's matrix job is skipped where the published image already
+# carries the tree's recipe, which no path filter can say. The hatch is an entry
 # in PINNED_IMAGE_GATES, keyed to the workflow, the job and the term's exact text.
 #
 # pin_gate <root> <workflow file> <job id> <term>: replaces the symlinked checker with a copy
@@ -1303,9 +1358,9 @@ check "the answer beside an excused term still decides" "$(is "$status" 1)"
 check "  and names the input its image target leaves out" "$(contains "$out" 'does not cover package.json')"
 
 echo "case: a file computed into a build's inputs is data, and then read like the context"
-# The live shape: browser-image.yaml's build step writes a `labels:` whose value is the recipe
-# hash its row step computes with .github/scripts/ci_images.py, so that file decides the bytes
-# the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
+# The live shape: ci-image-build.yaml's build leg writes `labels:` using the recipe hash
+# its prepare job computes with .github/scripts/ci_images.py. That file also selects the
+# platforms, while no `COPY` names it and no key of the build step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
 # computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
@@ -2877,7 +2932,7 @@ check "a .dockerignore without the test-file line, under data that leave test fi
 check "  naming the test file the build reads and the data leave out" \
   "$(contains "$out" "ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover packages/app (docker/Dockerfile${colon}3): packages/app/src/deep/nested_test.go is built into the image")"
 
-# That a brace is a literal rather than an expansion is workflow_paths.test.sh's rule; these two
+# workflow_paths.py treats a brace as a literal rather than an expansion; these two
 # assert what this checker does with one: it refuses it in a GitHub paths filter by name, and it
 # leaves the sources a .dockerignore brace does not drop owed.
 echo "case: braces in a GitHub path filter are refused, and a .dockerignore reads them literally"

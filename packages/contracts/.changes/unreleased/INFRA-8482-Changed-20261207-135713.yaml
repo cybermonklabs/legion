@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  `bun run gen:go` writes the Dispatch tool specs into
-  `packages/envoy/internal/dispatch/toolspec/dispatch_tools_generated.go`, in the Go package
-  `toolspec`, and no longer into `packages/envoy/internal/contracts`. The specs themselves do not
-  change. A branch made before this change that runs `bun run gen:go` writes the new path once it
-  merges main.
+  `bun run gen:go` writes the Dispatch tool specs, one `dispatch_tool_<name>_generated.go` for
+  each tool and `dispatch_tools_head_generated.go`, into `packages/envoy/internal/dispatch/toolspec`,
+  in the Go package `toolspec`, beside the hand-written `dispatch_tools.go` they build on, and no
+  longer into `packages/envoy/internal/contracts`. The specs themselves do not change. A branch
+  made before this change that runs `bun run gen:go` writes the new path once it merges main.
 time: 2026-12-07T13:57:13Z
 custom:
     Issue: INFRA-8482

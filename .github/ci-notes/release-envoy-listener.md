@@ -47,13 +47,13 @@ of runs that have already built and pushed an image, and none of them is dropped
 
 Every job declares its own permissions (ref, targets, build, docker, docker_push,
 merge_window_docker, merge_window_push, image_index, merge_window_index, attest,
-merge_window_attest, release_build, release_names, release_publish); nothing runs under this
-workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job added
-later with no block of its own.
+merge_window_attest, release_build, dispatch_grant, release_names, release_publish); nothing runs
+under this workflow-level default, so it stays empty rather than becoming an unreviewed grant to a
+job added later with no block of its own.
 
-The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker and
-release_build run the module's code and every third-party module its builds link, so they hold no
-secret and no write scope (contents: read alone), and each ends in a tripwire
+The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker,
+release_build and dispatch_grant run the module's code and every third-party module its builds
+link, so they hold no secret and no write scope (contents: read alone), and each ends in a tripwire
 (`release-push.sh no-credential`) that fails when a credential is reachable from it anyway. The
 image legs hand their images over as OCI archives instead of pushing them.
 docker_push, merge_window_push, image_index, merge_window_index, attest, merge_window_attest and
@@ -200,10 +200,11 @@ The index job adds the tag only after the push and the digest check succeed.
 
 No artifact of the image legs may have a name that starts with `legion-envoy-`: release_publish
 downloads `pattern: legion-envoy-*` into the release's assets, and release-push.sh handed refuses
-anything there but the archives. So the digests go as `envoy-image-digest-<arch>` and
-`merge-window-image-digest-<arch>`, and the archives as `envoy-image-oci-<arch>` and
-`merge-window-image-oci-<arch>`. The repository's default retention applies to all of them, so a
-re-run of a failed push job, of an index job or of one failed leg still finds both legs'
+anything there but the files the release ships. So the digests go as
+`envoy-image-digest-<arch>` and `merge-window-image-digest-<arch>`, and the archives as
+`envoy-image-oci-<arch>` and `merge-window-image-oci-<arch>`. The repository's default retention
+applies to all of them, so a re-run of a failed push job, of an index job or of one failed leg
+still finds both legs'
 artifacts (docs/solutions/github/an-artifact-a-later-job-reads-keeps-the-default-retention-so-a-re-run-of-failed-jobs-still-finds-it-pr2297.md);
 the digest files are empty.
 
@@ -296,6 +297,32 @@ beside bin/, is the license of every Go module the archive's binaries compile in
 (scripts/go-third-party-notices.sh, run with the build's own environment), and fails the build when
 one cannot be determined.
 
+## What dispatch_grant renders, and why it is a build job of its own
+
+dispatch_grant renders dispatch-grant.json, the NATS grant of Dispatch's user at this commit:
+natsgrant.Dispatch for the machine id `dispatch`, as packages/envoy/cmd/dispatch-grant/main.go
+writes it, whose package comment gives the document's shape. It hands the document over as the
+artifact `legion-envoy-dispatch-grant`, which release_publish's `pattern: legion-envoy-*` download
+puts among the release's assets beside the archives, and release_publish puts it on the release
+with them: the hand-over check names it, SHA256SUMS sums it and the release step uploads it, all
+before the release is published, and its release steps run only once dispatch_grant succeeded
+("Confirm the version"). So a run that started after this job was added publishes no release
+without it. A run keeps the workflow it started with, so a run already in flight when the job was
+added, or a re-run of one, can still publish a release without it. The deployment repository is to
+read it to check, before it moves Dispatch to a release, that the grant Dispatch's user needs there
+is inside the grant its broker gives that user.
+
+The document is the module's own code run, so dispatch_grant is a build job: contents: read alone,
+no secret, and the tripwire last. It is a job of its own rather than a step of release_build,
+whose 10-minute limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
+main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06). dispatch_grant runs after
+release_build succeeds and chooses a release, as release_names does, so a run that cuts no release
+renders no document. Its `if:` calls `always()` and tests release_build's result before reading
+its skip output, as check-release-credentials.sh's rule 5 requires with a skippable ancestor.
+A published release that lacks the document gets it from
+.github/workflows/dispatch-grant-backfill.yaml, rendered at its own commit
+(.github/ci-notes/dispatch-grant-backfill.md).
+
 ## What release_names checks
 
 release_names uses .github/actions/private-names-release-notes on the rendered changelog
@@ -306,9 +333,9 @@ only when it succeeds. `latest` still moves, since the image carries no changelo
 ## What release_publish does, and what it runs
 
 release_publish moves `latest` and, when release_build decided a release, publishes it: confirms the
-version against the tags inside the concurrency group, checks what build and release_build handed
-over, writes SHA256SUMS, tags the commit, attests the host binaries, creates the GitHub release and
-dispatches ci.yaml's two-build job at the tag beside the release before it.
+version against the tags inside the concurrency group, checks what build, release_build and
+dispatch_grant handed over, writes SHA256SUMS, tags the commit, attests the host binaries, creates
+the GitHub release and dispatches ci.yaml's two-build job at the tag beside the release before it.
 When another run took the version first, it publishes nothing and sees to it that a run releases
 this commit ("Confirm the version"). It runs no Go, no bun and no built binary, only
 release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its
@@ -321,10 +348,11 @@ jobs, outside release_publish's group; release_publish serializes only moving ta
 Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
 pushes its `envoy:<sha>` image once the run has ended green. `latest` moves whatever release_build did;
-the release steps run only on its success and release_names', and once "Confirm the version" finds
-no other run took the version. release_publish needs targets too: it holds contents: write, the
-deploy key and the rest, so it runs no script to derive the image it tags and reads back, and takes
-it from targets' output, which `needs` carries only to a job naming targets directly.
+the release steps run only on its success, release_names' and dispatch_grant's, and once "Confirm
+the version" finds no other run took the version. release_publish needs targets too: it holds
+contents: write, the deploy key and the rest, so it runs no script to derive the image it tags and
+reads back, and takes it from targets' output, which `needs` carries only to a job naming targets
+directly.
 
 ## Why release_publish queues every run
 
@@ -375,12 +403,14 @@ $LEGION_ENVOY_VERSION_ARGS is expanded unquoted on purpose, as in release_build.
 
 ## What the hand-over check names and writes
 
-build and release_build choose the archives' bytes, and hand over only them and the version.
-release_publish names the archives itself, from that version and its own checkout of the target
-lists; release-push.sh handed refuses a version that is not X.Y.Z and an artifact that is not
-exactly those archives, each a regular file, and prints the tag. SHA256SUMS is then written over
-them, and the tag and the explicit lists go to the later steps: the host binaries' archives are the
-attestation's subjects, every archive and SHA256SUMS the release's files.
+build and release_build choose the archives' bytes, and hand over only them and the version;
+dispatch_grant chooses the bytes of dispatch-grant.json, and hands over only that file.
+release_publish names the files itself, the archives from that version and its own checkout of the
+target lists, and dispatch-grant.json as it is; release-push.sh handed refuses a version that is
+not X.Y.Z and an artifact that is not exactly those files, each a regular file, and prints the tag.
+SHA256SUMS is then written over them, and the tag and the explicit lists go to the later steps: the
+host binaries' archives are the attestation's subjects, every handed file and SHA256SUMS the
+release's files.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 

@@ -873,7 +873,7 @@ under the operator's `HOME`, it finds that config as a parent directory's config
 record and exits 1, and boot refuses with `scrub the private tmux server's environment: … not
 trusted`. Put a real tmux binary first on the daemon's `PATH`
 (`mise which tmux` prints its install path), as the live proofs do with `real_bin_path`
-(`scripts/e2e/README.md`).
+(`scripts/e2e/docs/lib/rig.md`).
 
 The private server reads no tmux configuration file: the command that starts it carries
 `-f /dev/null`, so the server's start does not run, or wait for, the operator's `~/.tmux.conf`
@@ -918,9 +918,9 @@ project from it. Whatever the bearer, the acting session is the one the request 
 (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`). Dispatch takes any other
 bearer as a service token or a personal token (`optionalActor`, the same file), and every pane's
 session then carries that token's service or owner as well. A personal token acts for its owner,
-so Dispatch refuses it the routes only the daemon writes (a step record, its rating and its
-experiment, a plan, an issue's role holders) whatever session the body names (`isIssueDaemon`,
-`packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
+so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
+experiment and its commits, a plan, an issue's role holders) whatever session the body names
+(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
 `dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
 from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
@@ -1227,8 +1227,9 @@ provider_keys:
   the key's rules. Every pane runs as the daemon's Unix user, so each role can read every role's
   overlay file; only loading is per role, so never put a secret in one.
 - **A role's system prompt is a file.** Each launch's composed system prompt — the role's prompt
-  files, the sentence that says which claim it is, the deployment's `instructions`, then each drawn
-  arm's — is written to `<state_dir>/secrets/<claim token>-system-prompt.md`, kept beside the
+  files, the sentence that says which claim it is, an owner's `plan_guidance` where the deployment
+  sets one, the deployment's `instructions`, then each drawn arm's — is written to
+  `<state_dir>/secrets/<claim token>-system-prompt.md`, kept beside the
   claim's other secret files and pruned with them, and Oh My Pi is passed that file's path as
   `--append-system-prompt <path>`, Claude Code as `--append-system-prompt-file <path>`, so no
   prompt travels as one argument and none is bounded by the 131,072 bytes Linux allows one.
@@ -1553,14 +1554,19 @@ head's merge bases with the default branch, the commits from them to the head (t
 the head, with a log line where there are more), the head, the default branch and each local
 branch with their parents, and the common ancestors jj merges for each merge among them; and
 only the blobs the review reads. git fetches any other tree or blob from the shared clone at its
-first read; jj fetches none. A refresh builds jj's index again (`jj debug reindex`) before it
-moves the working copy to the head: jj keeps each shallow root it imported as a root until then,
-and would neither show the history a refresh fetched below it nor find a common ancestor there.
+first read. Provisioning's jj fetches none: provisioning's runner gives every command it starts
+`GIT_ALLOW_PROTOCOL=https`, which only its git commands replace, so jj, and the git jj starts to
+fetch, may use https alone, and the shared clone is a local path, which git reaches over its file
+transport alone. So those trees, and the blobs of the head's tree, are fetched before
+provisioning's jj reads them. A refresh builds jj's index again (`jj debug
+reindex`) before it moves the working copy to the head: jj keeps each shallow root it imported as a
+root until then, and would neither show the history a refresh fetched below it nor find a common
+ancestor there.
 It then runs `jj workspace update-stale` before `jj new <head>`: a provision cut off after its jj
 recorded an operation and before it updated the working copy leaves that working copy stale, and
 jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
-it, as where @ was moved to a commit whose files the clone lacks, which jj never fetches, the clone
-is made again beside it, with a log line, and replaces it once whole.
+it, as where @ was moved to a commit whose files the clone lacks, which provisioning's jj cannot
+fetch, the clone is made again beside it, with a log line, and replaces it once whole.
 The head is the head of the issue's pull request that the daemon records; a head the shared
 clone lacks is fetched from GitHub alone straight into a clone made for it, with the implement
 App's read token, and never through the shared clone's configuration, and so is each parent of

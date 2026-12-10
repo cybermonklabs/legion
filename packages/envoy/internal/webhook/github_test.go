@@ -617,11 +617,10 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 // stream, and the stream keeps every message it held (a real server, a small byte limit).
 func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 	const limit = 16 << 10
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
+	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
 	bustest.FillStream(t, client)
 	before, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
@@ -664,11 +663,10 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom(t *testing.T) {
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
+	client, err := connectOwningStream(t, cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, bus.Stream)
 
@@ -817,7 +815,8 @@ func TestGitHubHandlerSubIssuesFixture(t *testing.T) {
 }
 
 // TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200,
-// published once on the repository's merge_group topic for Dispatch's merge window, and never
+// published once on the repository's merge_group topic for Dispatch's merge window and the merge
+// queue's webhook cancel, with a destroyed group's reason and none for checks asked, and never
 // recorded as CI: a merge group names no pull request head. The fixture is production-shaped from
 // GitHub's documented merge_group payload; the signature check still refuses it unsigned.
 func TestGitHubHandlerMergeGroup(t *testing.T) {
@@ -842,9 +841,10 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 		body       []byte
 		signature  string // "" signs the body with the handler's secret
 		wantStatus int
+		wantReason string // "" wants no reason in the published payload
 	}{
 		{name: "checks_requested publishes one envelope", body: checksRequested, wantStatus: 200},
-		{name: "destroyed publishes one envelope", body: destroyed, wantStatus: 200},
+		{name: "destroyed publishes one envelope", body: destroyed, wantStatus: 200, wantReason: "merged"},
 		{name: "an unsigned merge_group is still refused", body: checksRequested, signature: "sha256=invalid", wantStatus: 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -871,8 +871,17 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 			if len(pub.published) != wantPublished {
 				t.Fatalf("published = %d, want %d", len(pub.published), wantPublished)
 			}
-			if wantPublished == 1 && pub.published[0].Topic != "notifications.github.sjawhar.legion.merge_group" {
-				t.Fatalf("topic = %q", pub.published[0].Topic)
+			if wantPublished == 1 {
+				if pub.published[0].Topic != "notifications.github.sjawhar.legion.merge_group" {
+					t.Fatalf("topic = %q", pub.published[0].Topic)
+				}
+				var payload map[string]string
+				if err := json.Unmarshal([]byte(pub.published[0].Payload), &payload); err != nil {
+					t.Fatalf("decode the merge_group payload: %v", err)
+				}
+				if reason, ok := payload["reason"]; reason != tc.wantReason || tc.wantReason == "" && ok {
+					t.Errorf("payload reason = %q (present %t), want %q", reason, ok, tc.wantReason)
+				}
 			}
 			if n := len(recorder.calls) + len(recorder.suiteCalls); n != 0 {
 				t.Errorf("recorder calls = %d, want 0", n)
@@ -1408,11 +1417,7 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 // delivery, and the event was never stored. The subject now cuts such a ref to fit, and the push
 // is answered 200 and stored by a real NATS server.
 func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
-	defer client.Close()
+	client := githubStream(t)
 
 	const secret = "s"
 	ref := "refs/heads/" + strings.Repeat("a", 5000)

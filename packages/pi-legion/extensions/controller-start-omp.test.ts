@@ -26,9 +26,11 @@ import {
   ompNatsGuard,
   ompRoot,
   type RelayConnection,
+  type RelaySettlement,
   type Request,
   relayFirstAnswers,
   sendRelayFrame,
+  sendRelayFrameSettled,
   serveStandin,
   spawnInteractive,
   spawnRpc,
@@ -898,6 +900,8 @@ interface StoredMessage {
    * cannot decode at 0.
    */
   deliver(sid: string, delivered?: number): Promise<unknown>;
+  /** Relays the same stored frame and observes its final `done` or `nak`, not only `received`. */
+  deliverSettled(sid: string, delivered?: number): Promise<RelaySettlement>;
 }
 
 /**
@@ -959,8 +963,13 @@ interface ControllerInbound {
    * One completed run of a workflow, stored and not relayed, on `subject`, the default-branch
    * topic Envoy publishes such a run's copy on (`githubDefaultBranchWorkflowSubject`), which names
    * the run's event last.
+   * `conclusion` defaults to failure. A supplied `payload` replaces its JSON independently of
+   * the summary, so a case can exercise an unreadable or uncertain payload.
    */
-  storeWorkflowRun(subject: string): StoredMessage;
+  storeWorkflowRun(
+    subject: string,
+    options?: { readonly conclusion?: string; readonly payload?: string }
+  ): StoredMessage;
 }
 
 async function controllerInbound(nats: string): Promise<ControllerInbound> {
@@ -1016,6 +1025,16 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
     return {
       summary,
       deliver: (sid, delivered = 1) => relay(sid, subject, frame, { ...stored, delivered }),
+      deliverSettled: (sid, delivered = 1) =>
+        sendRelayFrameSettled({
+          connection,
+          newHeaders: natsHeaders,
+          sessionID: sid,
+          subject,
+          payload: frame,
+          ...stored,
+          delivered,
+        }),
     };
   };
   const storeNotice = (): StoredMessage =>
@@ -1042,20 +1061,29 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
         trace_id: randomUUID(),
       }
     );
-  const storeWorkflowRun = (subject: string): StoredMessage =>
-    store(subject, `workflow run RUN-${randomUUID().slice(0, 8)} completed: failure`, {
-      event_id: randomUUID(),
-      source: "github",
-      source_event_id: `github-${randomUUID()}`,
-      dedupe_key: `github:workflow_run:${randomUUID()}`,
-      issued_at: Date.now(),
-      payload: JSON.stringify({
-        conclusion: "failure",
-        event: subject.split(".").at(-1),
-        branch: "main",
-      }),
-      trace_id: randomUUID(),
-    });
+  const storeWorkflowRun = (
+    subject: string,
+    options: { readonly conclusion?: string; readonly payload?: string } = {}
+  ): StoredMessage =>
+    store(
+      subject,
+      `workflow run RUN-${randomUUID().slice(0, 8)} completed: ${options.conclusion ?? "failure"}`,
+      {
+        event_id: randomUUID(),
+        source: "github",
+        source_event_id: `github-${randomUUID()}`,
+        dedupe_key: `github:workflow_run:${randomUUID()}`,
+        issued_at: Date.now(),
+        payload:
+          options.payload ??
+          JSON.stringify({
+            conclusion: options.conclusion ?? "failure",
+            event: subject.split(".").at(-1),
+            branch: "main",
+          }),
+        trace_id: randomUUID(),
+      }
+    );
   return {
     noticeSubject,
     card(sid, label) {
@@ -2570,8 +2598,10 @@ test.skipIf(skip)(
 // and is told of, and the topic of the other it withholds once (503 `repositories_unknown`), which
 // the controller registers again after a wait and the edge then takes. The role, the notice lane
 // and the first entry's topic stay through both.
+// An explicit success settles done without a card or model request. A failure, unreadable JSON
+// or an unknown conclusion still reaches the model and settles done after the card is written.
 test.skipIf(skip)(
-  "the controller's watched topics reach the session through its consumer, a run of an event its entry does not name does not, and a refused or withheld topic leaves its claim",
+  "the controller's watched topics suppress green runs before cards or model turns, deliver failures and unreadable or unknown runs, exclude unnamed events, and keep the claim through refused or withheld topics",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const lane = legionControllerNoticeSubject(PROJECT);
@@ -2687,25 +2717,54 @@ test.skipIf(skip)(
     };
     await settled("the session settled after the start turn");
 
+    /** Every transcript line that holds `text`: what a reader of the session sees of it. */
+    const written = async (text: string): Promise<string[]> =>
+      (await session.transcriptLines()).filter((line) => line.includes(text));
+
+    // This is a subscribed topic in a real controller with both plugins loaded. Its final `done`
+    // must arrive without a card or a new POST to the stand-in's /anthropic/v1/messages route.
+    const turnsBeforeGreen = session.turns.length;
+    const green = inbound.storeWorkflowRun(scheduled, { conclusion: "success" });
+    expect(await green.deliverSettled(claimed)).toMatchObject({
+      first: "received",
+      final: "done",
+    });
+    expect((await session.state()).isSettled).toBe(true);
+    expect(session.turns).toHaveLength(turnsBeforeGreen);
+    expect(await written(green.summary)).toEqual([]);
+
     // The copy on the topic of an event the entry does not name goes first, and the scheduled
     // run's copy behind it: once the second is read, the first had its turn at the session.
     const unnamed = inbound.storeWorkflowRun(unnamedEvent);
     await unnamed.deliver(claimed);
     const run = inbound.storeWorkflowRun(scheduled);
-    await run.deliver(claimed);
-    await settled("the session settled having read the scheduled run", () =>
+    const runSettlement = run.deliverSettled(claimed);
+    await settled("the session settled having read the failed scheduled run", () =>
       session.turns.some(({ request }) => conversation(request).includes(run.summary))
     );
+    expect(await runSettlement).toMatchObject({ first: "received", final: "done" });
 
-    /** Every transcript line that holds `text`: what a reader of the session sees of it. */
-    const written = async (text: string): Promise<string[]> =>
-      (await session.transcriptLines()).filter((line) => line.includes(text));
+    // Neither unreadable JSON nor a future conclusion is evidence of success.
+    for (const options of [{ payload: "{not-json" }, { conclusion: "unknown_future_conclusion" }]) {
+      const uncertain = inbound.storeWorkflowRun(scheduled, options);
+      const uncertainSettlement = uncertain.deliverSettled(claimed);
+      await settled("the session settled having read the uncertain scheduled run", () =>
+        session.turns.some(({ request }) => conversation(request).includes(uncertain.summary))
+      );
+      expect(await uncertainSettlement).toMatchObject({ first: "received", final: "done" });
+      const uncertainWritten = await written(uncertain.summary);
+      expect(uncertainWritten).toHaveLength(1);
+      expect(uncertainWritten[0]).toContain('"custom_message"');
+    }
+
     const runWritten = await written(run.summary);
     expect(runWritten).toHaveLength(1);
     expect(runWritten[0]).toContain('"custom_message"');
     expect(await written(unnamed.summary)).toEqual([]);
+    expect(await written(green.summary)).toEqual([]);
     for (const { request } of session.turns) {
       expect(conversation(request)).not.toContain(unnamed.summary);
+      expect(conversation(request)).not.toContain(green.summary);
     }
 
     // The claim stands: nothing of the role was handed back, no accepted registration carries the

@@ -35,6 +35,7 @@ env:
 
 jobs:
   typecheck:
+    name: typecheck-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -78,6 +79,7 @@ jobs:
       - name: Vet the Go daemon for linux (e2e) and darwin
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: typecheck
           changes: ${{ inputs.ci-ok-changes }}
           unit: typecheck

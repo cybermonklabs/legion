@@ -44,7 +44,7 @@ jobs:
   # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
-    name: envoy-go-race-api (leg ${{ matrix.leg }})
+    name: envoy-go-race-api (share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -62,13 +62,13 @@ jobs:
     timeout-minutes: 90
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -114,7 +114,7 @@ jobs:
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
       # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -134,6 +134,7 @@ jobs:
         id: leg
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
@@ -204,6 +205,7 @@ jobs:
       - name: Race-test the Dispatch API
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs

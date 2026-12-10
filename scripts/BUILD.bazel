@@ -35,12 +35,28 @@ go_srcs(
     deps = ["//packages/daemon/cmd/legion"],
 )
 
-# Job test (unit test/test): the daemon contract order script's test (`bash
-# scripts/daemon-contract-order.test.sh`). Every case reads a scratch git repository of its own.
+# Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git
+# repositories and run a copy of bazel/go/contract-order-status.sh beside the order script.
 harness_test(
     name = "daemon_contract_order_test",
     src = "daemon-contract-order.test.sh",
-    data = ["daemon-contract-order.sh"],
+    data = [
+        "daemon-contract-order.sh",
+        "//bazel/go:contract-order-status.sh",
+    ],
+)
+
+# Job test (unit test/test): the leak-guard image Job harness's test (`bash
+# scripts/leak-guard-image-job.test.sh`). It runs the harness against a stand-in kubectl, a
+# python3 program it writes, that answers as a MultiKueue manager and the worker that deletes the
+# Job's pod as its container ends, and as a cluster that runs its Job itself.
+harness_test(
+    name = "leak_guard_image_job_test",
+    src = "leak-guard-image-job.test.sh",
+    data = [
+        "e2e/leak-guard-image-job.sh",
+        "e2e/leak-guard-image-probe.sh",
+    ],
 )
 
 # Job test (unit test/test): the red-at-base tool's test (`bash
@@ -100,6 +116,7 @@ bun_test(
     data = [
         "e2e/README.md",
         "semantic-line-breaks.ts",
+        ":e2e_files",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
@@ -77,6 +78,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
@@ -88,6 +90,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/approve",
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/definitions",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
@@ -109,6 +112,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/issues/{key}/nodes/{id}/state",
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
+	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
+	// write stores on its event, which no agent's command makes.
+	"POST /api/v1/issues/{key}/status-writes",
 	"POST /api/v1/machine-logins/{id}/revoke",
 	"POST /api/v1/markdown/file-round-trip",
 	"POST /api/v1/markdown/round-trip",
@@ -170,7 +176,7 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
 	}
 	goingToolRoutes[tool] = rows
-	t.Cleanup(func() { delete(goingToolRoutes, tool) })
+	testcleanup.Add(t, func() { delete(goingToolRoutes, tool) })
 }
 
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue is the mutating tool specs and
@@ -772,7 +778,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
 		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		t.Cleanup(func() { delete(goingToolRoutesV2, "dispatch_whoami") })
+		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_whoami") })
 		_, err := buildGoingCatalogue(routes, apiV2)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
 			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
@@ -782,7 +788,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		t.Cleanup(func() { delete(goingToolRoutesV2, "dispatch_search") })
+		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
 		_, err := buildGoingCatalogue(routes, apiV2)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)

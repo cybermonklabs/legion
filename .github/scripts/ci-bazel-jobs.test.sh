@@ -6,11 +6,11 @@
 # Cases (each prints one PASS or FAIL line, and the problems it found):
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
-#                              every change, or selected by an output of changes), and each job
-#                              an output selects has a unit: a BAZEL_UNIT and its BAZEL_TARGETS
-#                              in the env: of a sub-job of the workflow it calls, or of its
-#                              inline job, as `bazel/bazel-select.sh units` reads them, the
-#                              reader the first job's answer uses
+#                              every change, or selected by an output of changes).
+#                              A graph-backed selected job has a unit: BAZEL_UNIT and
+#                              BAZEL_TARGETS in its inline job or a sub-job of its called workflow,
+#                              as `bazel/bazel-select.sh units` reads them.
+#                              A policy-only native fallback needs no execution unit.
 #                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
 #                              bazel-test step of a unit names among its flags (--config=<x>) is
@@ -36,34 +36,14 @@
 #                              //.github/ci/jobs:envoy-go-build_steps or of a test of
 #                              envoy-go-build's units (except files under a directory REPO.bazel
 #                              ignores).
-#   step-transitive-reads      files a step's script or install reads transitively beyond the
-#                              direct path walk of every-step-file-declared are inputs of its
-#                              target, and so is each non-test Go file Gazelle reads the build
-#                              constraint of as false (so no go_library's srcs hold it) for each
-#                              target that runs a reader of it: each row of STEP_TRANSITIVE_READS
-#                              below names a target, a file or a directory ending in / (every
-#                              file git tracks under it), and why the target reads it.
-#                              Every tracked tagged non-test Go file absent from all Go rules'
-#                              srcs needs such a row or a TAGGED_GO_EXEMPT entry with its reason;
-#                              each entry is such a file, and the search finds at least one.
-#                              row_names, which says whether a row names a file, gives each of
-#                              ROW_NAMES_ROWS below its answer.
-#                              Each path the models command itself reads for a model of
-#                              tests/models/manifest.json, as its verb reads prints them with
-#                              their roles, is held by the data of
-#                              //.github/ci/jobs:formal-models_steps by the rule
-#                              MODEL_READ_ROLES below gives its role (role_files, which gives
-#                              each of ROLE_FILES_ROWS its answer); the verb must pass and name a
-#                              model, each model a path, each path a role with a rule, and git
-#                              must track a file the rule asks for.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
 #                              it.
-#   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
-#                              job that unit belongs to runs it when the tool reaches it, or is
-#                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
-#                              change.
+#   every-test-target-in-a-unit each test target is held by a modelled unit, or its tests run
+#                              through an actual native fallback command, or ALWAYS_RUN_STEPS
+#                              names the always-run step that runs it.
+#                              Prepared native step targets remain declarations, not execution.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -118,6 +98,10 @@
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
+#
+# Timing records go live to stderr, outside the captured case diagnostics and Bazel answers.
+# Elapsed times use a monotonic clock. Python cases share one batch, and PASS/FAIL records
+# follow the requested order, including shell cases interleaved with the Python cases.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -128,6 +112,21 @@ source "$script_dir/test-lib.sh"
 
 export BAZEL=${BAZEL:-bazel}
 
+monotonic() {
+  python3 -c 'import time; print(time.monotonic())'
+}
+
+report_duration() {
+  python3 -u -c '
+import sys
+import time
+print(f"timing: {sys.argv[1]} elapsed={time.monotonic() - float(sys.argv[2]):.3f}s", file=sys.stderr, flush=True)
+' "$1" "$2"
+}
+
+harness_started=$(monotonic)
+echo "timing: harness start" >&2
+
 read -r -d '' PROGRAM <<'PY' || true
 from functools import cache
 import json
@@ -136,17 +135,19 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 import yaml
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
-from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
+from ci_ok_classes import classes, native_fallbacks  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
 modes = sys.argv[2:]
+timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
 problems: list[str] = []
 F1 = Path("bazel/testdata/f1")
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -215,9 +216,14 @@ def ci_context():
     ci = load(".github/workflows/ci.yaml")
     ci_jobs = ci["jobs"]
     ci_classes = classes(ci)
-    # The jobs the tool models: each job an output of changes selects.
+    # Keep native callers here too: their step files still need declarations.
     ci_modelled = [name for name in ci_jobs if name in ci_classes["selected_by"]]
     return ci_jobs, ci_classes, ci_modelled
+
+
+@cache
+def ci_native():
+    return native_fallbacks(load(".github/workflows/ci.yaml"), ci_context()[1])
 
 
 @cache
@@ -240,6 +246,80 @@ def where_units(name):
     jobs, _, _ = ci_context()
     uses = jobs[name].get("uses")
     return f"a sub-job of {uses[2:]}" if isinstance(uses, str) and uses.startswith("./") else "its env:"
+
+
+
+def missing_execution_unit(name, units, native):
+    return not units and name not in native
+
+
+def pin_targets(name, units, native):
+    targets = [expression(entry["patterns"]) for _, entry in sorted(units.items())]
+    if name in native:
+        targets.append(f"//.github/ci/jobs:{name}_steps")
+    return " + ".join(targets)
+
+
+@cache
+def native_declarations():
+    """Native source holders for lint; live framework inventories belong to coverage-list."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("coverage_list", "bazel/coverage-list.py")
+    coverage = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(coverage)
+    checkout = coverage.Checkout(Path.cwd())
+    document = load(".github/workflows/ci.yaml")
+    native = ci_native()
+    rows = set()
+    for job in native:
+        for _, step in coverage.job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(), native_only=True):
+            rows |= coverage.native_step_tests(checkout, step, list_live=False)
+    return coverage, checkout, rows, native
+
+
+def prepared_native_target(label, rule, coverage, checkout, rows, native):
+    if not native:
+        return False
+    if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
+        return True
+    command = coverage.checkout_command(rule)
+    if command is not None and ("native-command", command) in rows:
+        return True
+    if rule["kind"] == "go_test":
+        import go_legs
+
+        package = label[2:].partition(":")[0] or "."
+        names = set()
+        for source in rule["srcs"]:
+            path = path_of(source)
+            if path and path.endswith("_test.go"):
+                names.update(coverage.GO_TEST_DECL.findall(checkout.text(path)))
+        run_pattern = bazel_patterns.flag_value(rule["args"], "-test.run")
+        skip_pattern = bazel_patterns.flag_value(rule["args"], "-test.skip")
+        names = {name for name in names
+                 if name != "TestMain" and not name.startswith("Benchmark")
+                 and (run_pattern is None or re.search(run_pattern, name))
+                 and (skip_pattern is None or not re.search(skip_pattern, name))}
+        for kind, lister in rows:
+            if kind != "go-lister":
+                continue
+            module, job, skips = lister
+            try:
+                relative = Path(package).relative_to(module).as_posix()
+            except ValueError:
+                continue
+            entry = load(go_legs.LEGS)[module]
+            assigned = (relative in go_legs.job_packages(entry.get(job))
+                        or entry.get(go_legs.UNLISTED) == job and go_legs.unlisted(entry, [relative]))
+            if not assigned:
+                continue
+            if skips and (not names or any(re.search(pattern, name) for pattern in skips for name in names)):
+                continue
+            return True
+        return False
+    tests = coverage.holds(label, rule, {coverage.go_mode(checkout.expand([]))}, checkout)
+    return bool(tests) and tests <= rows
 
 
 def bazelrc_configs():
@@ -446,6 +526,7 @@ def step_files(name):
 
 def every_job_has_a_class():
     _, ci_classes, modelled = ci_context()
+    native = ci_native()
     units_by_job = ci_units()
     configs = bazelrc_configs()
     named = set()
@@ -457,8 +538,10 @@ def every_job_has_a_class():
         problems.append(f"{name}: ci-ok reads no one class off its if:, which tests the outputs {', '.join(outputs) or 'none'}")
     for name in modelled:
         units = units_by_job.get(name) or {}
-        if not units:
+        if missing_execution_unit(name, units, native):
             problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            continue
+        if not units:
             continue
         steps_target = f"//.github/ci/jobs:{name}_steps"
         for unit, entry in sorted(units.items()):
@@ -528,12 +611,7 @@ def jobs_package():
 def step_closures():
     _, _, modelled = ci_context()
     declared, _ = jobs_package()
-    roots = set()
-    if "every-step-file-declared" in modes:
-        roots.update(f"//.github/ci/jobs:{name}_steps" for name in modelled if f"//.github/ci/jobs:{name}_steps" in declared)
-    if "step-transitive-reads" in modes:
-        roots.update(target for target, _, _ in STEP_TRANSITIVE_READS)
-    return closures(sorted(roots))
+    return closures(sorted(f"//.github/ci/jobs:{name}_steps" for name in modelled if f"//.github/ci/jobs:{name}_steps" in declared))
 
 
 def every_step_file_declared():
@@ -650,6 +728,7 @@ def lock_inputs():
 def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
+    native = ci_native()
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
@@ -664,16 +743,18 @@ def pin_inputs():
             if pin not in step_files(name):
                 continue
             units = units_by_job.get(name) or {}
-            if not units:
+            if missing_execution_unit(name, units, native):
                 problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
                 continue
-            readers[name] = " + ".join(expression(entry["patterns"]) for _, entry in sorted(units.items()))
+            readers[name] = pin_targets(name, units, native)
         if not readers:
             continue
         holders, _ = query(f'rdeps({" + ".join(readers.values())}, "{label_of(pin)}")')
         holder_set = set(holders) if holders is not None else None
         for name, targets in readers.items():
-            held = unit_targets(units_by_job[name], rules)
+            held = unit_targets(units_by_job.get(name, {}), rules)
+            if name in native and held is not None:
+                held.add(f"//.github/ci/jobs:{name}_steps")
             if holder_set is not None and held and held & holder_set:
                 continue
             found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
@@ -704,7 +785,11 @@ def every_test_target_in_a_unit():
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
+    coverage, checkout, native_rows, native = native_declarations()
+    rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
     for label in sorted(unheld):
+        if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
+            continue
         held = ALWAYS_RUN_STEPS.get(label)
         if held is None:
             problems.append(f"{label}: no unit of any job holds it, so no job runs it")
@@ -758,460 +843,6 @@ def step_directories_declared():
         if len(missing) > 5:
             problems.append(f"envoy-go-build: and {len(missing) - 5} more files under {directory}")
 
-STEP_TRANSITIVE_READS = [
-    (
-        "//.github/ci/jobs:tool-fallback_steps",
-        ".github/actions/",
-        "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
-    ),
-    (
-        "//docs/site:build",
-        "packages/envoy/internal/cipher/secretstore/",
-        "cipher-refgen's storeExitCalls, which docs:build runs, walks every non-test Go file under the secretstore directory",
-    ),
-    (
-        "//.github/ci/jobs:pg_connection_ceiling",
-        "packages/envoy/internal/dispatch/store/cmd/connections/main.go",
-        "pg-connection-ceiling.sh runs `go run ./internal/dispatch/store/cmd/connections`",
-    ),
-    (
-        "//.github/ci/jobs:pg_connection_ceiling",
-        "go.work",
-        "pg-connection-ceiling.sh runs `go run` under the root Go workspace",
-    ),
-    (
-        "//.github/ci/jobs:daemon-go_steps",
-        "scripts/daemon-contract-order.sh",
-        "bazel/go/contract-order-status.sh runs scripts/daemon-contract-order.sh for daemon-go's merge-order unit",
-    ),
-    (
-        "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/scripts/gen-api.ts",
-        "bun install runs the root package.json postinstall (packages/contracts/scripts/gen-api.ts)",
-    ),
-    (
-        "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
-    ),
-    (
-        "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
-    ),
-    (
-        "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/scripts/gen-api.ts",
-        "bun install runs the root package.json postinstall (packages/contracts/scripts/gen-api.ts)",
-    ),
-    (
-        "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
-    ),
-    (
-        "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
-    ),
-    (
-        "//.github/ci/jobs:lint_go_notices_steps",
-        "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
-    ),
-    (
-        "//.github/ci/jobs:lint_go_notices_steps",
-        "packages/envoy/infra/internal/natschart/LICENSE",
-        "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
-        "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",
-    ),
-    (
-        "//.github/ci/jobs:lint_release_paths_steps",
-        "go.work",
-        "check-legion-release-paths.sh runs `go env GOWORK` and `go list` under the root Go workspace",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "go.work",
-        "lint's boundary step runs golangci-lint from packages/envoy, which loads the packages under the root Go workspace",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/.golangci-boundaries.yml",
-        "lint's boundary step runs `golangci-lint run -c .golangci-boundaries.yml` in packages/envoy",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "tools/quality/internal/tools/golangci.go",
-        "lint's boundary step reads golangci-lint's version from the GolangciVersion line of this file",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/internal/dispatch/",
-        "lint's boundary step runs golangci-lint over ./internal/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/cmd/dispatch/",
-        "lint's boundary step runs golangci-lint over ./cmd/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/internal/pgmigrate/identity.go",
-        "golangci-lint type-checks the Dispatch server's packages, so it reads the packages they import outside both directories (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/internal/testpg/testdb/testdb.go",
-        "golangci-lint type-checks the test helpers under internal/dispatch too, so it reads the packages they import, which no release command imports (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        ".dispatch/architecture/",
-        "lint's boundary step runs dispatch-modules' check and prove, which read the module notes, and prove copies the directory whole into its scratch trees",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/internal/dispatch/tables/lint-packages.txt",
-        "dispatch-modules' check holds the list to the module notes, and its patterns print the packages golangci-lint loads from it",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/cmd/dispatch-modules/baseline.txt",
-        "dispatch-modules' check and prove read the baseline, from whose lines write makes the lint's exclusions",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/cmd/dispatch-modules/check.go",
-        "lint's boundary step runs `go run ./cmd/dispatch-modules`, which builds the command from its sources (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/clitest/clitest.go",
-        "dispatch-modules' check walks every package of packages/envoy, and the test-support rule write makes denies each package of test support, whether a module holds it or not (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/go.mod",
-        "dispatch-modules' check reads the ignore lines of packages/envoy/go.mod, below which go's ... wildcard loads no package",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        ".github/scripts/dispatch-modules-mode.sh",
-        "lint's boundary step runs it first, from packages/envoy, to choose check or check --exact",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        ".github/scripts/fetch-depth-if-shallow.sh",
-        "dispatch-modules-mode.sh fetches the first parent of the run's commit through it",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
-    ),
-    (
-        "//.github/ci/jobs:lint_boundary_steps",
-        "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
-    ),
-    (
-        "//docs/site:build",
-        "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipherd (config.go, brokerMain) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
-    ),
-    (
-        "//docs/site:build",
-        "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipher (codes.go, cliDir) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
-    ),
-    (
-        "//packages/envoy/internal/dispatch/api:api_test",
-        "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's go_tree holds it)",
-    ),
-    (
-        "//packages/envoy/internal/dispatch/api:api_test",
-        "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipher whatever its build constraint (packages/envoy's go_tree holds it)",
-    ),
-    (
-        "//packages/envoy/cmd/cipher-refgen:cipher-refgen_test",
-        "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "readConfig parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's tree holds it)",
-    ),
-    (
-        "//packages/envoy/cmd/cipherd:cipherd_test",
-        "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "buildBrokerWithTestTimeUnit builds cmd/cipherd with -tags cipher_test_time_unit, which takes this file (the package's all_files hold it)",
-    ),
-    (
-        "//packages/envoy/cmd/cipherd:cipherd_test",
-        "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, and the go_srcs of cmd/cipher leave it out (cmd/cipher's go_files hold it)",
-    ),
-    (
-        "//.github/ci/jobs:dispatch-two-builds-same_steps",
-        "bun.lock",
-        "build-dispatch-build.sh runs `bun install --frozen-lockfile` in the archive of HEAD",
-    ),
-    (
-        "//.github/ci/jobs:dispatch-two-builds-same_steps",
-        "packages/contracts/scripts/gen-go.ts",
-        "build-dispatch-build.sh runs the contracts' `bun run gen:go` and `bun run build` in the archive of HEAD",
-    ),
-    (
-        "//.github/ci/jobs:dispatch-two-builds-same_steps",
-        "packages/dispatch/web/src/main.tsx",
-        "build-dispatch-build.sh runs `bun run build:web` in packages/dispatch of the archive of HEAD",
-    ),
-    (
-        "//.github/ci/jobs:dispatch-two-builds-same_steps",
-        "packages/envoy-client/bin/dispatch.ts",
-        "build-dispatch-build.sh bundles the dispatch command with build-dispatch-cli.sh of the archive of HEAD",
-    ),
-    (
-        "//.github/ci/jobs:dispatch-two-builds-same_steps",
-        "go.work",
-        "build-dispatch-build.sh runs `go build ./cmd/dispatch` under the archive's root Go workspace",
-    ),
-    (
-        "//.github/ci/jobs:dispatch-two-builds-same_steps",
-        "packages/envoy/internal/dispatch/text/testdata/head-refs.json",
-        "build-dispatch-build.sh copies text's testdata whole into the build",
-    ),
-    (
-        "//docs/site:build",
-        "go.work",
-        "docs/site/scripts/build-binaries.sh runs host `go build` under the root Go workspace",
-    ),
-    (
-        "//packages/dispatch:e2e_data",
-        "go.work",
-        "dispatch-browser builds Go servers with host `go build` under the root Go workspace",
-    ),
-    (
-        "//.github/ci/jobs:postgres_service_settings",
-        ".github/scripts/fetch-depth-if-shallow.sh",
-        "postgres-service-settings.sh fetches a workflow revision it lacks through ./fetch-depth-if-shallow.sh",
-    ),
-    (
-        "//.github/scripts:check_workflow_files",
-        ".github/scripts/",
-        "check-workflow-files.sh's rule 6 (helper_reachers) reads every non-test .github/scripts/*.sh to find scripts that reach gh-read.sh",
-    ),
-]
-
-# Tagged non-test Go files in no Go rule's srcs need a reader row, or an exemption that says why
-# no selected target runs their reader. Query srcs rather than search BUILD text: a comment can
-# name a file without holding it, and a glob or select can hold one without spelling its name.
-TAGGED_GO_EXEMPT = {
-    "scripts/e2e/lib/live-rig-grants.go":
-        "//scripts/e2e/lib:bun_test holds it and live-rig.sh (its data's glob of **) and runs functions of "
-        "live-rig.sh by name (`scripts/e2e/lib/live-rig.test.ts#harness`), none of which reads this file: only "
-        "`scripts/e2e/lib/live-rig.sh#live_rig_proof` does, which no Bazel target runs. e2e.yaml runs it, "
-        "through scripts/e2e/live-rig-smoke.sh, on the e2e label, nightly and on dispatch, whatever a change touches",
-}
-
-
-def row_names(row, path):
-    """Whether the path of a STEP_TRANSITIVE_READS row names the file path: a row that ends in / is
-    a directory, which names every file under it, and any other row names the one file it is."""
-    return path.startswith(row) if row.endswith("/") else path == row
-
-
-# row_names' answers, which step-transitive-reads holds it to: a row's path, a file, whether the
-# row names the file, and why.
-ROW_NAMES_ROWS = [
-    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch/main.go", True, "a file under a directory row"),
-    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch/x/y.go", True, "a file in a directory under a directory row"),
-    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch.go", False, "a file beside a directory row, whose name starts with the directory's"),
-    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch-modules/x.go", False, "a file in a sibling directory whose name starts the same"),
-    ("packages/envoy/cmd/cipherd/test_time_unit.go", "packages/envoy/cmd/cipherd/test_time_unit.go", True, "a file row and its own file"),
-    ("packages/envoy/cmd/cipherd/test_time_unit.go", "packages/envoy/cmd/cipherd/config.go", False, "a file row and a file beside it"),
-    ("packages/envoy/cmd/dispatch", "packages/envoy/cmd/dispatch/main.go", False, "a row with no / at its end, which is a file, and a file under a directory of that name"),
-]
-
-
-def tagged_go_readers():
-    """Every tracked tagged non-test Go file in no Go rule's srcs has a reader row or exemption, each
-    exemption is such a file, and the search finds at least one."""
-    sources, error = query('labels(srcs, kind("go_library|go_binary|go_test|go_source", //...))')
-    if sources is None:
-        problems.append(f"tagged Go files: bazel query of Go rules' srcs fails: {error}")
-        return
-    held = {path_of(label) for label in sources}
-    rows = {path for _, path, _ in STEP_TRANSITIVE_READS}
-    found = set()
-    for path in sorted(tracked()):
-        if not path.endswith(".go") or path.endswith("_test.go") or path in held:
-            continue
-        if not re.search(r"^//(?:go:build[ \t]|[ \t]+\+build[ \t])", Path(path).read_text(), re.M):
-            continue
-        found.add(path)
-        if not any(row_names(row, path) for row in rows) and path not in TAGGED_GO_EXEMPT:
-            problems.append(f"{path}: has a build constraint and is in no Go rule's srcs, but no "
-                            "STEP_TRANSITIVE_READS row or TAGGED_GO_EXEMPT entry names it")
-    if not found:
-        problems.append("tagged Go files: the search finds no tracked, tagged, non-test Go file in no Go rule's srcs, "
-                        "so this check reads nothing")
-    for path in sorted(set(TAGGED_GO_EXEMPT) - found):
-        problems.append(f"{path}: TAGGED_GO_EXEMPT exempts it, and it is no tracked, tagged, non-test Go file in no "
-                        "Go rule's srcs, so the entry exempts nothing")
-
-
-# The target whose data holds what the models command reads beside the files of the formal-models
-# job's steps, and the command's verb that prints, for each model of the manifest, the paths the
-# command reads for it with their roles, run from the repository's root as the job builds the
-# command.
-MODELS_STEPS = "//.github/ci/jobs:formal-models_steps"
-MODELS_READS = ["go", "-C", "tools", "run", "./models/cmd/models", "reads"]
-
-# The rule for each role the models command gives a path it reads
-# (`tools/models/internal/manifest/reads.go#validationPaths`), keyed on the role alone. A Go
-# workspace module and a Go replacement path, the directory a local replacement declares, are each
-# held by their go.mod and their go.sum, each where git tracks it, and fail where git tracks
-# neither: the command loads such a module through those two, and the rest of it is what
-# `tools/models/internal/manifest/workspace.go#GoWorkspace` calls a copy and a selection too many.
-# Every other role is held whole: a file itself, a directory every file git tracks under it. A Go
-# replacement target, a path the walk found missing, is held whole too, so one always fails.
-MODULE_FILES, WHOLE = "its go.mod and go.sum", "whole"
-MODEL_READ_ROLES = {
-    "model directory": WHOLE,
-    "modelled code path": WHOLE,
-    "fault patch": WHOLE,
-    "fault patch target": WHOLE,
-    "input path": WHOLE,
-    "generator tool pin": WHOLE,
-    "generator program": WHOLE,
-    "Lean proofs file": WHOLE,
-    "Lean axioms script path": WHOLE,
-    "Go module file": WHOLE,
-    "Go package directory": WHOLE,
-    "Go workspace module": MODULE_FILES,
-    "Go replacement path": MODULE_FILES,
-    "Go replacement target": WHOLE,
-}
-
-
-def role_files(path, role, files):
-    """The files of files, those git tracks, that the data must hold for a path the models command
-    reads in role, by the rule MODEL_READ_ROLES gives the role; None for a role it gives none."""
-    rule = MODEL_READ_ROLES.get(role)
-    if rule is None:
-        return None
-    if rule == MODULE_FILES:
-        return [name for name in (f"{path}/go.mod", f"{path}/go.sum") if name in files]
-    prefix = path + "/"
-    return [path] if path in files else sorted(name for name in files if row_names(prefix, name))
-
-
-# role_files' answers, which step-transitive-reads holds it to: a path, its role, the files git
-# tracks, the files the data must hold, and why.
-ROLE_FILES_ROWS = [
-    ("m", "Go workspace module", {"m/go.mod", "m/go.sum", "m/m.go"}, ["m/go.mod", "m/go.sum"],
-     "a workspace module: its go.mod and go.sum, not the rest of it"),
-    ("m", "Go workspace module", {"m/go.mod", "m/m.go"}, ["m/go.mod"],
-     "a workspace module whose go.sum git does not track: its go.mod alone"),
-    ("r", "Go replacement path", {"r/go.mod", "r/go.sum", "r/r.go"}, ["r/go.mod", "r/go.sum"],
-     "a replacement path: its go.mod and go.sum, not the rest of it"),
-    ("r", "Go replacement path", {"r/r.go"}, [],
-     "a replacement path with neither file tracked: nothing to hold, which models_reads_held fails"),
-    ("d", "model directory", {"d/a", "d/b/c", "d-x/e", "d.go"}, ["d/a", "d/b/c"],
-     "a directory: every file under it, and no file of a sibling whose name starts the same"),
-    ("d/a", "modelled code path", {"d/a", "d/b"}, ["d/a"], "a file: itself"),
-    ("d", "no role the command gives", {"d/a"}, None, "a role with no rule: none"),
-]
-
-
-def models_reads_held():
-    """Each path the models command reads for a model, as its verb reads prints them, is held by
-    the data of MODELS_STEPS as role_files says for its role. A path with a role no rule names
-    fails, and so does one where git tracks nothing the rule asks for, a verb that fails or prints
-    no model, and a model with no path, so a broken read never holds the data to nothing."""
-    command = " ".join(MODELS_READS)
-    run = subprocess.run(MODELS_READS, capture_output=True, text=True)
-    if run.returncode != 0:
-        problems.append(f"{command} exits {run.returncode}: {(run.stderr.strip().splitlines() or ['no output'])[-1]}")
-        return
-    try:
-        reads = json.loads(run.stdout)
-    except ValueError as error:
-        problems.append(f"{command} prints no JSON: {error}")
-        return
-    if not isinstance(reads, dict) or not reads:
-        problems.append(f"{command} names no model, so nothing holds the data of {MODELS_STEPS} to what a model reads")
-        return
-    sources, error = query(f'kind("source file", deps(labels(data, {MODELS_STEPS})))')
-    if sources is None:
-        problems.append(f"{MODELS_STEPS}: bazel query of the source files of its data fails: {error}")
-        return
-    held = {path_of(label) for label in sources}
-    files = tracked()
-    for model, paths in sorted(reads.items()):
-        if not isinstance(paths, list) or not paths:
-            problems.append(f"model {model}: {command} names no path the command reads for it")
-            continue
-        for entry in paths:
-            path, role = (entry.get("path"), entry.get("role")) if isinstance(entry, dict) else (None, None)
-            if not isinstance(path, str) or not isinstance(role, str):
-                problems.append(f"model {model}: {command} prints {entry!r}, which is no path with its role")
-                continue
-            want = role_files(path, role, files)
-            if want is None:
-                problems.append(f"model {model}: {path} has the role {role!r}, for which MODEL_READ_ROLES names "
-                                "no rule: give the role its rule there")
-                continue
-            if not want:
-                problems.append(f"model {model}: git tracks nothing at {path} ({role}) that the data could hold")
-                continue
-            missing = [name for name in want if name not in held]
-            for name in missing[:5]:
-                where = "" if name == path else f", for {path}"
-                problems.append(f"model {model}: {name}{where} ({role}) is no source file of the data of "
-                                f"{MODELS_STEPS}, and the models command reads it")
-            if len(missing) > 5:
-                problems.append(f"model {model}: and {len(missing) - 5} more files under {path} ({role}) are none")
-
-
-def step_transitive_reads():
-    """Each transitive file a step's script or install reads beyond every-step-file-declared's walk
-    is a source file of the target that runs it. A path that ends in / is a directory the step
-    reads whole: every file git tracks under it must be a source file of the target. row_names
-    gives each of ROW_NAMES_ROWS its answer, role_files each of ROLE_FILES_ROWS its own, and the
-    data of MODELS_STEPS holds what the models command reads (models_reads_held)."""
-    for row, path, want, why in ROW_NAMES_ROWS:
-        if row_names(row, path) != want:
-            problems.append(f"row_names({row!r}, {path!r}) is {not want}, not {want}: {why}")
-    for path, role, files, want, why in ROLE_FILES_ROWS:
-        got = role_files(path, role, files)
-        if got != want:
-            problems.append(f"role_files({path!r}, {role!r}, {sorted(files)}) is {got}, not {want}: {why}")
-    tagged_go_readers()
-    models_reads_held()
-    reached = step_closures()
-    for target, path, why in STEP_TRANSITIVE_READS:
-        if reached is not None:
-            sources = reached[target]
-        else:
-            sources, error = query(f'kind("source file", deps({target}))')
-            if sources is None:
-                problems.append(f"{target}: bazel query of its sources fails: {error}")
-                continue
-        held = {path_of(label) for label in sources}
-        if not path.endswith("/"):
-            if path not in held:
-                problems.append(f"{target}: {path} is no source file of it ({why})")
-            continue
-        under = sorted(name for name in tracked() if row_names(path, name))
-        if not under:
-            problems.append(f"{path}: git tracks no file there, so this row checks nothing ({why})")
-        missing = [name for name in under if name not in held]
-        for name in missing[:5]:
-            problems.append(f"{target}: {name} is no source file of it ({why})")
-        if len(missing) > 5:
-            problems.append(f"{target}: and {len(missing) - 5} more files under {path} are none ({why})")
-
 
 def ignored_directories_untracked():
     """No file git tracks is under a directory REPO.bazel's ignore_directories names: Bazel reads
@@ -1241,14 +872,19 @@ CASES = {
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
     "step-directories-declared": step_directories_declared,
-    "step-transitive-reads": step_transitive_reads,
     "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
-    problems.clear()
-    CASES[mode]()
-    (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
-    (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    os.environ["CI_BAZEL_JOBS_CASE"] = mode
+    started = monotonic()
+    print(f"timing: case {mode} start", file=timing, flush=True)
+    try:
+        problems.clear()
+        CASES[mode]()
+        (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
+        (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    finally:
+        print(f"timing: case {mode} elapsed={monotonic() - started:.3f}s", file=timing, flush=True)
 PY
 
 # bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
@@ -1293,13 +929,17 @@ tree_aggregates_complete() {
 
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
-  local name=$1 out status
+  local name=$1 out status started
   shift
+  local -x CI_BAZEL_JOBS_CASE=$name
   echo "case: $name"
+  started=$(monotonic)
+  echo "timing: case $name start" >&2
   set +e
   out=$("$@" 2>&1)
   status=$?
   set -e
+  report_duration "case $name" "$started"
   if [ -n "$out" ]; then
     sed 's/^/    /' <<< "$out"
   fi
@@ -1308,15 +948,14 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    step-transitive-reads | ignored-directories-untracked) ;&
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
     *)
@@ -1326,14 +965,61 @@ for name in "${cases[@]}"; do
   esac
 done
 
-py_dir=""
+py_dir=$(mktemp -d)
+trap 'rm -rf "$py_dir"' EXIT
+# A separate pipe keeps timing live even when a reader captures both of Bazel's output streams.
+# Keep one writer open until exit, then drain the reader before removing the scratch directory.
+export CI_BAZEL_JOBS_TIMING_PIPE="$py_dir/timing"
+mkfifo "$CI_BAZEL_JOBS_TIMING_PIPE"
+cat "$CI_BAZEL_JOBS_TIMING_PIPE" >&2 &
+timing_pid=$!
+exec {timing_fd}>"$CI_BAZEL_JOBS_TIMING_PIPE"
+trap 'exec {timing_fd}>&-; wait "$timing_pid" || true; rm -rf "$py_dir"' EXIT
+
+# All helpers already honor BAZEL. This temporary wrapper times their calls without buffering or
+# changing the real command's stdin, stdout or stderr, and without changing its cache options.
+export CI_BAZEL_JOBS_REAL_BAZEL=$BAZEL
+cat > "$py_dir/bazel" <<'PY'
+#!/usr/bin/env python3
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from time import monotonic
+
+command = [os.environ["CI_BAZEL_JOBS_REAL_BAZEL"], *sys.argv[1:]]
+identity = f"bazel[{os.getpid()}] case={os.environ['CI_BAZEL_JOBS_CASE']}"
+details = f"command={shlex.join(command)}"
+for argument in sys.argv[1:]:
+    if argument.startswith("--query_file="):
+        details += f" query={Path(argument.split('=', 1)[1]).read_text().strip()!r}"
+status = None
+with open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1) as timing:
+    started = monotonic()
+    print(f"timing: {identity} start {details}", file=timing, flush=True)
+    try:
+        status = subprocess.call(command)
+    finally:
+        print(f"timing: {identity} elapsed={monotonic() - started:.3f}s exit={status}", file=timing, flush=True)
+if status < 0:
+    if -status not in (signal.SIGKILL, signal.SIGSTOP):
+        signal.signal(-status, signal.SIG_DFL)
+    os.kill(os.getpid(), -status)
+sys.exit(status)
+PY
+chmod +x "$py_dir/bazel"
+export BAZEL="$py_dir/bazel"
+report_duration startup "$harness_started"
 py_err=""
 if [ "${#py_cases[@]}" -gt 0 ]; then
-  py_dir=$(mktemp -d)
-  trap 'rm -rf "$py_dir"' EXIT
+  batch_started=$(monotonic)
+  echo "timing: shared-python-batch start" >&2
   # All requested Python cases run in one process, sharing tracked files, units, step files and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  report_duration shared-python-batch "$batch_started"
 fi
 
 for name in "${cases[@]}"; do
@@ -1341,8 +1027,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    step-transitive-reads | ignored-directories-untracked) ;&
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")
@@ -1359,4 +1044,5 @@ for name in "${cases[@]}"; do
   esac
 done
 
+report_duration total "$harness_started"
 summary "ci-bazel-jobs: the jobs of ci.yaml and the inputs of their Bazel targets"

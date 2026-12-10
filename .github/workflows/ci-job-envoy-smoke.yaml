@@ -35,6 +35,7 @@ env:
 
 jobs:
   envoy-smoke:
+    name: envoy-smoke-share
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -117,6 +118,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: smoke-image
@@ -125,17 +127,24 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
         run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
-      # be determined, and the listing shows the image ships both files.
+      # be determined, and the listing shows the image ships both files. The grep prints the
+      # section of the notices that holds ce-noslop's MIT license, which ships because
+      # envoy-dispatch embeds ce-noslop's plain-words rules
+      # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE), and fails the
+      # step when no line of the notices names ce-noslop.
       - name: List the image's third-party notices
-        run: >-
-          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
-          /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+        run: |
+          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+          docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: smoke
@@ -146,6 +155,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: heldport-image
@@ -191,6 +201,7 @@ jobs:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: pulumi-host

@@ -29,6 +29,7 @@ on:
 
 jobs:
   broker-client:
+    name: broker-client-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -50,6 +51,7 @@ jobs:
       - name: Run the reached broker client targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-client
           changes: ${{ inputs.ci-ok-changes }}
           unit: broker-client

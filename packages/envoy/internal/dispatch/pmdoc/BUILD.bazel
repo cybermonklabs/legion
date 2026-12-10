@@ -47,12 +47,14 @@ go_library(
         "lines.go",
         "linkify.go",
         "list_spacing.go",
+        "logged_error.go",
         "manifest.go",
         "markers.go",
         "marks.go",
         "multiblock.go",
         "nesting.go",
         "node.go",
+        "node_exchange.go",
         "panic.go",
         "parse.go",
         "pointers.go",
@@ -66,6 +68,7 @@ go_library(
         "refusals.go",
         "removal.go",
         "render.go",
+        "render_html_line.go",
         "render_inline.go",
         "render_list_spacing.go",
         "render_scope.go",
@@ -138,6 +141,7 @@ go_test(
         "differential_gate_test.go",
         "differential_test.go",
         "directive_fence_test.go",
+        "directive_like_text_test.go",
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
@@ -162,11 +166,14 @@ go_test(
         "footnotes_test.go",
         "fragment_test.go",
         "frozen_test.go",
+        "hard_break_before_html_grid_test.go",
+        "hard_break_before_html_test.go",
         "headline_tags_test.go",
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
+        "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
         "linkify_test.go",
@@ -176,6 +183,7 @@ go_test(
         "mark_name_test.go",
         "multiblock_test.go",
         "nesting_test.go",
+        "node_exchange_test.go",
         "node_test.go",
         "node_token_test.go",
         "nonfinite_json_test.go",
@@ -205,10 +213,12 @@ go_test(
         "render_test.go",
         "render_written_test.go",
         "renderer_version_test.go",
+        "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
+        "sublist_opening_with_a_block_test.go",
         "table_test.go",
         "tasks_test.go",
         "timed_row_test.go",
@@ -240,7 +250,9 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+    ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -256,6 +268,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
@@ -361,11 +374,13 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its render, named in their data.
+# compares with its render, named in their data. scripts/gen-go.test.ts copies schema/blocks.json
+# into the web stage's tree it runs gen:go in.
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "schema/blocks.json",
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",
@@ -375,12 +390,17 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, and the fixture table tests/live-headless-parity.test.ts holds the editor's
-# reading to.
+# the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
+# grid for tests/hard-break-before-html.test.ts, and the directive-like text table for
+# tests/directive-like-text.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["schema/**"]) + ["testdata/fixtures.json"],
+    srcs = glob(["schema/**"]) + [
+        "testdata/directive-like-text.json",
+        "testdata/fixtures.json",
+        "testdata/hard-break-before-html-grid.json",
+    ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 

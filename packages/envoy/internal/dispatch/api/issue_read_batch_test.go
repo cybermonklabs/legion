@@ -142,7 +142,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 // sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
 // answers (issueDetail). loadArtifacts and queryOwnerAsks send the same queueArtifactDetails and
-// queueAskDetails the read queues, so the comparison checks how readIssue puts its two batches
+// queueAskReadDetails the read queues, so the comparison checks how readIssue puts its two batches
 // and its answer together, not those detail statements themselves. The read it is compared with
 // sends no `Dispatch-Trees` header, so neither path carries a display tree.
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
@@ -201,6 +201,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueCommentCountStatement, issue.Key).Scan(&comments); err != nil {
 		t.Fatalf("count the issue's comments: %v", err)
 	}
+	count := counts[issue.Key]
 	recorder := httptest.NewRecorder()
 	WriteJSON(recorder, http.StatusOK, issueDetail{
 		Issue:             issue,
@@ -212,7 +213,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
 		Children:          children,
 		DesignGates:       gates,
-		ReferencedByCount: counts[issue.Key],
+		ReferencedByCount: &count,
 	})
 	return recorder.Body.Bytes()
 }
@@ -756,7 +757,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	served := directServer(deps)
 	ctx := context.Background()
 
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -764,7 +765,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -773,7 +774,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {

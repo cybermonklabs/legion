@@ -5,8 +5,11 @@
 # scripts/daemon-contract-order.sh --stamp HEAD prints them, which
 # //packages/daemon/internal/api:api_merge_order_test links into api.contractOrder (x_defs), as a
 # release build links it. The unit's job fetches main's history first; a shallow clone fails here,
-# and Bazel fails the build with this script.
+# and Bazel fails the build with this script. scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-echo "STABLE_DAEMON_CONTRACT_ORDER $(bash scripts/daemon-contract-order.sh --stamp HEAD)"
+# The assignment stands alone so that set -e ends this script when the order script fails: inside
+# an argument of printf or echo, its failure would leave the key with an empty value and exit 0.
+order=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
+printf 'STABLE_DAEMON_CONTRACT_ORDER %s\n' "$order"

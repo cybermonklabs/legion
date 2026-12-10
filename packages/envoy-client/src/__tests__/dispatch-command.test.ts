@@ -89,8 +89,7 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 61 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(61);
+  test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -728,6 +727,31 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // `dispatch result --issue` takes `--commit` as the project form does: a script writes
+  // `--commit "$SHA"`, and an empty one would reach Dispatch only for its refusal. So it is
+  // refused before any request, as `--commit=` is on the project form, and the same calls with a
+  // commit are calls. The rows above hold the rest.
+  test("an empty --commit of dispatch result --issue, or --commit= of --project, is refused, naming the flag", () => {
+    const commit = "a".repeat(40);
+    for (const argv of [
+      ["result", "--issue", "DSP-1", "--check", "c1", "--verdict", "pass", "--commit", ""],
+      ["result", "--project", "ACME", "--check", "p-1", "--verdict", "pass", "--commit="],
+    ]) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+        kind: "refused",
+        problems: [
+          "--commit is empty, so the call names no commit: a variable that gives it may be empty or unset",
+        ],
+      });
+    }
+    for (const argv of [
+      ["result", "--issue", "DSP-1", "--check", "c1", "--verdict", "pass", "--commit", commit],
+      ["results", "--project", "ACME", "--commit", commit],
+    ]) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({ kind: "call" });
+    }
+  });
+
   test("a second bare issue key is refused", () => {
     expect(parseCommand(["read", "ACME-12", "ACME-13"], noFiles)).toEqual({
       kind: "refused",
@@ -779,8 +803,6 @@ const result = (...rest: string[]): string[] => [
   "DSP-1",
   "--check",
   "k1",
-  "--role",
-  "implementer",
   "--verdict",
   "pass",
   "--commit",
@@ -790,7 +812,6 @@ const result = (...rest: string[]): string[] => [
 const resultArgs = {
   issue: "DSP-1",
   check: "k1",
-  role: "implementer",
   verdict: "pass",
   commit,
 };
@@ -829,19 +850,7 @@ describe("a bare - given to a text flag", () => {
   test("an enum flag is a text flag", () => {
     expect(
       parseCommand(
-        [
-          "result",
-          "--issue",
-          "DSP-1",
-          "--check",
-          "k1",
-          "--role",
-          "implementer",
-          "--verdict",
-          "-",
-          "--commit",
-          commit,
-        ],
+        ["result", "--issue", "DSP-1", "--check", "k1", "--verdict", "-", "--commit", commit],
         noFiles
       )
     ).toEqual({

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -17,11 +17,13 @@ _GO_READS = [
 
 # Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
 # of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
-# modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
+# without one. Four tests of src/ import schemas/dispatch-openapi.json, which the root
+# postinstall assembles; the install of bazel/bun/repositories.bzl runs no postinstall
+# (--ignore-scripts), so the copy assembles it from the committed entries first (GEN_API).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
+    before = GEN_API,
     data = glob(
         ["**"],
         exclude = [
@@ -33,7 +35,6 @@ bun_test(
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
-    git_index = True,
 )
 
 # Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
@@ -70,14 +71,17 @@ bun_script_test(
     script = "check:go",
 )
 
-# The documents and the script every typecheck that runs gen-api.ts reads: it renders the
-# Dispatch API's types (src/dispatch-api*.generated.ts, which git ignores) in the copy.
+# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
+# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
+# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
 filegroup(
     name = "api_documents",
-    srcs = [
-        "schemas/dispatch-openapi.json",
-        "schemas/dispatch-openapi-v2.json",
+    srcs = glob([
+        "schemas/dispatch-openapi/**",
+        "schemas/dispatch-openapi-v2/**",
+    ]) + [
         "scripts/gen-api.ts",
+        "scripts/openapi-files.ts",
     ],
     visibility = ["//visibility:public"],
 )
@@ -96,6 +100,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
     ],
@@ -107,7 +112,9 @@ filegroup(
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -138,7 +145,9 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # test/route-answers.ts reads.
+        ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -146,10 +155,13 @@ filegroup(
 filegroup(
     name = "reads_pi_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # @legion/envoy-client/test/route-answers reads.
+        ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -183,8 +195,8 @@ filegroup(
 # the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
 # modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
 # step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go
-# step reads a part of it at HEAD too: the install's postinstall runs scripts/gen-api.ts over the
-# schemas, and the CLI rows run src/** (//.github/ci/jobs:dispatch_two_builds_go_steps).
+# step reads a part of it at HEAD too: its CLI rows run src/**
+# (//.github/ci/jobs:dispatch_two_builds_go_steps).
 filegroup(
     name = "head_build_inputs",
     srcs = [
@@ -366,10 +378,9 @@ exports_files(
 exports_files(
     [
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi-v2.json",
-        "schemas/dispatch-openapi.json",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
@@ -420,6 +431,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipher:__pkg__",
+    ],
+)
+
+# The test-only minute grammar corpus, read directly by Go and editor behavior tests.
+# keep
+exports_files(
+    ["fixtures/minutes-attribute-values.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/proof-editor:__pkg__",
     ],
 )
 
@@ -556,12 +577,17 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
+# documents (envoy-go-build_steps) and that step's own target
+# (//packages/envoy/cmd/dispatch:openapi_check).
 # keep
 filegroup(
-    name = "files_schemas_dispatch_openapiany_json",
-    srcs = glob(["schemas/dispatch-openapi*.json"]),
+    name = "files_schemas_dispatch_openapiany_all",
+    srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

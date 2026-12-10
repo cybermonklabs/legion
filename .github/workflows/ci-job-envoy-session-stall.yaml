@@ -35,17 +35,18 @@ env:
 
 jobs:
   envoy-session-stall:
+    name: envoy-session-stall-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -78,6 +79,7 @@ jobs:
         //packages/envoy-client:bun_test_dispatch_keyed_resend
         //packages/envoy-client:bun_test_moved_approval_advice
         //packages/envoy-client:bun_test_typed_block_insert
+        //packages/envoy-client:bun_test_retired_document_read
         //packages/envoy-client:bun_test_result_role
         //.github/ci/jobs:envoy-session-stall_steps
     steps:
@@ -85,7 +87,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -115,7 +117,7 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
+      # hold: the Dispatch server (the Dispatch suites), the NATS auth service (the broker
       # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
       # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
       # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
@@ -245,6 +247,7 @@ jobs:
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-session-stall
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-session-stall

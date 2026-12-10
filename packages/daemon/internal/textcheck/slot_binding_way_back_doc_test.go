@@ -4,8 +4,8 @@ import "testing"
 
 // The way back of the release that binds a slot to a review approval stands in two places:
 // the migration's header, which internal/store's TestTheSlotBindingMigrationAndItsWayBack runs,
-// and the guide, which an operator reads at a rollback. Hold the two blocks to one text so the
-// operator runs the SQL the store test checks.
+// and its rollback procedure page, which an operator reads at a rollback. Hold the two blocks to
+// one text so the operator runs the SQL the store test checks.
 func TestTheSlotBindingWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 	const version = 20261201135504
 	const heading = "Rolling back the release that binds an admission slot to a review approval"

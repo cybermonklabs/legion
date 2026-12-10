@@ -54,20 +54,26 @@ queued, and the report reads it through `--repo`. The report takes the worktree 
 its HEAD is the head, and reads its base, the head's first parent, from the object store the two
 trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
 reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
-dependency-cruiser or Knip run, an install into the worktree, in the report's pool. An order that
-held the report behind the Bazel steps would cover only the readers named today, and
-`.github/scripts/harness-pool.sh` holds no entry behind another.
+dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
+When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling
+twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
+An order that held the report behind the Bazel steps would cover only the readers named today,
+and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 ## Why the boundary step ends before the quality report starts
 
-The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint with
-`GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-<version>" go install`, which writes the binary into
-that directory, and runs it. The quality report runs golangci-lint from the same directory
-(`tools/quality/internal/run/env.go#DefaultCache`), and where no binary is there it builds one in a
-staging directory, deletes the directory and renames the staging directory onto it
-(`tools/quality/internal/tools/golangci.go#golangciInstall`). So a report that started during the
-step's install could delete or replace the binary the step then runs, or run one the install had
-not finished writing. Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
+The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint into
+`$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, then runs it.
+It reads `<goversion>` with `go env GOVERSION` and runs `go install` in a staging directory outside
+the repository, both with `GOWORK=off` and an empty `GOFLAGS`.
+This matches the quality report's cache key and Go context
+(`tools/quality/internal/run/env.go#DefaultCache` and
+`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report reuses the binary.
+A version-only directory, or one for another Go version, would not be reused.
+Both installers rename a staging directory into place only after the build succeeds, so the
+cached binary is complete.
+If they ran at once, either could replace that directory before the other starts its binary.
+Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
 temporary directory, and a second run that cannot take it within 5 seconds fails with "parallel
 golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`):
 neither the step nor the report passes `--allow-parallel-runners`. Run at once, the two could fail
@@ -120,3 +126,11 @@ The step runs in the lint job, which runs on every change (ci-ok's `always_run` 
 On a change that touches neither file it costs two file reads.
 The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target `//.github/scripts:check_azure_cli_lock_test` runs in the test job's unit.
 It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+
+## The full-tree Gazelle check
+
+Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on both pull requests and merge groups.
+It does not filter packages by the changed paths and does not write into the checkout.
+A difference or a failed Gazelle command fails lint and therefore ci-ok.
+The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
+The step runs after setup-bazel, with the caches ci-caches.yaml fills, alongside the pooled non-Bazel checks and before their waits.

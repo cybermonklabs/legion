@@ -59,6 +59,7 @@ TREES=(
   packages/envoy/internal/cipher/proxyrules
   packages/envoy/internal/cipher/secretstore
   packages/envoy/internal/dispatch
+  packages/envoy/internal/dispatch/api
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
   packages/envoy/internal/fold
@@ -75,7 +76,8 @@ TREES=(
 )
 
 # The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
-# packages/envoy, for lint's boundary step (//.github/ci/jobs:lint_boundary_steps).
+# packages/envoy, for lint's boundary step (//.github/ci/jobs:lint_boundary_steps), the docs site's
+# build (//docs/site:build), and the tests of internal/dispatch/api.
 GO_TREES=(
   packages/envoy
 )

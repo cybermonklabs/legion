@@ -141,6 +141,7 @@ go_test(
         "private_projects_test.go",
         "production_render_test.go",
         "secret_key_test.go",
+        "seed_mount_test.go",
         "sender_limit_test.go",
         "shell_test.go",
         "tailnet_joined_test.go",

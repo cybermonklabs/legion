@@ -11,13 +11,13 @@ import (
 )
 
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
-// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build for
-// TestAProcessStartedWhileNATSIsDownServesAndConnectsLater, so the builds can run beside the
-// serial tests but not beside each other. Each test takes its binary from cmdtest's memo,
-// waits there for a build still in flight, or builds it itself if it asks first.
-// The returned function waits until every started build has ended.
+// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build shared by the NATS-down
+// and native-receipt smoke tests, then the native-receipt reader when that smoke is selected.
+// The builds run beside the serial tests but not beside each other. Each test takes its binary
+// from cmdtest's memo, waits there for a build still in flight, or builds it itself if it asks
+// first. The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
-	// Without a database URL, both tests skip at storetest.Open before they ask for a binary.
+	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		return func() {}
 	}
@@ -30,20 +30,28 @@ func startDispatchEarlyBuilds() func() {
 			waitNewer = cmdtest.StartBuild(command)
 		}
 	}
-	if !selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") {
+	receiptSmoke := selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke")
+	if !selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") &&
+		!receiptSmoke {
 		return waitNewer
 	}
 	stamped := cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit)
 	// The stamped build starts once the overlay build ends, which can be while a serial test has
 	// set a variable of the process's environment; the environment read here, before any test, is
-	// the one the parallel NATS test reads again once the serial tests have restored it, so both
-	// name the same build.
-	stamped.Env = os.Environ()
+	// the one the parallel tests read again once the serial tests have restored it, so both requests
+	// name the same build. The reader follows the same rule.
+	env := os.Environ()
+	stamped.Env = env
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		waitNewer()
 		cmdtest.StartBuild(stamped)()
+		if receiptSmoke {
+			reader := nativeReceiptReaderCommand()
+			reader.Env = env
+			cmdtest.StartBuild(reader)()
+		}
 	}()
 	return func() { <-done }
 }

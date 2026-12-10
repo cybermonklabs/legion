@@ -30,9 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // personNodesRoute is the one route the node and tuple store adds to the table: a person's own
@@ -51,7 +53,7 @@ var traversalWords = []string{
 // contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
 // in, relative to the repository root, one per version: the module every consumer of /api/v1
 // imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, which every `bun install` renders and git does not hold
+// version's document, rendered by local postinstall or explicit CI generation and not held in git
 // (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
 	contractsModule   = "packages/contracts/src/dispatch-api.ts"
@@ -360,8 +362,9 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // into its document, so a committed document that differs from a fresh render is a table whose
 // shapes nobody published; this test holds that link, and every route below to a path and a
 // method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document by every `bun install` and
-// committed nowhere, so it cannot be left stale beside a table that moved, and
+// `dispatch-api-v2.generated.ts`) is rendered from that document explicitly in CI and by a
+// developer's root postinstall, and committed nowhere, so it cannot be left stale beside a table
+// that moved, and
 // packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
 // every schema of each document, field for field. And the version's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
@@ -423,7 +426,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	t.Helper()
 	documentPath := openAPIDocumentPathOf(version)
 	rendered := renderOpenAPI(t, version)
-	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
+	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
 	}
@@ -722,6 +725,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -768,6 +775,9 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// the relay, which this server has none of (routesNoSeedAnswers).
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		// The reader's words, of both versions: alice reads her own.
+		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
 	}
 }
 
@@ -1547,7 +1557,7 @@ func readsUnchanged(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "An unchanged read", readsUnchangedSpec)
 	// A field whose value is empty is one an answer may leave out, so the comment gives each of
