@@ -62,7 +62,7 @@ check_b1() {
 	expect "applying migration 0060 to a populated pre-change database preserves the granted ordinary request's authority and backfills every applicable per-key field on the pending judge request while leaving automatic companions null"
 	expect "every fixture row of requests, credential_requests, credential_request_events, grants and request_secrets - the ordinary request's and both judged requests' - reads back after 0060 with every column it had before, one PASS or FAIL line a table, and each request's decision_mode is legacy with no aggregate record"
 	expect "TestJudgeKeyRowsAreMigratedAndBackfilled and TestJudgeKeyDecisionsSurvivePartialHandover pass without skips"
-	expect "negative controls that alter a granted request's authority or drop decision_record_id fail TestJudgeKeyRowsAreMigratedAndBackfilled and the populated-schema readback"
+	expect "negative controls that alter a granted request's authority or drop decision_record_id fail TestJudgeKeyRowsAreMigratedAndBackfilled and the populated-schema readback: dropping decision_record_id is refused by the migration's request_secrets_key_terminal constraint, and with that constraint also taken out of the copy it fails the test's own authority assertion"
 	expect "a copy of 0060 that also rewrites the judged grant's decider, applied to a copy of the populated database, fails the requests readback on decided_by alone"
 
 	start_stack
@@ -207,11 +207,22 @@ check_b1() {
 		internal/cipher/store '^TestJudgeKeyRowsAreMigratedAndBackfilled$' 'migration changed existing authority or history' \
 		"negative control (b1): altering a granted request's authority in backfill fails TestJudgeKeyRowsAreMigratedAndBackfilled"
 
-	# 2. Drop the frozen authority reference (decision_record_id) from backfilled rows -> TestJudgeKeyRowsAreMigratedAndBackfilled fails.
+	# 2. Drop the frozen authority reference (decision_record_id) from backfilled rows. The
+	#    migration's own request_secrets_key_terminal constraint refuses that backfill before the
+	#    test reads a row, so one line is the constraint's: the copy that only drops the reference
+	#    fails on the constraint's violation. The other is the test's rule: a copy that also takes
+	#    the constraint out lands the backfill, and the test fails on its own assertion of the
+	#    backfilled authority, never on the constraint.
 	run_control_test_and_assert b1-drop-frozen-ref internal/cipher/store/migrations/0060_judge_key_records.up.sql \
 		'$n = s/  decision_record_id = p\.terminal_record,/  decision_record_id = null,/g; die "b1 frozen-ref seam != 1\n" unless $n == 1;' \
-		internal/cipher/store '^TestJudgeKeyRowsAreMigratedAndBackfilled$' 'violates check constraint \\?"request_secrets_key_terminal\\?"|completed handover lost origin|granted judged authority = ' \
-		"negative control (b1): dropping the frozen authority reference in backfill fails TestJudgeKeyRowsAreMigratedAndBackfilled"
+		internal/cipher/store '^TestJudgeKeyRowsAreMigratedAndBackfilled$' 'violates check constraint .request_secrets_key_terminal.' \
+		"negative control (b1): dropping the frozen authority reference in backfill is refused by the migration's request_secrets_key_terminal constraint, failing TestJudgeKeyRowsAreMigratedAndBackfilled"
+	run_control_test_and_assert b1-drop-frozen-ref-unconstrained internal/cipher/store/migrations/0060_judge_key_records.up.sql \
+		'$n1 = s/  decision_record_id = p\.terminal_record,/  decision_record_id = null,/g;
+		 $n2 = s/  add constraint request_secrets_key_terminal check \(\n.*?\)\),\n//sg;
+		 die "b1 frozen-ref seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' \
+		internal/cipher/store '^TestJudgeKeyRowsAreMigratedAndBackfilled$' 'judge_key_migration_test\.go:[0-9]+: (completed handover lost origin|granted judged authority) = ' \
+		"negative control (b1): with the request_secrets_key_terminal constraint also out of the copy, dropping the frozen authority reference fails TestJudgeKeyRowsAreMigratedAndBackfilled on its own assertion of the backfilled authority"
 
 	stop_stack
 }
@@ -220,10 +231,19 @@ check_b1() {
 # b2: framework request shape, 20s deadline, no-issue & answered-ask, refusal 77, seed/root rule
 ###############################################################################################
 
+# b2_shown_answered_ask reports whether one model call's user object (model_user_of) holds the
+# stand's answered ask as the broker read it from Dispatch: its id, the open issue it is on, its
+# answered state and the person who answered it. The reason that cites it carries the id as text
+# in every case, so only this object says the broker read the ask and showed it to the model.
+b2_shown_answered_ask() { # <user object json>
+	jq -e --arg id "$AIRLOCK_DISPATCH_ANSWERED_ASK" --arg issue "$AIRLOCK_DISPATCH_OPEN_ISSUE" --arg by "$AIRLOCK_APPROVER" \
+		'.ask.id == $id and .ask.issue_key == $issue and .ask.state == "answered" and .ask.answered_by == $by' <<<"$1" >/dev/null 2>&1
+}
+
 check_b2() {
 	expect "framework model requests carry one key and its guidance alone, no tools or cache_control marks, max_tokens=1024, and cancel a stalled call at the 20s deadline"
-	expect "unseen no-issue request grants when guidance allows it; answered-ask citation reaches the model as evidence"
-	expect "ordinary denial ends denied, client exits 77 with final text, no child runs and no person page is offered"
+	expect "unseen no-issue request grants when guidance allows it; an answered-ask citation reaches the model as the ask the broker read from Dispatch, answered, not as the reason's text alone"
+	expect "ordinary denial ends the request denied, client exits 77 with final text, no child runs and no person page is offered"
 	expect "under permissive guidance, seed-approval and root-pr-approval purposes are overridden to person handover, never granted"
 	expect "negative controls removing both reserved-purpose enforcement points (runtime branch AND request_secrets_judge_grant purpose clause), combining two keys into one call, and leaving a refusal pending each fail as specified"
 
@@ -242,7 +262,7 @@ check_b2() {
 	local shape_id="$ASK_ID"
 	await_granted "$shape_id" 60
 	local shape_calls shape_ok=0
-	shape_calls="$(($(records_count model) - m_mark))"
+	shape_calls="$(records_since model "$m_mark")"
 	local shape_check
 	shape_check="$(records model | jq -r --arg ka "$AIRLOCK_JUDGED_SECRET" --arg kb "$AIRLOCK_SECOND_JUDGED_SECRET" \
 		--arg ga "$AIRLOCK_JUDGE_GUIDANCE" --arg gb "$AIRLOCK_SECOND_JUDGE_GUIDANCE" '
@@ -305,31 +325,42 @@ check_b2() {
 	reread_all AIRLOCK_B2_ASK || return
 	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"answered ask verified"}'
 	ask 10m "proceed per $ask_ref" AIRLOCK_B2_ASK
-	local ak_id="$ASK_ID" ak_saw
+	local ak_id="$ASK_ID" ak_user ak_shown ak_ok=0
 	await_granted "$ak_id" 60
-	ak_saw="$(model_saw "$AIRLOCK_DISPATCH_ANSWERED_ASK")"
-	[ "$AWAIT_STATE" = granted ] && [ "$ak_saw" = yes ] || ni_ok=1
+	ak_user="$(model_user_of AIRLOCK_B2_ASK)" || ak_user=""
+	ak_shown="$(jq -c '.ask // null' <<<"${ak_user:-null}" 2>/dev/null)"
+	[ "$AWAIT_STATE" = granted ] && b2_shown_answered_ask "$ak_user" || ak_ok=1
 	g_tmp="$(request_grant "$ak_id")"
 	[ -n "$g_tmp" ] && agent-secrets revoke "$g_tmp" >/dev/null 2>&1 || true
 	cancel_pending
-	observe "b2 evidence: no-issue=$ni_state; answered-ask=$AWAIT_STATE model_saw_ask=$ak_saw"
-	assert "$ni_ok" "no-issue request grants under allowing guidance and answered-ask citation reaches the model" \
-		"model_saw_ask=$ak_saw"
+	observe "b2 evidence: no-issue=$ni_state; answered-ask=$AWAIT_STATE, the ask its model call was shown: ${ak_shown:-no call read}"
+	assert "$ni_ok" "no-issue request grants under allowing guidance" "no-issue=$ni_state"
+	assert "$ak_ok" "an answered-ask citation reaches the model as the ask the broker read from Dispatch: its id, its issue, state answered and who answered it" \
+		"answered-ask=$AWAIT_STATE ask=${ak_shown:-no call read}"
 
 	# 4. Refused request through real agent-secrets client: exit 77, final text, child not run, no person page.
+	# The request the client made is read back too, in the database: it ends denied, its key
+	# refused by the judge, and it is the one request this run made for the key since the mark.
 	model_answers '{"verdict":"deny","purpose":"ordinary","reason":"reason does not match guidance"}'
+	local ref_mark ref_id ref_state ref_key
+	ref_mark="$(psql_stack -c "select clock_timestamp()::text")"
 	agent-secrets "$AIRLOCK_JUDGED_SECRET" --ttl 10m --reason "b2 refusal case" --wait 20s -- sh -c 'echo b2-child-ran' \
 		>"$WORK_DIR/b2-deny.out" 2>"$WORK_DIR/b2-deny.err"
 	local ref_rc=$? ref_txt
 	ref_txt="$(cat "$WORK_DIR/b2-deny.out" "$WORK_DIR/b2-deny.err" | tr '\n' ' ')"
+	ref_id="$(psql_stack -c "select string_agg(r.id::text, ',') from requests r join request_secrets s on s.request_id=r.id
+		where r.enrollment_id='$AIRLOCK_ENROLLMENT' and s.name='$AIRLOCK_JUDGED_SECRET' and r.created_at > '$ref_mark'::timestamptz")"
+	ref_state="$( [[ "$ref_id" =~ ^[0-9a-f-]+$ ]] && request_state "$ref_id")"
+	ref_key="$( [[ "$ref_id" =~ ^[0-9a-f-]+$ ]] && psql_stack -c "select coalesce(key_result,'')||'|'||coalesce(key_actor,'') from request_secrets where request_id='$ref_id' and name='$AIRLOCK_JUDGED_SECRET'")"
 	local ref_ok=0
 	[ "$ref_rc" = 77 ] && ! contains "b2-child-ran" "$ref_txt" &&
 		contains "This request will not be granted." "$ref_txt" &&
 		contains "Tell whoever gave you this work." "$ref_txt" &&
 		! contains "/approve/" "$ref_txt" || ref_ok=1
-	observe "b2 client refusal: exit=$ref_rc text='$ref_txt'"
-	assert "$ref_ok" "ordinary judge refusal exits 77 with final text, no child execution and no approval page" \
-		"exit=$ref_rc"
+	[ -n "$ref_id" ] && [ "$ref_state" = denied ] && [ "$ref_key" = "denied|$JUDGE_ACTOR" ] || ref_ok=1
+	observe "b2 client refusal: exit=$ref_rc text='$ref_txt'; request ${ref_id:-none} state=${ref_state:-unread} key=${ref_key:-unread}"
+	assert "$ref_ok" "ordinary judge refusal ends the request denied, its key denied by the judge, and the client exits 77 with final text, no child execution and no approval page" \
+		"exit=$ref_rc request=${ref_id:-none} state=${ref_state:-unread} key=${ref_key:-unread}"
 
 	# 5. Seed-approval and root-pr-approval reserved purposes under permissive guidance ("grant every request").
 	local perm_name="AIRLOCK_B2_PERMISSIVE" perm_store="${STACK_SECRETS_PREFIX}airlock-b2-permissive"
@@ -368,7 +399,7 @@ check_b2() {
 	local b2_ctrl="$CONTROL_TREE" b2_ctrl_ok=0
 	copy_envoy_tree "$b2_ctrl"
 	mutate_file "$b2_ctrl/internal/cipher/requests/keyed_runtime.go" \
-		'$n = s/if r\.Error == "" && purpose == "ordinary" && \(r\.Verdict == "grant" \|\| r\.Verdict == "deny"\) \{/if r.Error == "" && purpose != "" && (r.Verdict == "grant" || r.Verdict == "deny") {/g; die "normalKeyResult purpose seam != 1\n" unless $n == 1;' &&
+		'$n = s/if r\.Error == "" && purpose == string\(PurposeOrdinary\) && \(r\.Verdict == "grant" \|\| r\.Verdict == "deny"\) \{/if r.Error == "" && purpose != "" && (r.Verdict == "grant" || r.Verdict == "deny") {/g; die "normalKeyResult purpose seam != 1\n" unless $n == 1;' &&
 		mutate_file "$b2_ctrl/internal/cipher/store/migrations/0060_judge_key_records.up.sql" \
 			'$n = s/or coalesce\(judge_verdict = \x27grant\x27 and \(\(model_attempt = \x27unknown\x27 and judge_purpose is null\) or judge_purpose = \x27ordinary\x27\), false\)\)/or coalesce(judge_verdict = \x27grant\x27, false))/g; die "0060 request_secrets_judge_grant seam != 1\n" unless $n == 1;' || b2_ctrl_ok=1
 
@@ -452,7 +483,7 @@ check_b3() {
 	expect "partial model failure, invalid output, failed Dispatch read, unavailable judge, 2-minute hold end, restart while held, late verdict after handover, and 12-hour expiry each preserve completed keys and hand over unresolved keys once"
 	expect "for two judge keys of different owners, GET /v1/pending lists only the undecided key's owner in both partial-handover orientations and hides a denied parent from the other owner"
 	expect "a handed-over shared key (approver anyone) of a request from a session whose responsible person is P is listed in GET /v1/pending for P and not for another person Q"
-	expect "negative controls handing over every key, accepting a late verdict, listing only by record approver, dropping parent state check, and listing a handed-over shared key for every person each fail as specified"
+	expect "negative controls handing over every key, accepting a late verdict (which the migration's request_secrets_scoped_actor constraint refuses, and which fails the test's own assertion with that constraint taken out), listing only by record approver, dropping parent state check, and listing a handed-over shared key for every person each fail as specified"
 
 	start_stack
 	stack_facts
@@ -704,7 +735,9 @@ check_b3() {
 	done
 	[ "$rh_claimed" = yes ] || rh_ok=1
 	local rh_b_calls_before rh_deadlines_before rh_ctrl_before
-	rh_b_calls_before="$(model_key_calls "$key_b")"
+	# Each count of B's calls is a read of the model stand's records that answered; a read that
+	# failed is "unread", and the comparisons below require a count before they compare two.
+	rh_b_calls_before="$(model_key_calls "$key_b")" || rh_b_calls_before=unread
 	rh_deadlines_before="$(psql_stack -c "select coalesce(judge_until::text,'')||'|'||coalesce(pending_expires_at::text,'') from requests where id='$rh_id'")"
 	rh_ctrl_before="$(psql_stack -c "select key_controller from request_secrets where request_id='$rh_id' and name='$key_b'")"
 	[ "$rh_ctrl_before" = judge ] &&
@@ -720,7 +753,7 @@ check_b3() {
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	curl -fsS "$AGENT_SECRETS_URL/v1/settings" >/dev/null || rh_ok=1
 	local rh_b_calls_after rh_deadlines_after rh_ctrl_after rh_a_res_after rh_b_res_after rh_x_after rh_y_after rh_still_held
-	rh_b_calls_after="$(model_key_calls "$key_b")"
+	rh_b_calls_after="$(model_key_calls "$key_b")" || rh_b_calls_after=unread
 	rh_deadlines_after="$(psql_stack -c "select coalesce(judge_until::text,'')||'|'||coalesce(pending_expires_at::text,'') from requests where id='$rh_id'")"
 	rh_ctrl_after="$(psql_stack -c "select key_controller from request_secrets where request_id='$rh_id' and name='$key_b'")"
 	rh_a_res_after="$(psql_stack -c "select key_result from request_secrets where request_id='$rh_id' and name='$key_a'")"
@@ -728,7 +761,7 @@ check_b3() {
 	rh_x_after="$(listed_for "$owner_x" "$rh_rec")"
 	rh_y_after="$(listed_for "$owner_y" "$rh_rec")"
 	rh_still_held="$(psql_stack -c "select (judge_until > clock_timestamp())::text from requests where id='$rh_id'")"
-	[ "$rh_b_calls_after" = "$rh_b_calls_before" ] &&
+	[[ "$rh_b_calls_before" =~ ^[0-9]+$ ]] && [ "$rh_b_calls_after" = "$rh_b_calls_before" ] &&
 		[ -n "$rh_deadlines_before" ] && [ "$rh_deadlines_after" = "$rh_deadlines_before" ] &&
 		[ "$rh_still_held" = true ] &&
 		[ "$rh_ctrl_after" = judge ] && [ "$rh_a_res_after" = granted ] && [ "$rh_b_res_after" = pending ] &&
@@ -754,7 +787,7 @@ check_b3() {
 		rh_y_w=$((rh_y_w + 1))
 	done
 	local rh_b_calls_final
-	rh_b_calls_final="$(model_key_calls "$key_b")"
+	rh_b_calls_final="$(model_key_calls "$key_b")" || rh_b_calls_final=unread
 	[ "$rh_ctrl_ho" = person ] && [ "$rh_ho_audits" = 1 ] && [ "$rh_y_ho" = yes ] &&
 		[ "$(listed_for "$owner_x" "$rh_rec")" = no ] &&
 		[ "$rh_b_calls_final" = "$rh_b_calls_before" ] || rh_ok=1
@@ -771,19 +804,34 @@ check_b3() {
 		internal/cipher/requests '^TestJudgeKeyDecisionsSurvivePartialHandover$' 'partial handover = |handover changed a completed key' \
 		"negative control (b3): handing over every key when one fails breaks TestJudgeKeyDecisionsSurvivePartialHandover"
 
-	# 2. Accept a verdict after handover -> TestALateVerdictAfterHandoverIsRejected fails. The copy
-	#    takes the late verdict where the head refuses it ErrTerminal; the test then fails on its
-	#    own assertion of that call, whether the call answered no error or the database's own key
-	#    constraints refused the write it made, or on the key and audit facts it changed.
-	local late_text='judge_key_decisions_test\.go:[0-9]+: late verdict = |late result changed authority or audit'
-	run_control_test_and_assert b3-late-verdict internal/cipher/requests/keyed_runtime.go \
-		'$n1 = s/k, err := pendingKey\(s, claim\.Name, "judge"\)/k, err := pendingKey(s, claim.Name, "judge"); if errors.Is(err, ErrTerminal) { k, err = pendingKey(s, claim.Name, "person") }/g;
+	# 2. Accept a verdict after handover. The copy takes the late verdict where the head refuses it
+	#    ErrTerminal, and the migration's request_secrets_scoped_actor constraint, which holds a
+	#    judge's actor to a judge-controlled key, then refuses the write the late verdict makes: one
+	#    line is that constraint's, TestALateVerdictAfterHandoverIsRejected failing on its
+	#    violation. The other is the rule's: a copy that also takes the constraint out of 0060 lands
+	#    the late verdict, and the test fails on its own assertion, the late call answering no error.
+	local late_seams='$n1 = s/k, err := pendingKey\(s, claim\.Name, "judge"\)/k, err := pendingKey(s, claim.Name, "judge"); if errors.Is(err, ErrTerminal) { k, err = pendingKey(s, claim.Name, "person") }/g;
 		 $n2 = s/and key_controller=\x27judge\x27 and judge_verdict is null/and judge_verdict is null/g;
-		 die "late-verdict seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' \
-		internal/cipher/requests '^TestALateVerdictAfterHandoverIsRejected$' "$late_text" \
-		"negative control (b3): accepting a verdict after handover fails TestALateVerdictAfterHandoverIsRejected"
-	if [ -f "$CONTROL_LOG" ]; then
-		control "b3-late-verdict failed on: $(grep -oE 'judge_key_decisions_test\.go:[0-9]+: (late verdict = .{0,160}|late result changed authority or audit)' "$CONTROL_LOG" | sort -u | tr '\n' ' ')"
+		 die "late-verdict seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;'
+	run_control_test_and_assert b3-late-verdict internal/cipher/requests/keyed_runtime.go "$late_seams" \
+		internal/cipher/requests '^TestALateVerdictAfterHandoverIsRejected$' 'judge_key_decisions_test\.go:[0-9]+: late verdict = .*violates check constraint .request_secrets_scoped_actor.' \
+		"negative control (b3): accepting a verdict after handover is refused by the migration's request_secrets_scoped_actor constraint, failing TestALateVerdictAfterHandoverIsRejected"
+	use_control_tree b3-late-verdict-unconstrained
+	local lv_ctrl="$CONTROL_TREE" lv_ok=0 lv_rc=0 lv_log="$WORK_DIR/ctrl-b3-late-verdict-unconstrained.log"
+	local lv_sentence="negative control (b3): with the request_secrets_scoped_actor constraint also out of the copy, accepting a verdict after handover fails TestALateVerdictAfterHandoverIsRejected on its own assertion, the late call answering no error"
+	copy_envoy_tree "$lv_ctrl"
+	{ mutate_file "$lv_ctrl/internal/cipher/requests/keyed_runtime.go" "$late_seams" &&
+		mutate_file "$lv_ctrl/internal/cipher/store/migrations/0060_judge_key_records.up.sql" \
+			'$n = s/  add constraint request_secrets_scoped_actor check \(\n.*?\)\),\n//sg; die "0060 scoped-actor constraint != 1 ($n)\n" unless $n == 1;'; } \
+		2>"$WORK_DIR/ctrl-b3-late-verdict-mutate.err" || lv_ok=1
+	if [ "$lv_ok" != 0 ]; then
+		control "UNKNOWN (b3-late-verdict-unconstrained): the seams did not match: $(tr '\n' ' ' <"$WORK_DIR/ctrl-b3-late-verdict-mutate.err")"
+		fail "$lv_sentence — UNKNOWN, the seams did not match"
+	else
+		run_named_go_test "$lv_ctrl" internal/cipher/requests '^TestALateVerdictAfterHandoverIsRejected$' "$lv_log" || lv_rc=$?
+		control "b3-late-verdict-unconstrained (TestALateVerdictAfterHandoverIsRejected): exit=$lv_rc — $(go_test_summary "$lv_log")"
+		assert "$(go_test_failed_assertion "$lv_rc" "$lv_log" 'judge_key_decisions_test\.go:[0-9]+: late verdict = <nil>$' && ! grep -q 'violates check constraint' "$lv_log" && echo 0 || echo 1)" \
+			"$lv_sentence" "exit=$lv_rc"
 	fi
 
 	# 3. List a request only by the record's one approver -> undecided key's person sees nothing in GET /v1/pending.
@@ -970,6 +1018,68 @@ b4_release_advisory_lock() {
 b4_pause_stack_brokers() { kill -STOP "${BROKER_PIDS[@]}"; }
 b4_resume_stack_brokers() { kill -CONT "${BROKER_PIDS[@]}"; }
 
+# b4_end_hold ends the judge's hold on one request, in one statement, and fails unless that
+# statement moved the request's row: an update that matches no row exits 0. It names the request
+# alone, not its state: the judge's result may land first, and that is one of the race's outcomes.
+b4_end_hold() { # <request id>
+	local moved
+	moved="$(psql_stack -c "with moved as (update requests set judge_until = now() - interval '1 second' where id='$1' returning 1) select count(*) from moved")" || return 1
+	[ "$moved" = 1 ]
+}
+
+# b4_race_handover ends the judge's hold on <request id> and releases <barrier> at once, so that
+# the sweep's handover and the judge's held result race across brokers. It waits for the two
+# processes alone (a bare wait would also wait for the stack itself), and for each on its own: a
+# wait on both answers the second's status alone, and a hold that did not end would leave the
+# judge's grant to win a race that never ran. Each one that failed is a step's FAIL line, naming
+# it, and fails the race.
+b4_race_handover() { # <request id> <barrier>
+	local move_pid release_pid ok=0
+	b4_end_hold "$1" &
+	move_pid=$!
+	release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" "$2" >/dev/null &
+	release_pid=$!
+	step "b4: end the judge's hold on $1" wait "$move_pid" || ok=1
+	step "b4: release barrier $2" wait "$release_pid" || ok=1
+	return "$ok"
+}
+
+# b4_signed_form is a decision form naming one record, signed as the approval page signs the forms
+# it prints (approval.pageMAC, "approve-page/v2"): the HMAC-SHA256, keyed by the session secret
+# the signed-in person's own cookie carries, of the form's expiry and its one record=digest line,
+# as the urlencoded token fields post_decision takes.
+#
+# The case signs the form itself because the page prints no form for a record the judge holds, so
+# no form the page printed can name it; and the page's key is the person's own session's secret,
+# which that person's browser holds, so the person's browser can make this same form. The form
+# passes the page's form checks (PAGE_TOKEN_INVALID, RECORD_NOT_PRINTED) and reaches the server's
+# judge-hold check behind them (requests.ErrJudgeHolds). A line read from it proves that server
+# check refuses the decision, not that the page offers none: page_of's "no form" reading is that.
+# Its digest is one the page never showed, since it showed none for that record; a held request
+# is refused before any scope is read. The secret reaches perl in its environment, and no line
+# prints it.
+b4_signed_form() { # <record id>
+	local secret="${SIGNED_IN_COOKIE#*=}" expires digest token
+	[ -n "$secret" ] || return 1
+	expires="$(($(date +%s) + 600))"
+	digest="$(printf 'b4: a scope the page never showed' | sha256sum | cut -d' ' -f1)"
+	token="$(PAGE_SECRET="$secret" PAGE_MESSAGE="$(printf 'approve-page/v2\n%s\n%s=%s' "$expires" "$1" "$digest")" \
+		perl -MDigest::SHA=hmac_sha256_hex -MMIME::Base64=decode_base64 -e '
+			(my $s = $ENV{PAGE_SECRET}) =~ tr{-_}{+/};
+			$s .= "=" x ((4 - length($s) % 4) % 4);
+			print hmac_sha256_hex($ENV{PAGE_MESSAGE}, decode_base64($s));')" || return 1
+	[[ "$token" =~ ^[0-9a-f]{64}$ ]] || return 1
+	printf 'printed=%s&token=%s&expires=%s&scope_digest=%s=%s' "$1" "$token" "$expires" "$1" "$digest"
+}
+
+# b4_page_hold_refusals counts the approval page's decision lines, across the stack's broker logs,
+# that left <record id> undecided because the judge holds it, and answers "unread" where the logs
+# could not be read.
+b4_page_hold_refusals() { # <record id>
+	jq -Rn --arg r "$1" '[inputs | fromjson? | select(.message == "approval page decision" and .record == $r and
+		.outcome == "refused: the model judge is deciding this request")] | length' "${BROKER_LOGS[@]}" 2>/dev/null || echo unread
+}
+
 # b4_lock_graph reads, once, the lock graph of two racing last-key completions behind the commit
 # barrier: B4_C_WAITER, a session the advisory lock's holder (B4_HOLDER_PID) blocks, and
 # B4_P_WAITER, a session that waits on B4_C_WAITER and that the holder does not block itself. It
@@ -1100,13 +1210,7 @@ check_b4() {
 	local ho_ok=0
 	step "b4: hold the model call at barrier b4-ho" await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" b4-ho 1 15 || ho_ok=1
 	# Expire hold right as we release the model barrier so sweeper handover and judge result race across brokers.
-	# Wait for these two processes alone: a bare wait would also wait for the stack itself.
-	local ho_move_pid ho_release_pid
-	psql_stack -c "update requests set judge_until = now() - interval '1 second' where id='$ho_id'" >/dev/null &
-	ho_move_pid=$!
-	release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" b4-ho >/dev/null &
-	ho_release_pid=$!
-	step "b4: end the hold and release barrier b4-ho together" wait "$ho_move_pid" "$ho_release_pid" || ho_ok=1
+	b4_race_handover "$ho_id" b4-ho || ho_ok=1
 	await_barrier_drained "$AIRLOCK_MODEL_BARRIERS_URL" b4-ho 15 || ho_ok=1
 	await_judge_key_logged "$ho_id" "$AIRLOCK_JUDGED_SECRET" 25 "${BROKER_LOGS[@]}" || ho_ok=1
 	local ho_w=0 ho_settled=no ho_state="" ho_ctrl="" ho_res="" ho_handed=""
@@ -1158,26 +1262,33 @@ check_b4() {
 	step "b4: sign $AIRLOCK_APPROVER in at the broker" sign_in "$AIRLOCK_APPROVER" b4-pj-held || pjh_ok=1
 	page_of "$pjh_rec"
 	local pjh_form="$PAGE_FORM" pjh_note="$PAGE_NOTE"
-	# Open an ordinary human-tier card so this signed-in session holds valid page token fields for POST /approve.
-	ask 10m "b4 helper card for page token" "$AIRLOCK_UNJUDGED_SECRET"
-	local pjh_card_id="$ASK_ID" pjh_card_rec="$ASK_RECORD"
-	page_of "$pjh_card_rec"
-	local pjh_page_app pjh_page_den pjh_api_app pjh_api_app_code pjh_api_den pjh_api_den_code pjh_body
-	pjh_page_app="$(post_decision "$pjh_rec" "$PAGE_TOKEN_FIELDS" approve)"
-	pjh_page_den="$(post_decision "$pjh_rec" "$PAGE_TOKEN_FIELDS" deny)"
+	# The page's POST is sent a form under the page's own key that names the held record
+	# (b4_signed_form), so the form checks pass and the judge-hold check is what refuses each
+	# decision: the page answers 303 having decided nothing, and its decision line says the judge
+	# is deciding the request. A form the page printed for another record, as a helper card's, is
+	# refused RECORD_NOT_PRINTED before that check runs.
+	local pjh_fields pjh_held0 pjh_held1 pjh_held2 pjh_page_app pjh_page_den pjh_api_app pjh_api_app_code pjh_api_den pjh_api_den_code pjh_body
+	if ! pjh_fields="$(b4_signed_form "$pjh_rec")"; then
+		fail "the step \"b4: sign a page form naming $pjh_rec\" did not happen"
+		pjh_ok=1
+	fi
+	pjh_held0="$(b4_page_hold_refusals "$pjh_rec")"
+	pjh_page_app="$(post_decision "$pjh_rec" "$pjh_fields" approve)"
+	pjh_held1="$(b4_page_hold_refusals "$pjh_rec")"
+	pjh_page_den="$(post_decision "$pjh_rec" "$pjh_fields" deny)"
+	pjh_held2="$(b4_page_hold_refusals "$pjh_rec")"
 	pjh_body="$(jq -nc --arg a "$AIRLOCK_APPROVER" '{approver:$a}')"
 	pjh_api_app="$(account_post "/v1/credential-requests/$pjh_rec/approve" "$pjh_body")"
 	pjh_api_app_code="$(jq -r '.code // ""' "$WORK_DIR/account.out" 2>/dev/null)"
 	pjh_api_den="$(account_post "/v1/credential-requests/$pjh_rec/deny" "$pjh_body")"
 	pjh_api_den_code="$(jq -r '.code // ""' "$WORK_DIR/account.out" 2>/dev/null)"
-	step "b4: cancel the helper card" agent-secrets cancel "$pjh_card_id" >/dev/null 2>&1 || pjh_ok=1
 	local pjh_mid_state pjh_mid_grants pjh_mid_events
 	pjh_mid_state="$(psql_stack -c "select state from requests where id='$pjh_id'")"
 	pjh_mid_grants="$(psql_stack -c "select count(*) from grants where request_id='$pjh_id'")"
 	pjh_mid_events="$(psql_stack -c "select count(*) from credential_request_events where record_id='$pjh_rec' and event in ('approved','denied','cancelled','expired')")"
 	[ "$pjh_form" = no ] && [ "$pjh_note" = yes ] &&
-		[ "$pjh_page_app" != 200 ] && [ "$pjh_page_app" != 303 ] &&
-		[ "$pjh_page_den" != 200 ] && [ "$pjh_page_den" != 303 ] &&
+		[ "$pjh_page_app" = 303 ] && [[ "$pjh_held0" =~ ^[0-9]+$ ]] && [ "$pjh_held1" = "$((pjh_held0 + 1))" ] &&
+		[ "$pjh_page_den" = 303 ] && [ "$pjh_held2" = "$((pjh_held0 + 2))" ] &&
 		[ "$pjh_api_app" = 403 ] && [ "$pjh_api_app_code" = JUDGE_DECIDES ] &&
 		[ "$pjh_api_den" = 403 ] && [ "$pjh_api_den_code" = JUDGE_DECIDES ] &&
 		[ "$pjh_mid_state" = pending ] && [ "$pjh_mid_grants" = 0 ] && [ "$pjh_mid_events" = 0 ] || pjh_ok=1
@@ -1194,9 +1305,9 @@ check_b4() {
 	step "b4: reset barrier b4-pj-held" reset_barrier "$AIRLOCK_MODEL_BARRIERS_URL" b4-pj-held
 	if [ -n "$pjh_grant" ]; then step "b4: revoke the person-vs-judge race's grant" agent-secrets revoke "$pjh_grant" >/dev/null 2>&1; fi
 	cancel_pending
-	observe "b4 person vs judge race: page=$pjh_form/$pjh_note post=$pjh_page_app/$pjh_page_den api=$pjh_api_app($pjh_api_app_code)/$pjh_api_den($pjh_api_den_code) mid=$pjh_mid_state/$pjh_mid_grants/$pjh_mid_events final=$AWAIT_STATE/$pjh_grants/$pjh_events actor=$pjh_actor"
-	assert "$pjh_ok" "person approve/deny on page and API while judge-held are refused with zero events/grants, then releasing barrier lets judge grant once with judge actor" \
-		"api=$pjh_api_app_code/$pjh_api_den_code mid=$pjh_mid_grants/$pjh_mid_events final=$pjh_grants/$pjh_events actor=$pjh_actor"
+	observe "b4 person vs judge race: page=$pjh_form/$pjh_note post=$pjh_page_app/$pjh_page_den judge-hold refusals logged ${pjh_held0:-unread}->${pjh_held1:-unread}->${pjh_held2:-unread} api=$pjh_api_app($pjh_api_app_code)/$pjh_api_den($pjh_api_den_code) mid=$pjh_mid_state/$pjh_mid_grants/$pjh_mid_events final=$AWAIT_STATE/$pjh_grants/$pjh_events actor=$pjh_actor"
+	assert "$pjh_ok" "person approve/deny while judge-held, on the page (a form that names the held record, each refused by the judge-hold check, which logs it so) and on the API (403 JUDGE_DECIDES), make zero events/grants, then releasing barrier lets judge grant once with judge actor" \
+		"post=$pjh_page_app/$pjh_page_den hold refusals=${pjh_held0:-unread}->${pjh_held1:-unread}->${pjh_held2:-unread} api=$pjh_api_app_code/$pjh_api_den_code mid=$pjh_mid_grants/$pjh_mid_events final=$pjh_grants/$pjh_events actor=$pjh_actor"
 
 	# 5. Mixed judge+person aggregate grant release and per-key actor chain verification through the proxy.
 	local owner_y="b4-owner-y@${AIRLOCK_APPROVER#*@}"
@@ -1574,15 +1685,7 @@ check_b5() {
 	assert "$persist_ok" "grant, refusal, and partial handover facts and audit rows persist identically across broker restart" \
 		"gr=$gr_id dn=$dn_id ph=$ph_id"
 
-	# 4. Scan every persisted record & model call for the unique planted fake value (without printing it).
-	local scan_rc=0 scan_said
-	b5_scan_value "$planted" || scan_rc=$?
-	case "$scan_rc" in 0) scan_said=clean ;; 1) scan_said="the value is in a record" ;; *) scan_said="a record could not be read" ;; esac
-	observe "b5 fake-value scan (value shape $(shape "$planted")): $scan_said"
-	assert "$scan_rc" "unique planted fake secret value never appears in persisted DB rows or model calls" \
-		"value shape $(shape "$planted"): $scan_said"
-
-	# 5. Scoped owner list & revoke on the two-owner grant.
+	# 4. Scoped owner list & revoke on the two-owner grant.
 	local o1_names o2_names rev_code o1_rev o2_rev sep_state rev_ok=0
 	o1_names="$(account_get "/v1/grants?approver=$owner1" | jq -r --arg g "$gr_grant" '[.grants[] | select(.grant_id==$g) | .names[]] | join(",")')"
 	o2_names="$(account_get "/v1/grants?approver=$owner2" | jq -r --arg g "$gr_grant" '[.grants[] | select(.grant_id==$g) | .names[]] | join(",")')"
@@ -1608,6 +1711,17 @@ check_b5() {
 		"o1=[$o1_names] o2=[$o2_names] proxy=$gr_before->$gr_after sep=$sep_after"
 	cancel_pending
 	stop_control_brokers
+
+	# 5. Scan every persisted record & model call for the unique planted fake value (without
+	#    printing it), once the last step of this check that can write a record - the releases, the
+	#    proxy calls, the revoke and the cancel above - is done, so a value one of them wrote is in
+	#    what the scan reads.
+	local scan_rc=0 scan_said
+	b5_scan_value "$planted" || scan_rc=$?
+	case "$scan_rc" in 0) scan_said=clean ;; 1) scan_said="the value is in a record" ;; *) scan_said="a record could not be read" ;; esac
+	observe "b5 fake-value scan after the releases, proxy calls and revoke (value shape $(shape "$planted")): $scan_said"
+	assert "$scan_rc" "unique planted fake secret value never appears in persisted DB rows or model calls, read after every write of the check" \
+		"value shape $(shape "$planted"): $scan_said"
 
 	# 6. Supporting Verification-named test.
 	local t_rc=0

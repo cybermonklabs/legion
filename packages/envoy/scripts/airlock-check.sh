@@ -2307,6 +2307,17 @@ k8_reread() { # <name>
 	done
 }
 
+# k8_judged is one name's entry in a broker's GET /v1/settings judge_keys: null where the list
+# holds none (a broker that runs no judge omits the list), and "unread" where the route did not
+# answer 200 with a settings object, so that neither an entry nor its absence is read off a failed
+# read. judge-check.sh's k8j_judged is the same read.
+k8_judged() { # <name> <broker URL>
+	local body
+	body="$(curl -fsS "$2/v1/settings")" &&
+		jq -c --arg n "$1" 'if type == "object" then .judge_keys[$n] // null else error("no settings object") end' <<<"$body" 2>/dev/null ||
+		echo unread
+}
+
 check_k8() {
 	expect "the copy with a kind that has no host and the copy that names a secret each fail with an error that names the kind or the field"
 	expect "the malformed copy fails with the position of the parse error"
@@ -2405,6 +2416,7 @@ check_k8() {
 	# refusal and its valid reversal. The unrelated profile-copy checks above stay independent.
 	local name="AIRLOCK_K8_TOKEN" suffix="airlock-k8-token" guidance="grant for the k8 stack check"
 	local base variant tags reason expected addr log entry line ok
+	local -A k8_marks
 	base="$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg g "$guidance" '{owner:$o,tier:"judge",guidance:$g,"max-grant":"15m",proxy:"judged"}')"
 	add_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$base" "the-k8-test-value"
 	for variant in guidance-absent guidance-empty guidance-blank cap-absent cap-malformed cap-over; do
@@ -2416,22 +2428,31 @@ check_k8() {
 		cap-malformed) tags="$(jq -c '.["max-grant"]="later"' <<<"$base")"; reason="max-grant-malformed" ;;
 		cap-over) tags="$(jq -c '.["max-grant"]="15m1s"' <<<"$base")"; reason="judge-max-grant-required" ;;
 		esac
+		# Each broker log's size before the retag: the variant's refusal is read off the lines
+		# written past it alone. A broker writes a refusal line when a secret becomes refused or is
+		# refused for another reason, and each variant follows a served reversal, so every variant
+		# writes one of its own, and an earlier variant's line is before the mark.
+		k8_marks=()
+		for log in "$AIRLOCK_DIR"/broker*.log; do k8_marks[$log]="$(wc -c <"$log" | tr -d ' ')"; done
 		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$tags"
 		k8_reread "$name"
 		expected=""
 		for addr in "${BROKER_API_ADDRS[@]}"; do expected="${expected:+$expected; }200 served=false reason=$reason"; done
 		ok=0
 		[ "$K8_ANSWERS" = "$expected" ] || ok=1
-		for log in "$AIRLOCK_DIR"/broker*.log; do
-			line="$(jq -Rsc --arg s "$suffix" '[split("\n")[] | fromjson? | select(.message=="agent secret policy refused" and (.name|endswith($s)))] | last // {}' "$log")"
-			[ "$(jq -r '.reason // ""' <<<"$line")" = "$reason" ] || ok=1
-			observe "$variant: ${log##*/}: $line"
+		for log in "${!k8_marks[@]}"; do
+			line=""
+			[[ "${k8_marks[$log]}" =~ ^[0-9]+$ ]] && line="$(tail -c "+$((${k8_marks[$log]} + 1))" "$log" | jq -Rsc --arg s "$suffix" '[split("\n")[] | fromjson? |
+				select(.message=="agent secret policy refused" and ((.name // "")|endswith($s))) | .reason // ""]')"
+			jq -e --arg r "$reason" 'length > 0 and all(.[]; . == $r)' <<<"$line" >/dev/null 2>&1 || ok=1
+			observe "$variant: ${log##*/}: the refusals its log holds since the retag, $line"
 		done
 		for addr in "${BROKER_API_ADDRS[@]}"; do
-			entry="$(curl -sS "http://$addr/v1/settings" | jq -c --arg n "$name" '.judge_keys[$n] // null')"
+			entry="$(k8_judged "$name" "http://$addr")"
 			[ "$entry" = null ] || ok=1
+			observe "$variant on $addr: judge_keys $entry"
 		done
-		judge "$ok" "$variant is refused as $reason and absent from each judge_keys index" "$K8_ANSWERS"
+		judge "$ok" "$variant is refused as $reason, each broker's log holding that refusal and no other since the retag, and absent from each judge_keys index" "$K8_ANSWERS"
 
 		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$base"
 		k8_reread "$name"
@@ -2440,7 +2461,7 @@ check_k8() {
 		ok=0
 		[ "$K8_ANSWERS" = "$expected" ] || ok=1
 		for addr in "${BROKER_API_ADDRS[@]}"; do
-			entry="$(curl -sS "http://$addr/v1/settings" | jq -c --arg n "$name" '.judge_keys[$n] // null')"
+			entry="$(k8_judged "$name" "http://$addr")"
 			# Settings use time.Duration.String: the 15m cap is 15m0s on the wire.
 			jq -e --arg g "$guidance" '.tier=="judge" and .max_grant=="15m0s" and .guidance==$g' <<<"$entry" >/dev/null || ok=1
 			control "$variant reversal on $addr: $entry"

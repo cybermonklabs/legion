@@ -76,6 +76,32 @@
 #       migration 0060, prints nothing for equal reads, names a column whose value differs and one
 #       a row lacks, says the lengths of reads of different lengths, and fails for a read that is
 #       no JSON array.
+#   (w) records_count, records_since and model_key_calls count what a stand-in recorded, null as
+#       none, and fail, or answer "unread", for a read of a records route that failed (a 500 with
+#       an error body, a 200 with no array or no body, no server at all), so no "no model call"
+#       and no "no second call" passes on two reads that failed; k8j_judged, and airlock-check.sh's
+#       k8_judged beside it, answer an entry, null for none, and "unread" for a settings read that
+#       failed, never null;
+#   (x) model_user_of reads the user object of the last model call deciding one key, as a string
+#       or as content blocks, and b2_shown_answered_ask (lib/judge-check-keys.sh) passes only an
+#       answered ask the broker showed the model: not a reason that cites the ask with no ask
+#       object, and not an open ask;
+#   (y) k8j_refusals_since reads the refusal lines a broker log holds past a mark alone, so a
+#       variant's reread that logged none, or one of another reason, fails k8j_refused_alone
+#       where an earlier variant's line would pass;
+#   (z) b4_race_handover (lib/judge-check-keys.sh) waits on its two processes each on its own,
+#       and fails, naming the step, where the hold did not end (psql failed, or moved no row) or
+#       the barrier release failed, which a wait on both pids passes when the second succeeded;
+#   (aa) a4_vetoed (lib/judge-check-tier.sh) passes a held case only on the judge's verdict grant
+#       with applied false, on verdict grant with the request ending as a case names, or, for a
+#       case that writes no judged row, on the judge's log naming its approval as not applied;
+#       and fails a model call that answered no verdict, an applied result whose case names no
+#       ending, and a case with no row whose judge logged no unapplied approval;
+#   (bb) b4_signed_form signs a page form with the session secret the cookie carries, as the
+#       approval page's token signs the record=digest line, by an HMAC this test makes on its own;
+#   (cc) check_b5 scans for the planted value after its revoke, the last of its writes;
+#   (dd) a1_tag_rules_without_azure appends to a copy of policy.go a copy of TagRules that holds
+#       every rule but the Azure one, and fails for a copy whose TagRules holds no Azure rule.
 # The libs are sourced into this shell, each other function is read out of the script that
 # defines it, and all of them run here. Needs bash, jq, perl, python3, git and Linux's /proc.
 set -euo pipefail
@@ -969,6 +995,270 @@ row_diff_failed() { # <read>: "failed" when b1_row_diff refuses that read beside
 }
 check "b1_row_diff fails for a read that is no JSON array: nothing read, and an object" \
   test "$(row_diff_failed '') $(row_diff_failed '{"id":"1"}')" = "failed failed"
+
+# defined_in prints one function's definition as a script holds it: the line it opens on where
+# that line closes it too, and else every line to the first that opens with "}".
+defined_in() { # <file> <function>
+  awk -v f="$2() {" '
+    !on && index($0, f) == 1 { if ($0 !~ /\{[[:space:]]*(#.*)?$/) { print; exit } on = 1 }
+    on { print }
+    on && /^}/ { exit }' "$1"
+}
+for function in records records_count records_since model_saw model_user_of k8j_judged k8j_refusals_since k8j_refused_alone log_size observe assert; do
+  definition="$(defined_in "$script_dir/judge-check.sh" "$function")"
+  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+for function in b2_shown_answered_ask b4_end_hold b4_race_handover b4_signed_form; do
+  definition="$(defined_in "$script_dir/lib/judge-check-keys.sh" "$function")"
+  [[ -n "$definition" ]] || { printf 'FAIL: lib/judge-check-keys.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+for function in a4_vetoed a1_tag_rules_without_azure; do
+  definition="$(defined_in "$script_dir/lib/judge-check-tier.sh" "$function")"
+  [[ -n "$definition" ]] || { printf 'FAIL: lib/judge-check-tier.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+
+# --- (w) A read of a stand-in's records, or of a broker's settings, that failed is no count and
+# no entry. The stand-in answers each path what answers.json, rewritten between reads, holds:
+# [status, body text]. ---
+records_dir="$work/records-stand"
+mkdir -p "$records_dir"
+cat >"$records_dir/stand.py" <<'PY'
+import http.server, json, sys
+ANSWERS = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        with open(ANSWERS) as f:
+            status, body = json.load(f).get(self.path, [404, '{"code": "NOT_FOUND"}'])
+        raw = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+PY
+stand_answers() { printf '%s\n' "$1" >"$records_dir/answers.json"; }
+stand_answers '{}'
+python3 "$records_dir/stand.py" "$records_dir/answers.json" >"$records_dir/port" &
+records_stand=$!
+for _ in $(seq 1 50); do [[ -s "$records_dir/port" ]] && break; sleep 0.1; done
+records_url="http://127.0.0.1:$(cat "$records_dir/port")"
+records_answers="$(jq -nc '{
+  "/records/listed": [200, "[{},{},{}]"],
+  "/records/none": [200, "null"],
+  "/records/broken": [500, "{\"code\":\"INTERNAL\",\"error\":\"the records could not be read\"}"],
+  "/records/object": [200, "{\"records\":[]}"],
+  "/records/empty": [200, ""],
+  "/listed/v1/settings": [200, "{\"judge_keys\":{\"KEY_A\":{\"tier\":\"judge\"}}}"],
+  "/nojudge/v1/settings": [200, "{\"secrets_prefix\":\"p/\"}"],
+  "/broken/v1/settings": [500, "{\"code\":\"INTERNAL\",\"error\":\"the settings could not be read\"}"]
+}')"
+stand_answers "$records_answers"
+count_of() { # <stand>: what records_count answered, "fail" where it failed
+  local n
+  if n="$(records_count "$1" 2>/dev/null)"; then echo "$n"; else echo fail; fi
+}
+records_seen="$(
+  # shellcheck disable=SC2034 # records, eval'd above, reads it
+  AIRLOCK_RECORDS_URL="$records_url"
+  printf '%s ' "listed=$(count_of listed)" "none=$(count_of none)" "broken=$(count_of broken)" "object=$(count_of object)" "empty=$(count_of empty)"
+  printf '%s ' "down=$(AIRLOCK_RECORDS_URL=http://127.0.0.1:1 count_of listed)"
+  printf '%s ' "since=$(records_since listed 1 2>/dev/null)" "since-no-mark=$(records_since listed '' 2>/dev/null)" "since-broken=$(records_since broken 1 2>/dev/null)"
+)"
+records_want="listed=3 none=0 broken=fail object=fail empty=fail down=fail since=2 since-no-mark=unread since-broken=unread "
+check "records_count counts a stand's records and its null as none, and fails for a 500 error body, a 200 with no array or no body, and no server; records_since answers unread for a missing mark or a failed read" \
+  test "$records_seen" = "$records_want"
+[[ "$records_seen" == "$records_want" ]] || printf 'records_count and records_since answered: %s\n' "$records_seen"
+key_calls_seen="$(
+  # shellcheck disable=SC2034 # records, eval'd above, reads it
+  AIRLOCK_RECORDS_URL="$records_url"
+  stand_answers "$(jq -nc '{"/records/model": [200, ([{body: "{\"x\":\"KEY_A\"}"}, {body: "KEY_A again"}, {body: "KEY_B"}] | tojson)]}')"
+  printf 'two=%s ' "$(model_key_calls KEY_A 2>/dev/null || echo fail)"
+  stand_answers '{"/records/model": [200, "null"]}'
+  printf 'none=%s ' "$(model_key_calls KEY_A 2>/dev/null || echo fail)"
+  stand_answers '{"/records/model": [500, "{\"code\":\"INTERNAL\",\"error\":\"KEY_A could not be read\"}"]}'
+  printf 'broken=%s' "$(model_key_calls KEY_A 2>/dev/null || echo fail)"
+)"
+check "model_key_calls counts the calls naming a key, null as none, and fails for a records read that failed" \
+  test "$key_calls_seen" = "two=2 none=0 broken=fail"
+[[ "$key_calls_seen" == "two=2 none=0 broken=fail" ]] || printf 'model_key_calls answered: %s\n' "$key_calls_seen"
+stand_answers "$records_answers"
+judged_seen="$(
+  for base in listed nojudge broken; do printf '%s=%s ' "$base" "$(k8j_judged KEY_A "$records_url/$base" 2>/dev/null)"; done
+  printf 'other=%s down=%s' "$(k8j_judged KEY_B "$records_url/listed" 2>/dev/null)" "$(k8j_judged KEY_A http://127.0.0.1:1 2>/dev/null)"
+)"
+judged_want='listed={"tier":"judge"} nojudge=null broken=unread other=null down=unread'
+check "k8j_judged answers a name's judge_keys entry, null for none and for a broker that lists none, and unread, never null, for a settings read that failed" \
+  test "$judged_seen" = "$judged_want"
+[[ "$judged_seen" == "$judged_want" ]] || printf 'k8j_judged answered: %s\n' "$judged_seen"
+k8_judged_definition="$(defined_in "$script_dir/airlock-check.sh" k8_judged)"
+[[ -n "$k8_judged_definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_judged()\n'; exit 1; }
+eval "$k8_judged_definition"
+k8_judged_seen="$(
+  for base in listed nojudge broken; do printf '%s=%s ' "$base" "$(k8_judged KEY_A "$records_url/$base" 2>/dev/null)"; done
+  printf 'other=%s down=%s' "$(k8_judged KEY_B "$records_url/listed" 2>/dev/null)" "$(k8_judged KEY_A http://127.0.0.1:1 2>/dev/null)"
+)"
+check "airlock-check.sh's k8_judged answers k8's settings reads as k8j_judged does: an entry, null for none, and unread, never null, for a read that failed" \
+  test "$k8_judged_seen" = "$judged_want"
+[[ "$k8_judged_seen" == "$judged_want" ]] || printf 'k8_judged answered: %s\n' "$k8_judged_seen"
+
+# --- (x) What the broker showed the model is read off the call's user object. A reason that cites
+# the ask carries its id as text in every call, which is all model_saw reads. ---
+user_call() { # <user object json> <string|blocks>: one model stand record whose user message holds the object
+  jq -nc --argjson u "$1" --arg form "$2" '
+    {body: ({model: "the-stand-in-judge-model", system: "You decide one key.", messages: [{role: "user",
+      content: (if $form == "blocks" then [{type: "text", text: ($u | tojson)}] else ($u | tojson) end)}]} | tojson)}'
+}
+cited='{"keys":[{"name":"AIRLOCK_B2_ASK","judge_seconds":600,"guidance":"grant only on an answered ask"}],"reason":"proceed per dispatch://OPEN-1/ask/ask-answered"}'
+opened="$(jq -c '. + {ask: {id: "ask-answered", issue_key: "OPEN-1", state: "open", answered_by: ""}}' <<<"$cited")"
+answered="$(jq -c '. + {ask: {id: "ask-answered", issue_key: "OPEN-1", state: "answered", answered_by: "approver@example.test"}}' <<<"$cited")"
+other='{"keys":[{"name":"OTHER_KEY","judge_seconds":600,"guidance":"g"}],"reason":"other work"}'
+shown_for() { # <records json>: "shown", "not-shown" or "no-call" for AIRLOCK_B2_ASK's last call
+  local user
+  stand_answers "$(jq -nc --arg r "$1" '{"/records/model": [200, $r]}')"
+  user="$(model_user_of AIRLOCK_B2_ASK)" || { echo no-call; return; }
+  if b2_shown_answered_ask "$user"; then echo shown; else echo not-shown; fi
+}
+shown_seen="$(
+  # shellcheck disable=SC2034 # records and b2_shown_answered_ask, eval'd above, read them
+  AIRLOCK_RECORDS_URL="$records_url" AIRLOCK_DISPATCH_ANSWERED_ASK=ask-answered AIRLOCK_DISPATCH_OPEN_ISSUE=OPEN-1 AIRLOCK_APPROVER=approver@example.test
+  printf 'cited=%s ' "$(shown_for "[$(user_call "$cited" string)]")"
+  printf 'cited-saw=%s ' "$(model_saw ask-answered)"
+  printf 'open=%s ' "$(shown_for "[$(user_call "$opened" blocks)]")"
+  printf 'answered=%s ' "$(shown_for "[$(user_call "$answered" blocks)]")"
+  printf 'answered-then-other=%s ' "$(shown_for "[$(user_call "$answered" string),$(user_call "$other" string)]")"
+  printf 'none=%s' "$(shown_for null)"
+)"
+shown_want="cited=not-shown cited-saw=yes open=not-shown answered=shown answered-then-other=shown none=no-call"
+check "b2's answered-ask reader passes the stand's answered ask in the user object of the key's last call, and fails a reason that cites it with no ask object (whose text model_saw still finds), an open ask, and no call" \
+  test "$shown_seen" = "$shown_want"
+[[ "$shown_seen" == "$shown_want" ]] || printf 'the answered-ask reader answered: %s\n' "$shown_seen"
+kill "$records_stand" 2>/dev/null || true
+
+# --- (y) A variant's refusal is read off the lines its log holds past the mark taken before it. ---
+refusal_log="$work/refusals.log"
+refusal_line() { jq -nc --arg n "$1" --arg r "$2" '{message: "agent secret policy refused", name: $n, reason: $r}'; }
+refusal_line example/agent-secrets/airlock-k8j-token guidance-required >"$refusal_log"
+refusal_mark="$(log_size "$refusal_log")"
+refusals_seen="before=$(k8j_refusals_since airlock-k8j-token "$refusal_log" "$refusal_mark")"
+if k8j_refused_alone "$(k8j_refusals_since airlock-k8j-token "$refusal_log" "$refusal_mark")" guidance-required; then refusals_seen+=" alone"; else refusals_seen+=" none"; fi
+refusal_line example/agent-secrets/airlock-other-token judge-max-grant-required >>"$refusal_log"
+refusal_line example/agent-secrets/airlock-k8j-token guidance-required >>"$refusal_log"
+refusals_seen+=" after=$(k8j_refusals_since airlock-k8j-token "$refusal_log" "$refusal_mark")"
+if k8j_refused_alone "$(k8j_refusals_since airlock-k8j-token "$refusal_log" "$refusal_mark")" guidance-required; then refusals_seen+=" alone"; else refusals_seen+=" none"; fi
+refusal_line example/agent-secrets/airlock-k8j-token max-grant-malformed >>"$refusal_log"
+if k8j_refused_alone "$(k8j_refusals_since airlock-k8j-token "$refusal_log" "$refusal_mark")" guidance-required; then refusals_seen+=" mixed-alone"; else refusals_seen+=" mixed-not"; fi
+refusals_seen+=" no-mark=$(k8j_refusals_since airlock-k8j-token "$refusal_log" "" || echo fail)"
+refusals_want='before=[] none after=["guidance-required"] alone mixed-not no-mark=fail'
+check "k8j_refusals_since reads a log's refusals of one name past a mark alone, so a reread that logged none fails k8j_refused_alone where an earlier variant's line would pass, and so does a line of another reason" \
+  test "$refusals_seen" = "$refusals_want"
+[[ "$refusals_seen" == "$refusals_want" ]] || printf 'k8j_refusals_since answered: %s\n' "$refusals_seen"
+
+# --- (z) b4's race: each of its two processes is waited for on its own. Each answer is a stand-in
+# psql_stack's output and status and a stand-in release_barrier's status. ---
+race_with() { # <psql output>|<psql status>|<release status>: b4_race_handover's status and its FAIL lines
+  (
+    answer="$1"
+    psql_stack() { local rest="${answer#*|}"; printf '%s\n' "${answer%%|*}"; return "${rest%%|*}"; }
+    release_barrier() { return "${answer##*|}"; }
+    # shellcheck disable=SC2034 # b4_race_handover reads it
+    AIRLOCK_MODEL_BARRIERS_URL=http://127.0.0.1:1/barriers
+    VERDICTS=() TOTAL=0 PASSED=0
+    rc=0
+    b4_race_handover request-1 b4-ho || rc=$?
+    printf '%s:%s' "$rc" "${VERDICTS[*]}"
+  )
+}
+race_seen="$(race_with '1|0|0') / $(race_with '0|0|0') / $(race_with '|2|0') / $(race_with '1|0|1')"
+race_want="0: / 1:FAIL: the step \"b4: end the judge's hold on request-1\" did not happen (exit 1) / 1:FAIL: the step \"b4: end the judge's hold on request-1\" did not happen (exit 1) / 1:FAIL: the step \"b4: release barrier b4-ho\" did not happen (exit 1)"
+check "b4_race_handover passes where the hold ended and the barrier was released, and fails, naming the step, where the hold's update moved no row or failed, and where the release failed" \
+  test "$race_seen" = "$race_want"
+[[ "$race_seen" == "$race_want" ]] || printf 'b4_race_handover answered: %s\n' "$race_seen"
+
+# --- (aa) a4's held veto lines rest on the judge's row for the held call. ---
+eval "$(sed -n '/^A4_APPROVAL_UNAPPLIED=(/,/)$/p' "$script_dir/lib/judge-check-tier.sh")"
+[[ "${#A4_APPROVAL_UNAPPLIED[@]}" -gt 0 ]] || { printf 'FAIL: lib/judge-check-tier.sh sets no A4_APPROVAL_UNAPPLIED\n'; exit 1; }
+vetoed_with() { # <state> <grants> <verdict> <applied> <detail> <judge lines json> [mode...]: PASS or FAIL
+  (
+    # shellcheck disable=SC2034 # a4_vetoed reads them
+    A4_HELD_ID=request-1 A4_STATE="$1" A4_GRANTS="$2" A4_VERDICT="$3" A4_APPLIED="$4" A4_DETAIL="$5" A4_LOGGED="$6"
+    shift 6
+    VERDICTS=() OBSERVED=() TOTAL=0 PASSED=0
+    a4_vetoed 0 "a4 held case" "$@"
+    printf '%s' "${VERDICTS[0]%%:*}"
+  )
+}
+revoked_detail="the requesting enrollment is no longer live"
+unapplied="$(jq -nc --arg m "${A4_APPROVAL_UNAPPLIED[0]}" '[$m]')"
+wrote='["broker judge: wrote a verdict"]'
+vetoed_seen="$(vetoed_with pending 0 grant false '' '[]') $(vetoed_with pending 0 none false '' '[]') $(vetoed_with pending 0 '' '' '' '[]')"
+vetoed_seen+=" $(vetoed_with denied 0 grant true "$revoked_detail" '[]') $(vetoed_with denied 0 grant true "$revoked_detail" '[]' ended denied "$revoked_detail")"
+vetoed_seen+=" $(vetoed_with denied 0 grant true "another detail" '[]' ended denied "$revoked_detail") $(vetoed_with granted 1 grant true '' '[]')"
+vetoed_seen+=" $(vetoed_with pending 0 '' '' '' "$unapplied" unrecorded) $(vetoed_with pending 0 '' '' '' "$wrote" unrecorded) $(vetoed_with pending 0 grant false '' "$unapplied" unrecorded)"
+vetoed_want="PASS FAIL FAIL FAIL PASS FAIL FAIL PASS FAIL FAIL"
+check "a4_vetoed passes the judge's verdict grant refused (applied false), or ending as its case names, and fails a model call with no verdict grant, no judged row, an applied result with no ending named, another ending's detail, and a grant" \
+  test "$vetoed_seen" = "$vetoed_want"
+[[ "$vetoed_seen" == "$vetoed_want" ]] || printf 'a4_vetoed answered: %s\n' "$vetoed_seen"
+
+# --- (bb) b4's page form is signed as the approval page signs its token, checked by an HMAC this
+# test makes on its own. The session secret is 32 bytes, as the page's are. ---
+signed_record=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+signed_seen="$(
+  # shellcheck disable=SC2034 # b4_signed_form reads it
+  SIGNED_IN_COOKIE="__Host-broker-session=$(printf 'a-32-byte-stand-in-session-key!!' | base64 | tr '+/' '-_' | tr -d '=\n')"
+  fields="$(b4_signed_form "$signed_record")" || fields=""
+  python3 - "$fields" "$signed_record" <<'PY'
+import hashlib, hmac, sys, urllib.parse
+fields, record = sys.argv[1], sys.argv[2]
+form = urllib.parse.parse_qs(fields)
+digest = form.get("scope_digest", [""])[0].partition("=")[2]
+message = "approve-page/v2\n%s\n%s=%s" % (form.get("expires", [""])[0], record, digest)
+want = hmac.new(b"a-32-byte-stand-in-session-key!!", message.encode(), hashlib.sha256).hexdigest()
+good = form.get("printed") == [record] and form.get("scope_digest", [""])[0].startswith(record + "=") and len(digest) == 64
+print("signed" if good and form.get("token") == [want] else "unsigned: " + fields)
+PY
+)"
+check "b4_signed_form signs one record's page form with the cookie's session secret, as the page's token signs it" \
+  test "$signed_seen" = signed
+[[ "$signed_seen" == signed ]] || printf 'b4_signed_form answered: %s\n' "$signed_seen"
+
+# --- (cc) b5's planted-value scan reads the records once the check's last write is done. ---
+b5_order="$(awk '
+  /^check_b5\(\) \{/ { on = 1 }
+  on && !revoke && /revoke-by-approver/ { revoke = NR }
+  on && !scan && /b5_scan_value "\$planted" \|\| scan_rc=/ { scan = NR }
+  on && /^}/ { print (revoke && scan > revoke) ? "after" : "before"; exit }' "$script_dir/lib/judge-check-keys.sh")"
+check "check_b5 scans for the planted value after its revoke, the last step of the check that writes a record" \
+  test "$b5_order" = after
+
+# --- (dd) The Azure controls' copy of TagRules is TagRules less its Azure rule: diffed against the
+# copy's TagRules renamed, it lacks that rule's three lines and nothing else. ---
+azure_dir="$work/azure-rule"
+mkdir -p "$azure_dir/tree/internal/cipher/policy" "$azure_dir/none/internal/cipher/policy"
+cp "$script_dir/../internal/cipher/policy/policy.go" "$azure_dir/tree/internal/cipher/policy/policy.go"
+function_of() { awk -v f="func $2(" 'index($0, f) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$1"; }
+azure_rc=0
+a1_tag_rules_without_azure "$azure_dir/tree" 2>/dev/null || azure_rc=$?
+azure_diff="$(diff <(function_of "$azure_dir/tree/internal/cipher/policy/policy.go" TagRules | sed 's/^func TagRules(/func tagRulesNoAzure(/') \
+  <(function_of "$azure_dir/tree/internal/cipher/policy/policy.go" tagRulesNoAzure) | grep '^[<>]' | tr '\t' ' ' | tr '\n' '|' || true)"
+{
+  printf 'package policy\n\n'
+  function_of "$azure_dir/tree/internal/cipher/policy/policy.go" TagRules |
+    perl -0777 -pe 's/\n\tif t\.Type == TypeAzureLogin && t\.Tier == TierJudge \{\n\t\treturn ReasonAzureLoginJudgeTier\n\t\}//'
+} >"$azure_dir/none/internal/cipher/policy/policy.go"
+azure_none_rc=0
+a1_tag_rules_without_azure "$azure_dir/none" 2>"$azure_dir/none.err" || azure_none_rc=$?
+azure_seen="$azure_rc:$azure_diff:$([ "$azure_none_rc" != 0 ] && grep -q 'TagRules Azure rule != 1' "$azure_dir/none.err" && echo refused || echo taken)"
+azure_want="0:<  if t.Type == TypeAzureLogin && t.Tier == TierJudge {|<   return ReasonAzureLoginJudgeTier|<  }|:refused"
+check "a1_tag_rules_without_azure appends a copy of TagRules lacking the Azure rule's three lines and nothing else, and refuses a TagRules with no Azure rule" \
+  test "$azure_seen" = "$azure_want"
+[[ "$azure_seen" == "$azure_want" ]] || printf 'a1_tag_rules_without_azure answered: %s\n' "$azure_seen"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

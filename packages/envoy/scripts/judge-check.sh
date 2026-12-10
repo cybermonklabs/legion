@@ -380,8 +380,31 @@ stack_facts() {
 
 psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
 
-records() { curl -sS "$AIRLOCK_RECORDS_URL/records/$1"; }
-records_count() { records "$1" | jq 'length'; }
+# records is what one stand-in recorded (GET <records URL>/records/<stand>), and fails where the
+# route did not answer 200, so that no reader takes an error body, or no answer, for its records.
+# A stand-in that was sent nothing answers null.
+records() { curl -fsS "$AIRLOCK_RECORDS_URL/records/$1"; }
+
+# records_count is how many requests one stand-in recorded, 0 for its null. It fails, answering
+# nothing, where the records route did not answer 200 with a JSON array or null: two reads that
+# failed would each be empty, and the calls counted between them would read as 0, a "no model
+# call" that nothing proved.
+records_count() { # <stand>
+	(
+		set -o pipefail
+		records "$1" | jq -e 'if type == "array" then length elif . == null then 0
+			else error("the records route answered no array") end' 2>/dev/null
+	)
+}
+
+# records_since is how many requests one stand-in recorded since <mark>, a count records_count
+# answered before them, and "unread" where that mark or this read is no count, so that a property
+# read from it fails rather than read 0 off two reads that failed.
+records_since() { # <stand> <mark>
+	local now
+	now="$(records_count "$1")" || now=""
+	if [[ "$2" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]]; then echo "$((now - $2))"; else echo unread; fi
+}
 
 # reread_all makes every broker read one secret's name again, which is what a change to the memory
 # store waits on. Each call is signed by this stack's session, one proof a broker (a proof is
@@ -484,6 +507,21 @@ status_page() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.approve_u
 
 # model_saw reports whether the model stand's last recorded request carried the text.
 model_saw() { records model | jq -r --arg text "$1" 'if (last // {} | .body // "" | contains($text)) then "yes" else "no" end'; }
+
+# model_user_of is the user message of the last call the model stand-in recorded whose keys list
+# names <key name> alone, as the one JSON object the judge sent (judge.Data: keys, reason, issue,
+# ask), and fails, answering nothing, where no recorded call decides that key or the records could
+# not be read. A reason carries whatever text its agent signed, so what the broker read and showed
+# the model is read off the object and never off the text of the body.
+model_user_of() { # <key name>
+	(
+		set -o pipefail
+		records model | jq -ce --arg k "$1" '
+			[(. // [])[] | .body // "" | fromjson? | .messages[]? | select(.role == "user") | .content |
+				(if type == "string" then . else map(.text // "") | join("") end) | fromjson? |
+				select(type == "object" and [.keys[]?.name] == [$k])] | last' 2>/dev/null
+	)
+}
 
 # await_listed polls GET /v1/pending for a record once a second until it is listed or the bound
 # passes, and answers the seconds it took in AWAIT_SECONDS and "yes" or "no" in AWAIT_LISTED.
@@ -963,7 +1001,7 @@ k10_case() { # <label> <ttl> <reason> <name>...
 		K10[${label}_decisions]=0
 		K10[${label}_handovers]=0
 	fi
-	K10[${label}_asked]="$(($(records_count model) - mark))"
+	K10[${label}_asked]="$(records_since model "$mark")"
 	K10[${label}_saw_guidance]="$(model_saw "$AIRLOCK_JUDGE_GUIDANCE")"
 	local grant
 	grant="$(request_grant "${ASK_ID:-none}")"
@@ -1071,7 +1109,7 @@ k10_tag_control() {
 	# A run that broker started would have reached the stand in a second or two.
 	sleep 5
 	c_state="$( [ -n "$ASK_ID" ] && request_state "$ASK_ID" || echo "(no request: $ASK_ERR)")"
-	c_asked="$(($(records_count model) - mark))"
+	c_asked="$(records_since model "$mark")"
 	cancel_pending
 	front_backends_stack
 	control "the broker built from $tree disables Set.JudgeSeconds's one tier eligibility read, preserving the fixture's cap, guidance and other authority. The same --ttl 15m request for $AIRLOCK_JUDGED_SECRET answered judge_deciding '$c_deciding', approve_url '$c_url', listed '$c_listed', $c_state after 5s, with $c_asked model call(s)"
@@ -1701,7 +1739,7 @@ k10c_call() { # <label> <the secret bound to S, whose placeholder the header car
 	else
 		fail "the proxy's forged grant for [$*] could not be written, so no proxy call was made"
 	fi
-	K10C[${label}_recorded]="$(($(records_count s) - mark))"
+	K10C[${label}_recorded]="$(records_since s "$mark")"
 	cancel_pending
 }
 
@@ -1764,7 +1802,7 @@ check_k10c() {
 	agent-secrets "$AIRLOCK_SHARED_SECRET" --ttl 10m --reason "reach s.airlock.test, no issue named" --wait 0 -- \
 		sh -c "$(curl_through "$AIRLOCK_SHARED_SECRET")" >"$WORK_DIR/no-issue.out" 2>"$WORK_DIR/no-issue.err"
 	local no_issue_exit=$?
-	local no_issue_recorded="$(($(records_count s) - issue_mark))"
+	local no_issue_recorded="$(records_since s "$issue_mark")"
 	control "a forged record whose reason names no issue (one shared judge key, 600 seconds): agent-secrets -- curl exited $no_issue_exit and curl answered '$(tr -d '\n' <"$WORK_DIR/no-issue.out")'; S recorded $no_issue_recorded request(s)"
 	assert "$([ "$no_issue_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/no-issue.out")" = 200 ] && [ "$no_issue_recorded" -ge 1 ] && echo 0 || echo 1)" \
 		"negative control: a forged record whose reason names no issue releases, since no issue rule is part of the chain" \
@@ -1780,7 +1818,7 @@ check_k10c() {
 	local control_exit=$?
 	local control_header control_recorded
 	control_header="$(s_authorization)"
-	control_recorded="$(($(records_count s) - mark))"
+	control_recorded="$(records_since s "$mark")"
 	control "the legacy positive forgery (one judge-tier key, 10m within max-grant $AIRLOCK_JUDGE_MAX_GRANT, grant $good_grant): CLI $control_exit, curl '$(tr -d '\n' <"$WORK_DIR/control.out")', S $control_recorded request(s), header $(shape "$control_header") against $(shape "Bearer $judged_value") (SHA-256 and length)"
 	control "its CLI line: $(tr '\n' ' ' <"$WORK_DIR/control.err" | cut -c1-200)"
 	assert "$([ "$control_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/control.out")" = 200 ] && [ "$control_header" = "Bearer $judged_value" ] && echo 0 || echo 1)" \
@@ -1841,7 +1879,7 @@ check_k10d() {
 	local long_exit="$ASK_STATUS" long_err="$ASK_ERR"
 	local long_written
 	long_written="$(psql_stack -c "select count(*) from requests where state='pending' and created_at > now() - interval '30 seconds'")"
-	local long_asked="$(($(records_count model) - mark))"
+	local long_asked="$(records_since model "$mark")"
 	cancel_pending
 
 	mark="$(records_count model)"
@@ -1850,7 +1888,7 @@ check_k10d() {
 	await_granted "$short_id" 60
 	local short_state="$AWAIT_STATE" short_decider short_asked
 	short_decider="$(request_decider "$short_id")"
-	short_asked="$(($(records_count model) - mark))"
+	short_asked="$(records_since model "$mark")"
 	cancel_pending
 
 	observe "with max-grant 5m (reread exit $retagged), --ttl 15m: exit $long_exit, '$long_err', $long_written pending request(s), $long_asked model call(s)"
@@ -1871,7 +1909,7 @@ check_k10d() {
 	await_granted "$control_id" 60
 	local control_state="$AWAIT_STATE" control_decider control_asked
 	control_decider="$(request_decider "$control_id")"
-	control_asked="$(($(records_count model) - mark))"
+	control_asked="$(records_since model "$mark")"
 
 	control "restoring max-grant alone to 15m (reread exit $control_retagged) makes the same --ttl 15m request $control_state, scoped actor '$control_decider', with $control_asked model call(s)"
 	assert "$([ "$control_retagged" = 0 ] && [ "$control_state" = granted ] && [ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" -ge 1 ] && echo 0 || echo 1)" \
@@ -1954,7 +1992,7 @@ check_k10e() {
 	call_s "$control_pw" "$control_ph"
 	local decider_status="$CALL_STATUS" decider_body reached
 	decider_body="$(printf '%s' "$CALL_BODY" | tr -d '\n' | cut -c1-200)"
-	reached="$(($(records_count s) - mark))"
+	reached="$(records_since s "$mark")"
 	control "changed $corrupted scoped approval event(s) on '$scoped', not parent decided_by or grants.approver: proxy $decider_status '$decider_body', S received $reached call(s)"
 	assert "$([ "$corrupted" = 1 ] && { [ "$decider_status" = 403 ] || [ "$decider_status" = 407 ]; } && [ "$reached" = 0 ] && echo 0 || echo 1)" \
 		"negative control: corrupting the scoped deciding actor refuses the grant with no upstream credential use" \
@@ -2070,14 +2108,14 @@ k10g_ask() { # <ttl> <reason>
 	K10G_ID="$ASK_ID"
 	if [ -z "$K10G_ID" ]; then
 		K10G_STATE="(no request)"
-		K10G_ASKED=0
+		K10G_ASKED="$(records_since model "$mark")"
 		K10G_ROWS=0
 		K10G_GRANTS=0
 		return
 	fi
 	if [ "$(deciding)" = true ]; then await_judged "$K10G_ID" 15; fi
 	K10G_STATE="$(request_state "$K10G_ID")"
-	K10G_ASKED="$(($(records_count model) - mark))"
+	K10G_ASKED="$(records_since model "$mark")"
 	K10G_ROWS="$(judged_rows "$K10G_ID")"
 	K10G_GRANTS="$(psql_stack -c "select count(*) from grants where request_id='$K10G_ID'")"
 }
@@ -2160,7 +2198,7 @@ check_k10g() {
 	await_granted "$control_id" 60
 	control_state="$AWAIT_STATE"
 	control_decider="$(request_decider "$control_id")"
-	control_asked="$(($(records_count model) - mark))"
+	control_asked="$(records_since model "$mark")"
 	control_grants="$(psql_stack -c "select count(*) from grants where request_id='$control_id'")"
 	control "removed TagRules's admin judge-tier refusal and PersonApprovesEveryRelease's Admin arm only: settings tier '$served', held '$held', $control_state by scoped actor '$control_decider', $control_asked model call(s), $control_grants grant(s)"
 	assert "$([ "$served" = judge ] && [ "$held" = true ] && [ "$control_state" = granted ] &&
@@ -2226,7 +2264,7 @@ k43_case() { # <reason> [k2 barrier name]
 	K43[state]="$( [ -n "$id" ] && request_state "$id")"
 	K43[calls]="$( [ -n "$id" ] && judged_details "$id" | jq -r 'map(.key + ":" + .key_result) | sort | join(",")')"
 	K43[purposes]="$( [ -n "$id" ] && judged_details "$id" | jq -r 'map(.purpose) | sort | join(",")')"
-	K43[asked]="$(($(records_count model) - mark))"
+	K43[asked]="$(records_since model "$mark")"
 	K43[held]="$(records model | jq -r --arg ka "$AIRLOCK_JUDGED_SECRET" --arg kb "$AIRLOCK_SECOND_JUDGED_SECRET" \
 		--arg ga "$K43_G1" --arg gb "$K43_G2" --argjson n "${K43[asked]}" '
 		if $n == 0 then "" else
@@ -2342,16 +2380,38 @@ k8j_reread() { # <name>
 	done
 }
 
-# k8j_refused answers the last "agent secret policy refused" line a broker of the stack logged for
-# a stored name ending in <store suffix>, or an empty JSON object for none.
-k8j_refused() { # <store suffix> [broker log]
-	local logs=("${BROKER_LOGS[@]}")
-	if [ -n "${2:-}" ]; then logs=("$2"); fi
-	jq -Rsc --arg s "$1" '[split("\n")[] | fromjson? | select(.message=="agent secret policy refused" and ((.name // "")|endswith($s)))] | last // {}' "${logs[@]}"
+# log_size is the size in bytes of one broker log now: the offset k8j_refusals_since reads past.
+log_size() { wc -c <"$1" | tr -d ' '; }
+
+# k8j_refusals_since answers the reason of each "agent secret policy refused" line one broker log
+# holds for a stored name ending in <store suffix> past <byte offset>, as one JSON array in log
+# order, and fails, answering nothing, for an offset that is no byte count. A broker writes such a
+# line when a secret becomes refused or is refused for another reason, and none for a reread that
+# refuses it as before; read past the log's size taken while the key was served (log_size), it
+# holds the refusals the next retag's rereads logged and none an earlier retag's did, so no variant
+# passes on another's line.
+k8j_refusals_since() { # <store suffix> <broker log> <byte offset>
+	[[ "$3" =~ ^[0-9]+$ ]] || return 1
+	tail -c "+$(($3 + 1))" "$2" | jq -Rsc --arg s "$1" '[split("\n")[] | fromjson? |
+		select(.message=="agent secret policy refused" and ((.name // "")|endswith($s))) | .reason // ""]'
 }
 
-# Settings report the effective tier, canonical duration and guidance, not just a legacy count.
-k8j_judged() { curl -sS "${2:-$AGENT_SECRETS_URL}/v1/settings" | jq -c --arg n "$1" '.judge_keys[$n] // null'; }
+# k8j_refused_alone reports whether a k8j_refusals_since read holds a refusal and every refusal it
+# holds is <reason>: a reread that logged no line, or a line of another reason, fails it.
+k8j_refused_alone() { # <refusals json> <reason>
+	jq -e --arg r "$2" 'length > 0 and all(.[]; . == $r)' <<<"$1" >/dev/null 2>&1
+}
+
+# k8j_judged is one name's entry in a broker's GET /v1/settings judge_keys, which reports its
+# effective tier, canonical duration and guidance: null where the list holds none (a broker that
+# runs no judge omits the list), and "unread" where the route did not answer 200 with a settings
+# object, so that neither an entry nor its absence is read off a failed read.
+k8j_judged() { # <name> [broker URL]
+	local body
+	body="$(curl -fsS "${2:-$AGENT_SECRETS_URL}/v1/settings")" &&
+		jq -c --arg n "$1" 'if type == "object" then .judge_keys[$n] // null else error("no settings object") end' <<<"$body" 2>/dev/null ||
+		echo unread
+}
 
 check_k8j() {
 	expect "judge-tier keys with absent/blank guidance or absent/malformed/above-15m caps are refused by every broker's reread and named field-specific log, and absent from each judge_keys index"
@@ -2359,7 +2419,7 @@ check_k8j() {
 	start_stack
 	stack_facts
 	local name="AIRLOCK_K8J_TOKEN" suffix="airlock-k8j-token" guidance="grant for the k8j stack check"
-	local base variant tags reason expected addr log entry line ok i
+	local base variant tags reason expected addr log entry refusals ok i marks
 	base="$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg g "$guidance" '{owner:$o,tier:"judge",guidance:$g,"max-grant":"15m",proxy:"judged"}')"
 	upsert_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$base" "the-k8j-test-value"
 	for variant in guidance-absent guidance-empty guidance-blank cap-absent cap-malformed cap-over; do
@@ -2371,6 +2431,8 @@ check_k8j() {
 		cap-malformed) tags="$(jq -c '.["max-grant"]="later"' <<<"$base")"; reason="max-grant-malformed" ;;
 		cap-over) tags="$(jq -c '.["max-grant"]="15m1s"' <<<"$base")"; reason="judge-max-grant-required" ;;
 		esac
+		marks=()
+		for log in "${BROKER_LOGS[@]}"; do marks+=("$(log_size "$log")"); done
 		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$tags"
 		k8j_reread "$name"
 		expected=""
@@ -2379,12 +2441,12 @@ check_k8j() {
 		[ "$K8J_ANSWERS" = "$expected" ] || ok=1
 		for ((i=0; i<${#BROKER_API_ADDRS[@]}; i++)); do
 			addr="${BROKER_API_ADDRS[i]}" log="${BROKER_LOGS[i]}"
-			line="$(k8j_refused "$suffix" "$log")"
+			refusals="$(k8j_refusals_since "$suffix" "$log" "${marks[i]}")"
 			entry="$(k8j_judged "$name" "http://$addr")"
-			[ "$(jq -r '.reason // ""' <<<"$line")" = "$reason" ] && [ "$entry" = null ] || ok=1
-			observe "$variant on $addr: log $line; judge_keys $entry"
+			k8j_refused_alone "$refusals" "$reason" && [ "$entry" = null ] || ok=1
+			observe "$variant on $addr: the refusals its log holds since the retag, $refusals; judge_keys $entry"
 		done
-		assert "$ok" "$variant is refused as $reason by every broker and absent from judge_keys" "$K8J_ANSWERS"
+		assert "$ok" "$variant is refused as $reason by every broker, whose log holds that refusal and no other since the retag, and absent from judge_keys" "$K8J_ANSWERS"
 
 		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$base"
 		k8j_reread "$name"

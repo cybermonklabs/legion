@@ -304,9 +304,16 @@ await_barrier_drained() { # <base url> <name> <seconds>
 	return 1
 }
 
-# model_key_calls counts recorded model requests whose body names <key name>.
+# model_key_calls counts recorded model requests whose body names <key name>, 0 where the stand
+# recorded none (it answers null). It fails, answering nothing, where the records route did not
+# answer 200 with a JSON array or null, so that two counts that could not be read never compare
+# equal as "no second call".
 model_key_calls() { # <key name>
-	records model | jq -r --arg k "$1" '[.[] | select((.body // "") | contains($k))] | length'
+	(
+		set -o pipefail
+		records model | jq -e --arg k "$1" 'if type == "array" then [.[] | select((.body // "") | contains($k))] | length
+			elif . == null then 0 else error("the records route answered no array") end' 2>/dev/null
+	)
 }
 
 # await_judge_key_logged waits until any given broker JSON log records
