@@ -323,6 +323,7 @@ go_test(
         "conflict_no_takeover_live_test.go",
         "conflict_notice_delivery_test.go",
         "conflict_notice_lock_test.go",
+        "conflict_person_wait_live_test.go",
         "conflict_second_read_test.go",
         "controller_launch_test.go",
         "controller_p0_publication_test.go",

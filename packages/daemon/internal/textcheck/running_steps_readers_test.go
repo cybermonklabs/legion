@@ -134,9 +134,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestEachResumePathReachesEachRunningStep"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
 	// stands (settlementReach, ownSteps).
-	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/review.go", fn: "Engine.checksRoles"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestASettlementTellsTheRoleOfTheStepAStopEnded",
-		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
+		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask",
+		"TestThePersonsWaitEndTellsEachHeldRoleTheStandingSettlement"}},
 	// The readers that turn a fact into a task's scope: the step of a completion's agent
 	// (completionScope), the step of a worker's move back (backwardScope), the step of the claim a
 	// failure or a restart names, else the first running step of its role (scopeOfRole), and the

@@ -259,7 +259,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 		engine := otherRoleIssue(t, pool, phase.Implementing, nil)
 
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"))
+			_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, PushHold{}, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"))
 			if err == nil && (pr == nil || pr.Number != 45 || pr.HeadSHA != ownTaskHeadB) {
 				t.Errorf("the fence of b's notice answers the pull request %+v, want b's #45 at %s", pr, ownTaskHeadB)
 			}
@@ -273,7 +273,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 		engine := otherRoleIssue(t, pool, phase.Implementing, nil)
 
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return ConflictNoticeEnded(ctx, engine.store, tx, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"), true, 2, 0,
+			return ConflictNoticeEnded(ctx, engine.store, tx, PushHold{}, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"), true, 2, 0,
 				engine.now())
 		})
 

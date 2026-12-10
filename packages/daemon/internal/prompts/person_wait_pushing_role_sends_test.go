@@ -1,0 +1,111 @@
+package prompts
+
+import (
+	"strings"
+	"testing"
+)
+
+// personWaitWords is the condition every statement of a send the daemon holds while a tree waits on
+// a person must carry, so a role that reads the statement alone does not wait for, or act on, a
+// send that does not come.
+const personWaitWords = "waits on a person"
+
+// paragraphHolding is the blank-line-delimited paragraph of text that holds phrase, and whether one
+// does.
+func paragraphHolding(text, phrase string) (string, bool) {
+	for paragraph := range strings.SplitSeq(text, "\n\n") {
+		if strings.Contains(paragraph, phrase) {
+			return paragraph, true
+		}
+	}
+	return "", false
+}
+
+// goPart is one embedded Go daemon prompt part, by its name under go/, as rolePart is a role part.
+func goPart(t *testing.T, name string) string {
+	t.Helper()
+	body, err := goParts.ReadFile("go/" + name)
+	if err != nil {
+		t.Fatalf("read Go daemon prompt part %s: %v", name, err)
+	}
+	return string(body)
+}
+
+// promptRow is one statement a test holds to words of its paragraph: the prompt part it is in, how
+// to read that part, and a phrase of the statement.
+type promptRow struct {
+	file   string
+	read   func(t *testing.T) string
+	phrase string
+}
+
+// goRow is a promptRow of the Go daemon part name, and roleRow one of the role part name.
+func goRow(name, phrase string) promptRow {
+	return promptRow{"go/" + name, func(t *testing.T) string { return goPart(t, name) }, phrase}
+}
+
+func roleRow(name, phrase string) promptRow {
+	return promptRow{"roles/" + name, func(t *testing.T) string { return rolePart(t, name) }, phrase}
+}
+
+// assertParagraphsHold fails each row whose paragraph lacks one of words, and each row whose
+// phrase no paragraph holds.
+func assertParagraphsHold(t *testing.T, rows []promptRow, words ...string) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.file+": "+row.phrase, func(t *testing.T) {
+			paragraph, found := paragraphHolding(row.read(t), row.phrase)
+			if !found {
+				t.Fatalf("%s holds no paragraph with %q: the statement moved, so read where it went and name it here", row.file, row.phrase)
+			}
+			for _, want := range words {
+				if !strings.Contains(paragraph, want) {
+					t.Errorf("%s states %q with no %q in its paragraph:\n%s", row.file, row.phrase, want, paragraph)
+				}
+			}
+		})
+	}
+}
+
+// Each statement a pushing role reads of a send the daemon holds while its tree waits on a person
+// (workflow's PushHold) names that wait in its own paragraph: the merge-forward message to the
+// implementer or the merger, the CI message and the CI settlement's wake of a worker, the
+// settlement message that ends a worker's wait on a check, and each merger step that has it merge
+// the base forward on a `DIRTY` head. A role that reads one of these alone, as a role does when a
+// reference points it at one section, otherwise reads the send as unconditional.
+// internal/textcheck holds the skill references' statements to the same words.
+func TestEverySendAPushingRoleReadsOfNamesThePersonsWait(t *testing.T) {
+	assertParagraphsHold(t, []promptRow{
+		goRow("merger.md", "the daemon sends you a merge-forward message on your role topic"),
+		goRow("implementer.md", "when CI settles on your head it tells you"),
+		goRow("worker-common.md", "A CI settlement that the daemon records for the head of a pull request of your issue wakes you"),
+		goRow("worker-common.md", "When CI settles, the daemon tells the architect, the current phase worker"),
+		goRow("worker-common.md", "If the daemon asks you to merge the base, merge it in the issue workspace and push."),
+		goRow("worker-common.md", "the settlement message above, or a wake's task, tells you that CI settled"),
+		roleRow("merger.md", "is a head that conflicts with its base: merge the base forward first"),
+		roleRow("merger.md", "Its success arrives through a CI settlement that wakes you"),
+		roleRow("merger.md", "before `merging` the daemon asks its implementer to merge the base forward"),
+		roleRow("merger.md", "`DIRTY`: the head conflicts with the base. Merge the base forward"),
+		roleRow("merger.md", "A head that conflicts with its base (`DIRTY`) is yours to merge forward"),
+		roleRow("merger.md", "The next CI settlement at the head wakes you"),
+	}, personWaitWords)
+}
+
+// workPreservingPushWords is the exception every rule that has a role push nothing while its tree
+// waits on a person carries: the push an update message (the pod update's ask) or a phase-ended
+// message asks for keeps work the daemon would otherwise lose, so the daemon does not hold those
+// sends and the rule must not forbid what they ask.
+const workPreservingPushWords = "an update message or a phase-ended message asks for"
+
+// Each rule a pushing role reads that has it push nothing while its tree waits on a person names
+// that wait and the push it still makes. The worker's push rule (go/worker-common.md), which every
+// pushing role composes, is what a tester or a planner woken by its backstop during the wait reads;
+// the implementer's and the merger's own wait paragraphs say the same for their role.
+// internal/textcheck holds the worker skill's rule to the same words.
+func TestEveryPushRuleOfThePersonsWaitKeepsTheWorkPreservingPush(t *testing.T) {
+	assertParagraphsHold(t, []promptRow{
+		goRow("worker-common.md", "Where your role pushes (the reviewer pushes nothing), push the issue branch yourself"),
+		roleRow("core/implementer.md", "While your tree waits on a person, push nothing to the pull request"),
+		roleRow("merger.md", "While your tree waits on a person, merge nothing forward and push nothing"),
+	}, personWaitWords, workPreservingPushWords)
+}

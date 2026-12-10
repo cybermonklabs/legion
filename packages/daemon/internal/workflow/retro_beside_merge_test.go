@@ -883,7 +883,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 		if err != nil {
 			return err
 		}
-		again, err = MergeForwardAskEnded(ctx, r.engine.store, tx, key, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
+		again, err = MergeForwardAskEnded(ctx, r.engine.store, tx, PushHold{}, key, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
 			Head: asked.Head, Base: asked.Base, Phase: asked.Phase, PullRequest: 42, Why: asked.Why}, reached, false, 0, 3, r.engine.now())
 		return err
 	})

@@ -55,11 +55,7 @@ The last round merges the base only on a trigger every pull request has: GitHub 
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
-
-1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
-2. Read each `ci_check` result in `dispatch results`.
-3. Post the results in the acceptance comment, then `sign_off`.
+If the pull request merged before its last round, move nothing back. Once the children close, take the steps of "The last round" in acceptance-steps.md.
 
 ## After your sign-off
 
@@ -81,7 +77,7 @@ When the merger reports:
 
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
-  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
+  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below), the ask held while the tree waits on a person.
 
 ## A conflicting head
 
@@ -91,6 +87,7 @@ A conflict it does not act on yet is recorded: the task's steps go on at that he
 Once only your step is left, in `accepting`, the conflict waits: accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
 and a check the base's newer code breaks is the merger's to fix in that merge too.
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
+While the tree waits on a person, `checks-red` still comes, and the role asked gets the ask once the person answers.
 You start nothing for the merge.
 
 A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off, and the merger merges that head once the checks the repository requires pass.

@@ -77,6 +77,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [conflict-no-takeover.sh](docs/conflict-no-takeover.md)
 
+## [conflict-person-wait.sh](docs/conflict-person-wait.md)
+
 ## [conflict-accepting.sh and conflict-retro.sh](docs/conflict-accepting.md)
 
 ## [conflict-retro.sh](docs/conflict-retro.md)

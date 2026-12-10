@@ -110,7 +110,9 @@ func (c askChange) handsTurn(before record.RootAsk) bool {
 
 // mirrorAsk applies change to the mirror row of ask on root, writing it when it moved. It returns
 // the row as it stood before (zero for none) and after. A change with no sequence cannot be placed,
-// and changes nothing.
+// and changes nothing. A write that ends the tree's wait on a person - the row was what the tree
+// waited on, and nothing it holds is with the person after it (askEndsWait) - brings the tree's
+// pull requests current (resumePushes).
 func (e *Engine) mirrorAsk(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, change askChange) (before, after record.RootAsk, err error) {
 	if change.seq <= 0 {
 		return before, before, nil
@@ -127,7 +129,17 @@ func (e *Engine) mirrorAsk(ctx context.Context, tx pgx.Tx, root record.Issue, as
 	if stored != nil && after == before {
 		return before, after, nil
 	}
-	return before, after, e.store.PutRootAsk(ctx, tx, after)
+	waited, ends, err := e.askEndsWait(ctx, tx, root, before, after)
+	if err != nil {
+		return before, after, err
+	}
+	if err := e.store.PutRootAsk(ctx, tx, after); err != nil {
+		return before, after, err
+	}
+	if ends {
+		return before, after, e.resumePushes(ctx, tx, root, waited)
+	}
+	return before, after, nil
 }
 
 // keepKind records kind on row when the event names one the mirror knows: a row keeps the kind an

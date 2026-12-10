@@ -341,14 +341,51 @@ func (p *liveProof) admitReleased(token claim.Token, issue string, role claim.Ro
 // that event. No route shows the row.
 func (p *liveProof) waitProcessed(eventID string) {
 	p.t.Helper()
-	testwait.Eventually(p.t, "the daemon's processed_events row for github event "+eventID, func() bool {
+	p.waitProcessedFrom("github", eventID)
+}
+
+// waitProcessedFrom waits for the daemon's processed_events row for the envelope eventID from
+// source, as waitProcessed does for GitHub's.
+func (p *liveProof) waitProcessedFrom(source, eventID string) {
+	p.t.Helper()
+	testwait.Eventually(p.t, "the daemon's processed_events row for "+source+" event "+eventID, func() bool {
 		var taken bool
 		if err := p.st.Pool().QueryRow(context.Background(),
-			"select exists(select 1 from processed_events where source = 'github' and event_id = $1)", eventID).Scan(&taken); err != nil {
+			"select exists(select 1 from processed_events where source = $1 and event_id = $2)", source, eventID).Scan(&taken); err != nil {
 			p.t.Fatalf("read the processed event %s: %v", eventID, err)
 		}
 		return taken
 	})
+}
+
+// leaveStreamEmpty leaves the run's ENVOY_NOTIFICATIONS stream as the next proof requires it at
+// its create (testnats.CreateStream, which takes the stream that stands and fails on any message
+// or consumer it holds): once this proof's daemon has stopped, the consumers that daemon made go
+// and the stream is purged. The stream itself stays: testnats's own empty says why a delete of a
+// stream can leave its store, and so its messages, behind for the next create.
+func (p *liveProof) leaveStreamEmpty() {
+	ctx := context.Background()
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		p.t.Errorf("take the notification stream to leave it empty: %v", err)
+		return
+	}
+	listed := stream.ConsumerNames(ctx)
+	var consumers []string
+	for name := range listed.Name() {
+		consumers = append(consumers, name)
+	}
+	if err := listed.Err(); err != nil {
+		p.t.Errorf("list the notification stream's consumers: %v", err)
+	}
+	for _, name := range consumers {
+		if err := stream.DeleteConsumer(ctx, name); err != nil {
+			p.t.Errorf("delete the notification stream's consumer %s: %v", name, err)
+		}
+	}
+	if err := stream.Purge(ctx); err != nil {
+		p.t.Errorf("purge the notification stream: %v", err)
+	}
 }
 
 // architectNotices is every notice of kind the daemon has published to the role topic of key's

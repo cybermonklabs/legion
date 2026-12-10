@@ -820,11 +820,11 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, tx, issue, s.plan, role, token, 7, h.r.engine.now(), &workers)
+					again, err := askAgain(ctx, h.r.engine.store, tx, PushHold{}, issue, s.plan, role, token, 7, h.r.engine.now(), &workers)
 					if err != nil {
 						return nil, err
 					}
-					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
+					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, tx, PushHold{}, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
 						Head: ask.Head, Base: ask.Base, Phase: ask.Phase, PullRequest: 42, Why: ask.Why}, token, false, 0, 8, h.r.engine.now())
 					if err != nil {
 						return nil, err
@@ -834,7 +834,7 @@ func heldParentReaders() []heldParentReader {
 						return nil, err
 					}
 					merged := h.pr(t)
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, record.MergeForwardMessage{Repo: merged.Repo,
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), PushHold{}, key, record.MergeForwardMessage{Repo: merged.Repo,
 						PullRequest: merged.Number, Role: role, Step: record.MergeForwardAsk, Head: ask.Head})
 					if err != nil {
 						return nil, err
@@ -1017,7 +1017,7 @@ func heldParentReaders() []heldParentReader {
 					continue
 				}
 				answers = append(answers, fmt.Sprintf("the fence delivers it: %t", p.rolledBack(t, func(ctx context.Context, tx pgx.Tx, _ record.Issue) (any, error) {
-					issue, _, err := ConflictNoticeAt(ctx, p.r.engine.store, tx, key, *message.Conflict, claim.Token(message.Role))
+					issue, _, err := ConflictNoticeAt(ctx, p.r.engine.store, tx, PushHold{}, key, *message.Conflict, claim.Token(message.Role))
 					return issue != nil, err
 				})))
 			}

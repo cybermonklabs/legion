@@ -667,9 +667,10 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// merge forwards that landed before the ask among them.
 		ConflictRead: &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
 		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
-			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}, Unsent: true},
 		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
+		HeldChecks: &HeldChecks{Head: "b1c2d3"},
 		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
 			ToldStuck: []StuckTold{{State: MergeStateBlocked}}},
 		// The moment of the last read that answered is read back as it was written, so the column
@@ -717,6 +718,10 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPhase(ctx, tx, phase))
 		must(t, records.PutPullRequest(ctx, tx, pr))
+		// held_checks is written by its own call alone (PutHeldChecks), never by a write of the
+		// whole pull request, so the fixture writes it as the daemon does; the write of the row
+		// after it keeps it (TestAWriteOfThePullRequestKeepsItsHeldChecks).
+		must(t, records.PutHeldChecks(ctx, tx, pr.Repo, pr.Number, pr.HeldChecks))
 		must(t, records.PutGate(ctx, tx, gate))
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
@@ -828,6 +833,92 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			t.Fatalf("the merge snapshot = %+v, want %+v: each merge_* column reads into its own field", got.Merge, want)
 		}
 	})
+}
+
+// The held CI settlement of a pull request (PullRequest.HeldChecks) is written by its own call
+// alone (PutHeldChecks), which names the pull request by its repository and number: a write of
+// the whole row after it keeps it, so the end of a wait still finds the mark whatever wrote the
+// row meanwhile, and a write of nil clears it. The repository is matched in any case, as the
+// row's key is. A write for a pull request the record does not hold is refused, and so is one
+// naming the right number in another repository.
+func TestAWriteOfThePullRequestKeepsItsHeldChecks(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	pr := PullRequest{State: PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+		HeadSHA: "head", Failing: []string{}}
+	held := &HeldChecks{Head: "head"}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutHeldChecks(ctx, tx, "SJAWHAR/Legion", pr.Number, held))
+		must(t, records.PutPullRequest(ctx, tx, pr))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.PullRequest(ctx, tx, issue.Key)
+		must(t, err)
+		if got == nil || !reflect.DeepEqual(got.HeldChecks, held) {
+			t.Fatalf("the held settlement after a write of the row = %+v, want %+v kept", got, held)
+		}
+		must(t, records.PutHeldChecks(ctx, tx, pr.Repo, pr.Number, nil))
+		got, err = records.PullRequest(ctx, tx, issue.Key)
+		must(t, err)
+		if got.HeldChecks != nil {
+			t.Fatalf("the held settlement after its clear = %+v, want none", got.HeldChecks)
+		}
+		if err := records.PutHeldChecks(ctx, tx, pr.Repo, 43, held); err == nil {
+			t.Fatal("a held settlement of a pull request the record does not hold was written, want a refusal")
+		}
+		if err := records.PutHeldChecks(ctx, tx, "acme/widgets", pr.Number, held); err == nil {
+			t.Fatal("a held settlement of pull request #42 of another repository was written, want a refusal")
+		}
+	})
+}
+
+// A new generation of an issue or of its tree resets the held mark of the open pull request it
+// keeps (PullRequest.HeldChecks): the mark is the old run's wait, and a re-admitted run that read
+// it would tell its roles a settlement nobody held from them.
+func TestANewGenerationClearsTheHeldChecksOfAnOpenPullRequest(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		key   string
+		clear func(tx pgx.Tx, issue Issue) error
+	}{
+		{name: "a new generation of the issue", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
+			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{name: "a new generation of the tree", key: "LEGION-293", clear: func(tx pgx.Tx, issue Issue) error {
+			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			records := NewStore()
+			issue := issueFixture(tc.key)
+			pr := PullRequest{State: PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + issue.Key,
+				HeadSHA: "head", Failing: []string{}}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutHeldChecks(ctx, tx, pr.Repo, pr.Number, &HeldChecks{Head: "head"}))
+			})
+			inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.PullRequest(ctx, tx, issue.Key)
+				must(t, err)
+				if got == nil {
+					t.Fatalf("the open pull request is gone after the clear: a clear keeps an open pull request")
+				}
+				if got.HeldChecks != nil {
+					t.Fatalf("the open pull request holds the held mark %+v after the clear, want it reset with the old run", got.HeldChecks)
+				}
+			})
+		})
+	}
 }
 
 // A row the release before this one wrote holds its moves as their two heads alone, in head_moves
@@ -1254,7 +1345,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
-		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
+		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) && reflect.DeepEqual(got.HeldChecks, want.HeldChecks) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }

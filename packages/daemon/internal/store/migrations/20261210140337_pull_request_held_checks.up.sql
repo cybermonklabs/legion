@@ -1,0 +1,19 @@
+-- 20261210140337_pull_request_held_checks.up.sql — the CI settlement a tree's wait on a person
+-- kept from the roles that push to a pull request is kept on the pull request.
+--
+-- pull_requests.held_checks is record.PullRequest.HeldChecks: the head a held settlement is of,
+-- written when the wait holds a CI message or a settlement wake from a role that pushes (workflow's
+-- tellChecks and wakeOnSettlement), and cleared at the end of the wait, which tells the settlement
+-- then standing for that head (workflow's tellHeldChecks). It is a nullable jsonb, null where no
+-- settlement was held, which is every row the table holds now: no release before this one holds a
+-- CI message for a tree's wait on a person. Kept on the row, the mark outlives a restart of the
+-- daemon in the middle of a wait.
+--
+-- There is no down file and no way back: migrations here are forward-only. The release before
+-- names each column of pull_requests it reads and writes (the record store's pullRequestColumns
+-- and PutPullRequest), so it neither reads nor writes this one, and its update of a row leaves the
+-- column as it stands. A rollback leaves the column standing, and a mark left on it is told once at
+-- the end of a later wait on the same head, after the roll forward. Before rolling back, end each
+-- tree's wait on a person or clear its merge-forward ask: an ask recorded during a wait
+-- (pull_requests.merge_forward's unsent true) is sent by no release before this one.
+alter table pull_requests add column if not exists held_checks jsonb;

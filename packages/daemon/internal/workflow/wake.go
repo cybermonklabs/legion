@@ -600,6 +600,11 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // remembers for the head when its fence was reset, so it is stale exactly where it is with the
 // fence standing, and the woken worker's task would otherwise name a verdict that is no longer
 // the head's.
+//
+// While the tree waits on a person (PushHold) no role that pushes to the pull request is woken
+// (pushesTo): a push reruns its CI while nothing the tree waits on has changed. The pull request is
+// marked as holding a settlement of the head (markHeldChecks), so the end of the wait tells it. The
+// reviewer, and the architect of an issue in accepting, push nothing and are woken as ever.
 func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) ([]claim.Token, error) {
 	if e.cfg.Pods == nil || fact.HeadSHA == "" {
 		return nil, nil
@@ -621,9 +626,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	roles := settlementWakeRoles(*issue, reached, task)
-	if len(roles) == 0 {
-		return nil, nil
+	roles, err := e.holdPushingRoles(ctx, tx, *issue, pr, settlementWakeRoles(*issue, reached, task), "settlement wake", fact.HeadSHA)
+	if err != nil || len(roles) == 0 {
+		return nil, err
 	}
 	// A list of commit statuses the decoder could not read names none, and the pull request keeps
 	// the statuses it holds for the head when the settlement is applied, since a context a
@@ -632,6 +637,23 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
+	return e.wakeSettlementRoles(ctx, tx, issue, roles, func(role claim.Role) string {
+		if role == claim.RoleArchitect {
+			return acceptanceSettled(fact, pr.Number, issue.Key)
+		}
+		return settlementDetail(fact)
+	})
+}
+
+// wakeSettlementRoles wakes the claim of each of roles that is released with a CI settlement's
+// wake (pods.WakeChecks), whose task names the settlement as detail says it for the role, and
+// answers each claim it woke, in roles' order. Workers must serve the issue's current run; the
+// architect, which owns an issue's acceptance, need not serve the accepting task's generation. A
+// claim is the settlement's to tell only when this call is what woke it: a wake another pass took
+// is already bringing the pod back with a task of its own, and a claim this call did not wake is
+// told as any live role is (tellChecks). Its callers are a settlement (wakeOnSettlement) and the
+// end of a tree's wait on a person that held one (tellHeldChecks).
+func (e *Engine) wakeSettlementRoles(ctx context.Context, tx pgx.Tx, issue *record.Issue, roles []claim.Role, detail func(claim.Role) string) ([]claim.Token, error) {
 	// The claim a role's wake brings back is the claim of the worker on that role's step
 	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
 	// row runs no step, is its own. A claim that works the steps of two of the roles is woken once.
@@ -649,8 +671,6 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			continue
 		}
 		asked = append(asked, worker)
-		// Workers must serve the current run. Acceptance belongs to the issue's own
-		// architect, whose claim need not serve the accepting task's generation.
 		released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
 		if err != nil {
 			return nil, err
@@ -658,14 +678,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		if !found || !released.Released() || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
 			continue
 		}
-		// The role is the settlement's to tell only when this call is what woke it: a wake another
-		// pass took is already bringing the pod back with a task of its own, and a claim this
-		// settlement did not wake is told as any live role is (tellChecks).
-		detail := settlementDetail(fact)
-		if role == claim.RoleArchitect {
-			detail = acceptanceSettled(fact, pr.Number, issue.Key)
-		}
-		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
+		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail(role))
 		if err != nil {
 			return nil, err
 		}

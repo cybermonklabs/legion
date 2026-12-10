@@ -9,6 +9,12 @@ Past the review the merger merges the base forward when it merges, for a conflic
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
+While the tree waits on a person, no role merges the base forward or pushes anything else to the pull request, whichever trigger above it reads, except the push an update message or a phase-ended message asks for, which keeps work the daemon would otherwise lose.
+The tree waits while its root has an open question on the person's turn, or its spec's approval request waiting on the person: `dispatch read --issue $LEGION_TREE` shows both.
+A push reruns CI while nothing the person will decide has changed.
+Until the person answers, the daemon sends a role that pushes no merge-forward message, conflict notice or CI message; the reviewer, which pushes nothing, is told as ever.
+Then it sends each held role what it held, and reads the pull request again where a conflict waited undecided.
+
 1. Merge the bookmark, never `@`, with the base in one new commit.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
    `@` after a split is an empty commit with no description, which `jj git push` refuses.
@@ -59,6 +65,7 @@ Where every step of the task has run, in `accepting` with no step of its task af
 - Before `merging` the implementer gets a merge-forward message on its role topic, and in `merging` the merger does.
   Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.
   In `implementing` the phase is the implementer's, and its assignment and its completion stand.
+  While the tree waits on a person, no such message comes: the daemon asks once the person answers.
 
 - In `testing` and `reviewing`, the phase's worker is told to stop:
   the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone of the issue, stops its review.

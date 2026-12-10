@@ -60,12 +60,13 @@ For a next change with no pull request, follow `skill://legion-worker/references
 - Read CI as `skill://legion-worker/references/github-reads.md` says: once, when you need it, and never in a watch or a loop.
 
 - The implementer re-runs once a red check whose failure is not in this pull request's code, with `gh run rerun <run-id> --failed`, and is woken by its settlement as `skill://envoy` says, never by sleeping.
+  While the tree waits on a person, it re-runs nothing and pushes nothing; the daemon tells it the settlement standing for the head once the person answers.
   A merge-group run is never re-run.
 
 - `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
 - A required check missing at the head: read `gh pr view <n> --json mergeStateStatus` first.
-  `DIRTY` means the head conflicts with its base, so no `pull_request` run starts and a body edit re-judges nothing: merge the base forward.
+  `DIRTY` means the head conflicts with its base, so no `pull_request` run starts and a body edit re-judges nothing: merge the base forward, except while the tree waits on a person, when nobody pushes (`skill://legion-worker/references/conflicts-and-rewrites.md`, *Reintegrating the base*).
   A green `pull_request_target` run beside it proves nothing.
 
 ## When no surface reaches the changed path

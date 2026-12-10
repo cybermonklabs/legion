@@ -58,7 +58,7 @@ Never approve a head while a required item has no run; sort it in this order.
 Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on.
 
 1. Read `gh pr view <n> --repo <o>/<r> --json mergeable,mergeStateStatus` first.
-   `DIRTY` takes a forward merge, the implementer's before `merging` and the merger's in it: the daemon asks for it and names the new head.
+   `DIRTY` takes a forward merge, the implementer's before `merging` and the merger's in it: the daemon asks for it once the tree no longer waits on a person, and names the new head.
    `UNKNOWN`: read each minute for up to five minutes, then report it to the architect as a refused read.
 
 2. A fork head whose runs stand `action_required` waits on a maintainer.

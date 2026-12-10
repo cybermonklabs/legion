@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -2006,6 +2007,10 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // runs, records what changed between the versions each took and the one approved now, and sends
 // each its news. A write that closes the gate queues none, since a closed gate owes nobody
 // anything (record.OwedNews).
+//
+// A write that ends the tree's wait on a person - an approval request of the root's standing gate
+// the tree waited on settles, and nothing else the root holds is with the person (gateEndsWait) -
+// brings the tree's pull requests current (resumePushes).
 func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignGate, version int) error {
 	gate.ToldOpen = record.ToldOpenAfter(record.ToldStanding(gate), gate)
 	step := gate.Step.OrSpec()
@@ -2016,10 +2021,18 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	released := record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
 	stood := e.standingGateTold(gates)
 	before, held := gates[step]
+	prior := maps.Clone(gates)
 	if err := e.store.PutGate(ctx, tx, gate); err != nil {
 		return err
 	}
 	gates[step] = gate
+	if root, waited, ends, err := e.gateEndsWait(ctx, tx, gate.Issue, prior, gates); err != nil {
+		return err
+	} else if ends {
+		if err := e.resumePushes(ctx, tx, *root, waited); err != nil {
+			return err
+		}
+	}
 	if !released && (record.TreeGate{Steps: e.cfg.Steps, Rows: gates}).ToldOpen() {
 		if err := e.store.BaselineTold(ctx, tx, gate.Issue, gate.Issue, e.now()); err != nil {
 			return err

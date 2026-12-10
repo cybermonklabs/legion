@@ -145,7 +145,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			var pr *record.PullRequest
 			var left string
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
+				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, PushHold{}, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
 				return err
 			})
 			if pr == nil || pr.Number != row.want {

@@ -111,8 +111,11 @@ var roleForReaders = map[readerSite]roleForReader{
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{"TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	// The roles of the running steps of the settled pull request's task where its copy stands
-	// (settlementReach, ownSteps), which a pull request at admitted has none of.
-	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles"}},
+	// (settlementReach, ownSteps), which a pull request at admitted has none of: the roles a CI
+	// message tells (Engine.tellChecks) and a held settlement is told to at a wait's end
+	// (Engine.tellHeldChecks), each through Engine.checksRoles.
+	{file: "internal/workflow/review.go", fn: "Engine.checksRoles"}: {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles",
+		"TestAPersonsWaitHoldsTheCIMessageOfEachRoleThatPushes"}},
 	// The role of the step at a task's place, of the phase's role on a run with no plan rows: what
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
@@ -133,15 +136,18 @@ var roleForReaders = map[readerSite]roleForReader{
 		"TestAnOwnersStopAtADeploymentStepNamesItsRole", "TestTheStartOfADeploymentStepNamesItsAgent", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.
-	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:                       {calls: 2, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
-	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}:                      {calls: 1, tests: []string{"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt"}},
-	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, tests: []string{"TestConfirmedConflictTellsTheCurrentRoleOncePerHead"}},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
-	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
-	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
-	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
-	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
-	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:  {calls: 2, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt"}},
+	// The role a conflict notice is assigned to, which every later send of it reads to decide its
+	// hold (holdsNotice); admitted's role is the architect, who is the notice's owner there.
+	{file: "internal/workflow/conflict_notice.go", fn: "noticeRole"}: {calls: 1, tests: []string{"TestConfirmedConflictTellsTheCurrentRoleOncePerHead",
+		"TestTheConflictNoticeFenceReadsTheNoticesRoleNotTheClaimsSlot"}},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:      {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
+	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:       {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
+	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
+	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:           {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
+	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:           {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
+	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:       {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"}},

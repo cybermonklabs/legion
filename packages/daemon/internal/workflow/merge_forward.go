@@ -59,7 +59,19 @@ import (
 // stands at on w's line (classify.MergeForwardStands of the place record.PlacedAt names there,
 // Walk.placeIn: the implementer's place or a place after it, read by the place, since every step
 // of a role the deployment defines runs as step), and a tree that lingers (record.TreeLingers,
-// where every role is suspended) are asked nothing.
+// where every role is suspended) are asked nothing. A tree that waits on a person (PushHold) has
+// the ask recorded as any other, told to no launch (record.MergeForward.SentLaunch 0) and marked
+// never sent (record.MergeForward.Unsent), so every reader of the record's ask reads it as owed -
+// the conflict notice, the review of a technical handoff and the hold of a worker's start among
+// them - while its row and the hold of a worker that pushes wait: the end of the wait sends both to
+// the launch then current (resumePushes). The rule of who an ask holds reads no Unsent
+// (record.MergeForwardHolds), so during the wait the owed route and the backstop read that worker
+// as held though no hold reached it: it is answered that it owes no completion and is armed no
+// backstop until the wait's end sends the hold, and the completion fence still takes its
+// completion at the head the pull request stands at (mergedForwardRefusal). The messages to a role
+// that pushes nothing, the reviewer's hold and the architect's checks-red, go out as ever. An
+// implementer's ask the merger's replaces that was never sent is replaced with no withdrawal sent:
+// the implementer was never told to merge (withdrawalOwed).
 //
 // checks is the required checks with no pass on the head (classify.RequiredWithNoPass) where why
 // is record.ConflictCheckNotGreen, which mergeability gives, and nil for every other why: the
@@ -80,13 +92,23 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
-	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key}}
-	if worker, held := e.mergeForwardWorker(issue, at, record.MergeForwardHold); held && worker != asker {
+	held, err := e.pushHold().holds(ctx, e.store, tx, issue, "merge-forward ask", "role", asker, "pullRequest", pr.Number,
+		"head", pr.HeadSHA, "why", why)
+	if err != nil {
+		return err
+	}
+	steps := map[claim.Role]record.MergeForwardStep{}
+	recipients := []roleRecipient{}
+	if !held {
+		steps[asker] = record.MergeForwardAsk
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: asker, row: issue.Key})
+	}
+	if worker, reaches := e.mergeForwardWorker(issue, at, record.MergeForwardHold); reaches && worker != asker && (!held || !pushesTo(worker)) {
 		steps[worker] = record.MergeForwardHold
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
 	}
-	if withdrawnBy(*pr, asker) {
+	replaced, told := withdrawnBy(*pr, asker), withdrawalOwed(pr.MergeForward)
+	if replaced && told {
 		steps[claim.RoleImplementer] = record.MergeForwardWithdrawn
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key})
 	}
@@ -94,7 +116,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Why: why, Checks: checks, AskedAt: e.now()}
+	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Why: why, Checks: checks, AskedAt: e.now(), Unsent: held}
 	if before := pr.MergeForward; before != nil {
 		next.Earlier = before.Earlier
 		if before.Landed != "" {
@@ -127,6 +149,13 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
+	}
+	if replaced && !told {
+		e.logOnCommit(ctx, "workflow: an ask the implementer was never sent is replaced with no withdrawal", "issue", issue.Key,
+			"tree", issue.Tree, "phase", at, "pullRequest", pr.Number, "head", pr.HeadSHA)
+	}
+	if held {
+		return nil
 	}
 	// The production check reads the daemon's asks from this line and the outbox rows, so the
 	// line names the checks the ask names too.
@@ -196,7 +225,10 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 // there while the merge is owed is held (holdStartedWorker), and one that works there when the
 // ask is made is held by the ask itself (mergeForward), so it is the one rule of which worker a
 // hold has told to wait, which the completion fence reads too (mergedForwardRefusal), and a worker
-// it holds is one the owed route tells it owes no completion.
+// it holds is one the owed route tells it owes no completion. One case reads held with no hold
+// sent: while the tree waits on a person a worker that pushes is sent none (PushHold), and the rule
+// reads no Unsent, so the owed route answers it nothing owed and the backstop arms it none until
+// the wait's end sends the hold (resumePushes).
 func heldWorker(issue record.Issue, pr record.PullRequest) (claim.Role, bool) {
 	at := record.StandsAt(issue)
 	worker, _ := record.MergeForwardWorker(record.MergeForwardHold, issue, at)
@@ -210,15 +242,27 @@ func heldWorker(issue record.Issue, pr record.PullRequest) (claim.Role, bool) {
 // record holds the implementer's open ask that was never withdrawn, the ask of implementing, which
 // is all that reaches the merger's ask (mergeForward asks nobody while a merge is owed). One merge
 // of one head has one asked role at a time, so the implementer is told that the merge is no longer
-// its work (record.MergeForwardWithdrawn).
+// its work (record.MergeForwardWithdrawn) where the ask reached it (withdrawalOwed).
 func withdrawnBy(pr record.PullRequest, asker claim.Role) bool {
 	before, open := record.OpenMergeForward(pr)
 	return asker == claim.RoleMerger && open && !before.Withdrawn && before.Asked() == claim.RoleImplementer
 }
 
+// withdrawalOwed says whether the withdrawal of asked is told to the implementer: a row of the ask
+// was queued (record.MergeForward.Unsent false), so the implementer may hold it and must be told
+// that the merge is no longer its work. An ask the tree's wait on a person kept from ever being
+// queued reached nobody, so its withdrawal is recorded and told to no one, and no role that pushes
+// is woken to hear of a request it never received. A record with no mark, as an older release
+// wrote it, reads as sent.
+func withdrawalOwed(asked *record.MergeForward) bool {
+	return asked == nil || !asked.Unsent
+}
+
 // withdrawUnowed tells the implementer once that an earlier merge request no longer applies.
 // A move into testing or reviewing withdraws it even if the old request would otherwise stand.
-// The record keeps the withdrawn request for the completion fence. A tree that lingers tells nobody.
+// The record keeps the withdrawn request for the completion fence. A request no row of which was
+// ever queued (withdrawalOwed) is withdrawn on the record alone, and the line says so. A tree that
+// lingers tells nobody.
 func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	asked, open := record.OpenMergeForward(*pr)
 	if !open || asked.Withdrawn || asked.Asked() != claim.RoleImplementer {
@@ -230,8 +274,13 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	if err := e.tellRole(ctx, tx, issue, pr, claim.RoleImplementer, record.MergeForwardWithdrawn, nil); err != nil {
-		return err
+	if withdrawalOwed(&asked) {
+		if err := e.tellRole(ctx, tx, issue, pr, claim.RoleImplementer, record.MergeForwardWithdrawn, nil); err != nil {
+			return err
+		}
+	} else {
+		e.logOnCommit(ctx, "workflow: an ask the implementer was never sent is withdrawn with no message", "issue", issue.Key,
+			"tree", issue.Tree, "phase", record.StandsAt(issue), "pullRequest", pr.Number, "head", asked.Head)
 	}
 	withdrawn := asked
 	withdrawn.Withdrawn = true
@@ -267,7 +316,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody. stored is the plan of issue's run, which the ready's fact read once (claimReady).
 func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, workers *stepWorkers) error {
-	pr, err := askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), workers)
+	pr, err := askAgain(ctx, e.store, tx, e.pushHold(), issue, stored, fact.Role, token, fact.Launch, e.now(), workers)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -338,7 +387,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), &workers)
+	pr, err := askAgain(ctx, e.store, tx, e.pushHold(), issue, s.plan, claim.RoleMerger, token, launch, e.now(), &workers)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -418,7 +467,8 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // role's agent holds (agentTask, on stored, the plan of issue's run) as its row alone among each
 // task's (record.Store.TaskPullRequestRows), which no caller writes back, nil where it sent nothing. Launch
 // 0 is no launch: a claim that failed or retired, or one the daemon holds none of, is asked at the
-// ready of its next launch. A pull request that is not open and a tree that lingers tell nobody.
+// ready of its next launch. A pull request that is not open and a tree that lingers tell nobody,
+// and a tree that waits on a person (hold) tells nobody until the wait ends (resumePushes).
 // Its callers are a launch's ready (askAgainAtLaunch) and the move into merging
 // (askMergerAtEntry), each with the claim of the worker on role's step (record.WorkerClaim) and
 // the issue's phases rows that claim was read from (workers), which the task its agent holds
@@ -426,8 +476,8 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (MergeForwardAskEnded), with the row's role and the claim the executor's row reached and no
 // rows, which agentTask and askAgain then each read where they need them; the executor makes that
 // end without an engine, so askAgain writes the row through store (queueAsk, queuedRow).
-func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	launch uint64, now time.Time, workers *stepWorkers) (*record.PullRequest, error) {
+func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, hold PushHold, issue record.Issue, stored *record.StoredPlan, role claim.Role,
+	token claim.Token, launch uint64, now time.Time, workers *stepWorkers) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
 	}
@@ -459,7 +509,7 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 			return nil, err
 		}
 	}
-	if queued, err := queueAsk(ctx, store, tx, issue, *pr, asked, token, launch, now); err != nil || !queued {
+	if queued, err := queueAsk(ctx, store, tx, hold, issue, *pr, asked, token, launch, now); err != nil || !queued {
 		return nil, err
 	}
 	return pr, nil
@@ -467,22 +517,33 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 
 // queueAsk queues a row of asked, the record's ask of pr's head, to its asked role
 // (mergeForwardMessageOf), unless a row of that ask is still queued for that role and head
-// (record.Store.QueuedMergeForwardAsk), which reaches the role by its own delivery, or issue's tree
-// lingers (record.TreeLingers), where every role is suspended. It answers whether it queued one.
+// (record.Store.QueuedMergeForwardAsk), which reaches the role by its own delivery, issue's tree
+// lingers (record.TreeLingers), where every role is suspended, or the tree waits on a person
+// (hold), whose answer the merge waits for. It answers whether it queued one.
 // The row names the asked role, whichever role's launch brought the send (askAgain), and token,
 // the claim of the worker on the asked role's step, where that claim is not the role's own token
 // (claimNamed), and carries launch (record.MergeForwardMessage.SentLaunch), and its delivery tells
-// no launch below that one. Its callers are askAgain, which sends at a known launch of token, the
-// claim of the worker on the asked role's step, and askAtReopen, which reads that claim from the
-// issue's phases rows (stepWorkers.of) and sends at the launch after the one last told. It writes
-// through store, as askAgain must.
-func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token,
-	launch uint64, now time.Time) (bool, error) {
+// no launch below that one. The first row queued marks the record's ask sent
+// (record.MergeForward.Unsent): from then on the role may hold the ask, so a withdrawal of it is
+// told and a landing of it is told to the worker of the phase (mergeForwardLanded). pr can be a
+// row read alone, which no write may keep, so the mark is cleared on the pull request of the same
+// repository and number read whole (record.Store.PullRequestByNumber), with the store's own write:
+// it changes the merge forward alone, as recordAskEnd's write does. Its callers are askAgain,
+// which sends at a known launch of token, the claim of the worker on the asked role's step;
+// askAtReopen, which reads that claim from the issue's phases rows (stepWorkers.of) and sends at
+// the launch after the one last told; and the end of the tree's wait on a person (askAtWaitEnd).
+// It writes through store, as askAgain must.
+func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, hold PushHold, issue record.Issue, pr record.PullRequest, asked record.MergeForward,
+	token claim.Token, launch uint64, now time.Time) (bool, error) {
 	role := asked.Asked()
 	if queued, err := store.QueuedMergeForwardAsk(ctx, tx, issue.Key, role, asked.Head); err != nil || queued {
 		return false, err
 	}
 	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
+		return false, err
+	}
+	if held, err := hold.holds(ctx, store, tx, issue, "merge-forward ask", "role", role, "pullRequest", pr.Number,
+		"head", asked.Head, "launch", launch); err != nil || held {
 		return false, err
 	}
 	ask, err := mergeForwardMessageOf(issue, pr, role, token, record.MergeForwardAsk)
@@ -495,6 +556,22 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		return false, err
 	}
 	if err := store.Enqueue(ctx, tx, row); err != nil {
+		return false, err
+	}
+	if pr.MergeForward == nil || !pr.MergeForward.Unsent {
+		return true, nil
+	}
+	whole, err := store.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
+	if err != nil {
+		return false, err
+	}
+	if whole == nil || whole.Issue != issue.Key || whole.MergeForward == nil || !whole.MergeForward.Unsent {
+		return true, nil
+	}
+	sent := *whole.MergeForward
+	sent.Unsent = false
+	whole.MergeForward = &sent
+	if err := store.PutPullRequest(ctx, tx, *whole); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -532,7 +609,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return err
 	}
-	queued, err := queueAsk(ctx, e.store, tx, issue, pr, asked, token, asked.SentLaunch+1, e.now())
+	queued, err := queueAsk(ctx, e.store, tx, e.pushHold(), issue, pr, asked, token, asked.SentLaunch+1, e.now())
 	if err != nil {
 		return err
 	}
@@ -578,8 +655,9 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // and does not end the row as delivered where the listener stored it for another session (the
 // daemon's deliverHeld), so a copy an earlier launch's session took credits no later launch, and a
 // launch that came up and took the publish between that read and the publish is told the ask again
-// here. No launch is left untold.
-func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, token claim.Token,
+// here. No launch is left untold. While the tree waits on a person (hold) nothing is sent again:
+// the end of the wait sends the ask to the launch then current (resumePushes).
+func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, hold PushHold, key string, ask record.MergeForwardMessage, token claim.Token,
 	delivered bool, told, launch uint64, now time.Time) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -592,7 +670,7 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil)
+	pr, err := askAgain(ctx, store, tx, hold, *issue, stored, ask.Role, token, launch, now, nil)
 	return pr != nil, err
 }
 
@@ -641,7 +719,9 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // agent on both steps, nobody is held (holdStartedWorker), and the clause says the merge is that
 // agent's own to make. The pull request is that of the task whose running step role's own agent
 // holds (agentTask, on the plan of s, the scope the failure is read on), not that of the task that
-// merges.
+// merges. While the tree waits on a person (treeWait), a worker that pushes was sent no hold
+// (holdStartedWorker), though the record's rule reads it as held (heldWorker), so the clause says
+// it is held once the wait ends, which is when resumePushes sends the hold.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (string, error) {
 	issue := s.issue
 	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, "", nil)
@@ -666,6 +746,16 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		clause += fmt.Sprintf("; the %s's step is that agent's too, so the merge is its own to make and no worker is held for it", hold.worker)
 	case hold.holds():
 		clause += fmt.Sprintf("; the %s is held for it", hold.worker)
+		if !pushesTo(hold.worker) {
+			return clause, nil
+		}
+		_, waits, err := treeWait(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
+		if err != nil {
+			return "", err
+		}
+		if waits {
+			clause += " once the tree no longer waits on a person"
+		}
 	}
 	return clause, nil
 }
@@ -765,9 +855,13 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // it nothing. Nor is a worker held whose claim is the asked role's, one agent on both steps
 // (oneAgent): the ask covers the hold, which would tell that agent to wait for a merge that is
 // its own to make, as mergeForward names that claim once, with the ask (addressRoles), and the
-// ready of each launch of that claim asks it again (askAgainAtLaunch). workers is the issue's
-// phases rows where the caller read them, nil for none, which the hold then reads only where it
-// would hold a worker (holdOf), and addresses the worker from.
+// ready of each launch of that claim asks it again (askAgainAtLaunch). Nor does a tree that waits
+// on a person (PushHold) tell a worker that pushes (pushesTo): the ask is not sent while it waits,
+// so the hold would name a merge nobody is doing, and the end of the wait sends the ask and the
+// hold together (resumePushes). A worker that pushes nothing, the reviewer, is held as ever, as
+// mergeForward holds it. workers is the issue's phases rows where the caller read them, nil for
+// none, which the hold then reads only where it would hold a worker (holdOf), and addresses the
+// worker from.
 func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, workers *stepWorkers) error {
 	if pr == nil {
 		return nil
@@ -784,6 +878,12 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 		return err
 	}
 	worker := hold.worker
+	if pushesTo(worker) {
+		if waits, err := e.pushHold().holds(ctx, e.store, tx, issue, "merge-forward hold", "role", worker, "pullRequest", pr.Number,
+			"head", asked.Head); err != nil || waits {
+			return err
+		}
+	}
 	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, workers); err != nil {
 		return err
 	}
@@ -863,6 +963,15 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers
 // (record.TreeLingers, where every role is suspended) records and tells nothing.
+//
+// A worker that pushes is told no landing of an ask the record marks never sent
+// (record.MergeForward.Unsent): the tree waited on a person when the ask was made, so neither the
+// ask nor the hold reached it (mergeForward), and a landing at a head someone else pushed would ask
+// it to go on at, or in merging to merge or enqueue, a head it never heard of while the wait holds
+// its CI news. The record keeps the landed head all the same, and the daemon logs the landed
+// message it dropped. The worker learns the new head from its settlement, which the wait holds
+// until its end (tellHeldChecks). A worker told the hold before the wait (Unsent false) still gets
+// the landed message the hold has it wait for, and so does the reviewer, which pushes nothing.
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
@@ -876,7 +985,12 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	var recipients []roleRecipient
 	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded)
 	if told && record.MergeForwardOwedAt(*asked, at) {
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
+		if asked.Unsent && pushesTo(worker) {
+			e.logOnCommit(ctx, "workflow: a landed merge forward is told to no worker its ask never reached", "issue", issue.Key,
+				"tree", issue.Tree, "role", worker, "phase", at, "pullRequest", pr.Number, "head", asked.Head, "landed", pr.HeadSHA)
+		} else {
+			recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
+		}
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
@@ -952,7 +1066,13 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 // they are about, since it restates their states for a row already queued. It is exported for that
 // executor. The pull request is its row alone (record.Store.TaskPullRequestRows): the executor
 // names its repository and writes nothing of it.
-func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
+//
+// An ask is not delivered either while the tree waits on a person (hold): a row of it queued
+// before the wait began ends undelivered, and its end sends nothing again (MergeForwardAskEnded),
+// since the end of the wait sends the ask to the launch then current (resumePushes). A row the
+// workflow left otherwise is no ask held, so its rule reads nothing of the wait, and a row of any
+// other step reads nothing of it either.
+func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, hold PushHold, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, nil, "", err
@@ -961,29 +1081,37 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	if err != nil {
 		return nil, nil, "", err
 	}
+	var pr *record.PullRequest
 	if msg.PullRequest > 0 {
-		pr, err := store.PullRequestRowByNumber(ctx, tx, msg.RepoOf(issue.GitHubRepo), msg.PullRequest)
-		if err != nil {
+		if pr, err = store.PullRequestRowByNumber(ctx, tx, msg.RepoOf(issue.GitHubRepo), msg.PullRequest); err != nil {
 			return nil, nil, "", err
 		}
 		if pr != nil && pr.Issue != key {
 			pr = nil
 		}
-		return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head), nil
+	} else {
+		prs, err := store.TaskPullRequestRows(ctx, tx, key)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.MergeForward != nil && pr.MergeForward.Head == msg.Head }); at >= 0 {
+			pr = &prs[at]
+		} else if pr, err = store.MergePullRequestRow(ctx, tx, key); err != nil {
+			return nil, nil, "", err
+		}
 	}
-	prs, err := store.TaskPullRequestRows(ctx, tx, key)
-	if err != nil {
-		return nil, nil, "", err
+	left := leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head)
+	if left == "" && msg.Step == record.MergeForwardAsk {
+		held, err := hold.holds(ctx, store, tx, *issue, "queued merge-forward ask", "role", msg.Role, "pullRequest", msg.PullRequest,
+			"head", msg.Head)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if held {
+			left = "the issue's tree waits on a person"
+		}
 	}
-	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.MergeForward != nil && pr.MergeForward.Head == msg.Head })
-	if at >= 0 {
-		return issue, &prs[at], leftMergeForwardAt(*issue, lingers, &prs[at], deployment, msg.Role, msg.Step, msg.Head), nil
-	}
-	pr, err := store.MergePullRequestRow(ctx, tx, key)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head), nil
+	return issue, pr, left, nil
 }
 
 // mergeForwardPullRequest is the pull request of issue key a merge-forward message about pull

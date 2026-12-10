@@ -21,14 +21,14 @@ import (
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
 // in engine.go's dispatchIssue). Every write of a pull request row in this package goes through
-// it but three, named below. It is written where a pull request is opened, reopened,
+// it but four, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded) and its clearing
 // (clearMergeForward) - and a write site added later would otherwise have to remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
-// The three exceptions write the row through the store themselves, and each says why where it
+// The four exceptions write the row through the store themselves, and each says why where it
 // stands. The first is the listener's duplicate of a settlement the pass already built
 // (review.go's checks), which writes the fence the daemon read with record.Store.PutPullRequest and
 // decides nothing: the fence is part of the judgement, so the test below would read that write as
@@ -37,12 +37,14 @@ import (
 // the base at and nothing else (record.Store.SetPullRequestBaseMoved): a base that moved is no fact
 // of the pull request, so the test below names that field nowhere and this helper would mark
 // nothing for it either, and the walk the write sits in touches every pull request recorded on the
-// base with each row in hand already, so a second read apiece would buy nothing. The third is the
-// launch a merge forward's ask was last told (record.MergeForward.SentLaunch: recordAskEnd, from
-// MergeForwardAskEnded), which the daemon's outbox executor writes with
-// record.Store.PutPullRequest and no engine at the delivered end of an ask's row, and which changes
-// the merge forward alone, a field the test below leaves out. A new write site that only records a
-// read belongs with those three; every write that changes what the record knows of the pull
+// base with each row in hand already, so a second read apiece would buy nothing. The third and the
+// fourth record what reached a merge forward's ask: the launch it was last told
+// (record.MergeForward.SentLaunch: recordAskEnd, from MergeForwardAskEnded), which the daemon's
+// outbox executor writes at the delivered end of an ask's row, and the first row of an ask queued
+// (record.MergeForward.Unsent: queueAsk), which clears the mark of an ask no row of which was ever
+// queued. Each writes with record.Store.PutPullRequest and no engine, and each changes the merge
+// forward alone, a field the test below leaves out. A new write site that only records a read or a
+// delivery belongs with those four; every write that changes what the record knows of the pull
 // request belongs here.
 //
 // The moment is the engine's clock, as every other site's is: the fact is being applied now,
@@ -68,7 +70,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	// read here, between the head recorded and the head written, and not in classify, whose head
 	// run replays its steps from an anchor at an older head. pr is passed by value, so a caller's
 	// copy of a pull request this write moved still carries the old head's notice, and a later
-	// write of that copy, at the new head, ends it again. The three writes that bypass this helper
+	// write of that copy, at the new head, ends it again. The four writes that bypass this helper
 	// move no head.
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
