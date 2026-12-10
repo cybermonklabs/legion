@@ -5240,8 +5240,6 @@ func (e *Engine) pullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, b
 	})
 }
 
-// pullRequestRowsOnBranchInEveryState is pullRequestRowsOnBranch in every state
-// (record.Store.PullRequestRowsOnBranch), read under the same names and owned by the same rule.
 func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
 	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
 		return e.store.PullRequestRowsOnBranch(ctx, tx, name, branch)

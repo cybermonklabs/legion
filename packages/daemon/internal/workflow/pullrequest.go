@@ -804,9 +804,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// issueBranchPullRequestRow is the own pull request of issue key on its branch under repo, open,
-// merged or closed.
-func (e *Engine) issueBranchPullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
+// basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
+// or closed.
+func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
 	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, key, branch)
 	if err != nil || pr == nil {
 		return nil, err
@@ -822,7 +822,7 @@ func (e *Engine) issueBranchPullRequestRow(ctx context.Context, tx pgx.Tx, repo,
 // whose state and time decide the wait.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
 	if key, ok := claim.BranchIssue(branch); ok {
-		return e.issueBranchPullRequestRow(ctx, tx, repo, key, branch)
+		return e.basePullRequestRow(ctx, tx, repo, key, branch)
 	}
 	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
 	if err != nil || len(recorded) == 0 {
@@ -857,7 +857,7 @@ func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch st
 		return nil, nil
 	}
 	if key, ok := claim.BranchIssue(pr.Base); ok {
-		base, err := e.issueBranchPullRequestRow(ctx, tx, pr.Repo, key, pr.Base)
+		base, err := e.basePullRequestRow(ctx, tx, pr.Repo, key, pr.Base)
 		if err != nil || base == nil || base.Issue == pr.Issue {
 			return nil, err
 		}
