@@ -20,6 +20,17 @@ export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
 }
 
+/** Reads document text without non-editable chrome, such as a collaborator's cursor label. */
+export function documentTexts(nodes: Locator): Promise<string[]> {
+  return nodes.evaluateAll((elements) =>
+    elements.map((element) => {
+      const copy = element.cloneNode(true) as Element;
+      for (const chrome of copy.querySelectorAll('[contenteditable="false"]')) chrome.remove();
+      return copy.textContent ?? "";
+    })
+  );
+}
+
 /** The document's connection dot once it is connected. Its accessible name is its `title`
  * (ConnectionDot.tsx), which reads "connected" only in that state, so this matches nothing while
  * the document connects and none of the shell skeleton's loading statuses. */

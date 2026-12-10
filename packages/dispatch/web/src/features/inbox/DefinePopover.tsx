@@ -1,3 +1,4 @@
+import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -67,7 +68,8 @@ const SNAP = 120;
 
 /** Where a selection stands: its words, a copy of its range, which stays on those words when the
  *  reader selects others, its box, and the box of the text column it is in (the root's content
- *  box, inside its padding and border), the boxes in viewport coordinates. */
+ *  box, inside its padding and border), the boxes in viewport coordinates. What a fold hides in
+ *  the range is measured at its fold (`rangeBoxOutsideFolds`). */
 export interface SelectedWords {
   words: string;
   range: Range;
@@ -93,16 +95,17 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
   return {
     words,
     range: range.cloneRange(),
-    rect: range.getBoundingClientRect(),
+    rect: rangeBoxOutsideFolds(range),
     column: { left: box.left + inset("Left"), right: box.right - inset("Right") },
   };
 }
 
 /** Where the words of `range` stand now, or null once the reader can see none of them: their
- *  box is empty (no width and no height, as a range whose words left the page or collapsed
- *  gives), or out of the reader's sight (`boxInSight`). */
+ *  box, measured outside folds as the press measured it, is empty (no width and no height, as a
+ *  range whose words left the page or collapsed gives), or out of the reader's sight
+ *  (`boxInSight`). */
 function shownBox(range: Range): DOMRect | null {
-  const box = range.getBoundingClientRect();
+  const box = rangeBoxOutsideFolds(range);
   if (box.width === 0 && box.height === 0) return null;
   return boxInSight(box, range.commonAncestorContainer);
 }
