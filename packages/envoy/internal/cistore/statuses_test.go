@@ -752,13 +752,13 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		together := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 			switch i {
 			case 0:
-				return s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z")))
 			case 1:
 				changed, err := s.recordStatus(context.Background(), status)
 				statusChanged = changed
 				return err
 			default:
-				return s.Record(context.Background(), h.check("small-b", 2, "completed", "success", "2026-11-17T05:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("small-b", 2, "completed", "success", "2026-11-17T05:00:00Z")))
 			}
 		})
 		together.behind(entered, 3)

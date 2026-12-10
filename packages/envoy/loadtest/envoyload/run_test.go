@@ -799,6 +799,9 @@ func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 		{R3LastMessages{}, []string{"$defs", "revoke_credential_event", "properties", "sessions", "items", "properties", "last_message_by_path"}, true},
 		{R3ConsumerReads{}, []string{"$defs", "consumer_reads"}, true},
 		{R3Process{}, []string{"$defs", "process_resources"}, true},
+		{StopTranscript{}, []string{"$defs", "session_stop"}, true},
+		{RoleHandBack{}, []string{"$defs", "session_stop", "properties", "role_hand_backs", "items"}, true},
+		{StopAnswer{}, []string{"$defs", "session_stop", "properties", "delete"}, true},
 	} {
 		typ := reflect.TypeOf(row.value)
 		props, required := schemaFields(t, schema, schemaAt(t, schema, row.path...))

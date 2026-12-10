@@ -28,6 +28,8 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/envoy-probe:all_files",
+        "//packages/envoy/cmd/envoy-probe/probe:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",

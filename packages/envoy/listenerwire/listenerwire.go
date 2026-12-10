@@ -1,18 +1,19 @@
 // Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
 // and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
-// /v1/messages/publish, POST /v1/interests/unsubscribe, the PUT routes of /v1/legion/agents and PUT
-// /v1/legion/projects/<legion_project>, the answers of those and of GET /v1/sessions, GET
+// /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
+// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
 // publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
-// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
-// harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// listener (cmd/listener) writes and reads these types, and so does
+// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
+// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
+// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
+// Legion daemon's publisher, controller probe and agent registry writer, which are another module
+// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
+// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -25,9 +26,10 @@
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
 // field whose absence the listener reads differently is a pointer, written whenever the client
 // sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
-// SubscribeDelivery.Resume, SubscribeResume.Seq and LegionProjectRequest.Answering), or carries no
-// omitempty, so an empty value arrives as the empty value it is (SubscribeRequest.Topics and
-// Capabilities). An answer's fields carry the tags the listener has always written them with.
+// SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
+// LegionProjectRequest.Answering), or carries no omitempty, so an empty value arrives as the
+// empty value it is (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags
+// the listener has always written them with.
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
@@ -787,27 +789,54 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
-// RoleSetRequest is the body of POST /v1/roles/set, a session's claim of a role, with every field
-// the listener's roleSetHandler reads.
+// RoleSetRequest is the body of POST /v1/roles/set: a session's claim of a role. The listener
+// trims SessionID, Role, PreviousSessionID and ClientInstanceID before it reads them, and refuses
+// a claim that names no session or no role (400). Its 200 answers the claimant's interest record
+// with the claim's warnings, which no Go client reads.
 type RoleSetRequest struct {
-	SessionID string `json:"session_id"`
-	Role      string `json:"role"`
+	SessionID string `json:"session_id,omitempty"`
+	Role      string `json:"role,omitempty"`
 	// Soft takes the role only when it is unheld, when its holder is no longer live, or when its
 	// holder is the claimant's declared predecessor and that predecessor's own client instance
-	// allows it (PreviousSessionID); any other live holder answers 409 with its id. Left out, the
-	// claim is last-claim-wins.
+	// allows it (PreviousSessionID); any other live holder answers 409 with its id. This is how a
+	// resumed or forked session recovers its own role without ever taking one from a peer. Default
+	// false: last-claim-wins.
 	Soft bool `json:"soft,omitempty"`
-	// PreviousSessionID is the session id this claimant continues or replaces; on a soft claim it
-	// is also the predecessor the role may be taken from, and on a claim that lands, the session
-	// whose unread messages the listener hands to the claimant.
+	// PreviousSessionID is the session id this claimant is continuing or replacing (a /fork,
+	// /branch, or /handoff mints a new id in the same process; a Legion claim's fresh session
+	// replaces the session its claim abandoned). On a soft claim it is also the predecessor the
+	// role may be taken from, and naming it is not enough to take the role: a soft claim naming a
+	// predecessor takes the role only when that predecessor has no live registry entry, when its
+	// live entry carries this claimant's own client instance id (the same conversation continuing
+	// inside its own Oh My Pi Envoy extension instance or Claude Code channel-server process), or
+	// when the claimant's entry or the predecessor's carries no client instance id at all, which
+	// is a client predating the field and whose takeover is logged. A predecessor still live in
+	// another client instance keeps the role, and the claim answers 409 naming it. On a claim of
+	// either kind that lands, the session it names hands its unread messages to the claimant
+	// (the listener's publishHandover): its direct messages and the role messages of each of its
+	// roles, copied for as long as it is not live, when this claim's credential and both sessions'
+	// last registrations name one principal (handoverRefusal), and otherwise none of them, with a
+	// warning saying so.
 	PreviousSessionID string `json:"previous_session_id,omitempty"`
-	// IfClaimRevision is the claim_revision GET /v1/roles/<role> reported: the claim lands only
-	// while the role bucket still holds that revision, and 0 names a role with no claim record.
-	// Left out (nil), the claim is weighed by the soft and last-claim-wins rules alone.
+	// IfClaimRevision is the revision GET /v1/roles/<role> reported as claim_revision when this
+	// claimant read the role (RoleHolder.ClaimRevision). The claim lands only while the role
+	// bucket still holds that very revision, and 0 names a role with no claim record at all, so a
+	// claim with if_claim_revision: 0 lands only while none exists. Any other revision in the
+	// bucket, a record where this names none, or none where this names one is 409, and so is a
+	// claim that lost the race to a claim landing between this claimant's read and its write; no
+	// claim record is written. Omitted (null), the claim is weighed by the soft and
+	// last-claim-wins rules alone, and a soft claim is then written against the revision of the
+	// record the route decided on, which it reads again and decides again once where that record
+	// moved in between. It is a pointer because an explicit 0 and an absent field differ.
 	IfClaimRevision *uint64 `json:"if_claim_revision,omitempty"`
-	// ClientInstanceID is the process making the claim, the id its registrations carry
-	// (SubscribeRequest.ClientInstanceID), which the claim records as the process that holds the
-	// role. A claim that leaves it out is weighed by the renewal alone.
+	// ClientInstanceID is the client instance of the process making this claim: the id its plugin
+	// minted at its own start, the same one its registration carries
+	// (SubscribeRequest.ClientInstanceID). The claim records it as the process that holds the
+	// role, and it is what tells a second process that resumed this session id from the one that
+	// holds the claim: a claim under a session id another process holds the role under is granted
+	// only where this names that very process, and otherwise only once nobody has renewed that
+	// claim inside the live window. A client that states none is weighed by the renewal alone,
+	// since an absent instance matches no claim.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
 }
 

@@ -90,7 +90,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
-	if err := ci.Record(t.Context(), contracts.CIObservation{
+	if _, err := ci.Record(t.Context(), contracts.CIObservation{
 		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
 		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
 	}); err != nil {

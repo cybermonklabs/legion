@@ -1,0 +1,427 @@
+{
+  "branch_protection_configuration": [
+    "disabled.schema.json",
+    "enabled.schema.json"
+  ],
+  "branch_protection_rule": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json"
+  ],
+  "check_run": [
+    "completed.schema.json",
+    "created.schema.json",
+    "requested_action.schema.json",
+    "rerequested.schema.json"
+  ],
+  "check_suite": [
+    "completed.schema.json",
+    "requested.schema.json",
+    "rerequested.schema.json"
+  ],
+  "code_scanning_alert": [
+    "appeared_in_branch.schema.json",
+    "closed_by_user.schema.json",
+    "created.schema.json",
+    "fixed.schema.json",
+    "reopened.schema.json",
+    "reopened_by_user.schema.json"
+  ],
+  "commit_comment": [
+    "created.schema.json"
+  ],
+  "common": [
+    "alert-instance.schema.json",
+    "app.schema.json",
+    "author_association.schema.json",
+    "auto-merge.schema.json",
+    "branch-protection-rule-array.schema.json",
+    "branch-protection-rule-boolean.schema.json",
+    "branch-protection-rule-enforcement-level.schema.json",
+    "branch-protection-rule-number.schema.json",
+    "branch-protection-rule.schema.json",
+    "check-run-deployment.schema.json",
+    "check-run-pull-request.schema.json",
+    "commit-simple.schema.json",
+    "commit.schema.json",
+    "committer.schema.json",
+    "custom-property-value.schema.json",
+    "dependabot-alert-package.schema.json",
+    "dependabot-alert.schema.json",
+    "deployment-workflow-run.schema.json",
+    "deployment.schema.json",
+    "discussion-category.schema.json",
+    "discussion.schema.json",
+    "github-org.schema.json",
+    "installation-lite.schema.json",
+    "installation.schema.json",
+    "issue-comment.schema.json",
+    "issue.schema.json",
+    "label.schema.json",
+    "license.schema.json",
+    "link.schema.json",
+    "marketplace-purchase.schema.json",
+    "membership.schema.json",
+    "milestone.schema.json",
+    "org-custom-property.schema.json",
+    "organization.schema.json",
+    "package-npm-metadata.schema.json",
+    "package-nuget-metadata.schema.json",
+    "project-card.schema.json",
+    "project-column.schema.json",
+    "project.schema.json",
+    "projects_v2_item.schema.json",
+    "pull-request-review-comment.schema.json",
+    "pull-request-review.schema.json",
+    "pull-request.schema.json",
+    "reactions.schema.json",
+    "referenced-workflow.schema.json",
+    "release-asset.schema.json",
+    "release.schema.json",
+    "repo-ref.schema.json",
+    "repository-lite.schema.json",
+    "repository-vulnerability-alert-alert.schema.json",
+    "repository.schema.json",
+    "secret-scanning-alert.schema.json",
+    "secret-scanning-location.schema.json",
+    "security-advisory-cvss.schema.json",
+    "security-advisory-cwes.schema.json",
+    "simple-pull-request.schema.json",
+    "sponsorship-tier.schema.json",
+    "team.schema.json",
+    "user.schema.json",
+    "webhook-events.schema.json",
+    "workflow-job.schema.json",
+    "workflow-run.schema.json",
+    "workflow-step-completed.schema.json",
+    "workflow-step-in_progress.schema.json",
+    "workflow-step-queued.schema.json",
+    "workflow-step.schema.json",
+    "workflow.schema.json"
+  ],
+  "create": [
+    "event.schema.json"
+  ],
+  "custom_property": [
+    "created.schema.json",
+    "deleted.schema.json"
+  ],
+  "custom_property_values": [
+    "updated.schema.json"
+  ],
+  "delete": [
+    "event.schema.json"
+  ],
+  "dependabot_alert": [
+    "created.schema.json",
+    "dismissed.schema.json",
+    "fixed.schema.json",
+    "reintroduced.schema.json",
+    "reopened.schema.json"
+  ],
+  "deploy_key": [
+    "created.schema.json",
+    "deleted.schema.json"
+  ],
+  "deployment": [
+    "created.schema.json"
+  ],
+  "deployment_protection_rule": [
+    "requested.schema.json"
+  ],
+  "deployment_review": [
+    "approved.schema.json",
+    "rejected.schema.json",
+    "requested.schema.json"
+  ],
+  "deployment_status": [
+    "created.schema.json"
+  ],
+  "discussion": [
+    "answered.schema.json",
+    "category_changed.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "labeled.schema.json",
+    "locked.schema.json",
+    "pinned.schema.json",
+    "transferred.schema.json",
+    "unanswered.schema.json",
+    "unlabeled.schema.json",
+    "unlocked.schema.json",
+    "unpinned.schema.json"
+  ],
+  "discussion_comment": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json"
+  ],
+  "fork": [
+    "event.schema.json"
+  ],
+  "github_app_authorization": [
+    "revoked.schema.json"
+  ],
+  "gollum": [
+    "event.schema.json"
+  ],
+  "installation": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "new_permissions_accepted.schema.json",
+    "suspend.schema.json",
+    "unsuspend.schema.json"
+  ],
+  "installation_repositories": [
+    "added.schema.json",
+    "removed.schema.json"
+  ],
+  "installation_target": [
+    "renamed.schema.json"
+  ],
+  "issue_comment": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json"
+  ],
+  "issues": [
+    "assigned.schema.json",
+    "closed.schema.json",
+    "deleted.schema.json",
+    "demilestoned.schema.json",
+    "edited.schema.json",
+    "labeled.schema.json",
+    "locked.schema.json",
+    "milestoned.schema.json",
+    "opened.schema.json",
+    "pinned.schema.json",
+    "reopened.schema.json",
+    "transferred.schema.json",
+    "unassigned.schema.json",
+    "unlabeled.schema.json",
+    "unlocked.schema.json",
+    "unpinned.schema.json"
+  ],
+  "label": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json"
+  ],
+  "marketplace_purchase": [
+    "cancelled.schema.json",
+    "changed.schema.json",
+    "pending_change.schema.json",
+    "pending_change_cancelled.schema.json",
+    "purchased.schema.json"
+  ],
+  "member": [
+    "added.schema.json",
+    "edited.schema.json",
+    "removed.schema.json"
+  ],
+  "membership": [
+    "added.schema.json",
+    "removed.schema.json"
+  ],
+  "merge_group": [
+    "checks_requested.schema.json",
+    "destroyed.schema.json"
+  ],
+  "meta": [
+    "deleted.schema.json"
+  ],
+  "milestone": [
+    "closed.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "opened.schema.json"
+  ],
+  "org_block": [
+    "blocked.schema.json",
+    "unblocked.schema.json"
+  ],
+  "organization": [
+    "deleted.schema.json",
+    "member_added.schema.json",
+    "member_invited.schema.json",
+    "member_removed.schema.json",
+    "renamed.schema.json"
+  ],
+  "package": [
+    "published.schema.json",
+    "updated.schema.json"
+  ],
+  "page_build": [
+    "event.schema.json"
+  ],
+  "ping": [
+    "event.schema.json"
+  ],
+  "project": [
+    "closed.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "reopened.schema.json"
+  ],
+  "project_card": [
+    "converted.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "moved.schema.json"
+  ],
+  "project_column": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "moved.schema.json"
+  ],
+  "projects_v2_item": [
+    "archived.schema.json",
+    "converted.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "reordered.schema.json",
+    "restored.schema.json"
+  ],
+  "public": [
+    "event.schema.json"
+  ],
+  "pull_request": [
+    "assigned.schema.json",
+    "auto_merge_disabled.schema.json",
+    "auto_merge_enabled.schema.json",
+    "closed.schema.json",
+    "converted_to_draft.schema.json",
+    "demilestoned.schema.json",
+    "dequeued.schema.json",
+    "edited.schema.json",
+    "enqueued.schema.json",
+    "labeled.schema.json",
+    "locked.schema.json",
+    "milestoned.schema.json",
+    "opened.schema.json",
+    "ready_for_review.schema.json",
+    "reopened.schema.json",
+    "review_request_removed.schema.json",
+    "review_requested.schema.json",
+    "synchronize.schema.json",
+    "unassigned.schema.json",
+    "unlabeled.schema.json",
+    "unlocked.schema.json"
+  ],
+  "pull_request_review": [
+    "dismissed.schema.json",
+    "edited.schema.json",
+    "submitted.schema.json"
+  ],
+  "pull_request_review_comment": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json"
+  ],
+  "pull_request_review_thread": [
+    "resolved.schema.json",
+    "unresolved.schema.json"
+  ],
+  "push": [
+    "event.schema.json"
+  ],
+  "registry_package": [
+    "published.schema.json",
+    "updated.schema.json"
+  ],
+  "release": [
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "prereleased.schema.json",
+    "published.schema.json",
+    "released.schema.json",
+    "unpublished.schema.json"
+  ],
+  "repository": [
+    "archived.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "privatized.schema.json",
+    "publicized.schema.json",
+    "renamed.schema.json",
+    "transferred.schema.json",
+    "unarchived.schema.json"
+  ],
+  "repository_dispatch": [
+    "event.schema.json"
+  ],
+  "repository_import": [
+    "event.schema.json"
+  ],
+  "repository_vulnerability_alert": [
+    "create.schema.json",
+    "dismiss.schema.json",
+    "reopen.schema.json",
+    "resolve.schema.json"
+  ],
+  "secret_scanning_alert": [
+    "created.schema.json",
+    "reopened.schema.json",
+    "resolved.schema.json",
+    "revoked.schema.json"
+  ],
+  "secret_scanning_alert_location": [
+    "created.schema.json"
+  ],
+  "security_advisory": [
+    "performed.schema.json",
+    "published.schema.json",
+    "updated.schema.json",
+    "withdrawn.schema.json"
+  ],
+  "sponsorship": [
+    "cancelled.schema.json",
+    "created.schema.json",
+    "edited.schema.json",
+    "pending_cancellation.schema.json",
+    "pending_tier_change.schema.json",
+    "tier_changed.schema.json"
+  ],
+  "star": [
+    "created.schema.json",
+    "deleted.schema.json"
+  ],
+  "status": [
+    "event.schema.json"
+  ],
+  "team": [
+    "added_to_repository.schema.json",
+    "created.schema.json",
+    "deleted.schema.json",
+    "edited.schema.json",
+    "removed_from_repository.schema.json"
+  ],
+  "team_add": [
+    "event.schema.json"
+  ],
+  "watch": [
+    "started.schema.json"
+  ],
+  "workflow_dispatch": [
+    "event.schema.json"
+  ],
+  "workflow_job": [
+    "completed.schema.json",
+    "in_progress.schema.json",
+    "queued.schema.json",
+    "waiting.schema.json"
+  ],
+  "workflow_run": [
+    "completed.schema.json",
+    "in_progress.schema.json",
+    "requested.schema.json"
+  ]
+}

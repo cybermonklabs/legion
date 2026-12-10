@@ -450,7 +450,7 @@ The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery 
 Dispatch (`cmd/dispatch`) serves its acknowledgement series on its own `/metrics`.
 Dispatch serves its logical publishes and its JetStream API series there too, and Dispatch's `redeliver-webhooks` mode, envoy-mcp (`cmd/mcp`) and natstail (`cmd/natstail`) serve their JetStream API series on a `/metrics` of their own ("JetStream API requests", below).
 No label holds a session id, a role name, a topic or a hook URL: each label below, but the renamed durable counter's `delivery_status` and the labels kept whole ("Labels kept whole", below), takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
-The one exception is the JetStream API counter bank's counters, which serve each combination from its first count in the lifetime ("The counter bank", below).
+There are two exceptions: the JetStream API counter bank's counters, which serve each combination from its first count in the lifetime ("The counter bank", below), and a series with labels kept whole, which serves each tuple of its whole values from that tuple's first count ("Labels kept whole", below).
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 The committed totals `envoy_stream_messages_uncounted_total`, `envoy_service_durable_floor_passed_messages_total` and `envoy_service_durable_uncounted_total` are the exception to both rules.
 Each is one count of the stream, which every listener that holds its committed record serves, so a fleet reading takes its largest value and never adds them.
@@ -878,16 +878,22 @@ None of them holds a session id, a role name, a topic or a hook URL, and each ha
 | `plugin` | the plugin a registration names | 3 today, the deployed plugins (dispatch://INFRA-6725/artifact/measure-md, 3.7) |
 | `plugin_version` | the build of its plugin a registration names | one for each deployed version of each plugin |
 | `route` | the webhook route: `github` or `slack` | 2 |
-| `event` | a GitHub delivery's `X-GitHub-Event`; a Slack delivery's kind, `contracts.SlackKind`: `mention` or `message` | 18: the 16 events of the action list (below) and the 2 Slack kinds |
+| `event` | a GitHub delivery's `X-GitHub-Event`; a Slack delivery's kind, `contracts.SlackKind`: `mention` or `message` | 19: the 17 events of the action list (below) and the 2 Slack kinds |
 | `hook` | a GitHub delivery's `X-GitHub-Hook-ID`; `none` for a Slack delivery | 2: the App's one webhook (dispatch://INFRA-8421/spec) and `none` |
 
 A registration from a client that predates the plugin fields names no plugin and no version, and counts under the empty value of each.
+
+A whole value is not known before it comes, so a series with labels kept whole serves no sample of a tuple of whole values before that tuple's first count.
+From that count on, the tuple serves every value of the series' other labels that the tuple can take, from their lists in code, `other` among them, each at 0 until counted (`metrics.WholeLabels`).
+For `envoy_webhook_deliveries_total`, a tuple's `action` values are its event's own actions from the action list (below), with `none` and `other`, each with every `result`: a first delivery of `issues` serves the 16 actions of `issues`, `none` and `other` with each of the six results, and no action of another event, so a tuple serves only the series its event can count.
+An event outside the action list, and a Slack kind, serve `none` and `other` alone.
+`envoy_webhook_refused_total` serves every `reason`, and `envoy_webhook_body_bytes` and its maximum their one series, for each `route` from its first count.
 
 ### Webhook deliveries
 
 `envoy_webhook_deliveries_total{route, event, action, hook, result}` counts each delivery whose signature verifies, once, in the webhook handler (`internal/webhook`).
 It counts before the CI branch returns, the branch where a pull request's check events update the CI record and publish nothing (`contracts.GithubCIObservations`), so the deliveries that feed the CI record, about 91% of all deliveries (dispatch://INFRA-6725/artifact/measure-md, 7.5), count too.
-`action` is the payload's `action`, read for every verified GitHub delivery, through the action list (below): `none` for an event whose schema names no action, such as `push`, `status` and `ping`, and `other` for an action outside the list.
+`action` is the payload's `action`, read for every verified GitHub delivery, through the action list (below): `none` for a delivery that carries no action, as one of an event whose schema names no action, such as `push`, `status` and `ping`, never does, and `other` for an action the list does not hold for the delivery's event, an event outside the list included.
 A Slack delivery's `action` and `hook` are `none`.
 `result` says what the handler did with the delivery:
 
@@ -897,9 +903,9 @@ A Slack delivery's `action` and `hook` are `none`.
 
 - `ignored`: it published no envelope and recorded nothing.
 
-- `refused`: it refused the delivery after the signature verified: a body that is no JSON, or a GitHub envelope that fails validation, each answered 400.
+- `refused`: it refused the delivery after the signature verified: a body that is no JSON, or a GitHub envelope that fails validation, each answered 400, or an envelope or a check observation the bus refuses (`bus.ErrRefused`), answered 422.
 
-- `failed`: its CI record or an envelope's publish failed, and the handler answered 503, so GitHub delivers it again; each redelivery counts as a delivery of its own.
+- `failed`: its CI record or an envelope's publish failed, and the handler answered 503, so GitHub delivers it again; each redelivery counts as a delivery of its own. A publish that a clustered stream holds in process from an earlier delivery of the same event (`bus.ErrDuplicateInProcess`) is answered 503 too and counts here.
 
 - `other`: a result outside the list.
 
@@ -907,7 +913,8 @@ A delivery that the route refuses before its signature verifies counts in `envoy
 Its `reason` is `missing_headers` for a GitHub delivery with no `X-GitHub-Delivery` or no `X-GitHub-Event` header (400), `invalid_signature` for a signature that does not check (401, `verify.Github` or `verify.Slack`), or `other`.
 `envoy_webhook_body_bytes{route}` observes the body size of each delivery that `envoy_webhook_deliveries_total` counts.
 
-`envoy_ci_observations_total{outcome}` counts each check observation of a webhook delivery that the CI record folds (`cistore.Store.Record`), by what the record's rules (`applyCheckRun`) decided: `new` for a check the record did not hold, `transition` for a held check whose state changed, `repeat` for an observation the record holds already, a redelivery or a duplicate, and `other` for a decision outside the list.
+`envoy_ci_observations_total{outcome}` counts each check observation of a webhook delivery that the CI record folds (`cistore.Store.Record` for a check run, `cistore.Store.RecordSuite` for a check suite), by what the record's rules decided (`cistore.Decision`): `new` for a check run or a suite the record did not hold, `transition` for a held one whose state the record took as new (a newer run of the check's name, or a later state of the same run or suite), `repeat` for an observation the record holds already or holds a newer one of, a redelivery, a duplicate or a late copy, and one that restores only a field an earlier writer dropped (a run's App, a suite's pull request listing), and `other` for a decision outside the list.
+An observation whose write fails counts nothing here; its delivery counts as `failed`, or as `refused` for a write the bus refuses.
 
 ### The action list
 
@@ -918,7 +925,7 @@ An action outside the list counts as `other`, so `other` takes only an action th
 
 | Event | Source |
 | --- | --- |
-| `check_run` | the App's live events (`gh api /apps/legion-envoy --jq .events`, read on 2026-12-07) |
+| `check_run` | the App's live events (`gh api /apps/legion-envoy --jq .events`, read on 2026-12-10) |
 | `check_suite` | the App's live events |
 | `issues` | the App's live events |
 | `issue_comment` | the App's live events |
@@ -927,6 +934,7 @@ An action outside the list counts as `other`, so `other` takes only an action th
 | `pull_request_review` | the App's live events |
 | `pull_request_review_comment` | the App's live events |
 | `push` | the App's live events |
+| `repository` | the App's live events |
 | `status` | the App's live events |
 | `workflow_run` | the App's live events |
 | `installation` | the events GitHub sends every App, whatever it subscribes |

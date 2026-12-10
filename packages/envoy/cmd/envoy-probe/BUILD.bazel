@@ -1,0 +1,70 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "envoy-probe_lib",
+    srcs = [
+        "clock_observation.go",
+        "clock_real.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-probe",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+    ],
+)
+
+go_binary(
+    name = "envoy-probe",
+    embed = [":envoy-probe_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy-probe_test",
+    srcs = [
+        "parallel_rule_test.go",
+        "probe_live_test.go",
+        "probe_process_test.go",
+        "rig_test.go",
+    ],
+    data = [
+        ":probe_go_srcs",  # keep
+        "//:go_work",  # keep
+        "//packages/envoy:listener_go_srcs",  # keep
+    ] + glob(["testdata/**"]),
+    embed = [":envoy-probe_lib"],
+    # These process tests build the probe and listener with host Go in the checkout.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testparallel",
+    ],
+)
+
+# The process tests build the probe with host Go; its imported sources are inputs too.
+# keep
+go_srcs(
+    name = "probe_go_srcs",
+    deps = [":envoy-probe"],
+)
