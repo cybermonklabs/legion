@@ -4132,7 +4132,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
 		// none of them was released above, and one granted since is not renewed.
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole)
-		level := registrationLogLevel(registered.unchanged)
+		level := slog.LevelInfo
 		for _, dropped := range renewal.Dropped {
 			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",
 				slog.String("role", dropped.Role), slog.String("session_id", body.SessionID),
