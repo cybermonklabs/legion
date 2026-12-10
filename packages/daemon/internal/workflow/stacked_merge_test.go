@@ -354,7 +354,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				t.Fatalf("merge notice contains the check clause: %t, want %t: %q", got, want, notice.Reason)
 			}
 
-			if name != checkOnBase && name != projectBase && name != checkOff {
+			if name != checkOnBase && name != projectBase && name != checkOff && name != linkedOtherKey {
 				return
 			}
 			done := intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
@@ -377,6 +377,13 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				return
 			}
 			apply("github", "base-merged", carrier)
+			if name == linkedOtherKey {
+				if got := storedPullRequest(t, pool, repo, carrier.Number); got == nil || got.Issue != root || got.Branch != base || !got.Linked ||
+					got.State != record.PullRequestMerged || got.MergeSHA != carrier.MergeSHA || !got.MergedAt.Equal(carrier.MergedAt) {
+					t.Fatalf("premise: %s#%d after its merge = %+v, want %s's linked pull request on %s merged at %s on %s", repo, carrier.Number, got,
+						root, base, carrier.MergeSHA, carrier.MergedAt)
+				}
+			}
 			if check := productionCheck(t, pool, child); check != nil {
 				t.Fatalf("production check before the child's close = %+v, want no check", check)
 			}
@@ -391,6 +398,12 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			if !check.Open() || check.Number != carrier.Number {
 				t.Fatalf("production check after the child's close = %+v, want open on PR #%d", check, carrier.Number)
+			}
+			if name == linkedOtherKey {
+				if check.Repo != repo || check.OpenedGeneration != issue.Generation {
+					t.Fatalf("production check repository/generation = %s/%d, want %s/%d", check.Repo, check.OpenedGeneration, repo, issue.Generation)
+				}
+				assertStackedWait(t, pool, child, "", time.Time{})
 			}
 		})
 	}
