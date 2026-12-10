@@ -2005,6 +2005,57 @@ func requireWholeRelayHandOver(t *testing.T, rig *relayRig, sessionID string, co
 	}
 }
 
+// Hand-over returns frames stamped at the same instant in the order the relay sent them, not
+// the order their tokens happen to come out of the run's map. An open pull on the same consumer
+// sees the order of the naks; a restart at the ack floor would restore stream order itself.
+func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	now := fake.Now()
+
+	sessionID := "ses_relay_tied_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	const held = 16
+	items := make([]contracts.Envelope, 0, held)
+	stored := make([]uint64, 0, held)
+	for range held {
+		item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		items = append(items, item)
+		stored = append(stored, seq)
+	}
+	frames := standIn.receive(t, held)
+	requireFrames(t, frames, items...)
+	for _, sent := range frames {
+		withHeldRelayFrame(t, rig, sent, func(frame *relayFrame) {
+			if !frame.sentAt.Equal(now) {
+				t.Fatalf("seq %d was stamped %s, want the same fake time as every frame: %s", sent.seq, frame.sentAt, now)
+			}
+		})
+	}
+	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
+
+	ctx := testwait.Context(t)
+	pull, err := rig.consumers.Pull(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("pull the session's consumer as its next owner: %v", err)
+	}
+	defer pull.Stop()
+	rig.relays.setOwned(false)
+	for i, want := range stored {
+		msg, err := pull.Next(ctx)
+		if err != nil {
+			t.Fatalf("pull returned %d of %d frames after hand-over: %v", i, held, err)
+		}
+		if msg.StreamSeq != want {
+			t.Fatalf("frames stamped at the same instant came back out of stream order: frame %d was seq %d, want %d", i+1, msg.StreamSeq, want)
+		}
+		if msg.Delivered != 2 {
+			t.Fatalf("seq %d came back as delivery %d, want its second delivery", msg.StreamSeq, msg.Delivered)
+		}
+	}
+}
+
 // A session that re-registers through another listener moves to it: the first stops relaying it at
 // once and the second relays it, so each frame comes from exactly one listener, the one the session
 // last registered through. What orders the row is the first listener's own hand-over line, which
