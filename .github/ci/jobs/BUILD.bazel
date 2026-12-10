@@ -929,6 +929,7 @@ job_steps_test(
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
         "//packages/envoy/infra/scripts:race-unit.sh",
+        "//packages/envoy/infra/scripts:streams-operator-made-check.sh",
         "//packages/envoy/infra/scripts:writer-hold-check.sh",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:nats.go",
