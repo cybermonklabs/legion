@@ -8,7 +8,7 @@ import {
   type RegistryNames,
   useAgentStates,
 } from "../refs/agent-registry";
-import { isUnread } from "./conversation-model";
+import { isUnread, sameObjects } from "./conversation-model";
 
 /**
  * What the Conversation tab holds for all its cards alike that a few parts of a card read and the
@@ -38,23 +38,14 @@ export interface TabValuesStore {
   readonly unreadFrom: () => TabValues["unreadFrom"];
   readonly subscribeAgents: (listener: () => void) => () => void;
   readonly subscribeUnreadFrom: (listener: () => void) => () => void;
-  /** Holds `agents`, and tells its readers where it changed: where it holds other rows than the
-   *  store does (`sameRows`), never where it holds the same rows in a new array. */
+  /** Holds `agents` and tells readers only when `sameObjects` finds different rows or order.
+   *  States reads return new arrays, but the client keeps unchanged parties' row objects. Keeping
+   *  the stored array means neither the tab's read returning its seed nor an answer about a party
+   *  that is no delivery target draws a reader again. Two unknown rosters match; an unknown roster
+   *  (`undefined`) is never an empty one. */
   readonly setAgents: (agents: TabValues["agents"]) => void;
   /** Holds `unreadFrom`, and tells its readers where it changed. */
   readonly setUnreadFrom: (unreadFrom: TabValues["unreadFrom"]) => void;
-}
-
-/** Whether `held` and `next` hold the same rows: both unknown, or the same row objects in the same
- *  order. The states reads' rows come in a new array at each call (`useAgentStates`, and the seed,
- *  `cachedAgentStates`), while the client keeps the row object of each party whose row did not
- *  change: so the store keeps the array it holds, and neither the tab's read giving back the seed
- *  as it mounts nor an answer about a party that is no delivery target draws a reader again. An
- *  unknown roster (`undefined`) is never an empty one. */
-function sameRows(held: TabValues["agents"], next: TabValues["agents"]): boolean {
-  if (held === next) return true;
-  if (held === undefined || next === undefined) return false;
-  return held.length === next.length && held.every((row, index) => row === next[index]);
 }
 
 function tabValuesStore(initial: TabValues): TabValuesStore {
@@ -66,7 +57,7 @@ function tabValuesStore(initial: TabValues): TabValuesStore {
     subscribeAgents: (listener) => listeners.subscribe("agents", listener),
     subscribeUnreadFrom: (listener) => listeners.subscribe("unreadFrom", listener),
     setAgents: (next) => {
-      if (sameRows(agents, next)) return;
+      if (sameObjects(agents ?? null, next ?? null)) return;
       agents = next;
       listeners.tell("agents");
     },
