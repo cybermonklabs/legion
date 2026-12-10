@@ -33,12 +33,12 @@ cell() {
 
 now() { date -u '+%s'; }
 
-# whole_seconds VALUE DEFAULT: prints VALUE as whole seconds, read in base 10, when it is 1 to
-# 999999 in digits, and DEFAULT otherwise, so no value reaches $(( )) as octal, an expression or
-# a number past 64 bits.
+# whole_seconds VALUE DEFAULT: prints VALUE as whole seconds, its leading zeros dropped, when what
+# is left is 1 to 999999 in digits, and DEFAULT otherwise (a value of zeros alone among them), so no
+# value reaches $(( )) as octal, an expression or a number past 64 bits.
 whole_seconds() {
-  case $1 in '' | *[!0-9]* | ???????*) printf '%s\n' "$2"; return ;; esac
-  if [ "$((10#$1))" -gt 0 ]; then printf '%s\n' "$((10#$1))"; else printf '%s\n' "$2"; fi
+  local digits=${1#"${1%%[!0]*}"}
+  case $digits in '' | *[!0-9]* | ???????*) printf '%s\n' "$2" ;; *) printf '%s\n' "$digits" ;; esac
 }
 
 # iso_seconds TIME: the Unix seconds of TIME, a `YYYY-MM-DDTHH:MM:SSZ` UTC time, read with GNU's
