@@ -1076,19 +1076,19 @@ const searchTimeoutFallbackBudget = time.Second
 // cost: a meaning statement at a cut that runs past 9 s is answered by its keyword hits, marked.
 //
 // Tests shorten it with the bound (splitSearchStatementsAtACut) and call no t.Parallel
-// (endSearchStatementsAt says why).
+// (endSearchStatementsAt says why). A parallel test sets its own server's searchCutKeywordBudget.
 var searchKeywordBudgetAtACut = 6 * time.Second
 
 // searchBoundsAtACut splits bound, which its caller passes (searchBounds), between a search at a
-// cut's meaning statement and the keyword statement its timeout falls back to: the keyword
-// statement keeps searchKeywordBudgetAtACut, read at the call since tests shorten it, and the
-// meaning statement has the rest, so a search whose meaning statement runs out answers its
-// keyword hits with its two statements together within the bound. A bound no longer than the
-// budget, which only a test sets, is split in half, which keeps both statements inside it: the
-// budget would give the keyword statement more than the whole bound and leave the meaning
-// statement none.
-func searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
-	keyword = searchKeywordBudgetAtACut
+// cut's meaning statement on s and the keyword statement its timeout falls back to: the keyword
+// statement keeps s's searchCutKeywordBudget where a test set one, and otherwise
+// searchKeywordBudgetAtACut, read at the call since tests shorten it, and the meaning statement
+// has the rest, so a search whose meaning statement runs out answers its keyword hits with its
+// two statements together within the bound. A bound no longer than the budget, which only a test
+// sets, is split in half, which keeps both statements inside it: the budget would give the
+// keyword statement more than the whole bound and leave the meaning statement none.
+func (s *server) searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
+	keyword = cmp.Or(s.searchCutKeywordBudget, searchKeywordBudgetAtACut)
 	if keyword >= bound {
 		keyword = bound / 2
 	}
@@ -1102,7 +1102,7 @@ func searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
 // (searchFallbackAllowance).
 func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return searchBoundsAtACut(cmp.Or(s.cutStatementBound, searchStatementBound))
+		return s.searchBoundsAtACut(cmp.Or(s.cutStatementBound, searchStatementBound))
 	}
 	return searchStatementBound, s.searchFallbackAllowance()
 }

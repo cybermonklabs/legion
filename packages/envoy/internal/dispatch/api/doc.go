@@ -201,11 +201,42 @@
 // is false.
 // A resume ID above the head means the event log was reset.
 //
+// The bounds limit the memory and the work of one replay, not a span of time: how many events
+// commit in a minute varies.
+//
 // If an event subscription overflows the relay’s liveEventsBuffer, it tries to catch up from
 // the stored log within the same replay bounds.
 //
 // If catch-up exceeds a bound or the log was reset, the subscription ends as behind. The dashboard
 // subscribes again.
+//
+// Each drop of an events subscription, each catch-up after a drop, and each ended frame of an
+// events subscription logs one line: "dispatch: the event relay dropped an events subscription
+// that fell behind" at the drop, "dispatch: an events subscription caught up from the event log
+// after a relay drop" once the events it caught up are queued for the socket, "dispatch: an events
+// subscription stopped before it queued its catch-up" when the socket or the subscription ends
+// first, and "dispatch: an events subscription ended as behind" at each ended frame. A read that
+// fails before the feed starts also warns "dispatch: an events subscription could not …; it ends,
+// and its page subscribes again" before the retry's wait that comes ahead of its ended frame; that
+// warning carries only the read's error, and the ended line logged after it carries the rest.
+//
+// Each such line names the subscription (sub) and after, the id it holds every event through,
+// which a subscription that named no since and has not started lacks. A line whose catch-up or
+// replay read the relay's cursor also names that cursor as through, so the gap it counted is
+// (after, through]. The group lag holds what the reads counted of that gap: lag.events, its
+// events, and lag.bytes, the bytes of the frames' event members (encodeLiveEvent, display trees
+// included). Beside each, lag.events_measure or lag.bytes_measure says how far it is known: exact
+// is the whole count; at_least is a lower bound, where a read stopped just past a bound (an event
+// count one past maxLiveReplay, whose bytes are unknown, or the bytes encoded through the first
+// event past maxLiveReplayBytes, beside an exact event count); and unknown, with no number, is a
+// count nothing took: at the drop, at a reset or a shutdown, or where a read failed before it
+// counted. No read runs or goes on only to fill a line.
+//
+// An ended line's reason is "past the replay's event bound", "past the replay's byte bound", "the
+// event log was reset", "the event relay ended its run: the event log was reset, or the server is
+// shutting down", or "could not …" for a read or a relay subscription that failed, and then the
+// line is a warning that carries the error. Its queued says whether the ended frame was queued for
+// the socket, and is false when the socket or the subscription ended first.
 //
 // An agent view ends as behind when its queued frames exceed agentStreamBufferBytes.
 //
