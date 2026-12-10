@@ -402,12 +402,11 @@ units() { value bazel_units; }
 file_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ] && echo true || echo false; }
 
 # answer_again <root> [env...]: the answer verb again, after run_select, in that run's directories,
-# with OUTCOMES all success unless given, into a fresh bazel-reached; sets `outputs` and `queries`
-# as run_select does.
+# with OUTCOMES all success unless given, into that run's bazel-reached, which the answer empties
+# before it writes; sets `outputs` and `queries` as run_select does.
 answer_again() {
   local root=$1
   shift
-  rm -rf "$root.run/reached"
   : > "$root.run/answer.out"
   (
     cd "$root" && env OUTCOMES="plan=success setup=success affected=success" "$@" \
@@ -1618,10 +1617,7 @@ check "  its labels are every test of the unit's patterns" \
 # A second answer and a second plan into the same directories, as two local runs on the default
 # ones make: the answer empties bazel-reached before it writes, and a plan that fails leaves no
 # record of the run before it.
-(cd "$root" && env OUTCOMES="plan=success setup=success affected=success" BAZEL="$work/bazel" \
-  STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" BAZEL_SELECT_DIR="$root.run/select" \
-  BAZEL_REACHED_DIR="$root.run/reached" BAZEL_AFFECTED_DIR="$root.run/affected" \
-  GITHUB_OUTPUT="$root.run/answer-second.out" "$select_script" answer > "$root.run/answer-second.log" 2>&1)
+answer_again "$root"
 check "a second answer into the same bazel-reached empties it first: the file put there before is gone" \
   "$([ -d "$root.run/reached" ] && [ -z "$(find "$root.run/reached" -type f)" ] && echo true || echo false)"
 run_effective "$root"
@@ -1864,7 +1860,7 @@ check "changes that hold no toJSON(needs.changes): the resolver refuses, exit 1,
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/out/listed.txt"
 printf '3\n' > "$run/out/listed-legs.txt"
 check "a leg whose list-only step read its targets, in a step that is not list-only: those targets, over the legs that step wrote" \
-  "$(is "$(resolved_leg 1 "$SUCCEEDED" failure)" "{\"source\":\"list-only\",\"why\":null,\"legs\":\"3\",\"file\":\"$run/out/listed.txt\"}")"
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" failure)" "{\"source\":\"list-only\",\"why\":null,\"legs\":3,\"file\":\"$run/out/listed.txt\"}")"
 check "  while a list-only step reads the leg again" \
   "$(is "$(resolved_leg 1 "$SUCCEEDED" success true | jq -c '[.source, .file]')" "[\"whole\",\"$run/bazel-reached/daemon-go/legs.1.txt\"]")"
 resolved_status=0

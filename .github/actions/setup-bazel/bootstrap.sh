@@ -100,9 +100,8 @@ setup_bazel_install_bazel() {
   setup_bazel__install_row "$bazel_row" "$home/downloads/sha256/$digest/bin/bazel" "$reuse" || return 1
   # bazelisk v1.31.0's downloadBazelIfNecessary reads this metadata file for the digest,
   # then downloads/sha256/<digest>/bin/bazel. Seed both so no Bazel download is needed.
-  # A concurrent reader must see a complete digest, never an in-place truncation. mktemp makes
-  # the staged file 0600; the published one is 0644, as a plain write under the runner's umask
-  # made it.
+  # A concurrent reader must see a complete digest, never an in-place truncation. chmod gives the
+  # published file 0644, readable by every user like the cache's other files (mktemp makes 0600).
   metadata="$home/downloads/metadata/bazelbuild/bazel-$version-linux-$bazel_machine"
   metadata_stage=$(mktemp "$metadata.XXXXXX") || return 1
   if ! printf '%s' "$digest" > "$metadata_stage" || ! chmod 0644 -- "$metadata_stage" ||

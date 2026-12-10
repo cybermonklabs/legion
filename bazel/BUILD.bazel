@@ -22,8 +22,9 @@ exports_files(
 # lists; and .github/actions/bazel-test's run step over that answer's files, and with none. The
 # answer reads the job each output selects through ci_ok_classes.py, which runs ci-ok-classes.jq.
 # The merge-group rows of a group behind another take the plan's base from the base step's own
-# script, edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh. Its
-# event-fields and effective verbs write the event step's outputs with event-outputs.jq.
+# script, edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
+# bazel-select.sh's event-fields and effective verbs write the event step's outputs with
+# event-outputs.jq.
 harness_test(
     name = "bazel_select_test",
     src = "bazel-select.test.sh",

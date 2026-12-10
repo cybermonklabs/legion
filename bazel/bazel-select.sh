@@ -655,9 +655,9 @@ def read_units(runs=None, decision=None):
 
 def run_of(path, sub_id, sub, unit, owner, context, unresolved):
     """One concrete runner/cache/configuration shape of a sub-job's unit, and what it read there:
-    the workflow, the sub-job and the context, its setup-bazel steps and, for each bazel-test step
-    that runs the unit, the step's index, the step and its flags as the context resolves them. The
-    effective verb's run_detail reads the rest of each step from those."""
+    the sub-job and the context, its setup-bazel steps and, for each bazel-test step that runs the
+    unit, the step's index, the step and its flags as the context resolves them, each list in the
+    order of the run's. The effective verb's run_detail reads the rest of each step from those."""
     from ci_router_outputs import Evaluator, Refused, Unknown, input_enabled, interpolate
 
     def value(text, strict=True):
@@ -706,8 +706,7 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
            "matrix": concrete, "unresolved_matrix": unresolved,
            "setup_bazel": bool(setup_steps), "restore_cache": any(call["restore_cache"] for call in setup_calls),
            "setup_bazel_calls": setup_calls, "steps": runs_unit}
-    return run, {"path": path, "sub_id": sub_id, "sub": sub, "context": context,
-                 "setup_steps": setup_steps, "steps": read_steps}
+    return run, {"sub": sub, "context": context, "setup_steps": setup_steps, "steps": read_steps}
 
 
 def answered_outputs():
@@ -1101,7 +1100,7 @@ def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="fals
     result = changes_result(changes)
     listed = Path(out) / "listed.txt"
     if list_only != "true" and listed.is_file():
-        legs = (Path(out) / "listed-legs.txt").read_text().rstrip("\n")
+        legs = int((Path(out) / "listed-legs.txt").read_text())
         return {"source": "list-only", "why": None, "legs": legs, "file": str(listed)}
     folder = Path(reached) / job
     file = folder / f"{unit}.{leg}.txt"
@@ -1284,7 +1283,7 @@ def run_detail(run, read):
     evaluates to or the written text where it cannot."""
     from ci_router_outputs import Evaluator, Refused, interpolate, text_of
 
-    path, sub_id, sub, context = read["path"], read["sub_id"], read["sub"], read["context"]
+    path, sub_id, sub, context = run["workflow"], run["job"], read["sub"], read["context"]
 
     def loose(text, extra=None):
         try:
@@ -1293,12 +1292,12 @@ def run_detail(run, read):
             return text_of(text)
 
     calls = []
-    for call, step in zip(run["setup_bazel_calls"], read["setup_steps"]):
+    for call, step in zip(run["setup_bazel_calls"], read["setup_steps"], strict=True):
         # The action exports the Go environment only for the exact text true.
         export = loose((step.get("with") or {}).get("export-go-env", "false"))
         calls.append({**call, "export_go_env": None if "${{" in export else export == "true"})
     steps = []
-    for entry, (index, step, flags) in zip(run["steps"], read["steps"]):
+    for entry, (index, step, flags) in zip(run["steps"], read["steps"], strict=True):
         written = step.get("with") or {}
         texts = {"command": entry["command"], "flags": flags,
                  **{name: loose(written.get(name, INVOCATION_FIELDS[name])) for name in ("startup-flags", "go-cpu-exec")}}
@@ -1567,8 +1566,8 @@ try:
             raise SystemExit("usage: bazel/bazel-select.sh leg <file> <legs> <leg> <command>")
         leg(*sys.argv[2:])
 except Failed as error:
-    # A refusal's ::error:: line names its verb unless the refusal names whose it is: resolve-leg's
-    # are .github/actions/bazel-test's own, or the units verb's for units it cannot read.
+    # invocation's messages quote option text the caller gave, which may hold a newline, and its
+    # refusal must stay one ::error:: line.
     message = str(error).replace("\n", " ") if verb == "invocation" else str(error)
     print(f"{error.prefix or f'::error::bazel-select {verb}:'} {message}", file=sys.stderr)
     raise SystemExit(1)
