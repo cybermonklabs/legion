@@ -562,6 +562,69 @@ func TestARevisionIsStoredInIntakesSourceOrder(t *testing.T) {
 	}
 }
 
+// TestAnEqualObservationKeepsItsNewSeriesSequence exercises full records across record-series
+// resets, not the publisher's handling of a duplicate observation. The copy keeps the incoming
+// sequence in either direction for later read boundaries, while an equal ordinary observation
+// cannot clear an unresolved run.
+func TestAnEqualObservationKeepsItsNewSeriesSequence(t *testing.T) {
+	t.Parallel()
+	rig := newCIRevisionsRig(t)
+	reader := rig.startCIReader(t, rig.pool, nil)
+	for index, tc := range []struct {
+		name       string
+		seq        uint64
+		unresolved bool
+		olderRead  bool
+	}{
+		{"a higher sequence", 1, false, true},
+		{"a lower sequence from a new series", 10, false, false},
+		{"an equal ordinary observation of an unresolved run", 1, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := ciTestHead(1400 + index)
+			first := ciTestRun(int64(81+index), cievidence.RunCompleted, cievidence.ConclusionSuccess, tc.seq)
+			first.Unresolved = tc.unresolved
+			rev := ciTestRevision(head, 10, []cievidence.CheckRun{first})
+			rev.Settled = !tc.unresolved
+			rig.publish(t, rev)
+			reader.next(t, ciRevisionApplied, "the prior record series")
+
+			equal := first
+			equal.Seq, equal.Unresolved = 2, false
+			rev = ciTestRevision(head, 11, []cievidence.CheckRun{equal})
+			rev.Settled = !tc.unresolved
+			rig.publish(t, rev)
+			reader.next(t, ciRevisionApplied, "the equal ordinary observation")
+			wantHeadAt(t, rig.copied(t, head), 11, !tc.unresolved, true)
+			wantCopiedRun(t, rig.copiedRun(t, head), equal, tc.unresolved, 11)
+
+			if tc.olderRead {
+				early := ciTestRun(first.ID, cievidence.RunCompleted, cievidence.ConclusionFailure, 3)
+				early.Read = &cievidence.ReadPoint{Boundary: 1, ReadAt: ciTestStart.Add(time.Hour)}
+				rev = ciTestRevision(head, 12, []cievidence.CheckRun{early})
+				rev.Settled, rev.AnswersRead = false, true
+				rig.publish(t, rev)
+				reader.next(t, ciRevisionApplied, "the differing read before the new sequence")
+				wrote := int64(12)
+				if tc.unresolved {
+					wrote = 11
+				}
+				wantHeadAt(t, rig.copied(t, head), 12, false, true)
+				wantCopiedRun(t, rig.copiedRun(t, head), equal, true, wrote)
+			}
+
+			answered := ciTestRun(first.ID, cievidence.RunCompleted, cievidence.ConclusionFailure, 4)
+			answered.Read = &cievidence.ReadPoint{Boundary: 2, ReadAt: ciTestStart.Add(2 * time.Hour)}
+			rev = ciTestRevision(head, 13, []cievidence.CheckRun{answered})
+			rev.AnswersRead = true
+			rig.publish(t, rev)
+			reader.next(t, ciRevisionApplied, "the differing read covering the new sequence")
+			wantHeadAt(t, rig.copied(t, head), 13, true, true)
+			wantCopiedRun(t, rig.copiedRun(t, head), answered, false, 13)
+		})
+	}
+}
+
 // TestAnOlderObservationNeverMovesACheckBack: R1. Revision 1 holds a run of a head completed with a
 // failure. Intake's record of the head then expires, and a later revision of the new record series
 // carries the same run completed with a pass, an observation GitHub made before the failure and
