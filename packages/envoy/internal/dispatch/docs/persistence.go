@@ -331,6 +331,11 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
+	// The room-sync members a copies read read ahead of a block write (blockWriteReads) say this
+	// connection holds no lock of the room, which is no longer so: the flush reads them again.
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	ledgerFrom(ctx).dropMembersAhead(room)
 	return nil
 }
 

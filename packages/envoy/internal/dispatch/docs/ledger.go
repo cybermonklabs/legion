@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -205,6 +206,25 @@ type Ledger struct {
 	// the tables: one that settledAsks or askParts answers takes none.
 	settleReads map[string]*asks.HeldAnswerRead
 	partReads   map[string]*refs.ItemIndexRead
+	// owners holds, per document whose artifacts row the caller's read phase read under the
+	// owner's lock beside an ask (RegisterArtifactOwner), that row's issue, project, slug and name,
+	// and whether it is its issue's spec, which documentOwner and lockArtifactOwner take rather
+	// than reading the row. lockedOwners holds, per document, what lockArtifactOwner answered once
+	// it took the document owner's lock and read the issue's state and the retirement beside it,
+	// which a later call answers from here with no statement (lockArtifactOwner says why that
+	// holds).
+	owners       map[string]artifactOwner
+	lockedOwners map[string]lockedOwner
+	// liveAhead and membersAhead are what the copies read of an answered or resolved block ask
+	// read ahead of the write of the ask's block that follows it (SettleCopiesOf,
+	// blockWriteReads): the live processes anotherBuildServes reads, and, per document, the
+	// room-sync members its flush reads (flushOtherRooms). Each is taken by the first read it
+	// stands in for.
+	//
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	liveAhead    *[]processes.Process
+	membersAhead map[string]roomMembersRead
 }
 
 // logger is the logger of the service this ledger belongs to as that service holds it
@@ -666,6 +686,79 @@ func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.Documen
 		l.artifacts = make(map[string]refs.DocumentAddress)
 	}
 	l.artifacts[artifactID] = address
+}
+
+// ArtifactOwnerRow is what a write to a document reads of its artifacts row before it takes the
+// owner's lock (lockArtifactOwner): its issue, nil for a project's own document, its project,
+// empty for none, its slug and name, and whether it is its issue's spec.
+type ArtifactOwnerRow struct {
+	IssueKey   *string
+	Project    string
+	Slug, Name string
+	Primary    bool
+}
+
+// RegisterArtifactOwner records row as the artifacts row of the document artifactID as a read of
+// the caller's read phase found it: the read of an ask whose block the document holds, made under
+// the ask's owner lock (api's readTransitionAsk). The transaction's first reads of the document's
+// owner then take it rather than reading the row again (documentOwner, lockArtifactOwner): a read
+// of the row later in the read phase finds what that read found, since this transaction's own
+// writes are queued, and the row read it stands in for takes no lock of the row either. It is read
+// only while the ledger queues the writes of the transaction that read it and before its write
+// phase has begun (queueFor).
+func (l *Ledger) RegisterArtifactOwner(artifactID string, row ArtifactOwnerRow) {
+	if l.owners == nil {
+		l.owners = make(map[string]artifactOwner, 1)
+	}
+	l.owners[artifactID] = artifactOwner{IssueKey: row.IssueKey, Project: row.Project, Slug: row.Slug, Name: row.Name, Primary: row.Primary}
+}
+
+// registeredOwner is the owner registered for artifactID (RegisterArtifactOwner), false where
+// none is.
+func (l *Ledger) registeredOwner(artifactID string) (artifactOwner, bool) {
+	if l == nil {
+		return artifactOwner{}, false
+	}
+	owner, registered := l.owners[artifactID]
+	return owner, registered
+}
+
+// lockedOwner is what lockArtifactOwner answered for a document once it held the document owner's
+// lock: the owner, its retirement read beside the lock among it, and whether the owner's issue is
+// open.
+type lockedOwner struct {
+	owner artifactOwner
+	open  bool
+}
+
+// heldOwner is what lockArtifactOwner answered for artifactID in this transaction (holdOwner),
+// false where it has not taken that document owner's lock yet.
+func (l *Ledger) heldOwner(artifactID string) (lockedOwner, bool) {
+	if l == nil {
+		return lockedOwner{}, false
+	}
+	held, locked := l.lockedOwners[artifactID]
+	return held, locked
+}
+
+// holdOwner records what lockArtifactOwner answered for artifactID under the owner's lock it
+// took, for a later call in the same transaction (heldOwner). It records nothing on a nil ledger.
+func (l *Ledger) holdOwner(artifactID string, owner artifactOwner, open bool) {
+	if l == nil {
+		return
+	}
+	if l.lockedOwners == nil {
+		l.lockedOwners = make(map[string]lockedOwner, 1)
+	}
+	l.lockedOwners[artifactID] = lockedOwner{owner: owner, open: open}
+}
+
+// forgetHeldOwner drops what holdOwner recorded for artifactID, for a write that changes what it
+// read and runs at once rather than in the write phase (retireDocument).
+func (l *Ledger) forgetHeldOwner(artifactID string) {
+	if l != nil {
+		delete(l.lockedOwners, artifactID)
+	}
 }
 
 // RegisterPendingIssue records key as an issues row this transaction creates and has not written

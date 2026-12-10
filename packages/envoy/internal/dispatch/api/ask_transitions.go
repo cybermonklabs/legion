@@ -758,10 +758,14 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // readTransitionAsk is transitionAskTx's read phase once it holds the ask's owner lock, sent in tx
 // as one batch, one round trip, since each read needs only the ask's id and none needs another's
 // answer: the ask's row and scope as readAskForTransition reads them, with the transaction's now()
-// beside them; the ask's opened event (events.QueueOpenedEventIDs); and the reads the ledger's
-// plans of the ask make (docs.Ledger.QueueAskReads), what its row and node hold of its answer
-// state and its part index. The ledger is given that now() (docs.Ledger.SeedNow), the time an
-// answer records, so no later read of it costs a statement.
+// and the issue, project and name of the document that holds the ask's block beside them; the ask's
+// opened event (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
+// (docs.Ledger.QueueAskReads), what its row and node hold of its answer state and its part index.
+// The ledger is given that now() (docs.Ledger.SeedNow), the time an answer records, so no later
+// read of it costs a statement, and that document's row (docs.Ledger.RegisterArtifactOwner), which
+// the document service's first reads of the document's owner take rather than reading it again:
+// an answer or a resolution of a block ask writes its block, and settles the copies of it its
+// document's owner holds.
 //
 // The batch goes out after requireOpenOwner's has returned, never in it: beside an earlier build
 // in the fleet, store.LockOwnerAndRead drops the answer of the read it guards and runs that read
@@ -780,13 +784,14 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		canonical = parsed.String()
 	}
 	var ask model.Ask
-	var scope *string
+	var scope, blockIssue, blockName *string
+	var blockProject string
 	var now time.Time
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
-	b.Queue(askForTransitionSelect+`, now()`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
+	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, &scope, &now)
+		ask, err = scanAskRow(row, &scope, &now, &blockIssue, &blockProject, &blockName)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
@@ -800,6 +805,12 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return model.Ask{}, "", err
 	}
 	ledger.SeedNow(now)
+	if ask.BlockArtifact != nil && blockName != nil {
+		ledger.RegisterArtifactOwner(ask.BlockArtifact.ID, docs.ArtifactOwnerRow{
+			IssueKey: blockIssue, Project: blockProject, Slug: ask.BlockArtifact.Slug, Name: *blockName,
+			Primary: ask.BlockArtifact.Primary,
+		})
+	}
 	return ask, deref(scope), nil
 }
 

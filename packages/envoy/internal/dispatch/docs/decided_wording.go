@@ -174,7 +174,7 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restor
 		}
 		documents[at].asks = append(documents[at].asks, model.Ask{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document})
 	}
-	copies, err := lockedCopiesOf(ctx, tx, documents...)
+	copies, err := lockedCopiesOf(ctx, tx, nil, documents...)
 	if err != nil {
 		return nil, 0, err
 	}

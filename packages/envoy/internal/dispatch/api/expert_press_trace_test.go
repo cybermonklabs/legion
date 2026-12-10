@@ -62,7 +62,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// statements a batch holds count once there. The answers read the ask after its owner's lock in
 	// one batch, with the transaction's now() in the ask's own row (readTransitionAsk), and no
 	// write stores its display trees on its request: the server's background work stores them
-	// (storeTreesDetached), on a context this trace does not count.
+	// (storeTreesDetached), on a context this trace does not count. The answers to the ask block
+	// take the document's owner from the ask's row too, take the document owner's lock with its
+	// closed and retired read once, and send the read of the block's copies, the live processes
+	// and the room's members in one batch after it (docs' SettleCopiesOf, blockWriteReads); the
+	// write's fork read takes the issue's state from that lock's read (allowWriteInject).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
@@ -70,8 +74,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-answer":         37,
 		"cookie-post-comment":        34,
 		expertPressSendName:          36,
-		expertPressBlockAnswer:       59,
-		expertPressBlockAnswerChange: 64,
+		expertPressBlockAnswer:       53,
+		expertPressBlockAnswerChange: 58,
 		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
@@ -81,8 +85,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-answer":         11,
 		"cookie-post-comment":        10,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       26,
-		expertPressBlockAnswerChange: 30,
+		expertPressBlockAnswer:       19,
+		expertPressBlockAnswerChange: 23,
 		expertPressAskReply:          11,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)

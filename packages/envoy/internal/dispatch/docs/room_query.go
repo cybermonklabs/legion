@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -159,11 +160,39 @@ const roomQueryMembersStatement = `
 	` + roomSyncMembership
 
 func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
+	read, err := scanRoomQueryMembers(q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock))
+	return read.members, read.locked, err
+}
+
+// roomMembersRead is one read of a room's members (roomQueryMembersStatement): the members, and
+// whether the connection that read them held the room's advisory lock.
+type roomMembersRead struct {
+	members []string
+	locked  bool
+}
+
+// queueRoomQueryMembers queues in b the read readRoomQueryMembers makes, into read once b has run,
+// for a block write's flush, whose members a copies read reads ahead of it (blockWriteReads).
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func queueRoomQueryMembers(b *pgx.Batch, room string, checkLock bool, read *roomMembersRead) {
+	b.Queue(roomQueryMembersStatement, room, checkLock).QueryRow(func(row pgx.Row) error {
+		var err error
+		*read, err = scanRoomQueryMembers(row)
+		return err
+	})
+}
+
+// scanRoomQueryMembers scans row, a row of roomQueryMembersStatement.
+func scanRoomQueryMembers(row pgx.Row) (roomMembersRead, error) {
 	var names []string
-	if err := q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock).Scan(&names, &locked); err != nil {
-		return nil, false, fmt.Errorf("read the room-sync members: %w", err)
+	var read roomMembersRead
+	if err := row.Scan(&names, &read.locked); err != nil {
+		return roomMembersRead{}, fmt.Errorf("read the room-sync members: %w", err)
 	}
-	return roomSyncMemberIDs(names), locked, nil
+	read.members = roomSyncMemberIDs(names)
+	return read, nil
 }
 
 // ask sends a kind query about room to every other member, read through q, and returns the whole
@@ -189,16 +218,25 @@ func (r *roomQueries) ask(ctx context.Context, q store.Queryer, room, kind strin
 // flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
 // and the flush is skipped.
 func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
-	self := r.service.processID
 	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return r.askRead(ctx, roomMembersRead{members: members, locked: locked}, room, kind)
+}
+
+// askRead is askMembers over read, the members a read in the caller's transaction found, with,
+// for a flush, whether that transaction held the room's lock, as it still does or does not when
+// this asks: a read made ahead of the flush is dropped once the transaction takes that lock
+// (blockWriteReads, lockDocumentRoom).
+func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
+	self := r.service.processID
+	members = read.members
 	others := slices.DeleteFunc(slices.Clone(members), func(member string) bool { return member == self })
 	if len(others) == 0 {
 		return nil, members, nil, nil
 	}
-	if locked {
+	if read.locked {
 		r.service.log().Error("dispatch: a document room flush was asked for while holding the document's advisory lock, which every other process's append waits on; the flush is skipped",
 			"room", room)
 		return nil, members, others, nil
