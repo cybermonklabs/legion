@@ -267,11 +267,12 @@ func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID 
 // how many it deleted: the chunks a crash, a call that did not answer or an earlier build's delete
 // of a manifest left behind, which no write of this build deletes. It judges nothing in a pass
 // kvchunk.CollectionReady skips (a cache that does not follow its bucket, or that stays behind the
-// bucket stream's last sequence). Each delete waits no longer than ctx.
+// bucket stream's last sequence for kvchunk.WriteBound, armed through kvwatch.WithAfterFunc).
+// Each delete waits no longer than ctx.
 // The cache, not the bucket stream's leader, decides these deletes, which
 // internal/bus/kv_leader_read.go names among the deletes a copy decides, with why each is safe.
 func (r *Registry) collectInterestChunks(ctx context.Context) (int, error) {
-	if ready, err := kvchunk.CollectionReady(ctx, r.watcher, r.chunkBarrierWait, r.logger()); !ready {
+	if ready, err := kvchunk.CollectionReady(ctx, r.watcher, kvchunk.WriteBound, r.logger()); !ready {
 		return 0, err
 	}
 	cutoff := r.now().Add(-kvchunk.Grace)
