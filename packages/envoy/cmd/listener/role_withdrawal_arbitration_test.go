@@ -26,7 +26,7 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 			cfg := rig.cfg()
 			mark := func() bus.StoredAck { return indexFixture(t, rig.harness.client, cfg.takeoverFaults, original, nil) }
 			copy := func() bus.StoredAck {
-				ack, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, original.Sequence)
+				ack, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, original.Sequence, original.Keep)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -86,7 +86,7 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 				}
 				defer other.Close()
 				cfg.client = other
-				cfg.keepPublish = other.PublishStoredAck
+				cfg.keepPublish = other.PublishStoredAckKeptFor
 				if again := copy(); !again.Duplicate || again.Sequence != winner.Sequence {
 					t.Fatalf("restart changed the winning outcome: %+v", again)
 				}
@@ -112,7 +112,7 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 			if ttl := stored.Header.Get("Nats-TTL"); ttl != "" {
 				t.Fatalf("arbitration record has shorter TTL %q", ttl)
 			}
-			walk, err := walkKeptCopies(testwait.Context(t), cfg.client, 1)
+			walk, err := walkKeptCopies(testwait.Context(t), cfg.client, 1, info.State.LastSeq)
 			if err != nil {
 				t.Fatal(err)
 			}

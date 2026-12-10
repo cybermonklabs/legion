@@ -151,6 +151,9 @@ func init() {
 		// The listener's kept role messages and their drain cursors, each a role lane's, and its
 		// withdrawal facts, read by the validated claim key before the last sequence token.
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
+			if rest[0] == "for" && len(rest) >= 4 {
+				rest = rest[2:]
+			}
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""
 			}
@@ -221,6 +224,8 @@ func SubjectProject(subject string) (project, repo string, ok bool) {
 
 // keptLane splits a kept lane's role or cursor name into its kind and the tokens after it, and
 // reports false for any other name.
+// Keep-time lanes have no twin: no earlier listener read or wrote them, and the role's
+// spelling is part of the lane's address.
 func keptLane(topic string) (kind string, rest []string, ok bool) {
 	lane, found := strings.CutPrefix(topic, keptPrefix)
 	if !found {

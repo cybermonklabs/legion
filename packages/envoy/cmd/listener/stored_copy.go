@@ -30,7 +30,7 @@ import (
 var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithin for the send route, bus.Client.PublishAckOn bound
+// acknowledgement: bus.Client.PublishAckWithinKeptFor for the send route, bus.Client.PublishAckOn bound
 // to the transport the publish route decided for that route, and a function of the test's own
 // where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
@@ -206,8 +206,9 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 // the read is of that subject alone, so the message is that copy only when it is at seq itself and
 // carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
 // holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
-// its role topic, and is the copy a direct send under the same key repeats. Every other answer is
-// an error wrapping errStoredCopyUnread:
+// its role topic, and is the copy a direct send under the same key repeats. The second result is
+// the stored message, including its time and any keep headers. Every other answer is an error
+// wrapping errStoredCopyUnread:
 //
 //   - sequence 0, which names no copy, refused before any read as a defence: the read would hand
 //     back the subject's first message, another one. nats-server v2.10.29 acknowledged a

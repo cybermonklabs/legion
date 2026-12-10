@@ -149,6 +149,15 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
+# lib/dispatch-export.sh, which near-copy-replay.sh and related-recall.sh share (the real curl
+# against a fake Dispatch in Python on 127.0.0.1; no stack).
+harness_test(
+    name = "dispatch_export_test",
+    src = "dispatch-export.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
 # lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and
 # judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source.
@@ -464,6 +473,13 @@ exports_files(
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
+)
+
+# The Dispatch processes test runs the script's registration check.
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):

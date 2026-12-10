@@ -134,12 +134,13 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
-      if (rest[0] === "role" || rest[0] === "cursor") {
-        return { project: roleLaneProject(rest.slice(1)) };
+      const r = rest[0] === "for" && rest.length >= 4 ? rest.slice(2) : rest;
+      if (r[0] === "role" || r[0] === "cursor") {
+        return { project: roleLaneProject(r.slice(1)) };
       }
-      if (rest[0] === "withdrawn" && (rest.length === 3 || rest.length === 4)) {
-        const sequence = rest[rest.length - 1] ?? "";
-        const roleTokens = rest.slice(1, -1);
+      if (r[0] === "withdrawn" && (r.length === 3 || r.length === 4)) {
+        const sequence = r[r.length - 1] ?? "";
+        const roleTokens = r.slice(1, -1);
         const role = roleTokens.join(".");
         const parsed = parseRoleClaimKey(role);
         if (
@@ -192,6 +193,8 @@ export function subjectProject(subject: string): SubjectProject {
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 
+/** The kept lane names with a canonical or legacy twin. No earlier listener read or wrote
+ * keep-time lanes, and the role's spelling is part of their address. */
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {
   if (!topic.startsWith(KEPT_PREFIX)) return undefined;
   const [kind, ...rest] = topic.slice(KEPT_PREFIX.length).split(".");

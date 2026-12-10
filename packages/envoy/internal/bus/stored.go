@@ -25,13 +25,15 @@ const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
 // subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
-// published under (empty for one published under none).
+// published under (empty for one published under none). Keep holds the requested keep time
+// and the send's dedupe key (KeepOf). Readers use the default window when Keep is zero.
 type StoredMessage struct {
 	Sequence uint64
 	Subject  string
 	Time     time.Time
 	Data     []byte
 	MsgID    string
+	Keep     Keep
 }
 
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
@@ -177,6 +179,26 @@ func (c *Client) storedSubjectCount(ctx context.Context, subject string) (int, e
 	return *info.Total, nil
 }
 
+// KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role. A role
+// has at most 180 valid keep-time subjects, so they fit in one filtered stream info response.
+// The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
+// TakeoverRecords' does: nats.go fails no request whose connection drops, so a read whose answer
+// was lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather
+// than holding its caller to ctx's end. The listener bounds this read by roleKeepDrainWindow,
+// one KeptRoleClaimWindow.
+func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[string]uint64, error) {
+	if err := c.ensureConnWithContext(ctx); err != nil {
+		return nil, err
+	}
+	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
+		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bus: list role %s's keep-time lanes: %w", role, err)
+	}
+	return info.State.Subjects, nil
+}
+
 // KeptRoleClaimWindow is how long one walk's claim of a kept copy holds that role's kept lane
 // against every other writer of the lane (KeptRoleCursor.Claiming, KeptRoleCursor.ClaimOutstanding):
 // the walks of the other listeners of the deployment, and the handover Dispatch's outbox makes
@@ -209,7 +231,8 @@ const KeptRoleClaimWindow = 60 * time.Second
 // write that moves Kept past the copy, so a walk that ends between the two leaves Kept short of
 // the copy and the next walk reads that copy again. A claim is also the lane's lock while it is
 // outstanding (ClaimOutstanding). ForwardUnconfirmed names, beside a Claiming of 0, the copy after
-// Kept as one whose forward a walk began and no walk confirmed (below).
+// Kept as one whose forward a walk began and no walk confirmed, and EndID the one write that
+// finished the copy at Kept with no claim before it (below).
 //
 // The listener's drain is its only writer, which writes it with Client.PublishCursorAt as this
 // small body rather than an envelope (cmd/listener/role_keep.go). It lives here because
@@ -248,6 +271,16 @@ type KeptRoleCursor struct {
 	// earlier listener's struct has no such field and drops it, and a walk of that listener judges
 	// the copy as one no walk claimed.
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
+	// EndID is the id of the one write that finished a copy no walk claimed
+	// (cmd/listener/role_keep.go: roleKeepLaneCursor.end), so the walk that wrote it can tell its
+	// own write from another walk's when the stream's answer to it was lost: two walks that end one
+	// copy from one cursor write the same Kept and Claiming, and only one of the two writes lands
+	// (Client.PublishCursorAt). Every other write leaves it out.
+	//
+	// An empty value is left out of the body, so every other body is written exactly as before
+	// the field existed. Dispatch's outbox reads only Kept and Claiming; an earlier listener's
+	// struct has no such field, and encoding/json drops it when that listener decodes the body.
+	EndID string `json:"end_id,omitempty"`
 }
 
 // ClaimOutstanding reports whether the copy this cursor claims is still one walk's to forward: a
@@ -275,8 +308,8 @@ type StoredKeptRoleCursor struct {
 	Written time.Time
 }
 
-// ReadKeptRoleCursor reads role's drain cursor: the one read of it both writers of that role's
-// kept lane make - the listener's own pass over the lane (cmd/listener/role_keep.go) and the
+// ReadKeptRoleCursor reads role's default drain cursor: the one read of it both writers of that
+// role's default kept lane make - the listener's own pass over the lane (cmd/listener/role_keep.go) and the
 // handover behind Dispatch's outbox's own keep (internal/dispatch/outbox) - so that the two
 // decode one body one way. A lane no walk has written a cursor for is no error but the zero
 // StoredKeptRoleCursor its fields describe: every copy on such a lane is past its cursor, so a
@@ -286,7 +319,13 @@ type StoredKeptRoleCursor struct {
 // Its errors are LastStoredMessage's, named with the role and wrapped, and a cursor body no read
 // can decode is one of them.
 func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
-	stored, err := c.LastStoredMessage(ctx, KeptRoleCursorSubject(role))
+	return c.ReadKeptRoleCursorAt(ctx, role, KeptRoleCursorSubject(role))
+}
+
+// ReadKeptRoleCursorAt reads a default or keep-time drain cursor by subject, with the same
+// interpretation of absence, stored time and cursor body as ReadKeptRoleCursor.
+func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (StoredKeptRoleCursor, error) {
+	stored, err := c.LastStoredMessage(ctx, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredKeptRoleCursor{}, nil
 	}
@@ -327,6 +366,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	if len(message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
+			stored.Keep = KeepOf(header)
 		}
 	}
 	return stored, nil

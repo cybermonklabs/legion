@@ -281,7 +281,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if err := ctx.Err(); err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: the recovery operation ended before its forward: %v", errLateFrameUnsettled, err)
 		}
-		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound())
+		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound(), bus.Keep{})
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement forward: %v", errLateFrameUnsettled, err)
 		}

@@ -42,6 +42,10 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
+	// Both API versions keep their published answer type names. The v1 row embeds
+	// the frozen item and adds context, while v2 reflects only that item.
+	reflect.TypeOf(model.MyAnswerItem{}):       "MyAnswerRow",
+	reflect.TypeOf(page[model.MyAnswerItem]{}): "PageOfMyAnswerRow",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.
