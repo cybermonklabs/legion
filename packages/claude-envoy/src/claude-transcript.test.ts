@@ -366,6 +366,54 @@ test("a read whose transcript's times move without growth while it indexes reads
   expect(warnings).toEqual([])
 })
 
+// An index pass whose transcript grew since its stamp ends on two stats of its path, one before its
+// anchor check and one after it. A second stat that finds the times moved at the size the first
+// found lands inside the next append, which has started and not yet grown the file, so the pass
+// is not current; the read indexes again, and answers once that append completes.
+test("a read whose transcript grew since its stamp and is still in an append at the end check reads again and answers once the append completes", async () => {
+  const time = steppedClock()
+  let passes = 0
+  // Armed at the first pass's first row with the transcript's path and the stats of it that pass
+  // has left to make through the end check's second: the end check's first stat, then that one.
+  let armed: { path: string; stats: number } | undefined
+  const { source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    if (passes !== 1) return
+    appendFileSync(path, appendedRow)
+    armed = { path, stats: 2 }
+    // The next append completes at the reader's first pause, 10 ms on by its clock.
+    time.afterPauses(1, () =>
+      appendFileSync(path, `${JSON.stringify(user("u4", "u3", "completed"))}\n`),
+    )
+  }, time.clock)
+  const realStat = fs.stat
+  const stats = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (armed !== undefined && args[0] === armed.path) {
+      armed.stats -= 1
+      if (armed.stats === 0) {
+        moveTimes(armed.path)
+        armed = undefined
+      }
+    }
+    return realStat(...args)
+  }) as typeof fs.stat)
+  try {
+    const read = await source.read()
+    expect([...(read?.messages ?? [])]).toMatchObject([
+      { tag: "u1" },
+      { tag: "u2" },
+      { tag: "u3" },
+      { tag: "u4" },
+    ])
+    expect(warnings).toEqual([])
+    expect(time.elapsed()).toBeGreaterThan(0)
+  } finally {
+    stats.mockRestore()
+  }
+})
+
 test("a read whose transcript's times keep moving without growth is refused at the bound, with a warning", async () => {
   let passes = 0
   const time = steppedClock()
@@ -537,7 +585,9 @@ test("a body read whose snapshot's times stay moved without growth through every
   })
   expect(answer).toBeUndefined()
   expect(warnings).toHaveLength(1)
-  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
+  expect(warnings).toEqual([
+    `${TRANSCRIPT_READ_FAILED} — the transcript stayed changed in place, without growing, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+  ])
 })
 
 // An append's moment between its time update and its size update can last far longer than a
