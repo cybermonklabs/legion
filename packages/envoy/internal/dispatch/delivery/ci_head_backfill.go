@@ -76,10 +76,12 @@ type CIHeadAsk func(ctx context.Context, head CIHead, now time.Time) error
 // CIHeadBudget is what the backfill reads of an installation's GitHub budget, to hold back the
 // heads of an installation low on it (CIHeadBackfill.HoldBackBy). InstallationOf answers the
 // installation of the App that covers the repository owner/name; the server's is
-// githubapp.Client.RepositoryInstallation, which caches it. NewestCore answers the newest REST core
-// reading of an installation that the process's GitHub rate reading holds, and whether it holds
-// one; the server's is cmd/dispatch's rate reading's. The backfill asks GitHub for no rate of its
-// own.
+// githubapp.Client.RepositoryInstallation, which caches it. A pass waits for each lookup in turn
+// while it holds its lease, and one that ends at a bound (an error that is
+// context.DeadlineExceeded) ends the pass's lookups (holdsBack). NewestCore answers the newest
+// REST core reading of an installation that the process's GitHub rate reading holds, and whether
+// it holds one; the server's is cmd/dispatch's rate reading's. The backfill asks GitHub for no
+// rate of its own.
 type CIHeadBudget struct {
 	InstallationOf func(ctx context.Context, owner, name string) (int64, error)
 	NewestCore     func(installation int64) (githubrate.Bucket, bool)
@@ -116,7 +118,7 @@ func NewCIHeadBackfill(pool *store.Pool, attributor *Attributor, ask CIHeadAsk, 
 }
 
 // HoldBackBy makes each pass hold back the heads of an installation low on budget, as budget reads
-// it (heldBack). A budget missing either function holds nothing back, as a backfill given none
+// it (holdsBack). A budget missing either function holds nothing back, as a backfill given none
 // does: the server gives one only where it has the GitHub App, whose rate reading it reads.
 func (b *CIHeadBackfill) HoldBackBy(budget CIHeadBudget) *CIHeadBackfill {
 	b.budget = budget
@@ -237,7 +239,7 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 
 // askIntake asks intake for the heads CIHeadsToAsk lists at now, in its order, the head due
 // longest first, and one after the other, at most ciHeadAsksAPass, passing over each head its
-// installation's budget holds back (heldBack), and records now as the time of each ask that was
+// installation's budget holds back (holdsBack), and records now as the time of each ask that was
 // sent (MarkCIHeadsAsked). It lists the heads a page at a time (ciHeadsToAskAPage) until it has
 // made ciHeadAsksAPass asks or no head is left, so the held-back heads of a busy installation,
 // ahead in the order, keep no other installation's heads from their asks in the same pass. A head
@@ -250,15 +252,17 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 // ask that ran out of its bound (context.DeadlineExceeded) ends the pass's asks as well: the store
 // did not answer, and each ask after it would wait as long for nothing, holding the goroutine the
 // pass shares with another loop's (Run) for one ask's bound a head; the heads left are asked at the
-// next pass. A failed list or record is logged at ERROR (stepFailed): a statement of Dispatch's own
-// database failed, a fault of Dispatch's, and the next pass makes it again; a list that fails
+// next pass. An installation lookup that runs out of time ends the pass's lookups in the same way
+// (holdsBack). A failed list or record is logged at ERROR (stepFailed): a statement of Dispatch's
+// own database failed, a fault of Dispatch's, and the next pass makes it again; a list that fails
 // after a page ends the pass's asks with those made. A record that fails leaves the heads it sent
 // to be asked again at the next pass, at most ciHeadAsksAPass asks more. The record runs on a
 // context detached from ctx's end and bounded by ciHeadAskRecordTimeout, so a shutdown that ends
 // the asks still records those sent before it, and no process asks for them again within
 // CIHeadAskAgainAfter.
 func (b *CIHeadBackfill) askIntake(ctx context.Context, now time.Time) (asked, heldBack int) {
-	held := map[string]bool{}
+	lowByRepo := map[string]bool{}
+	lookupsEnded := false
 	sent := make([]CIHead, 0, ciHeadAsksAPass)
 	tries := 0
 	var after CIHeadAskCursor
@@ -273,7 +277,7 @@ asks:
 			if tries == ciHeadAsksAPass || ctx.Err() != nil {
 				break asks
 			}
-			if b.heldBack(ctx, held, head, now) {
+			if b.holdsBack(ctx, lowByRepo, &lookupsEnded, head, now) {
 				heldBack++
 				continue
 			}
@@ -307,29 +311,43 @@ asks:
 	return len(sent), heldBack
 }
 
-// heldBack is whether the pass at now holds head back: whether the newest core reading of its
-// repository's installation is low on budget (lowOnBudget). held is the pass's answers by
+// holdsBack is whether the pass at now holds head back: whether the newest core reading of its
+// repository's installation is low on budget (lowOnBudget). lowByRepo is the pass's answers by
 // repository, which it fills, so a pass looks up each repository's installation once. With no
 // budget (HoldBackBy), no reading of the installation, or a lookup that fails, the head is not
 // held back; a failed lookup is logged at WARN with the repository, once a pass.
-func (b *CIHeadBackfill) heldBack(ctx context.Context, held map[string]bool, head CIHead, now time.Time) bool {
+//
+// A lookup that ran out of its bound (context.DeadlineExceeded) sets lookupsEnded, the pass's
+// own, which ends the pass's lookups: GitHub did not answer, and each lookup after it could wait
+// as long, holding the goroutine the pass shares with another loop's (Run) for one lookup's bound
+// a repository, as an ask that runs out of time ends the pass's asks (askIntake). For the rest of
+// the pass a head of a repository the pass has not looked up is not held back, as a failed lookup
+// holds back nothing, and a repository already answered keeps its answer.
+func (b *CIHeadBackfill) holdsBack(ctx context.Context, lowByRepo map[string]bool, lookupsEnded *bool, head CIHead, now time.Time) bool {
 	if b.budget.InstallationOf == nil || b.budget.NewestCore == nil {
 		return false
 	}
-	if low, ok := held[head.Repo]; ok {
+	if low, ok := lowByRepo[head.Repo]; ok || *lookupsEnded {
 		return low
 	}
 	low := false
 	owner, name, _ := strings.Cut(head.Repo, "/")
 	installation, err := b.budget.InstallationOf(ctx, owner, name)
-	if err == nil {
+	switch {
+	case err == nil:
 		core, read := b.budget.NewestCore(installation)
 		low = read && lowOnBudget(core, now)
-	} else if ctx.Err() == nil {
+	case ctx.Err() != nil:
+		// A shutdown cut the lookup short, which is no fault, and the pass stops at its next head.
+	case errors.Is(err, context.DeadlineExceeded):
+		*lookupsEnded = true
+		b.logger.Warn("dispatch: CI head backfill: look up the installation of a repository to read its budget; the lookup ran out of time, so the pass looks up no more installations and holds back no head of a repository it has not looked up",
+			"repo", head.Repo, "error", err)
+	default:
 		b.logger.Warn("dispatch: CI head backfill: look up the installation of a repository to read its budget; the pass holds back none of its heads",
 			"repo", head.Repo, "error", err)
 	}
-	held[head.Repo] = low
+	lowByRepo[head.Repo] = low
 	return low
 }
 

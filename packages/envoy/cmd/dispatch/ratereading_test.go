@@ -333,11 +333,30 @@ func (c *steppedClock) clock() *clocktest.Fake {
 	return c.fake
 }
 
+// hostRateReading is the reading newHostRateReading makes with client on clk, its lines as JSON
+// into written.
+func hostRateReading(client *githubapp.Client, written *logtest.Buffer, clk *clocktest.Fake) *rateReading {
+	return newHostRateReading(client, slog.New(slog.NewJSONHandler(written, nil)), clk, githubrate.BeforeReset)
+}
+
+// readingLines is the reading lines (githubrate.Msg) of written, the JSON lines a reading wrote.
+func readingLines(t *testing.T, written string) []map[string]any {
+	t.Helper()
+	lines := logtest.JSONLines(t, written)
+	readings := lines[:0]
+	for _, line := range lines {
+		if line["msg"] == githubrate.Msg {
+			readings = append(readings, line)
+		}
+	}
+	return readings
+}
+
 // readPasses runs the rate reading with client on clock until its passes are done, its lines as
 // JSON into written, and answers its reading lines (githubrate.Msg).
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, c *steppedClock) []map[string]any {
 	t.Helper()
-	return runPasses(t, processRateReading(client, slog.New(slog.NewJSONHandler(written, nil)), c.clock(), githubrate.BeforeReset), written, c)
+	return runPasses(t, hostRateReading(client, written, c.clock()), written, c)
 }
 
 // runPasses runs reading, made on clock's fake with its lines as JSON into written, until its
@@ -392,14 +411,7 @@ func runPasses(t *testing.T, reading *rateReading, written *logtest.Buffer, c *s
 	}
 	cancel()
 	testwait.Receive(t, "the rate reading to return after cancellation", done)
-	lines := logtest.JSONLines(t, written.String())
-	readings := lines[:0]
-	for _, line := range lines {
-		if line["msg"] == githubrate.Msg {
-			readings = append(readings, line)
-		}
-	}
-	return readings
+	return readingLines(t, written.String())
 }
 
 // installationsOf is the installation ids lines name, in order.
@@ -926,12 +938,7 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 		if pass != 1 {
 			return
 		}
-		var firstPass []map[string]any
-		for _, line := range logtest.JSONLines(t, written.String()) {
-			if line["msg"] == githubrate.Msg {
-				firstPass = append(firstPass, line)
-			}
-		}
+		firstPass := readingLines(t, written.String())
 		if len(firstPass) != 2 {
 			t.Fatalf("the first pass logged %d reading lines, want 2:\n%s", len(firstPass), written.String())
 		}
@@ -942,7 +949,7 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 			return []rateInstallation{first, {id: 103, owner: "example-user", repository: "example-user/tools", coreUsed: 31, coreLimit: 5000, graphQLLimit: 5000}}
 		})
 	}}
-	reading = processRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), clock.clock(), githubrate.BeforeReset)
+	reading = hostRateReading(rateReadingClient(t, base), &written, clock.clock())
 	lines := runPasses(t, reading, &written, clock)
 	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "101", "103", "101", "103"}) {
 		t.Fatalf("the passes read installations %v, want 101 and 102, then 101 and 103 twice", got)

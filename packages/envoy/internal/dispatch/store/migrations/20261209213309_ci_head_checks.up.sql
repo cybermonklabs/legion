@@ -31,12 +31,13 @@
 --                         recorded it.
 --
 -- The indexes serve the backfill's listing of the enrolled heads that hold no revision
--- (ci_heads_unheld, partial on those heads; the listing sorts them by the time each became due,
--- an expression of timestamptz plus an interval, which is not immutable and so no index holds),
--- the retention's scan of the held heads by the time of their newest revision
--- (ci_heads_revision_at), and the results read of a head's runs by name (ci_head_checks_name). A
--- head's checks and statuses go with its row (on delete cascade), so one delete of ci_heads
--- removes a head's rows of all three tables.
+-- (ci_heads_unheld, partial on those heads, in the listing's order: the time each became due, then
+-- repository and head SHA; the time is read in UTC, since an index holds only an immutable
+-- expression, and timezone('UTC', timestamptz) and a timestamp plus an interval are immutable
+-- where a timestamptz plus an interval is not), the retention's scan of the held heads by the time
+-- of their newest revision (ci_heads_revision_at), and the results read of a head's runs by name
+-- (ci_head_checks_name). A head's checks and statuses go with its row (on delete cascade), so one
+-- delete of ci_heads removes a head's rows of all three tables.
 --
 -- Four new tables: nothing existing is read, written or locked (no foreign key reaches a table
 -- outside them, and ci_parity_mismatches' issue_key has none, as event_write_ids' has none), and
@@ -54,7 +55,10 @@ create table ci_heads (
     primary key (repo, head_sha)
 );
 
-create index ci_heads_unheld on ci_heads (asked_at nulls first, repo, head_sha) where revision is null;
+-- The '1 hour' is delivery.CIHeadAskAgainAfter, which the listing's statement writes in the same
+-- words (delivery.ciHeadsToAskDue), so the planner reads the listing's order off this index: the
+-- two must stay equal.
+create index ci_heads_unheld on ci_heads (coalesce((asked_at at time zone 'UTC') + interval '1 hour', enrolled_at at time zone 'UTC'), repo, head_sha) where revision is null;
 
 create index ci_heads_revision_at on ci_heads (revision_at) where revision is not null;
 
