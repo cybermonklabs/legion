@@ -5,14 +5,8 @@ import (
 	"testing/fstest"
 )
 
-// The helpers this package's own tests migrate a database and count its census with, for its
-// external tests (package store_test), which import packages that import this one - storetest,
-// graphstore, and reporename, whose rename pass rewrites what a migration wrote - and so cannot be
-// tests of this package.
-var (
-	OpenEmptyTestStore = openEmptyTestStore
-	MigrateThrough     = migrateThrough
-)
+// This package's external tests (package store_test) import packages that import this one, so they
+// cannot be tests of this package; the forwarders below give them its internal test helpers.
 
 func MigrationsThrough(t *testing.T, version int) fstest.MapFS {
 	t.Helper()
@@ -22,6 +16,11 @@ func MigrationsThrough(t *testing.T, version int) fstest.MapFS {
 func CensusCount(t *testing.T, store *Store, version int) int64 {
 	t.Helper()
 	return censusCount(t, store, version)
+}
+
+func ReadText(t *testing.T, database *Store, query string) string {
+	t.Helper()
+	return readText(t, database, query)
 }
 
 // SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
