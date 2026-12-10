@@ -23,13 +23,13 @@ Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`paral
 This includes every build, regardless of the files' build constraints.
 The daemon module's and the envoy-infra module's packages call the same check, since each module requires this one.
 A package whose files of other builds do not keep the rule holds one build's files to it with `RequireTag` instead.
-`RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files `.github/scripts/go-tagged-tests.sh` selects for the tag's CI step.
-It fails naming each file whose constraint names the tag in another shape, since that script refuses such a file.
+`RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone.
+It fails naming each file whose constraint names the tag in another shape.
 A package that comes to run its tests beside each other adds only its own rule test.
 It calls `Require` for the whole package or `RequireTag` for one tag's files.
 
 `cmd/dispatch`'s `TestEveryMemoryTestCallsParallelOrSaysWhyNot` (`parallel_rule_memory_test.go`) calls `RequireTag` with the tag `memory`.
-That test is one of those files, so `.github/scripts/go-tagged-tests.sh` puts it in the memory Go step of `dispatch-memory`.
+The `memory` build includes this test alongside those tagged files.
 Three top-level tests run alone:
 `TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and `TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which other tests would add to, and `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds the stored copies the parallel tests clone.
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
