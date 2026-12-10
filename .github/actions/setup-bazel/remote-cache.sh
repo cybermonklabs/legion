@@ -3,8 +3,9 @@
 # process the job owns.
 # decide and signed-in write use=true/false to GITHUB_OUTPUT. start takes the verified
 # bazel-remote binary and its version, and starts it reading and writing the bucket over HTTPS,
-# straight to S3. drain, which .github/actions/bazel-test runs after each leg, waits a bounded time
-# for the uploads bazel-remote has queued. stop ends the process start owns.
+# straight to S3. drain, which .github/actions/remote-cache-drain runs at the job's end, waits a
+# bounded time for the uploads bazel-remote has queued and counts the job's remote hits. stop ends
+# the process start owns.
 set -euo pipefail
 
 usage() {
@@ -213,12 +214,15 @@ start() {
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to S3 over HTTPS"
 }
 
-# Prints two counts from bazel-remote's log: the uploads it accepted and has not shown complete,
-# less those it dropped, and those it dropped because its upload queue was full. An accepted upload
-# is a blob Bazel wrote (a ByteStream write, a CAS put or an action cache put) other than the empty
-# blob, which bazel-remote never sends. An S3 UPLOAD line for its key shows it complete, whatever
-# its status, and so does an S3 DOWNLOAD that found it in the bucket. A drop names no blob, so the
-# drops are taken off as a count. It prints no line of the log: they name the bucket.
+# Prints three counts from bazel-remote's log: the uploads it accepted and has not shown finished,
+# less those it dropped; those whose every finished upload failed; and those it dropped because
+# its upload queue was full. An accepted upload is a blob Bazel wrote (a ByteStream write, a CAS put
+# or an action cache put) other than the empty blob, which bazel-remote never sends. An S3 UPLOAD
+# line for its key shows it finished, with OK or the error that failed it, and an S3 DOWNLOAD that
+# found it in the bucket shows it there. A drop names no blob, so the drops are taken off as a
+# count: a blob dropped twice is taken off twice, which can end the wait before another blob's
+# upload finishes, and bazel-remote drops only once max_queued_uploads (1,000,000, its default,
+# which start keeps) uploads are queued. It prints no line of the log: they name the bucket.
 drain_counts() {
   awk '
     function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
@@ -252,34 +256,77 @@ drain_counts() {
     index($0, "S3 UPLOAD ") {
       split(after("S3 UPLOAD "), field, " ")
       key = object(field[2])
-      if (key != "") complete[key] = 1
+      if (key != "") {
+        complete[key] = 1
+        if (field[3] == "OK") stored[key] = 1
+      }
       next
     }
     index($0, "S3 DOWNLOAD ") {
       split(after("S3 DOWNLOAD "), field, " ")
       key = object(field[2])
-      if (key != "" && field[3] == "OK") complete[key] = 1
+      if (key != "" && field[3] == "OK") complete[key] = stored[key] = 1
       next
     }
     index($0, "too many uploads queued") { dropped++ }
     END {
-      for (key in accepted) if (!(key in complete)) missing++
+      for (key in accepted) {
+        if (!(key in complete)) missing++
+        else if (!(key in stored)) failed++
+      }
       pending = missing > dropped ? missing - dropped : 0
-      print pending + 0, dropped + 0
+      print pending + 0, failed + 0, dropped + 0
     }
   ' "$1"
+}
+
+# Prints three counts of the action cache entries the job read from the cache and did not write
+# itself, from bazel-remote's log (a GRPC AC GET line that ends OK, less each key of a GRPC AC PUT
+# line that ends OK) and from bazel-remote's own directory, where each entry it served is kept:
+# test, an entry with an output under testlogs/ (a test's log or XML, which only a test action
+# writes); build, any other entry; and unread, an entry no longer in the directory to read. A key
+# counts once however often it was read. It prints no line of the log: they name the bucket.
+drain_hits() {
+  local log=$1 dir=$2 hash build=0 test=0 unread=0
+  local -a entries
+  while read -r hash; do
+    entries=("$dir/ac.v2/${hash:0:2}/$hash"-*)
+    if [ ! -f "${entries[0]}" ]; then
+      unread=$((unread + 1))
+    elif grep -aqF testlogs/ "${entries[0]}"; then
+      test=$((test + 1))
+    else
+      build=$((build + 1))
+    fi
+  done < <(awk '
+    function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
+    index($0, "GRPC AC PUT ") {
+      split(substr($0, index($0, "GRPC AC PUT ") + 12), field, " ")
+      if (field[2] == "OK" && hex64(field[1])) wrote[field[1]] = 1
+      next
+    }
+    # GRPC AC GET <hash> OK, or GRPC AC GET NODEPSCHECK <hash> OK.
+    index($0, "GRPC AC GET ") {
+      n = split(substr($0, index($0, "GRPC AC GET ") + 12), field, " ")
+      if (n >= 2 && field[n] == "OK" && hex64(field[n - 1])) served[field[n - 1]] = 1
+    }
+    END { for (key in served) if (!(key in wrote)) print key }
+  ' "$log")
+  echo "$build $test $unread"
 }
 
 # Waits for the uploads the job's bazel-remote has queued, for at most BAZEL_REMOTE_DRAIN_SECONDS
 # (60 by default): the runner ends bazel-remote with the job, and an upload still queued then is
 # lost. At the bound, or once bazel-remote is gone, it warns with the counts of the uploads it
-# could not show complete and of those bazel-remote dropped, and still succeeds: a lost upload
-# costs a later run a cache miss, never a wrong result. A job with no bazel-remote of its own has
-# nothing to wait for.
+# could not show finished, of those that failed (an expired session's or a refused write's) and of
+# those bazel-remote dropped, and still succeeds: a lost upload costs a later run a cache miss,
+# never a wrong result. Then it prints the job's remote hits (drain_hits) as one line,
+# `setup-bazel remote-cache-hits: build=<n> test=<n> unread=<n>`. A job with no bazel-remote of its
+# own has nothing to wait for and no hits.
 drain() {
   require RUNNER_TEMP
   local seconds=${BAZEL_REMOTE_DRAIN_SECONDS:-60} log="$RUNNER_TEMP/bazel-remote.log"
-  local pid stamp deadline counts pending=0 dropped=0 waited=false
+  local pid stamp deadline counts pending=0 failed=0 dropped=0 waited=false build test unread
   [[ $seconds =~ ^[0-9]+$ ]] ||
     fail "BAZEL_REMOTE_DRAIN_SECONDS is '$seconds', not a whole number of seconds"
   seconds=$((10#$seconds))
@@ -290,12 +337,12 @@ drain() {
   deadline=$((SECONDS + seconds))
   while :; do
     counts=$(drain_counts "$log")
-    read -r pending dropped <<< "$counts"
+    read -r pending failed dropped <<< "$counts"
     [ "$pending" -gt 0 ] || break
     if ! owned "$pid" "$stamp"; then
       # Read once more for the lines bazel-remote wrote before it ended; nothing else can finish.
       counts=$(drain_counts "$log")
-      read -r pending dropped <<< "$counts"
+      read -r pending failed dropped <<< "$counts"
       [ "$pending" -eq 0 ] ||
         echo "setup-bazel: bazel-remote no longer runs, so no upload it still had queued can finish"
       break
@@ -304,11 +351,14 @@ drain() {
     waited=true
     sleep 0.2
   done
-  if [ "$pending" -gt 0 ] || [ "$dropped" -gt 0 ]; then
-    echo "::warning::setup-bazel: remote cache drain ended with $pending upload(s) not shown complete within ${seconds}s ($dropped dropped: queue full)"
+  if [ "$pending" -gt 0 ] || [ "$failed" -gt 0 ] || [ "$dropped" -gt 0 ]; then
+    echo "::warning::setup-bazel: remote cache drain ended with $pending upload(s) not shown finished within ${seconds}s, $failed failed and $dropped dropped (queue full)"
   elif [ "$waited" = true ]; then
-    echo "setup-bazel: remote cache drain: every queued upload is complete"
+    echo "setup-bazel: remote cache drain: every queued upload is stored"
   fi
+  counts=$(drain_hits "$log" "$RUNNER_TEMP/bazel-remote")
+  read -r build test unread <<< "$counts"
+  echo "setup-bazel remote-cache-hits: build=$build test=$test unread=$unread"
 }
 
 verb=${1:-}

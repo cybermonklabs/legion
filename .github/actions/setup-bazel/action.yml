@@ -28,14 +28,14 @@ description: >-
   job's OIDC token, exports neither the region nor the session's credentials to the job's
   environment, and starts bazel-remote, which Bazel reads and writes on 127.0.0.1:9092 and which
   reads and writes the bucket straight over HTTPS. Bazel uploads what each action it runs makes;
-  bazel-remote queues it and sends it to the bucket in the background, and
-  .github/actions/bazel-test waits a bounded time for that queue after each leg
-  (remote-cache.sh drain). A fork or a missing input starts no cache and fails nothing: the job
-  runs its requested targets uncached. A sign-in that fails fails setup. The session's three
-  credentials reach only the start step. A cache lookup that misses or fails runs the action on
-  the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
-  run the command again, up to 5 times by its default, and then fail it
-  (.github/ci-notes/ci-caches.md#the-remote-cache).
+  bazel-remote queues it and sends it to the bucket in the background. At the job's end, pass or
+  fail, a post step waits a bounded time for that queue and prints the job's remote cache hits
+  (.github/actions/remote-cache-drain). A fork or a missing input starts no cache and fails
+  nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The
+  session's three credentials reach only the start step and bazel-remote. A cache lookup that
+  misses or fails runs the action on the runner; an output of a cache hit that a later action needs
+  and cannot download makes Bazel run the command again, up to 5 times by its default, and then
+  fail it (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
   job:
     description: >-
@@ -232,6 +232,15 @@ runs:
         LEGION_CACHE_REGION: ${{ inputs.cache-region }}
         LEGION_CACHE_ROLE: ${{ inputs.cache-role }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
+
+    # GitHub runs a JavaScript action's post: at the end of the job, after its other steps, and
+    # does so for one that a composite action uses as a step; this composite action has no post:
+    # of its own. So the drain of every job that uses the remote cache runs from here, registered
+    # before the sign-in so that it runs whatever the steps after this one do.
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    - if: steps.remote-cache.outputs.use == 'true'
+      name: Wait for queued remote cache uploads at the job's end
+      uses: ./.github/actions/remote-cache-drain
 
     # The pinned action exports neither the region nor the session's credentials to the job's
     # environment, where every later step, each Bazel command among them, would read them: the

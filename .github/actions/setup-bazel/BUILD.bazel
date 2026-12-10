@@ -2,9 +2,9 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job test (ci-job-test.yaml's native step): the remote cache's decision and sign-in outcome, the
 # real start of a stand-in bazel-remote over owned sockets, its prefix, credentials and HTTPS path,
-# the failed starts that leave Bazel unconfigured, the drain's wait for queued uploads, and the
-# stop of the owned process alone. The harness runs the host go's go test on one file that
-# imports the standard library alone.
+# the failed starts that leave Bazel unconfigured, the drain's wait for queued uploads and its count
+# of the job's remote hits, and the stop of the owned process alone. The harness runs the host go's
+# go test on one file that imports the standard library alone.
 harness_test(
     name = "remote_cache_test",
     src = "remote-cache.test.sh",

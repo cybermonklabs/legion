@@ -516,6 +516,8 @@ func TestForcedShutdownFailsStopAndStillEndsTheCache(t *testing.T) {
 // The drain reads bazel-remote's own log. Each line below is one bazel-remote 2.6.4 writes, after
 // Go's log prefix: its gRPC server's lines for the blobs Bazel writes, its S3 client's line for
 // each upload and download (bucket, object key, status), and its line for an upload it drops.
+// Nothing here runs the pinned binary (.github/ci-tools.yaml's bazel-remote rows), so a version
+// that writes other lines passes these tests: run the drain over a real log of that version first.
 
 const emptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
@@ -613,8 +615,11 @@ func TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete(t *testing.T) 
 	env := drainEnv(t, pid, stamp, log)
 	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 	out, code, took := drain(t, env)
-	if code != 0 || out != "" {
-		t.Fatalf("exit %d, output %q; want a quiet success", code, out)
+	if code != 0 || len(warnings(out)) != 0 {
+		t.Fatalf("exit %d, output %q; want a success with no warning", code, out)
+	}
+	if got := hitCounts(t, out); got != [3]int{} {
+		t.Fatalf("hits %v from a log that read no action cache entry, want none: %q", got, out)
 	}
 	if took > 5*time.Second {
 		t.Fatalf("the drain waited %s for uploads that were all complete", took)
@@ -656,7 +661,7 @@ func TestDrainWaitsForTheLastUploadWhileBazelRemoteRuns(t *testing.T) {
 }
 
 // A dropped upload names no blob, and never completes: the drain takes the drops off the count it
-// waits for, ends at once, and warns with the two counts alone.
+// waits for, ends at once, and warns with the counts alone.
 func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	pid, stamp := running(t)
 	log := written(digest(1)) + written(digest(2)) + logLine("GRPC CAS PUT %s OK", digest(3)) +
@@ -670,8 +675,37 @@ func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	if took > 5*time.Second {
 		t.Fatalf("the drain waited %s for uploads bazel-remote dropped", took)
 	}
-	// The counts: uploads not shown complete, the bound in seconds, and the drops.
-	if got, want := warnedCounts(t, out), []int{0, 30, 2}; !slices.Equal(got, want) {
+	// The counts: uploads not shown finished, the bound in seconds, failed uploads and drops.
+	if got, want := warnedCounts(t, out), []int{0, 30, 0, 2}; !slices.Equal(got, want) {
+		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
+	}
+	if strings.Contains(out, "fixture-bucket") {
+		t.Fatal("the drain printed a line of the private log")
+	}
+}
+
+// An upload that S3 refused finishes, so the drain does not wait for it, and it is not stored, so
+// the drain warns with it counted as failed: an expired session or a refused write loses the
+// upload. A blob that a later upload stored, or that the bucket already held, did not fail.
+func TestDrainCountsFailedUploads(t *testing.T) {
+	pid, stamp := running(t)
+	refused, retried, held := digest(31), digest(32), digest(33)
+	log := written(refused) + logLine("GRPC CAS PUT %s OK", retried) + logLine("GRPC AC PUT %s OK", held) +
+		logLine("S3 UPLOAD fixture-bucket %s The provided token has expired.", object("", "cas", refused)) +
+		logLine("S3 UPLOAD fixture-bucket %s Access Denied.", object("", "cas", retried)) +
+		uploaded("", "cas", retried) +
+		logLine("S3 UPLOAD fixture-bucket %s Access Denied.", object("", "ac", held)) +
+		logLine("S3 DOWNLOAD fixture-bucket %s OK", object("", "ac", held))
+	env := drainEnv(t, pid, stamp, log)
+	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
+	out, code, took := drain(t, env)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if took > 5*time.Second {
+		t.Fatalf("the drain waited %s for uploads that had finished", took)
+	}
+	if got, want := warnedCounts(t, out), []int{0, 30, 1, 0}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
 	}
 	if strings.Contains(out, "fixture-bucket") {
@@ -712,7 +746,7 @@ func TestDrainWarnsAtItsBoundAndNeverFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := warnedCounts(t, out), []int{2, seconds, 0}; !slices.Equal(got, want) {
+			if got, want := warnedCounts(t, out), []int{2, seconds, 0, 0}; !slices.Equal(got, want) {
 				t.Fatalf("warning counts %v, want %v: %q", got, want, out)
 			}
 			if strings.Contains(out, "fixture-bucket") {
@@ -759,5 +793,76 @@ func TestDrainWithNoBazelRemoteReturnsAtOnce(t *testing.T) {
 				t.Fatalf("the drain waited %s with no bazel-remote", took)
 			}
 		})
+	}
+}
+
+// hitCounts is the build, test and unread counts of the one remote-cache-hits line in out.
+func hitCounts(t *testing.T, out string) [3]int {
+	t.Helper()
+	var counts [][]string
+	for _, line := range strings.Split(out, "\n") {
+		if m := regexp.MustCompile(`^setup-bazel remote-cache-hits: build=(\d+) test=(\d+) unread=(\d+)$`).FindStringSubmatch(line); m != nil {
+			counts = append(counts, m[1:])
+		}
+	}
+	if len(counts) != 1 {
+		t.Fatalf("%d remote-cache-hits lines in %q, want one", len(counts), out)
+	}
+	var got [3]int
+	for i, digits := range counts[0] {
+		n, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[i] = n
+	}
+	return got
+}
+
+// entry puts an action cache entry in bazel-remote's directory as bazel-remote keeps one it served,
+// at ac.v2/<first two digits>/<hash>-<random>.
+func entry(t *testing.T, env map[string]string, hash string, body []byte) {
+	t.Helper()
+	dir := filepath.Join(env["RUNNER_TEMP"], "bazel-remote", "ac.v2", hash[:2])
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, hash+"-4242"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The drain counts each action cache entry the job read and did not write, once however often it
+// was read: test where the entry names an output under testlogs/, build otherwise, and unread
+// where bazel-remote's directory no longer holds it. A miss and an entry the job wrote itself and
+// read back are no remote hit.
+func TestDrainCountsTheJobsRemoteHits(t *testing.T) {
+	pid, stamp := running(t)
+	testEntry, buildEntry, own, gone, miss, unchecked := digest(21), digest(22), digest(23), digest(24), digest(25), digest(26)
+	log := logLine("GRPC AC GET %s OK", testEntry) +
+		logLine("GRPC AC GET %s OK", buildEntry) +
+		logLine("GRPC AC GET %s OK", buildEntry) +
+		logLine("GRPC AC GET %s NOT FOUND", own) +
+		logLine("GRPC AC PUT %s OK", own) +
+		logLine("GRPC AC GET %s OK", own) +
+		uploaded("", "ac", own) +
+		logLine("GRPC AC GET %s OK", gone) +
+		logLine("GRPC AC GET %s NOT FOUND", miss) +
+		logLine("GRPC AC GET NODEPSCHECK %s OK", unchecked)
+	env := drainEnv(t, pid, stamp, log)
+	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
+	entry(t, env, testEntry, []byte("\n\x2cbazel-out/k8-fastbuild/testlogs/tools/x/x_test/test.log\x12"))
+	entry(t, env, buildEntry, []byte("\n\x1dbazel-out/k8-fastbuild/bin/x.a\x12"))
+	entry(t, env, own, []byte("\n\x2cbazel-out/k8-fastbuild/testlogs/tools/y/y_test/test.xml\x12"))
+	entry(t, env, unchecked, []byte("\n\x1dbazel-out/k8-fastbuild/bin/y.a\x12"))
+	out, code, _ := drain(t, env)
+	if code != 0 || len(warnings(out)) != 0 {
+		t.Fatalf("exit %d, output %q; want a success with no warning", code, out)
+	}
+	if got, want := hitCounts(t, out), [3]int{2, 1, 1}; got != want {
+		t.Fatalf("hits build, test, unread %v, want %v: %q", got, want, out)
+	}
+	if strings.Contains(out, "fixture-bucket") {
+		t.Fatal("the drain printed a line of the private log")
 	}
 }
