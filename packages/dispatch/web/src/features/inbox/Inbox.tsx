@@ -24,7 +24,7 @@ import { type ControlSize, controlPadding } from "../../components/control-names
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
-import { firstFocusableIn, focusLost } from "../../components/focus-place";
+import { firstFocusableIn, focusLost, focusOwnStop } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -2205,7 +2205,7 @@ function InboxBody({
     const handle = dismissedWindow.current;
     if (handle === null) return;
     const placed = presented.current;
-    const currentId = current?.dataset.inboxRow ?? handle.windowedOrigin();
+    const currentId = handle.focusTarget() ?? current?.dataset.inboxRow ?? handle.windowedOrigin();
     const at = currentId === undefined ? -1 : dismissedRowIndex(currentId);
     const next = roveIndex(placed.length, at, delta);
     const target = placed[next];
@@ -2216,17 +2216,14 @@ function InboxBody({
   };
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
-  /** The row a recorded origin names: null where nothing was recorded, and null where the row
-   *  it names has since left the list. One lookup, for the ways back into the list below. */
-  const originRow = (origin: string | null): HTMLElement | null =>
-    origin === null
+  const listedRow = (id: string | null): HTMLElement | null =>
+    id === null
       ? null
-      : (listRef.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${origin}"]`) ?? null);
-  /** The row `l` was pressed on: the row Escape returns the focus to from inside the column,
-   *  which is another row than the selected one whenever `j` moved the selection while the
-   *  focus stayed in the list. Every other way into the column leaves it null, or names the row
-   *  of the question the column shows (below), and either way Escape returns to that row, as it
-   *  always has.
+      : (listRef.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ??
+        null);
+  /** The row `l` was pressed on, which may differ from the selected row when the reader focuses
+   *  another row without selecting it. Escape returns there from the column. Other ways in
+   *  leave this unset or record the row the column shows.
    *
    *  It is written by one key - `read-pane`'s `run` - and only where no record stands: a second
    *  `l`, and the `l` a reader comes back in on after an unmount inside the column left the
@@ -2415,7 +2412,7 @@ function InboxBody({
   const paneWayBack = (): (() => void) | null => {
     const handle = dismissedWindow.current;
     if (handle === null) {
-      const row = originRow(paneReturn.current) ?? paneSelection.selectedRow();
+      const row = listedRow(paneReturn.current) ?? paneSelection.selectedRow();
       return row === null ? null : () => row.focus();
     }
     const returnTo = (id: string | null | undefined) => {
@@ -2424,9 +2421,6 @@ function InboxBody({
       return index === -1 ? null : () => handle.focusRow(id, index);
     };
     return returnTo(paneReturn.current) ?? returnTo(paneSelection.id);
-  };
-  const stepPane = (delta: 1 | -1, event: Event) => {
-    paneSelection.step(delta, (id) => startOpenTiming(id, event));
   };
   /** Whether the column shows an ask that its own read (`askThreadQuery`, which its card and an
    *  approval's exchange draw from) says the server has closed - answered or resolved elsewhere -
@@ -2437,46 +2431,55 @@ function InboxBody({
     const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
     return state !== undefined && state !== "open";
   };
-  /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or the
-   *  reading view follows (`stepPane`), or the focus roving the rows (`step`), taken from wherever
-   *  the reader is standing. From inside the column the focus
-   *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
-   *  editable target, and a step from an approval to a question the column draws as a card
-   *  swaps `ApprovalBody` for `CardBody`, which unmounts the focused scroller and drops the
-   *  focus to `document.body` - where neither of Escape's branches holds and the key would do
-   *  nothing. The reader then stands exactly where a click and then `j` leaves them today. A
-   *  reading view below 1280 px has no row in sight to come back to, and its Escape goes to the
-   *  list rather than to a row, so the step alone is taken. From anywhere else the column's
-   *  noted focus is forgotten: a control the column's own code took away under the focus, with
-   *  no render of the Inbox's to read that loss, leaves the note on it, and the step's commit
-   *  would hand the focus to the next question's stop (below `paneScroller`), which no loss of
-   *  this key took.
+  /** One step of the reader's, in whichever mode the Inbox is in. Beside the list, focus on the
+   *  selected row or in its column moves to the destination before selection swaps the pane.
+   *  An undrawn destination uses the window's existing request, owned by a row or the list's
+   *  own stop rather than a column that selection may disconnect.
    *
-   *  A question the server has closed under the column (`shownQuestionClosed`) is the one
-   *  exception: its row is leaving with the Inbox's next read, and a row holding the focus is
-   *  kept where the reader saw it until the focus leaves it (`heldRow`), so a focus handed to it
-   *  would keep it in the list after the reader stepped off it, for as long as they stood there.
-   *  The focus stays in the column instead, and the step's commit hands it to the next
-   *  question's stop if it takes it away (below `paneScroller`): where the reader stands then
-   *  does not turn on whether that read landed before their `j` or after it. */
+   *  A closed question leaves focus in the column, as it does after the Inbox read removes its
+   *  row. The narrow reading view has no visible list to focus. */
   const move = (delta: 1 | -1, event: Event, onFocus?: (id: string) => void) => {
-    if (mode === "columns" && focusInPane()) {
-      if (!shownQuestionClosed()) paneSelection.selectedRow()?.focus();
-    } else if (!focusInPane()) {
-      paneFocus.current = null;
-    }
-    if (keysOnShownRow) {
-      stepPane(delta, event);
-      const id = paneSelection.selectedNow.current;
-      if (id !== undefined) onFocus?.(id);
-    } else {
+    const inPane = focusInPane();
+    const inColumn = mode === "columns" && inPane;
+    if (!inPane) paneFocus.current = null;
+    if (!keysOnShownRow) {
       step(delta, onFocus);
+      return;
     }
+    const next = paneSelection.neighbour(delta);
+    if (next === undefined) return;
+    const from = mode === "columns" ? paneSelection.selectedRow() : null;
+    const handle = dismissedWindow.current;
+    const index = handle === null ? -1 : dismissedRowIndex(next);
+    if (inColumn && handle?.focusTarget() !== undefined) {
+      // Escape has a still-owned column origin. Leave it before selection can replace it.
+      if (from !== null) from.focus({ preventScroll: true });
+      else if (listScroller.current !== null) focusOwnStop(listScroller.current);
+      const destination = listedRow(next);
+      if (destination !== null) destination.focus({ preventScroll: true });
+      else handle.focusRow(next, index, "auto");
+    } else if (
+      from !== null &&
+      (inColumn ? !shownQuestionClosed() : from.contains(document.activeElement))
+    ) {
+      const destination = listedRow(next);
+      if (destination !== null) destination.focus({ preventScroll: true });
+      else if (handle !== null && index !== -1) {
+        if (inColumn) from.focus({ preventScroll: true });
+        handle.focusRow(next, index, "auto");
+      }
+    } else if (mode === "columns" && from === null && index !== -1) {
+      handle?.carryFocus(next, index);
+    }
+    startOpenTiming(next, event);
+    paneSelection.select(next);
+    onFocus?.(next);
   };
-  /** `j` or `k` with Shift carries the range only after a different destination is reached,
-   *  including a row the Dismissed window must draw first. */
+  /** Shift changes a column's range immediately after selection; list mode waits for focus. */
   const moveInRange = (delta: 1 | -1, event: Event) => {
-    const at = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
+    const at = keysOnShownRow
+      ? paneSelection.selectedNow.current
+      : (dismissedWindow.current?.focusTarget() ?? focusedRow()?.dataset.inboxRow);
     move(delta, event, (id) => {
       if (id !== at && byId.has(id)) markRange(id, false);
     });
@@ -2808,8 +2811,6 @@ function InboxBody({
   );
   const inboxKeys: KeyBinding[] = [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    // With the reading column on, movement is the selection's: the column follows it, and the
-    // focus stays where the reader left it in the list. Either way the reader is somewhere else.
     {
       effect: "moves the reader",
       id: "next",
@@ -2933,12 +2934,6 @@ function InboxBody({
       keys: "Escape",
       label: "Back to the row, then clear the focused row",
       run: () => {
-        // From the reading column, Escape is the way back to the row the reader came from: `l`
-        // recorded that row, which is not the selected one whenever `j` moved the selection
-        // without moving the focus. Every other way in records nothing, or the row the column
-        // is showing, and returns, as it always has, to that row. `paneWayBack` is both of
-        // those, and the `when` below asks it the same question, so the key never fires on a way
-        // back the run then cannot find.
         if (mode === "columns" && focusInPane()) {
           paneWayBack()?.();
           return;
@@ -3181,7 +3176,7 @@ function InboxBody({
         // holds the count and the way to clear it.
         (mode === "reading"
           ? (paneScroller() ?? bulkBarRef.current)
-          : ([originRow(pickerOrigin.current), ...rows()].find(
+          : ([listedRow(pickerOrigin.current), ...rows()].find(
               (row) => row !== null && !bulkSnoozing.has(row.dataset.inboxRow ?? "")
             ) ?? bulkBarRef.current)
         )?.focus();
@@ -3419,7 +3414,7 @@ function InboxBody({
     // view would be one of the question's own options.
     control: (id) =>
       barOpenRow === undefined
-        ? (originRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
+        ? (listedRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
         : null,
     // Below the column's width with a row open, the window is not the list the reader sees: the
     // reading view stands in its place, and its one row has no mark to land on.
@@ -4063,7 +4058,7 @@ function InboxBody({
       // mark of its own. A control the bar's running action holds in one of them is its press's.
       marked={() =>
         [...marked].flatMap((id) =>
-          [originRow(id), barReadingView(id)].filter(
+          [listedRow(id), barReadingView(id)].filter(
             (element): element is HTMLElement => element !== null
           )
         )
@@ -4387,16 +4382,14 @@ function InboxBody({
                         row={subject}
                         selectionShown={bulkBarShown}
                         steps={{
-                          // The rows the selection's own step goes to, so an arrow is enabled
-                          // exactly where it moves (`PaneSelection.neighbour`).
                           next:
                             paneSelection.neighbour(1) === undefined
                               ? undefined
-                              : (event) => stepPane(1, event),
+                              : (event) => move(1, event),
                           previous:
                             paneSelection.neighbour(-1) === undefined
                               ? undefined
-                              : (event) => stepPane(-1, event),
+                              : (event) => move(-1, event),
                         }}
                         viewRef={holdPane}
                       >
