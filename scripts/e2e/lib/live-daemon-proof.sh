@@ -215,9 +215,11 @@ require_nats_server() {
     # go refuses.
     local goroot
     # `go install module@version` reads no go.work, so the job's workspace `go mod download`
-    # covers nothing of this: it is its own download site and retries like one.
+    # covers nothing of this: it is its own download site and retries like one. The helper is
+    # read beside this file, not under root: a caller can run live_daemon_proof with root set to
+    # another tree, which need not hold it.
     # shellcheck source=.github/scripts/ci-retry.sh
-    . "$root/.github/scripts/ci-retry.sh"
+    . "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-retry.sh"
     goroot=$(go env GOROOT) || fail "go env GOROOT failed"
     GOBIN="$work/bin" GOROOT=$goroot retry_fetch "nats-server $nats_version" 180 -- \
       "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||

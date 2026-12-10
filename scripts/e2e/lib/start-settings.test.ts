@@ -2136,6 +2136,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "retry_fetch runs each attempt through a fixed literal bridge, run (ci-retry.sh:426-429), under bash -c at both of its call sites (:506, :511). The bridge sets or unsets LC_ALL from its first two words, then execs env with at most the SHELLOPTS= and BASHOPTS= words it reads back from the environment (:410-424) and the caller's own command words. Those words are the retry_fetch call's own, which the reader reads at each call site, so the bridge passes no secret-named setting of its own to a process's arguments.",
+        refused: [
+          ...[506, 511].map(
+            (line) =>
+              ".github/scripts/ci-retry.sh:" +
+              line +
+              ': bash "$run": a command string that is not literal text, which this reader does not read'
+          ),
+        ],
+      },
+      {
         why: "native_build runs its combined arguments at dispatch-live-stop.sh:46. Its caller (:204) supplies bash, the archived tree's pack-plugin.sh, the package name and an output path, not secret-named settings. The reader retains the shell name but does not bind those positions or read that script as a shell program.",
         refused: [
           'scripts/e2e/dispatch-live-stop.sh:46: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
