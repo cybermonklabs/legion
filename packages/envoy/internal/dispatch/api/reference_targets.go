@@ -97,13 +97,27 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
+//
+// ?cited=include answers referenceTargetsCited, which names what the request's blocks cite as
+// well (getCitedReferenceTargets); any other value of it is 400 INVALID_QUERY. Without it the read
+// answers model.ReferenceTargets under referenceTargetsETag, and reads nothing of the option.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	query := r.URL.Query()
+	cited, err := queryOption("cited", query["cited"], "include")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if cited != "" {
+		s.getCitedReferenceTargets(w, r, who, query["ref"])
+		return
+	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees)
+	targets, err := s.referenceTargets(r.Context(), who, query["ref"], trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -117,16 +131,9 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 }
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
-// order - writes each id that a reference writes short as its whole id in one batch
-// (wholeReferences), and then resolves the references in one query per node kind, which reads
-// an issue's status beside its title (refs.TargetNames). The kind of each answer is the kind the
-// reference itself names, which is the kind its node resolves to (refs.TargetOf stores a block
-// of an ask, a comment or a message under its item's block kind, and those resolve to nodes of
-// kind block), so a gone target is answered under its kind too. A reference whose short id two
-// items or more carry names no one target, so it is looked up as nothing (the zero refs.Target,
-// which has no name, no status and no tree), and is answered gone and ambiguous. Both versions
-// of the read answer what this reads: GET /api/v1/reference-targets from its raw query, and GET
-// /api/v2/reference-targets from its decoded one.
+// order (requestedReferences) - and resolves them in one pass (resolveReferenceTargets). Both
+// versions of the read answer what this reads: GET /api/v1/reference-targets from its raw query,
+// and GET /api/v2/reference-targets from its decoded one.
 //
 // A reference is read past the whitespace around it, and echoed as the request wrote it, that
 // whitespace and an id written short included: the answer is read by index or by reference, and
@@ -137,6 +144,25 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
+	parsed, err := s.requestedReferences(raw)
+	if err != nil {
+		return nil, err
+	}
+	spent := newReferenceTreeBudget()
+	read, err := s.resolveReferenceTargets(ctx, who, raw, parsed, trees, spent)
+	spent.documents.warnUnread(referenceTargetsReads)
+	return read.members, err
+}
+
+// referenceTargetsReads names both versions of the batched read in the line a request logs for the
+// documents it left unread (footnoteDocuments.warnUnread).
+const referenceTargetsReads = "GET /api/v1/reference-targets or /api/v2/reference-targets"
+
+// requestedReferences reads raw, the ?ref= values of a request in its order, each past the
+// whitespace around it (parseRequestRef). A request naming none is refused 400
+// INVALID_REFERENCE, and one naming more than referenceTargetsMax 400 CAP_EXCEEDED before
+// anything is parsed; the first value that is no reference refuses it by name.
+func (s *server) requestedReferences(raw []string) ([]text.Ref, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -151,9 +177,37 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		}
 		parsed[index] = ref
 	}
+	return parsed, nil
+}
+
+// resolvedReferences is one pass of the batched read over a set of references: members, one for
+// each reference in the set's order; named, the target each names, the zero refs.Target for an
+// ambiguous one; and texts, by target, the text each block member's text_tree is read from
+// (blockTrees), none for a caller that asked for no tree.
+type resolvedReferences struct {
+	members []model.ReferenceTarget
+	named   []refs.Target
+	texts   map[refs.Target]string
+}
+
+// resolveReferenceTargets is one pass of the batched read over parsed, the references raw holds,
+// in its order: it writes each id that a reference writes short as its whole id in one batch
+// (wholeReferences), and then resolves the references in one query per node kind, which reads
+// an issue's status beside its title (refs.TargetNames). Each member echoes its entry of raw as
+// its ref. The kind of each answer is the kind the reference itself names, which is the kind its
+// node resolves to (refs.TargetOf stores a block of an ask, a comment or a message under its
+// item's block kind, and those resolve to nodes of kind block), so a gone target is answered under
+// its kind too. A reference whose short id two items or more carry names no one target, so it is
+// looked up as nothing (the zero refs.Target, which has no name, no status and no tree), and is
+// answered gone and ambiguous. Every reference of parsed must have a target (refs.TargetOf), as
+// parseRequestRef holds a ref to.
+//
+// The trees of its blocks spend from spent, the request's budgets over all of its passes
+// (referenceTreeBudget), and are registered with trees, which the caller resolves.
+func (s *server) resolveReferenceTargets(ctx context.Context, who model.Actor, raw []string, parsed []text.Ref, trees *displayTreeReader, spent *referenceTreeBudget) (resolvedReferences, error) {
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
-		return nil, err
+		return resolvedReferences{}, err
 	}
 	answers := make([]model.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
@@ -163,14 +217,14 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answers[index].Ambiguous = true
 			continue
 		}
-		// Every reference parseRequestRef answers has a target: it refuses a party, and the
-		// grammar reads no external URL as one.
+		// Every reference here has a target: parseRequestRef refuses a party, citedAddresses
+		// keeps none, and the grammar reads no external URL as one.
 		target, _ := refs.TargetOf(ref)
 		named[index] = target
 	}
 	names, err := refs.TargetNames(ctx, s.deps.Store.Pool, who, named, s.deps.Origins)
 	if err != nil {
-		return nil, err
+		return resolvedReferences{}, err
 	}
 	for index, target := range named {
 		if name, found := names[target]; found {
@@ -180,11 +234,211 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
 		}
 	}
-	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
-		return nil, err
+	texts, err := s.blockTrees(ctx, who, answers, named, trees, spent)
+	if err != nil {
+		return resolvedReferences{}, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
-	return answers, nil
+	return resolvedReferences{members: answers, named: named, texts: texts}, nil
+}
+
+// referenceTreeBudget is what one request of the batched read spends on the trees of its blocks
+// over every pass it makes (resolveReferenceTargets): left, what it has left of placementWorkMax,
+// and documents, what it has read of its documents (footnoteDocuments). A request under
+// cited=include makes two passes, the references it names and the ones their blocks cite
+// (citedReferenceTargets), and both spend from its one budget, so each bound holds for the
+// request whole.
+type referenceTreeBudget struct {
+	left      int
+	documents footnoteDocuments
+}
+
+// newReferenceTreeBudget is one request's budget before any pass has spent from it.
+func newReferenceTreeBudget() *referenceTreeBudget {
+	return &referenceTreeBudget{left: placementWorkMax}
+}
+
+// referenceTargetsCitedMax is how many cited members one answer under cited=include carries at
+// most, beside the referenceTargetsMax members its request can name. Past it the read is refused
+// 400 CAP_EXCEEDED naming the count and the cap, and no cited member is left out in silence. It is
+// referenceTargetsMax, for the measurement that cap is set above: what the cited members name are
+// references the drawn blocks' own words write, and the 247 distinct references that the issue the
+// new issue page was designed on and its four largest documents name hold every one of them. They
+// are resolved as a request at that cap is, in one statement per node kind
+// (resolveReferenceTargets), so an answer at both caps costs what two such requests cost.
+const referenceTargetsCitedMax = referenceTargetsMax
+
+// referenceTargetsCited is what GET /api/v1/reference-targets answers under cited=include: one
+// member for each ?ref= in the request's order, then one for each address their blocks cite
+// (citedReferenceTargets).
+type referenceTargetsCited struct {
+	Targets []citedReferenceTarget `json:"targets"`
+}
+
+// citedReferenceTarget is one member of referenceTargetsCited: model.ReferenceTarget as the read
+// answers it, and cited: true on a member no ?ref= names, which a block member's text cites. A
+// member a ?ref= names carries no mark, so its bytes are the ones the read without the option
+// answers for it.
+type citedReferenceTarget struct {
+	model.ReferenceTarget
+	Cited bool `json:"cited,omitempty" const:"true"`
+}
+
+// getCitedReferenceTargets answers GET /api/v1/reference-targets?cited=include for who: the
+// members the request names, each as the read without the option answers it, then a member for
+// each address their blocks cite that no ?ref= names, marked cited (citedReferenceTargets), under
+// an ETag of its own (citedReferenceTargetsETag). What a block cites is read from the text its
+// text_tree is read from, which the read reads only for a caller that asked for trees, so a caller
+// that sent no Dispatch-Trees: 1 is refused 400 INVALID_QUERY rather than answered as if no block
+// cited anything.
+func (s *server) getCitedReferenceTargets(w http.ResponseWriter, r *http.Request, who model.Actor, raw []string) {
+	if !wantsDisplayTrees(r) {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			"cited=include names what each block's text_tree cites, which only a caller that sends %s: 1 is given", displayTreesHeader))
+		return
+	}
+	trees := s.readDisplayTrees(r.Context(), true)
+	requested, cited, err := s.citedReferenceTargets(r.Context(), who, raw, trees)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	trees.resolve()
+	if answerNotModified(w, r, citedReferenceTargetsETag(requested, cited)) {
+		return
+	}
+	WriteJSON(w, http.StatusOK, referenceTargetsCitedOf(requested, cited))
+}
+
+// citedReferenceTargets resolves the references raw names (requestedReferences,
+// resolveReferenceTargets), and then, in a second pass of the same read, the addresses that their
+// block members' texts cite and no ?ref= names (citedAddresses), at most referenceTargetsCitedMax
+// of them. A cited member's own text is read for its tree and for nothing more: the read follows
+// one level of citation, so what it answers is bounded by what its request's blocks write. Both
+// passes spend from one referenceTreeBudget and register their trees with trees, which the caller
+// resolves once both have run.
+func (s *server) citedReferenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) (requested, cited []model.ReferenceTarget, err error) {
+	parsed, err := s.requestedReferences(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	spent := newReferenceTreeBudget()
+	defer spent.documents.warnUnread(referenceTargetsReads)
+	read, err := s.resolveReferenceTargets(ctx, who, raw, parsed, trees, spent)
+	if err != nil {
+		return nil, nil, err
+	}
+	written, references := citedAddresses(raw, read, s.deps.Origins)
+	if len(written) > referenceTargetsCitedMax {
+		return nil, nil, errorf(apicode.CapExceeded,
+			"the blocks the refs name cite %d addresses no ref names, %d over the %d one answer under cited=include carries (%d/%d); name fewer blocks in one request",
+			len(written), len(written)-referenceTargetsCitedMax, referenceTargetsCitedMax, len(written), referenceTargetsCitedMax)
+	}
+	if len(written) == 0 {
+		return read.members, nil, nil
+	}
+	citing, err := s.resolveReferenceTargets(ctx, who, written, references, trees, spent)
+	if err != nil {
+		return nil, nil, err
+	}
+	return read.members, citing.members, nil
+}
+
+// citedAddresses is what cited=include adds to read, the pass over the request's references raw:
+// for each member of read whose kind is block and that is not gone, in the members' order, each
+// reference that the text its text_tree is read from writes (read.texts), in the text's order, as
+// text.Mentions reads it with everyKeyNamed - a dispatch:// address or a dashboard address of
+// origins, echoed as the text writes it (text.ReferenceAt), and an issue key written bare, as its
+// issue's address dispatch://<KEY>. A reference the graph holds no node for, an external URL or a
+// party, cites nothing, as a ?ref= naming one is refused; neither does a `#id`. An issue's spec
+// named whole cites the issue too, right after it: a reader titles a link to the spec by the
+// issue's title, which the read answers under the issue's address alone. Each address is cited
+// once, where a text first writes it, and none that a ?ref= names, read past the whitespace around
+// it as the read reads a ref. written is each address as its member echoes it, and parsed the
+// reference it reads as, at the same index.
+func citedAddresses(raw []string, read resolvedReferences, origins text.Origins) (written []string, parsed []text.Ref) {
+	seen := make(map[string]bool, len(raw))
+	for _, value := range raw {
+		seen[strings.TrimSpace(value)] = true
+	}
+	cite := func(address string, ref text.Ref) {
+		if !seen[address] {
+			seen[address] = true
+			written, parsed = append(written, address), append(parsed, ref)
+		}
+	}
+	for index, member := range read.members {
+		if member.Kind != "block" || member.Gone {
+			continue
+		}
+		content := read.texts[read.named[index]]
+		// everyKeyNamed answers no error, so Mentions answers none.
+		located, _ := text.Mentions(content, origins, everyKeyNamed{})
+		for _, reference := range located {
+			if _, stored := refs.TargetOf(reference.Ref); !stored {
+				continue
+			}
+			address := text.ReferenceAt(content, reference.Offset)
+			if address == "" {
+				// No address starts where a key is written bare.
+				if reference.Kind != "issue" {
+					continue
+				}
+				address = "dispatch://" + reference.IssueKey
+			}
+			cite(address, reference.Ref)
+			if reference.Kind == "artifact" && reference.IssueKey != "" && reference.ID == "spec" {
+				cite("dispatch://"+reference.IssueKey, text.Ref{Kind: "issue", IssueKey: reference.IssueKey, ID: reference.IssueKey})
+			}
+		}
+	}
+	return written, parsed
+}
+
+// everyKeyNamed is the text.Resolver citedAddresses reads a block's text with. It answers that
+// every key the text writes bare names an issue, so each is cited as its issue's address, which
+// the read answers as it answers a ?ref= of an issue, gone where no issue holds the key, with no
+// statement of its own. It reads no question map, so a `#id` cites nothing, and resolves no short
+// id, so an address that writes one is cited as written and resolved as a ?ref= is
+// (wholeReferences).
+type everyKeyNamed struct{}
+
+func (everyKeyNamed) Issues(keys []string) (map[string]bool, error) {
+	named := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		named[key] = true
+	}
+	return named, nil
+}
+
+func (everyKeyNamed) Questions() (map[string]text.Ref, error) { return nil, nil }
+
+func (everyKeyNamed) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
+
+// referenceTargetsCitedOf is the answer under cited=include: each member of requested unmarked,
+// then each of cited marked. It copies the members, so it runs once their trees are resolved.
+func referenceTargetsCitedOf(requested, cited []model.ReferenceTarget) referenceTargetsCited {
+	targets := make([]citedReferenceTarget, 0, len(requested)+len(cited))
+	for _, member := range requested {
+		targets = append(targets, citedReferenceTarget{ReferenceTarget: member})
+	}
+	for _, member := range cited {
+		targets = append(targets, citedReferenceTarget{ReferenceTarget: member, Cited: true})
+	}
+	return referenceTargetsCited{Targets: targets}
+}
+
+// citedReferenceTargetsETag is the validator of an answer under cited=include: the option and how
+// many members the request names, then every member as referenceTargetsETag hashes them
+// (hashReferenceTargets), the named ones and then the cited. The option's line keeps it apart from
+// the tag of the same request without the option, even where no block cites anything, and the
+// count says where the cited members start.
+func citedReferenceTargetsETag(requested, cited []model.ReferenceTarget) string {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "cited=include\nrequested=%d\n", len(requested))
+	hashReferenceTargets(hash, requested)
+	hashReferenceTargets(hash, cited)
+	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
 // nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
@@ -324,27 +578,32 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // one keeps its own. A block whose starts all write one prefix takes that prefix, which is its own
 // start's, and is handed to calledFootnotes only where its text holds a call.
 //
-// The request reads at most footnoteDocumentsMax documents: its one call of calledFootnotes takes
-// the blocks in the order in which the request's `ref` parameters first name each (blocks), and so
-// the documents in the order in which the request first names a block of each whose text holds a
-// call or that is ambiguous or unplaced. A block of any further document keeps the tree of its
-// stored text alone, as a block whose document cannot be read does, an ambiguous one the prefix of
-// its first start, and an unplaced one the prefix of a block whose containers the index does not
-// record. The request's order alone decides which blocks are unplaced and which documents are
-// read, never what the process keeps of a parse, so the same request answers the same trees and
-// the same ETag. A request that leaves a document unread logs one line with the count of them, and
-// of the ambiguous and the unplaced blocks they hold, once the call is done
-// (footnoteDocuments.warnUnread).
+// The request reads at most footnoteDocumentsMax documents over all of its passes, which spend
+// from one budget (referenceTreeBudget): each pass's call of calledFootnotes takes the blocks in
+// the order in which the pass's references first name each (blocks), and so the documents in the
+// order in which the request first names a block of each whose text holds a call or that is
+// ambiguous or unplaced, the references it names before those its blocks cite (cited=include). A
+// block of any further document keeps the tree of its stored text alone, as a block whose
+// document cannot be read does, an ambiguous one the prefix of its first start, and an unplaced
+// one the prefix of a block whose containers the index does not record. The request's order alone
+// decides which blocks are unplaced and which documents are read, never what the process keeps of
+// a parse, so the same request answers the same trees and the same ETag. A request that leaves a
+// document unread logs one line with the count of them, and of the ambiguous and the unplaced
+// blocks they hold, once its last pass is done (footnoteDocuments.warnUnread, which the caller of
+// resolveReferenceTargets calls).
 //
 // A block is read only for a member that is not gone, and a member is not gone only where
 // refs.TargetNames named its target for the request's reader. refs.BlockTexts binds no
 // visibility predicate of its own, so that test is what keeps the text of a block the reader may
 // not see out of the answer: such a block is gone, and no text of it is read.
 //
+// It answers, by target, the text each block's tree is read from, which cited=include reads what
+// the block cites from (citedAddresses); none where trees is nil, since nothing is read then.
+//
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader, spent *referenceTreeBudget) (map[refs.Target]string, error) {
 	if trees == nil {
-		return nil
+		return nil, nil
 	}
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
@@ -358,11 +617,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 		}
 	}
 	if len(blocks) == 0 {
-		return nil
+		return nil, nil
 	}
 	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// placing is each document's block of the request, in the order the request names it
 	// (blocks), with its target in targets and its stored text in wholes, and held each of them
@@ -383,16 +642,15 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 	}
 	outermost, err := refs.OutermostContainers(ctx, s.deps.Store.Pool, held)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// left is what the request has left of placementWorkMax, which its placements spend in the
-	// order of placing (containerPlacements). prefixes is what the containers of each document's
-	// block write before its lines after the first, and drawn each document's block that
-	// calledFootnotes reads its document for: one whose text holds a call, and one whose placement
-	// leaves its prefix to that call, which reads it from the parse: an ambiguous block and an
-	// unplaced one.
-	left := placementWorkMax
-	placements := containerPlacements(outermost, placing, wholes, &left)
+	// spent.left is what the request has left of placementWorkMax, which its placements spend in
+	// the order of placing (containerPlacements). prefixes is what the containers of each
+	// document's block write before its lines after the first, and drawn each document's block
+	// that calledFootnotes reads its document for: one whose text holds a call, and one whose
+	// placement leaves its prefix to that call, which reads it from the parse: an ambiguous block
+	// and an unplaced one.
+	placements := containerPlacements(outermost, placing, wholes, &spent.left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {
@@ -405,9 +663,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 			drawn[target] = drawnText{block: placing[at], text: whole, ambiguous: placement.ambiguous, unplaced: placement.unplaced}
 		}
 	}
-	var budget footnoteDocuments
-	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
-	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
+	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &spent.documents)
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))
 	for target, whole := range texts {
@@ -422,7 +678,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
 		}
 	}
-	return nil
+	return contents, nil
 }
 
 // blockTextMode is the display mode the text of block target is read in: the mode of the item

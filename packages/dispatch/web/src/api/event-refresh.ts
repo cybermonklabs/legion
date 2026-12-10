@@ -2271,6 +2271,11 @@ export function correctedPostAddresses(
  * of under any owner (`correctedPostAddresses`), or one written in a form other than
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
+ *
+ * A read under `cited=include` also holds a member for each address its blocks cite that its key
+ * does not hold, marked `cited`, and the address each of those echoes is tested as if its key
+ * held it: no other rule would ever move the name of one, since no read's key names it. A read
+ * without the option, or one that holds no answer yet, holds no such member.
  */
 function namesReadsNaming(event: DispatchEvent): RefreshTarget {
   const touched = eventAddresses(event);
@@ -2278,14 +2283,16 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
     return { queryKey: ["reference-targets"] };
   }
   const post = correctedPostAddresses(event);
+  const names = (address: unknown): boolean =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
   return {
     queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
-      ),
+    when: (data, query) =>
+      rowsOf<unknown>(query.queryKey[1]).some(names) ||
+      rowsOf<{ readonly cited?: unknown; readonly ref?: unknown }>(
+        (data as { readonly targets?: unknown } | undefined)?.targets
+      ).some((target) => target.cited === true && names(target.ref)),
   };
 }
 
@@ -2342,11 +2349,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * The feed is the workspace's (`api/event-feed.ts`): these events arrive for every issue and
  * project document of the workspace, a document's new version above all, and one that can
  * change no address a names read the app holds names costs nothing. One that can change an
- * address a read's key holds - an event of the open issue itself, whose tree holds its
- * addresses, or of an issue or a project document its words cite - costs one read per such
- * query the app holds and renders (one request per batch of its addresses, which no ordinary
- * issue passes), at most two for an open issue page - the tree's own and the one naming what a
- * typed block's words cite (`useIssueTree`) - and marks stale one the app holds and renders not.
+ * address a read's key holds, or one its answer holds cited - an event of the open issue itself,
+ * whose tree holds its addresses, or of an issue or a project document its words cite - costs one
+ * read per such query the app holds and renders (one request per batch of its addresses, which no
+ * ordinary issue passes), for an open issue page the tree's own, which names what its blocks'
+ * words cite too (`useIssueTree`), and marks stale one the app holds and renders not.
  * A project document's event that names the document by its id alone (`projectDocumentSlug`)
  * reaches a read naming any document of its project, since it does not carry the slug its
  * addresses are written with (`eventAddresses`). It refreshes through the same `refreshQueries`

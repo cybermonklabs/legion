@@ -1,0 +1,67 @@
+{
+  "request": "GET /api/v1/reference-targets?ref=dispatch%3A%2F%2FFLD-2%2Fspec%23b-r-cites&ref=dispatch%3A%2F%2FFLD-1%2Fspec%23b-r-three",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": "\"dba0e23f555f5f99468f4088f1b46056263c754b283c369c6afb1626c0afb8fc\"",
+  "body": {
+    "targets": [
+      {
+        "ref": "dispatch://FLD-2/spec#b-r-cites",
+        "kind": "block",
+        "name": ":::requirement{#r-cites}\nEach first draw names dispatch://FLD-1/spec#b-r-two and dispatch://FLD-1/spec#b-r-three, as FLD-2 asks, and dispatch://FLD-1/spec#b-r-two once more.\n:::",
+        "gone": false,
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Each first draw names dispatch://FLD-1/spec#b-r-two and dispatch://FLD-1/spec#b-r-three, as FLD-2 asks, and dispatch://FLD-1/spec#b-r-two once more."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "ref": "dispatch://FLD-1/spec#b-r-three",
+        "kind": "block",
+        "name": ":::requirement{#r-three}\nA requirement no check serves, with a link to https://example.com/no-check.\n:::",
+        "gone": false,
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "A requirement no check serves, with a link to "
+                },
+                {
+                  "type": "text",
+                  "text": "https://example.com/no-check",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://example.com/no-check"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

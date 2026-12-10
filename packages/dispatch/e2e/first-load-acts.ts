@@ -31,6 +31,7 @@ import {
   pressView,
   seedFirstLoad,
   seedRefusedCheck,
+  treeNamesPath,
   viewControl,
   viewPath,
 } from "./first-load-fixture";
@@ -294,7 +295,9 @@ function earlierAct(addressed = false): FirstLoadAct {
   };
 }
 
-/** Literal references of the seeded target views, independently of production's tree walker. */
+/** Literal references of the seeded target views, independently of production's tree walker: the
+ *  one names read each view's tree sends, under `cited=include`, so what its blocks' words cite -
+ *  the cited document a requirement's words name on Spec and Verification - is named in it. */
 function transitionNames(
   seed: FirstLoadSeed,
   to: "conversation" | "spec" | "verification" | "decisions"
@@ -326,14 +329,11 @@ function transitionNames(
     `${root}/ask/${seed.specDecisionAskId}`,
   ];
   if (to === "spec")
-    return [
-      namesPath([root, summary, ...statements, `${root}/ask/${seed.answeredAskId}`]),
-      namesPath([cited]),
-    ];
-  if (to === "verification") return [namesPath([root, ...statements]), namesPath([cited])];
+    return [treeNamesPath([root, summary, ...statements, `${root}/ask/${seed.answeredAskId}`])];
+  if (to === "verification") return [treeNamesPath([root, ...statements])];
   if (to === "decisions")
     return [
-      namesPath([
+      treeNamesPath([
         root,
         ...decisions,
         ...asks,
@@ -341,7 +341,7 @@ function transitionNames(
       ]),
     ];
   return [
-    namesPath([
+    treeNamesPath([
       root,
       summary,
       ...statements,
@@ -423,13 +423,7 @@ function viewAct(
             input,
             scope: "[data-issue-page]",
             reads,
-            chainedReads: [
-              ...names.slice(0, 1).map((path) => ({
-                path,
-                after: issueReads(seed.key, paths),
-              })),
-              ...names.slice(1).map((path) => ({ path, after: names.slice(0, 1) })),
-            ],
+            chainedReads: names.map((path) => ({ path, after: issueReads(seed.key, paths) })),
             paints: [
               p("[data-node-row]", text, required),
               ...(to === "spec"

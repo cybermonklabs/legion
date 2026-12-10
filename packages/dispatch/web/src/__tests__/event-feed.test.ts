@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { EventFeedMark } from "@legion/contracts";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import type { EventFeedMark, ReferenceTargetsCited } from "@legion/contracts";
+import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -41,6 +41,7 @@ import {
   projectDefaultAssigneesQuery,
   projectIssuesQuery,
   projectsQuery,
+  referenceTargetsQuery,
   userStateQuery,
 } from "../api/queries";
 import { refreshQueries } from "../api/query-refresh";
@@ -67,6 +68,7 @@ import {
   blockQuery,
   commentQuery,
   documentSummaryQuery,
+  EVENT_FRESH,
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
@@ -2947,5 +2949,50 @@ test("an answer read before a streamed event leaves the event in front, on the l
   } finally {
     getIssueEvents.mockRestore();
     getIssueEventMarks.mockRestore();
+  }
+});
+
+// A names read under cited=include holds, after the members its key names, one for each address
+// their blocks' words cite, marked cited. An event on an issue that only such a member names -
+// CORE-9, which a plan task of CORE-1 cites and no address of the read's key names - refreshes the
+// read that holds it, so the name drawn for the citation moves, and no second names read is sent.
+test("an event on an issue only a cited member names refreshes the names read that holds it", async () => {
+  const task = "dispatch://CORE-1/artifact/plan-md#b-t1";
+  const cited = "dispatch://CORE-9";
+  const answer = (title: string): ReferenceTargetsCited => ({
+    targets: [
+      { gone: false, kind: "block", name: `Ship once ${cited} lands.`, ref: task },
+      { cited: true, gone: false, kind: "issue", name: title, ref: cited, status: "in_progress" },
+    ],
+  });
+  const getReferenceTargets = spyOn(api, "getReferenceTargets")
+    .mockResolvedValueOnce(answer("Land the importer"))
+    .mockResolvedValueOnce(answer("Land the new importer"));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const names = renderHook(
+    () => useQuery({ ...referenceTargetsQuery([task], { cited: "include" }), ...EVENT_FRESH }),
+    { wrapper }
+  );
+  const drawn = () =>
+    names.result.current.data?.targets.find((target) => target.ref === cited)?.name;
+  try {
+    await waitFor(() => expect(drawn()).toBe("Land the importer"));
+    const retitled = event(
+      "issue.updated",
+      issue({ changed: ["title"], key: "CORE-9", parent: null, title: "Land the new importer" }),
+      { issue_key: "CORE-9" }
+    );
+    refreshQueries(client, eventRefreshTargets(retitled, "alice"));
+    // The scheduler holds a refresh back until a second after the read's last fetch began.
+    await waitFor(() => expect(drawn()).toBe("Land the new importer"), { timeout: 3000 });
+    expect(getReferenceTargets.mock.calls).toEqual([
+      [[task], { cited: "include" }],
+      [[task], { cited: "include" }],
+    ]);
+  } finally {
+    names.unmount();
+    getReferenceTargets.mockRestore();
   }
 });

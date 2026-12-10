@@ -433,6 +433,10 @@ type referenceTargetsQuery struct {
 	// resolved in the scope the reference names, and a prefix two or more items carry
 	// answers that member gone with ambiguous: true, and every other member is answered.
 	Ref []string `query:"ref"`
+	// Cited, include, answers after those members one member for each address the text trees of
+	// the block members cite that no ref names, marked cited (referenceTargetsCited), at most
+	// referenceTargetsCitedMax of them; it takes Dispatch-Trees: 1.
+	Cited string `query:"cited" enum:"include"`
 }
 
 // referencesQuery is GET /api/v1/references's query: the edges of one node.

@@ -9,6 +9,9 @@ body: |-
   The brief issue's `ArtifactBriefRow` distinguishes documents (kind `doc`) from minimal image/file
   rows (kind `image` or `file`): id, slug, name, kind, primary, version_count and the newest version's
   number alone. Documents retain their existing brief fields and approval dates.
+  The v1 reference-targets route declares `cited=include`, absent by default:
+  `ReferenceTargetsCited` carries the members the request names and then those their blocks
+  cite, each a `CitedReferenceTarget`, a cited one marked `cited: true`.
   Default operation answers and `/api/v2` answers do not change.
   `build:dispatch` now creates `dist/go-blank.js` for Node consumers of
   `@legion/contracts/go-blank`. Source entries for Bun and browser builds do not change.

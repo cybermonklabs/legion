@@ -220,6 +220,16 @@ export function namesPath(refs: readonly string[]): string {
   return `/api/v1/reference-targets?${query}`;
 }
 
+/** The issue page's tree's names read of `refs` (`useIssueTree`'s `treeNamesQuery`), for literal
+ *  test expectations: `namesPath` under `cited=include`, which answers what the drawn blocks' words
+ *  cite in the same request. The client writes its query as `routeUrl` writes `{ cited, ref }`,
+ *  the option first and then the references in their sorted order. */
+export function treeNamesPath(refs: readonly string[]): string {
+  const query = new URLSearchParams({ cited: "include" });
+  for (const ref of [...refs].sort()) query.append("ref", ref);
+  return `/api/v1/reference-targets?${query}`;
+}
+
 /** Assert a real view and its seeded content before any request comparison. Plan is not the
  * Issue tree: its switch and its chart each have an independent assertion. */
 export async function expectCanonicalView(

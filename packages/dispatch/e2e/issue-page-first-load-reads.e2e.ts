@@ -8,6 +8,7 @@ import {
   expectCanonicalView,
   namesPath,
   seedFirstLoad,
+  treeNamesPath,
   VIEWS,
   viewPath,
 } from "./first-load-fixture";
@@ -133,14 +134,11 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `GET /api/v1/issues/${key}/results?check_words=none&results=standing`,
       `GET /api/v1/issues/${key}/asks?state=all`,
       `GET /api/v1/issues/${key}/coverage?words=none`,
-      // Wordless coverage discovers citations inside requirement bodies on a second names read.
-      `GET ${namesPath([cited])}`,
     ],
     verification: [
       `GET /api/v1/issues/${key}/results?results=drawn`,
       `GET /api/v1/issues/${key}/asks?state=all&words=none`,
       `GET /api/v1/issues/${key}/coverage?words=none`,
-      `GET ${namesPath([cited])}`,
       // Verification's Author uses useAgentText's cached titles, not AgentName's registry read.
     ],
     plan: [
@@ -180,10 +178,13 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `GET /api/v1/issues/${key}/events?limit=200&order=desc&fields=marks`,
     ],
   };
+  // The tree's one names read, under cited=include, names what its blocks' words cite as well:
+  // the requirements' citations of the cited document on Spec and Verification among them, which
+  // wordless coverage leaves to that read.
   return [
     ...common,
     ...byView[view],
-    ...(names[view].length === 0 ? [] : [`GET ${namesPath(names[view])}`]),
+    ...(names[view].length === 0 ? [] : [`GET ${treeNamesPath(names[view])}`]),
   ].sort();
 }
 

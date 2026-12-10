@@ -248,7 +248,9 @@ test("the reader opening the list reads it once, and every node that references 
   // references have answered: the comment is no block, and its words are the outline's.
   await waitFor(() =>
     expect(
-      getReferenceTargets.mock.calls,
+      // The spy takes the overloads' last signature, the cited read's; this read names one
+      // address with no option, as the default answer's callers do.
+      getReferenceTargets.mock.calls as unknown[][],
       "the citing block was not named by one names read of its address"
     ).toEqual([[["dispatch://LAY-2/artifact/verification-md#b-c1"]]])
   );

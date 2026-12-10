@@ -35,6 +35,7 @@ export const TREE_PAIRS: readonly string[] = [
   "BroadcastSummary.body",
   "CheckBlock.text",
   "CheckResult.observed",
+  "CitedReferenceTarget.name",
   "CommentWithTrees.body",
   "CommentWriteResponse.body",
   "ConstraintRead.measurement",
@@ -96,6 +97,7 @@ export const TREE_PAIRS: readonly string[] = [
  *  every recording that holds a member of it: a member of one of these kinds with a name and no
  *  tree, or a member of any other kind with one. */
 export const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "CitedReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
   "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
 };
 

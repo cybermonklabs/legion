@@ -40,7 +40,10 @@ generated.
   declared beside them.
 - **`client.ts`'s projections of the first-load reads** —
   `IssueResultsOptions` is `Pick<Query<"/api/v1/issues/{key}/results", "get">, …>`, the route's
-  own `results`, `check_words` and `check`. `NarrowedResults<O>` is the generated
+  own `results`, `check_words` and `check`, and `ReferenceTargetsOptions` is
+  `GET /api/v1/reference-targets`' own `cited` read the same way, made required, since a names
+  read without it takes no options.
+  `NarrowedResults<O>` is the generated
   `NarrowedCheckResults` with each check's `results` and `words_omitted` said per option, through
   `OptionOf`, `ResultsUnder` and `WordsUnder`: the document leaves both optional, since the option
   sent is what decides them, and these say which the option gives (`StandingResult`s under

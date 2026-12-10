@@ -222,6 +222,9 @@ function responseShape(root: string, route: string, method: string, status: stri
         : "IssueCheckResults";
       break;
     }
+    case "/api/v1/reference-targets":
+      name = option("cited") === undefined ? "ReferenceTargets" : "ReferenceTargetsCited";
+      break;
     default:
       if (schema.anyOf?.some((arm) => arm["x-narrowed"] === true))
         throw new Error(`${route}: no recorded response selector for its narrowed arms`);

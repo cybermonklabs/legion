@@ -22,6 +22,7 @@ import {
   type MessageThreadPage,
   type NarrowedCheckBlock,
   type NarrowedCheckResults,
+  type ReferenceTargetsCited,
   type StandingResult,
 } from "@legion/contracts";
 import {
@@ -686,6 +687,13 @@ type AskThreadHeadsPageWithThreads = Omit<AskThreadHeadsPage, "threads"> & {
 export type IssueResultsOptions = Pick<
   Query<"/api/v1/issues/{key}/results", "get">,
   "check" | "check_words" | "results"
+>;
+
+/** The option `getReferenceTargets` takes beside the references, read off the route's own query:
+ *  `cited`, which names what the blocks it answers cite too. Required where it is given, since a
+ *  read without it takes no options at all. */
+export type ReferenceTargetsOptions = Required<
+  Pick<Query<"/api/v1/reference-targets", "get">, "cited">
 >;
 
 /** The value `options` gives option `K`, and `undefined` where it names none. */
@@ -1443,8 +1451,8 @@ export class DispatchApiClient {
    *  shape of its own only where the document cannot hold it, each saying beside it what that
    *  is: `getIssueEvents` and `listIssueAskThreads`, which go through `json` with `routeUrl`, and
    *  `getIssueReferences`, which a build older than the document answers with less. A read under a
-   *  first-load option (`artifacts=brief`, `results=…`, `words=none`,
-   *  `fields=marks`, `replies=heads`) goes through `json` with `routeUrl` too, typed by the answer
+   *  first-load option (`artifacts=brief`, `results=…`, `words=none`, `fields=marks`,
+   *  `replies=heads`, `cited=include`) goes through `json` with `routeUrl` too, typed by the answer
    *  the document declares for that option beside the route's own (an arm marked `x-narrowed`),
    *  which the render leaves out of the route's `200` (`packages/contracts/scripts/gen-api.ts`),
    *  so every read that sends no option reads the type it always read. */
@@ -2621,9 +2629,26 @@ export class DispatchApiClient {
    *  all their names through this, in as few requests as both bounds allow
    *  (`referenceTargetsQuery`), rather than one `getReferences` per reference, so a page's first
    *  load makes no request for each reference. At most `REFERENCE_TARGETS_MAX` references:
-   *  past that the server answers `400 CAP_EXCEEDED`. */
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+   *  past that the server answers `400 CAP_EXCEEDED`.
+   *
+   *  With `cited: "include"` the answer is `ReferenceTargetsCited`: after those members, one for
+   *  each address the text trees of their blocks cite that no `ref` names, each echoing the
+   *  address as the block's words write it and marked `cited: true`, so a page whose blocks' words
+   *  arrive with their names learns what those words cite in the same request. */
+  getReferenceTargets(
+    refs: readonly string[]
+  ): Promise<Json200<Op<"/api/v1/reference-targets", "get">>>;
+  getReferenceTargets(
+    refs: readonly string[],
+    options: ReferenceTargetsOptions
+  ): Promise<ReferenceTargetsCited>;
+  getReferenceTargets(refs: readonly string[], options?: ReferenceTargetsOptions) {
+    if (options === undefined) {
+      return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+    }
+    return this.json<ReferenceTargetsCited>(
+      routeUrl("/api/v1/reference-targets", {}, { cited: options.cited, ref: [...refs] })
+    );
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,

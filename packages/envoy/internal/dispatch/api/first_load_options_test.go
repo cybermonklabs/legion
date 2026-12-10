@@ -147,6 +147,35 @@ func firstLoadVerification(moved bool) string {
 // firstLoadPlan is the issue's plan: one task serving r-one, so coverage names a plan task.
 const firstLoadPlan = ":::plan_task{#t-cut serves=\"dispatch://" + firstLoadIssue + "/spec#b-r-one\"}\nCut each view's first load.\n:::\n"
 
+// firstLoadCitingIssue is the seed's second issue, written once FLD-1 has settled. Its spec's one
+// requirement, r-cites, cites FLD-1's r-two twice and r-three once, and writes its own issue's key
+// bare; r-two cites r-one in turn (firstLoadSpec), and r-three cites no dispatch:// address.
+const firstLoadCitingIssue = firstLoadProject + "-2"
+
+// firstLoadCitingSpec is firstLoadCitingIssue's spec.
+const firstLoadCitingSpec = "# Citing the first load\n\n" +
+	":::requirement{#r-cites}\nEach first draw names dispatch://" + firstLoadIssue + "/spec#b-r-two and dispatch://" +
+	firstLoadIssue + "/spec#b-r-three, as " + firstLoadCitingIssue + " asks, and dispatch://" + firstLoadIssue + "/spec#b-r-two once more.\n:::\n"
+
+// firstLoadSpecBlock is the address of block of issue's spec.
+func firstLoadSpecBlock(issue, block string) string {
+	return "dispatch://" + issue + "/spec#b-" + block
+}
+
+// firstLoadCitingRefs are the addresses the names read rows ask for: r-cites of the second issue,
+// and r-three of FLD-1, which r-cites cites too.
+var firstLoadCitingRefs = []string{firstLoadSpecBlock(firstLoadCitingIssue, "r-cites"), firstLoadSpecBlock(firstLoadIssue, "r-three")}
+
+// firstLoadReferenceTargets is GET /api/v1/reference-targets naming refs in their order, with
+// option, a query of its own, after them where it is not "".
+func firstLoadReferenceTargets(option string, refs ...string) string {
+	query := url.Values{"ref": refs}.Encode()
+	if option != "" {
+		query += "&" + option
+	}
+	return "/api/v1/reference-targets?" + query
+}
+
 // firstLoadWorld is one server holding the seed, and the ids of what it wrote, by the names the
 // seed gives them.
 type firstLoadWorld struct {
@@ -164,7 +193,7 @@ type firstLoadWorld struct {
 }
 
 // seedFirstLoadWorld starts a server whose Envoy listener holds firstLoadRoster and whose GitHub
-// holds acme/widgets, and writes the one issue every row reads:
+// holds acme/widgets, and writes FLD-1, the issue every row's read of an issue reads:
 //
 //   - past one page of events (more than 200), the title patches first so the page of the
 //     newest 200 holds the posts' events;
@@ -179,8 +208,13 @@ type firstLoadWorld struct {
 //   - an answered ask, an open anchored ask and a declined one;
 //   - three requirements with links, two of them served by checks and one by a plan task.
 //
+// Once that issue has settled it writes a second, firstLoadCitingIssue, whose spec cites the
+// first's blocks, for the names read's rows. It cites blocks and not the first issue itself, so
+// it moves no count or answer of the first issue's reads, and its writes come after every one of
+// the first's, so no counter the first issue's goldens hold moves either.
+//
 // It settles the server's detached work, waits until no document owes a settlement, and gives
-// the issue its fixed created_at.
+// the first issue its fixed created_at.
 func seedFirstLoadWorld(t *testing.T) *firstLoadWorld {
 	t.Helper()
 	options := resultsGitHubOptions(t, map[string]bool{firstLoadRepo: true}, nil, "main",
@@ -335,6 +369,15 @@ func seedFirstLoadWorld(t *testing.T) *firstLoadWorld {
 	ask("declined", map[string]any{"question": "Should the summary read be cut too?", "options": []map[string]string{{"label": "Cut it"}, {"label": "Keep it"}}})
 	firstLoadWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.asks["declined"]+"/decline", map[string]any{"note": "Not in this part."}, "alice", http.StatusOK)
 
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	awaitSettledDocuments(t, database)
+	citing := decodeBody[model.Issue](t, firstLoadWrite(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": firstLoadProject, "title": "Citing the first load", "spec": firstLoadCitingSpec, "force": true,
+	}, "alice", http.StatusCreated))
+	if citing.Key != firstLoadCitingIssue {
+		t.Fatalf("the seed's second issue is %s, want %s: the names read's rows name it", citing.Key, firstLoadCitingIssue)
+	}
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	awaitSettledDocuments(t, database)
@@ -549,13 +592,14 @@ type firstLoadDefault struct {
 // firstLoadIssuePath is the issue's route with suffix.
 func firstLoadIssuePath(suffix string) string { return "/api/v1/issues/" + firstLoadIssue + suffix }
 
-// firstLoadDefaults are the thirteen default answers, each with the query the page sends it with:
+// firstLoadDefaults are the fourteen default answers, each with the query the page sends it with:
 // the results; the issue read; agents; the events list as Threads pages it (threadEventsQuery,
 // limit=200&order=desc) and the head Conversation reads (IssueReadMark, limit=1&order=desc); the
 // comments list with no option and the comment thread page (listComments' shapedComments and
 // readCommentThreadPage branches); the messages list with no outline and the message thread page
 // (listIssueMessages' hydrateMessageThreads and readMessageThreadPage branches); the asks list
-// (state=all) and the ask thread page (thread=1); coverage; and the decisions read. The thread
+// (state=all) and the ask thread page (thread=1); coverage; the decisions read; and the names
+// read of firstLoadCitingRefs, whose first block cites what the request does not name. The thread
 // pages' queries are the ones thread-reads.ts sends through listCommentThreads,
 // listMessageThreads and listAskThreads.
 var firstLoadDefaults = []firstLoadDefault{
@@ -572,6 +616,7 @@ var firstLoadDefaults = []firstLoadDefault{
 	{"asks-threads", firstLoadIssuePath("/asks?limit=20&thread=1&order=activity")},
 	{"coverage", firstLoadIssuePath("/coverage")},
 	{"decisions", firstLoadIssuePath("/decisions")},
+	{"reference-targets", firstLoadReferenceTargets("", firstLoadCitingRefs...)},
 }
 
 // firstLoadDefaultNamed is the default row of that name.
@@ -684,7 +729,7 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 }
 
 // TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of the first-load options:
-// each of the thirteen default answers an option branches from (firstLoadDefaults), read
+// each of the fourteen default answers an option branches from (firstLoadDefaults), read
 // over the seed as the page reads it (Dispatch-Trees: 1, as alice), answers its committed
 // compatibility golden (testdata/first_load/<name>.json): its status, its ETag, and its body,
 // ordering, paging fields and display trees included, every value that varies by run held as
@@ -695,7 +740,10 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 // The default goldens hold the unchanged handlers' answers, independently of the option
 // fixtures. -update never rewrites them: recording defaults from the handlers being checked
 // would replace the compatibility control with the output it is meant to check. It writes only
-// option fixtures, after their behavioral checks pass (TestFirstLoadOptionsAnswerTheirShape).
+// option fixtures, after their behavioral checks pass (TestFirstLoadOptionsAnswerTheirShape). A
+// default row is recorded once, on a commit whose handler of its route predates the option, with
+// this file and a recorder of its own beside it in the working copy, and the recorder is then
+// removed.
 func TestFirstLoadOptionsLeaveTheDefaultAnswer(t *testing.T) {
 	t.Parallel()
 	w := seedFirstLoadWorld(t)
@@ -767,6 +815,7 @@ var firstLoadValidatorRows = []firstLoadValidatorRow{
 	{"asks", firstLoadIssuePath("/asks?state=all&words=none")},
 	{"coverage", firstLoadIssuePath("/coverage?words=none")},
 	{"decisions", firstLoadIssuePath("/decisions?outline=true")},
+	{"reference-targets", firstLoadReferenceTargets("cited=include", firstLoadCitingRefs...)},
 }
 
 // TestFirstLoadOptionsKeepTheirValidators holds each option (firstLoadValidatorRows) to a key and
@@ -963,6 +1012,38 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		{name: "coverage words=none", fixture: "coverage.words-none", target: firstLoadIssuePath("/coverage?words=none"), check: firstLoadCoverageWithoutWords},
 		// The decisions outline.
 		{name: "decisions outline=true", fixture: "decisions.outline", target: firstLoadIssuePath("/decisions?outline=true"), check: firstLoadDecisionsOutline},
+		// The names read with what its blocks cite: r-cites cites r-two, then r-three, which the
+		// request names and so is not answered again, then FLD-2 by its key written bare, then r-two
+		// once more; r-two's own citation of r-one is not followed, and r-three cites no address.
+		{
+			name: "reference-targets cited=include", fixture: "reference-targets.cited-include",
+			target: firstLoadReferenceTargets("cited=include", firstLoadCitingRefs...),
+			check: firstLoadCitedTargets(firstLoadCitingRefs,
+				[]string{firstLoadSpecBlock(firstLoadIssue, "r-two"), "dispatch://" + firstLoadCitingIssue}),
+		},
+		// A request naming r-two beside r-cites: r-cites' citations come first, r-two not among
+		// them, and then r-two's own, r-one, since r-two is a block the request names.
+		{
+			name: "reference-targets cited=include of a block a ref names",
+			target: firstLoadReferenceTargets("cited=include",
+				firstLoadSpecBlock(firstLoadCitingIssue, "r-cites"), firstLoadSpecBlock(firstLoadIssue, "r-two")),
+			check: firstLoadCitedTargets(
+				[]string{firstLoadSpecBlock(firstLoadCitingIssue, "r-cites"), firstLoadSpecBlock(firstLoadIssue, "r-two")},
+				[]string{firstLoadSpecBlock(firstLoadIssue, "r-three"), "dispatch://" + firstLoadCitingIssue, firstLoadSpecBlock(firstLoadIssue, "r-one")}),
+		},
+		// A block whose words cite no dispatch:// address answers the read without the option's
+		// members, none of them cited, under an ETag of its own.
+		{
+			name:   "reference-targets cited=include of a block that cites nothing",
+			target: firstLoadReferenceTargets("cited=include", firstLoadSpecBlock(firstLoadIssue, "r-three")),
+			check:  firstLoadCitedTargets([]string{firstLoadSpecBlock(firstLoadIssue, "r-three")}, nil),
+		},
+		// What a block cites is read from its text_tree, which a caller that asks for no tree is
+		// not given, so the option is refused it.
+		{
+			name: "refused reference-targets cited=include without trees", headers: firstLoadWithoutTrees,
+			target: firstLoadReferenceTargets("cited=include", firstLoadCitingRefs...), check: firstLoadRefused,
+		},
 	}
 	// A bad value of each option.
 	for _, bad := range []struct{ name, target string }{
@@ -983,6 +1064,8 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		{"coverage words=bogus", firstLoadIssuePath("/coverage?words=bogus")},
 		{"decisions outline=bogus", firstLoadIssuePath("/decisions?outline=bogus")},
 		{"decisions outline named twice", firstLoadIssuePath("/decisions?outline=true&outline=true")},
+		{"reference-targets cited=bogus", firstLoadReferenceTargets("cited=bogus", firstLoadCitingRefs...)},
+		{"reference-targets cited named twice", firstLoadReferenceTargets("cited=include&cited=include", firstLoadCitingRefs...)},
 	} {
 		rows = append(rows, firstLoadOptionRow{name: "refused " + bad.name, target: bad.target, check: firstLoadRefused})
 	}
@@ -2077,20 +2160,49 @@ func firstLoadDecisionsOutline(t *testing.T, w *firstLoadWorld, got firstLoadAns
 	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), want)
 }
 
+// firstLoadCitedTargets is reference-targets?cited=include's check, for a request naming refs: the
+// members the read without the option answers for refs, in their order, each as it answers it and
+// unmarked, and then one member for each of cited, in its order, each as the read without the
+// option answers that address alone and marked cited: true; under an ETag that is not the one the
+// read without the option answers for refs.
+func firstLoadCitedTargets(refs, cited []string) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
+	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
+		t.Helper()
+		if got.status != http.StatusOK {
+			t.Fatalf("answered %d %s, want 200", got.status, firstLoadAbbreviate(got.body))
+		}
+		named := firstLoadReferenceTargets("", refs...)
+		want := slices.Clone(firstLoadArray(t, named, firstLoadObject(t, named, w.decoded(t, named))["targets"]))
+		if len(cited) > 0 {
+			alone := firstLoadReferenceTargets("", cited...)
+			for _, member := range firstLoadArray(t, alone, firstLoadObject(t, alone, w.decoded(t, alone))["targets"]) {
+				marked := firstLoadCopy(firstLoadObject(t, alone, member))
+				marked["cited"] = true
+				want = append(want, marked)
+			}
+		}
+		requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), map[string]any{"targets": want})
+		if without := w.read(t, firstLoadPerson, named, nil); got.etag == "" || got.etag == without.etag {
+			t.Fatalf("answered under the ETag %q, and the read without the option under %q: want a tag of its own", got.etag, without.etag)
+		}
+	}
+}
+
 // requireFirstLoadShape fails t unless got is want, naming first a mark want holds that got does
 // not (firstLoadMissingMark), then the first place they differ.
 func requireFirstLoadShape(t *testing.T, got, want any) {
 	t.Helper()
 	if missing := firstLoadMissingMark("$", got, want); missing != "" {
-		t.Fatalf("the answer carries no mark of what the option leaves out: %s", missing)
+		t.Fatalf("the answer carries no mark of what the option leaves out or adds: %s", missing)
 	}
 	if difference := firstLoadDiff("$", got, want); difference != "" {
 		t.Fatalf("the answer is not the narrowed default the option names: %s", difference)
 	}
 }
 
-// firstLoadMarks are the marks an answer under an option carries of what it left out.
-var firstLoadMarks = []string{"standing_only", "words_omitted", "version_count"}
+// firstLoadMarks are the marks an answer under an option carries of what it left out, and cited,
+// the mark of a member it added.
+var firstLoadMarks = []string{"standing_only", "words_omitted", "version_count", "cited"}
 
 // firstLoadMissingMark names the first place where want holds a mark (firstLoadMarks) that got
 // does not hold with the same value, walking both from path, or answers "".

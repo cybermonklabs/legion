@@ -384,8 +384,8 @@ for (const to of ["spec", "conversation"] as const) {
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(
         names.mock.calls,
-        `the ${to} tree read its names again: the press asked for another set`
-      ).toEqual([[asked]]);
+        `the ${to} tree read its names again: the press asked for another set or another option`
+      ).toEqual([[asked, { cited: "include" }]]);
     } finally {
       for (const unmount of drawn) unmount();
       client.clear();
@@ -417,7 +417,9 @@ test("a press that a newer press replaced before its reads answered sends no nam
     await act(async () => asks.resolve([]));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     await waitInAct(20);
-    expect(names.mock.calls, "the replaced press read its names").toEqual([[planNames]]);
+    expect(names.mock.calls, "the replaced press read its names").toEqual([
+      [planNames, { cited: "include" }],
+    ]);
     const tree = mountTree(client, issue, "spec");
     drawn.push(tree.unmount);
     await waitFor(() => expect(tree.result.current.namesHeld).toBe(true));
@@ -489,7 +491,7 @@ test("a press while the first load's reads are out reads its names once those ha
     expect(
       names.mock.calls,
       "Spec's tree read its names again: the press asked for another set"
-    ).toEqual([[asked]]);
+    ).toEqual([[asked, { cited: "include" }]]);
     expect(sentTreeReads(reads), "Spec's tree read again what the press had read").toEqual([
       "asks",
       "comments?artifact=artifact-spec",
@@ -545,7 +547,7 @@ test("a press whose reads the cache holds builds no tree in its own task, and re
     expect(
       names.mock.calls,
       "Spec's tree read its names again: the press asked for another set"
-    ).toEqual([[asked]]);
+    ).toEqual([[asked, { cited: "include" }]]);
     expect(sentTreeReads(reads), "the press read again what the cache held").toEqual([
       "asks",
       "coverage?words=none",

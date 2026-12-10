@@ -1,3 +1,4 @@
+import type { CitedReferenceTarget } from "@legion/contracts";
 import {
   hashKey,
   type QueryKey,
@@ -86,7 +87,7 @@ export interface IssueTreeView {
   readonly itemsSettled: boolean;
   /** The names line's state while the names stand failed (`useLineRefusals`), and none while
    *  they do not: what a view reads to draw the page's line that the names failed. The names
-   *  reads are the batched one and the one more that names what a typed block's words cite
+   *  reads are the batched one, which names what a typed block's words cite too, and each act's
    *  (`useIssueTree`); the names stand failed from a failure of one that holds no answer under
    *  its set of addresses until every one of them asked for holds an answer under its set. The
    *  names in hand still stand meanwhile - the tree and what the page publishes are built from
@@ -97,8 +98,7 @@ export interface IssueTreeView {
    *  failed, which holds the batched read back - it keeps the set it was last given meanwhile
    *  (`useIssueTree`); while a names read is out under a new set of addresses, whichever read
    *  failed - that other read answered with words that cite an address the tree did not hold,
-   *  say, or a comment brought the address the one more read failed on into the batched read's
-   *  set; and while one read answers and another does not. It says a failure again only for a
+   *  say; and while one read answers and another does not. It says a failure again only for a
    *  new one (`NamesFailure.failure`). A refresh that fails over an answer a read holds counts
    *  nothing (`standsFailed`). */
   readonly namesFailure: NamesFailure | undefined;
@@ -110,9 +110,9 @@ export interface IssueTreeView {
    *  task's and a callout's words, as what it answers for the block's own address, which it is
    *  given (`tree-drafts.ts`'s `addDocumentBlocks`): until it answers such a node has none, and
    *  a view that reads the nodes' words - a words filter's count, or its line that nothing holds
-   *  the words - waits on it. The one more read is no part of this: it names only what a block's
-   *  words cite that the batched read was not given, which is no node's own address, so it gives
-   *  no node its words. The batched read's last answer stands while its read of a new set of
+   *  the words - waits on it. What it answers cited is no part of this: those are the addresses a
+   *  block's words cite that the read was not given, none a node's own address, so they give no
+   *  node its words. The batched read's last answer stands while its read of a new set of
    *  addresses is out or has failed (`namesFailure`), so the names stay held then; where its
    *  very first read fails it holds none, and this is false until it answers. */
   readonly namesHeld: boolean;
@@ -179,9 +179,10 @@ export function treeDocumentIds(issue: PageIssue): string[] {
  * statement it serves by it - and each one a node's words or its answer cite, so a row links
  * what its words name from this read and makes none per mention (`row-references.ts`). This is
  * what the batched reference read is given, which is why the page draws every chip and every
- * link in one request rather than one per node (R21); a block whose words come from that read's
- * own answer cites what nothing else cites, which one more read names (`useIssueTree`). It is
- * here, beside the reads it is the key of, and not beside the model, which makes no read; what a
+ * link in one request rather than one per node (R21); what a block whose words come from that
+ * read's own answer cites, the read names too, as it is asked under `cited=include`
+ * (`treeNamesQuery`). It is here, beside the reads it is the key of, and not beside the model,
+ * which makes no read; what a
  * text cites is read by `citedReferences` (`row-references.ts`), over the one reader of a text's
  * citations (`text-references.ts`).
  *
@@ -654,6 +655,38 @@ export function unnamedTree(issue: PageIssue, view: ViewReads, answers: TreeAnsw
   return { conversation, reads, refs, root };
 }
 
+/** The option the tree's names read is asked under: one value, so its key is made of the same
+ *  parts on every render. */
+const CITED_NAMES = { cited: "include" } as const;
+
+/** The tree's batched names read of `refs` (`referenceTargetsQuery`), under `cited=include`, so
+ *  its answer names what the words of the blocks it answers cite as well: the one read and key
+ *  both the tree (`useIssueTree`) and a press of its view (`view-reads.ts`'s `useViewPress`) ask
+ *  it under, so the press's request is the tree's. */
+export const treeNamesQuery = (refs: readonly string[]) => referenceTargetsQuery(refs, CITED_NAMES);
+
+/**
+ * The members of the tree's names read as the tree takes them, and the reference of each it
+ * answered cited (`cited=include`). The server echoes a cited address as the block's words write
+ * it, and a row looks a name up under the reference the page's reader reads those words as
+ * (`citedReferences`, by which `nodeReferences` asks too): so each cited member is taken under
+ * that reference, a dashboard address in the words under the `dispatch://` address it opens, and
+ * one the reader reads as no reference under the address as echoed.
+ */
+function pageNamed(targets: readonly CitedReferenceTarget[]): {
+  readonly cited: readonly string[];
+  readonly targets: readonly ReferenceTarget[];
+} {
+  const cited: string[] = [];
+  const named = targets.map((target) => {
+    if (target.cited !== true) return target;
+    const reference = citedReferences(target.ref)[0] ?? target.ref;
+    cited.push(reference);
+    return reference === target.ref ? target : { ...target, ref: reference };
+  });
+  return { cited, targets: named };
+}
+
 /**
  * The issue's tree, from the reads its view makes (`reads`, `view-reads.ts`'s `viewReads`). This
  * hook is where the reads are; `buildIssueTree` is pure and holds none of them, so the model is
@@ -676,22 +709,23 @@ export function unnamedTree(issue: PageIssue, view: ViewReads, answers: TreeAnsw
  * so nothing here reads a document's own text. The reader's login says which open questions
  * wait on the reader (`IssueTreeReads.viewer`).
  *
- * The names come last and all at once: the tree is built, every address its view draws
- * (`viewReferences`) is read in one batched request (`referenceTargetsQuery`; a set holding more
+ * The names come last, in one read: the tree is built, every address its view draws
+ * (`viewReferences`) is read in one batched request (`treeNamesQuery`; a set holding more
  * addresses than the server reads at once costs one request per batch of them, which no
  * ordinary issue reaches), and the tree is built again with the names in it. A typed block that
  * is no statement, check, ask or decision - a plan task, a callout - has no words until that
- * read answers, so what its words cite is in no address the read was given: one more read names
- * those addresses alone, those of the view's drawn rows, made only where such words cite one,
- * and the tree is built with both answers. That is the last read of a round: a node's words come
- * from the names of node addresses, every one of which the first read holds, so the second's
- * answer changes no node's words. Until the names answer the tree draws, with a chip naming its
- * target's address and a block of a document carrying no words yet; on every read after the
- * first the names already in hand stand while the new set loads, and after its read fails
+ * read answers, so what its words cite is in no address the read was given: the read is asked
+ * under `cited=include`, so its answer names those addresses too, marked cited, and the tree is
+ * built with them (`pageNamed`). The server reads what a block cites from the words that answer
+ * gives it, and follows one level of citation, as the page's own words do: a node's words come
+ * from the names of node addresses, every one of which the read is given, so a cited member gives
+ * no node its words. Until the names answer the tree draws, with a chip naming its target's
+ * address and a block of a document carrying no words yet; on every read after the first the
+ * names already in hand stand while the new set loads, and after its read fails
  * (`IssueTreeView.namesFailure`). A view that draws no row of the tree asks for no name. Where a
  * press turned the view on, the press has asked the batched read already, from the cache as its
- * reads answered and under the set this tree is given (`unnamedTree`), so this tree's own query
- * finds it out or answered and sends nothing.
+ * reads answered and under the set and the option this tree asks it under (`unnamedTree`,
+ * `treeNamesQuery`), so this tree's own query finds it out or answered and sends nothing.
  */
 export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   const key = issue.key;
@@ -848,11 +882,10 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
     }),
     [heldAsks, heldComments, heldMessages]
   );
-  const specSlug = primarySpec(issue)?.slug ?? "";
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
-  // and sometimes three, where the design is "the names come last and all at once" (above) and
+  // and sometimes three, where the design is that the names come last, in one read (above), and
   // the first load's budget is 40 requests. The reader's login
   // is one of the reads this gate waits on: it adds no node, but the tree is built again when
   // it answers, since it says which questions wait on the reader. Every one of these reads the
@@ -896,126 +929,72 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // focus its Retry holds (`useLineRefusals`). Until the gate first opens the set is none, and
   // a view that draws no row of the tree is given none once it has opened, which is no read and
   // holds every name it asks for: none (`ViewReads.names`).
+  //
+  // The read is asked under `cited=include` (`treeNamesQuery`), so its answer names what the
+  // words of the blocks it answers cite as well: a plan task's or a callout's words come from that
+  // answer, so what they cite is in no address the read was given, and is named in the same
+  // request.
   const askedFor = useLastAnswer(treeRead ? refs : undefined) ?? NO_REFS;
   const opened = useLastAnswer(treeRead ? true : undefined) === true;
-  const targetsQuery = useMemo(() => referenceTargetsQuery(askedFor), [askedFor]);
+  const targetsQuery = useMemo(() => treeNamesQuery(askedFor), [askedFor]);
   const targetsHash = useMemo(() => hashKey(targetsQuery.queryKey), [targetsQuery]);
   const targets = useQuery({ ...targetsQuery, ...EVENT_FRESH });
   const targetsAnswered = askedFor.length === 0 || targets.data !== undefined;
   const firstAnsweredSet = useLastAnswered(askedFor, targetsAnswered);
   const firstHeld = useQuery({
-    ...referenceTargetsQuery(firstAnsweredSet),
+    ...treeNamesQuery(firstAnsweredSet),
     ...EVENT_FRESH,
     enabled: false,
   });
   const firstAnswer = targets.data ?? firstHeld.data;
+  const firstNamed = useMemo(
+    () => (firstAnswer === undefined ? undefined : pageNamed(firstAnswer.targets ?? [])),
+    [firstAnswer]
+  );
   const first = useMemo(
     () =>
-      firstAnswer !== undefined
-        ? (firstAnswer.targets ?? [])
+      firstNamed !== undefined
+        ? firstNamed.targets
         : opened && askedFor.length === 0
           ? NO_TARGETS
           : undefined,
-    [askedFor, firstAnswer, opened]
+    [askedFor, firstNamed, opened]
   );
+  // What the read answered cited, each under the reference the page reads it as (`pageNamed`):
+  // the page asked the read for them with its own set, so no surface reads one for itself.
+  const cited = firstNamed?.cited ?? NO_REFS;
   const firstTree = useMemo(
     () => (first === undefined ? unnamed : sharedIssueTree({ ...reads, targets: first })),
     [first, reads, unnamed]
   );
-  // What the named tree's words cite that the first read was not given: a typed block's words
-  // come from that read's answer, so what they cite is known only now (above). An empty set is
-  // no request; the names already in hand stand while a new non-empty set loads and after its
-  // read fails, and the line stays while a read under a new set is out, as above
-  // (`useLineRefusals`).
-  //
-  // An address leaves this set only once the first read is asked for it (`askedFor`), not once
-  // the tree holds it some other way (`refs`): while the gate is shut, a comment that cites it
-  // brings it into the tree's own set and not into the first read's, which keeps the set it was
-  // given until the gate opens, and an address measured against the tree's set left the one
-  // more read with no read asked for it - every read then held an answer, and the line left the
-  // page with the focus its Retry held. An address the tree holds some other way comes into this
-  // set only as before, where it was in it already: the first read names it once the gate opens,
-  // and no second read is asked for it meanwhile. The set this held last (`kept`) is written
-  // during render, as `useLastAnswer`'s ref is, with the set of that render.
-  const kept = useRef<readonly string[]>([]);
-  const extra = useMemo(() => {
-    if (first === undefined) return [];
-    const asked = new Set(askedFor);
-    const held = new Set(refs);
-    const before = new Set(kept.current);
-    return viewReferences(firstTree, view, specSlug).filter(
-      (reference) => !asked.has(reference) && (!held.has(reference) || before.has(reference))
-    );
-  }, [askedFor, first, firstTree, refs, specSlug, view]);
-  kept.current = extra;
-  const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
-  const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
-  const more = useQuery({ ...moreQuery, ...EVENT_FRESH });
-  // Both answers, the second's standing for an address both name that it is asked for now
-  // (`extra`), and the first's for every other: an answer the second gave for an older set,
-  // kept while its new set loads or after that read fails, may name an address the first read
-  // has taken over since, whose name it holds from before. Where nothing is left for the second
-  // read to name, the answer it gave before is dropped, as the set it answered last becomes none,
-  // which holds no answer: its query is disabled and never answers again, so that answer would
-  // have the page publish for good a name for an address no read asks for any more. A link
-  // beside the tree draws a published name in place of the one it reads of its own, and the
-  // feed refreshes a names read only for an address its key holds (`referenceNameTargets`), so
-  // no event would ever move that name.
-  const moreAnswered = extra.length === 0 || more.data !== undefined;
-  const moreAnsweredSet = useLastAnswered(extra, moreAnswered);
-  const moreHeld = useQuery({
-    ...referenceTargetsQuery(moreAnsweredSet),
-    ...EVENT_FRESH,
-    enabled: false,
-  });
-  const moreAnswer = more.data ?? moreHeld.data;
   // Beside them, the names each act's new rows need (`actNames`), which no other read asks for:
   // the first read's answer stands for an address it came to name since.
   const actTargets = actNames.targets;
   const named = useMemo(() => {
-    const added = moreAnswer?.targets ?? [];
-    if (first === undefined || (added.length === 0 && actTargets.length === 0)) return first;
-    const asked = new Set(extra);
-    const ordered = [
-      ...added.filter((target) => !asked.has(target.ref)),
-      ...actTargets,
-      ...first,
-      ...added.filter((target) => asked.has(target.ref)),
-    ];
-    return [...new Map(ordered.map((target) => [target.ref, target])).values()];
-  }, [actTargets, extra, first, moreAnswer]);
+    if (first === undefined || actTargets.length === 0) return first;
+    return [...new Map([...actTargets, ...first].map((target) => [target.ref, target])).values()];
+  }, [actTargets, first]);
   // Whether the names the tree is built from are held (`IssueTreeView.namesHeld`): the first
   // read holds an answer. It is always made, since the root's words cite the issue's own key.
-  // The one more read is no part of it: it names only what a block's words cite, and gives no
-  // node its words.
   const namesHeld = first !== undefined;
   // The names stand failed, the names in hand standing through it (above), from a failure of a
   // names read that holds no answer under its set until every one of them asked for holds one,
   // by one count of their failures (`useLineRefusals`), so the line says a failure again only
   // for a new one: neither a read back on a set it has counted nor one read answering while
-  // another does not changes it. The second read holds an answer where nothing is left for it to
-  // name (`moreAnswered`): its query is disabled then and would never run again to answer, so
-  // a line that waited on it would stay for good. Where a comment cites the address the second
-  // read failed on, that read goes on naming it until the first read is asked for it (`extra`),
-  // which it is not while the gate is shut, so the line stays on the second read's failure
-  // meanwhile; once the first read is asked for the address, the line stays on the first read's
-  // read of that set, until that read answers. The Retry asks again each names read that holds
-  // no answer under its set, and the line is busy while one of those runs. An act's names read
-  // is one of them: it is the line's as the first two are.
+  // another does not changes it. The Retry asks again each names read that holds no answer under
+  // its set, and the line is busy while one of those runs. An act's names read is one of them: it
+  // is the line's as the tree's own read is.
   const actReads = actNames.reads;
   const [{ refusals: failure, speaks, stands }] = useLineRefusals([
     [
       { errorUpdateCount: targets.errorUpdateCount, failing: !targetsAnswered, hash: targetsHash },
-      { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
       ...actReads,
     ],
   ]);
   const retrying =
     (!targetsAnswered && targets.isFetching) ||
-    (!moreAnswered && more.isFetching) ||
     actReads.some((read) => read.failing && read.isFetching);
   const { refetch: refetchTargets } = targets;
-  const { refetch: refetchMore } = more;
   const namesFailure = useMemo(
     (): NamesFailure | undefined =>
       stands
@@ -1023,24 +1002,13 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
             failure,
             retry: () => {
               if (!targetsAnswered) void refetchTargets();
-              if (!moreAnswered) void refetchMore();
               for (const read of actReads) if (read.failing) void read.refetch();
             },
             retrying,
             speaks,
           }
         : undefined,
-    [
-      actReads,
-      failure,
-      moreAnswered,
-      refetchMore,
-      refetchTargets,
-      retrying,
-      speaks,
-      stands,
-      targetsAnswered,
-    ]
+    [actReads, failure, refetchTargets, retrying, speaks, stands, targetsAnswered]
   );
   // The same answer every surface of this page would otherwise read one pointer at a time, which
   // a link in a document, in a decision's card or in a comment's preview shows, a row's in-place
@@ -1071,8 +1039,8 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
   // again.
   const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set([...refs, ...extra, ...acts.names.flat()]) }),
-    [acts.names, extra, naming, refs]
+    () => ({ ...naming, asked: new Set([...refs, ...cited, ...acts.names.flat()]) }),
+    [acts.names, cited, naming, refs]
   );
   usePublishReferenceNames(published);
   const root = useMemo(

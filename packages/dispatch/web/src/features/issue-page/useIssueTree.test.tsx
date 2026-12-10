@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type { IssueCoverageWordsOmitted } from "@legion/contracts";
+import type { CitedReferenceTarget, IssueCoverageWordsOmitted } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -204,10 +204,14 @@ type TreeRead =
 
 /** Every read the hook makes, answered empty but for the plan's one task block, the reader's
  *  login and `comments`. The `held` read stays out until its `until` settles, and then answers
- *  as it would have. */
+ *  as it would have. `answerNames` is handed the names read's option too, which the tree's own
+ *  read sends (`cited: "include"`). */
 function stubTreeReads(
-  answerNames: (refs: readonly string[]) => Promise<{
-    targets: ReferenceTarget[];
+  answerNames: (
+    refs: readonly string[],
+    options?: { readonly cited?: "include" }
+  ) => Promise<{
+    targets: CitedReferenceTarget[];
   }>,
   {
     asks = [],
@@ -456,6 +460,37 @@ function namedTargets(refs: readonly string[]): { targets: ReferenceTarget[] } {
         ref,
       })
     ),
+  };
+}
+
+/** The plan task as the batched name read answers it with `words` its words: its name the
+ *  block's stored excerpt, its tree the words. */
+function taskTarget(target: ReferenceTarget, words: string): ReferenceTarget {
+  return {
+    ...target,
+    name: `:::plan_task{#t1}\n${words}\n:::`,
+    text_tree: {
+      content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
+      type: "doc",
+    },
+  };
+}
+
+/** What the batched name read answers for `refs` under `options`, as the server answers it: each
+ *  of `refs` as `named` makes it of `namedTargets`' member, and under `cited: "include"`, where
+ *  `refs` holds the plan task, whose words cite `cites`, then one member for each of those `refs`
+ *  holds not, made the same way and marked cited. */
+function citingAnswer(
+  refs: readonly string[],
+  options: { readonly cited?: "include" } | undefined,
+  cites: readonly string[],
+  named: (target: ReferenceTarget) => ReferenceTarget
+): { targets: CitedReferenceTarget[] } {
+  const members: CitedReferenceTarget[] = namedTargets(refs).targets.map(named);
+  if (options?.cited !== "include" || !refs.includes(TASK_REF)) return { targets: members };
+  const added = namedTargets(cites.filter((cited) => !refs.includes(cited))).targets;
+  return {
+    targets: [...members, ...added.map((target) => ({ ...named(target), cited: true as const }))],
   };
 }
 
@@ -1113,31 +1148,18 @@ test("Spec keeps a wordless requirement's full words, citations and document chi
 });
 
 // A plan task has no words until the names read answers, so what its words cite is in no address
-// that read was given. One more read names those addresses alone, once the first has answered,
-// and the page publishes its answer too.
-test("what a plan task's words cite is named by one more read", async () => {
+// that read was given. The read is asked under cited=include, so its answer names those addresses
+// too, and the page publishes that name with no second names read.
+test("what a plan task's words cite is named by the one names read", async () => {
   const cited = "dispatch://CORE-7";
   const words = `Draw the tree as ${cited} asks.`;
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    return {
-      targets: namedTargets(refs).targets.map((target) => {
-        if (target.ref === TASK_REF) {
-          return {
-            ...target,
-            name: `:::plan_task{#t1}\n${words}\n:::`,
-            text_tree: {
-              content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-              type: "doc",
-            },
-          };
-        }
-        return target.ref === cited
-          ? { ...target, kind: "issue", name: "The cited issue" }
-          : target;
-      }),
-    };
+  const asked: (readonly [readonly string[], unknown])[] = [];
+  const stubs = stubTreeReads(async (refs, options) => {
+    asked.push([[...refs], options]);
+    return citingAnswer(refs, options, [cited], (target) => {
+      if (target.ref === TASK_REF) return taskTarget(target, words);
+      return target.ref === cited ? { ...target, kind: "issue", name: "The cited issue" } : target;
+    });
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -1154,41 +1176,31 @@ test("what a plan task's words cite is named by one more read", async () => {
       { wrapper }
     );
     await waitFor(() => expect(view.result.current).toBe("The cited issue"));
-    expect(asked).toHaveLength(2);
-    expect(asked[0]).toContain(TASK_REF);
-    expect(asked[1]).toEqual([cited]);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(asked, "a second names read was sent for what the task's words cite").toHaveLength(1);
+    expect(asked[0]?.[0]).toContain(TASK_REF);
+    expect(asked[0]?.[0]).not.toContain(cited);
+    expect(asked[0]?.[1]).toEqual({ cited: "include" });
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
   }
 });
 
-// Once nothing is left for the second read to name - an address only a plan task's words cited
-// is cited by a comment too, so the first read names it - the second read's query is disabled,
-// and it would hold its last answer as placeholder for good. The name the page publishes for
-// that address is the first read's newer one, never that older answer.
-test("once the second read has nothing left to name, the first read's newer names stand", async () => {
+// An address only a plan task's words cited, which the names read answered cited, comes to be
+// cited by a comment too, so the tree's own set holds it and the read of that set names it as one
+// of its own. The name the page publishes for it is that read's newer one, never the older answer.
+test("once a comment cites what only a plan task's words cited, the names read's newer name stands", async () => {
   const cited = "dispatch://CORE-7";
   const words = `Draw the tree as ${cited} asks.`;
   let title = "The cited issue";
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    return {
-      targets: namedTargets(refs).targets.map((target) => {
-        if (target.ref === TASK_REF) {
-          return {
-            ...target,
-            name: `:::plan_task{#t1}\n${words}\n:::`,
-            text_tree: {
-              content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-              type: "doc",
-            },
-          };
-        }
-        return target.ref === cited ? { ...target, kind: "issue", name: title } : target;
-      }),
-    };
+  const asked: (readonly [readonly string[], unknown])[] = [];
+  const stubs = stubTreeReads(async (refs, options) => {
+    asked.push([[...refs], options]);
+    return citingAnswer(refs, options, [cited], (target) => {
+      if (target.ref === TASK_REF) return taskTarget(target, words);
+      return target.ref === cited ? { ...target, kind: "issue", name: title } : target;
+    });
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -1204,20 +1216,23 @@ test("once the second read has nothing left to name, the first read's newer name
       },
       { wrapper }
     );
-    // The first round: only the plan task's words cite the issue, so the second read names it.
+    // The first round: only the plan task's words cite the issue, so the read names it cited.
     await waitFor(() => expect(view.result.current).toBe("The cited issue"));
-    expect(asked[1]).toEqual([cited]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.[0]).not.toContain(cited);
 
     // The issue is renamed, and a comment citing it arrives: the tree's own addresses hold it
-    // now, so the first read names it and nothing is left for the second.
+    // now, so the read of the tree's new set names it as one of its own.
     title = "The cited issue, renamed";
     await act(async () => {
       client.setQueryData(["comments", KEY], [{ ...comment, body: `Read ${cited} again.` }]);
       await Promise.resolve();
     });
     await waitFor(() => expect(view.result.current).toBe("The cited issue, renamed"));
-    expect(asked).toHaveLength(3);
-    expect(asked[2]).toContain(cited);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]?.[0]).toContain(cited);
+    expect(asked[1]?.[1]).toEqual({ cited: "include" });
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
@@ -1225,34 +1240,21 @@ test("once the second read has nothing left to name, the first read's newer name
 });
 
 // A published name stands in for the one a link beside the tree would read of its own
-// (`useKnownReferenceName`), and the feed refreshes only a names read whose key holds the address,
-// so the page publishes a name only for an address one of its reads asks for now. A plan task's
-// words cite an issue, which the one more read names. The task is reworded to cite nothing, and
-// a comment arriving reads the tree's new set: nothing is left for the one more read to name, its
-// query is disabled and never answers again, and the name it gave goes.
+// (`useKnownReferenceName`), so the page publishes a name only for an address its reads name now.
+// A plan task's words cite an issue, which the names read names cited. The task is reworded to
+// cite nothing, and a comment arriving reads the tree's new set, whose answer cites nothing: the
+// name the earlier answer gave goes.
 test("once a plan task's words stop citing an address, the page publishes no name for it", async () => {
   const cited = "dispatch://CORE-7";
   let words = `Draw the tree as ${cited} asks.`;
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    return {
-      targets: namedTargets(refs).targets.map((target) => {
-        if (target.ref === TASK_REF) {
-          return {
-            ...target,
-            name: `:::plan_task{#t1}\n${words}\n:::`,
-            text_tree: {
-              content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-              type: "doc",
-            },
-          };
-        }
-        return target.ref === cited
-          ? { ...target, kind: "issue", name: "The cited issue" }
-          : target;
-      }),
-    };
+  const asked: (readonly [readonly string[], unknown])[] = [];
+  const stubs = stubTreeReads(async (refs, options) => {
+    asked.push([[...refs], options]);
+    const cites = words.includes(cited) ? [cited] : [];
+    return citingAnswer(refs, options, cites, (target) => {
+      if (target.ref === TASK_REF) return taskTarget(target, words);
+      return target.ref === cited ? { ...target, kind: "issue", name: "The cited issue" } : target;
+    });
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -1269,10 +1271,10 @@ test("once a plan task's words stop citing an address, the page publishes no nam
       { wrapper }
     );
     await waitFor(() => expect(view.result.current).toBe("The cited issue"));
-    expect(asked[1]).toEqual([cited]);
+    expect(asked).toHaveLength(1);
 
-    // The task is reworded to cite nothing, and a comment arrives: the first read of the tree's
-    // new set answers the new words.
+    // The task is reworded to cite nothing, and a comment arrives: the read of the tree's new set
+    // answers the new words, and cites nothing.
     words = "Draw the tree from one read.";
     await act(async () => {
       client.setQueryData(["comments", KEY], [comment]);
@@ -1280,46 +1282,33 @@ test("once a plan task's words stop citing an address, the page publishes no nam
     });
     await waitFor(() => expect(view.result.current).toBeUndefined());
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(asked).toHaveLength(3);
-    expect(asked[2]).toContain(TASK_REF);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]?.[0]).toContain(TASK_REF);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
   }
 });
 
-// The same for the one more read, of what a plan task's words cite: the task's words come to cite
-// one issue more, and the read of the two issues fails. The name that read gave before stands,
-// beside the first read's names, while the view says the read failed; a read under that key that
-// succeeds names the second issue too, and nothing has failed any more.
-test("one more read that fails for words that cite more keeps the names it gave, and says it failed", async () => {
+// What a plan task's words cite, named cited, keeps its name while the read of a grown set fails:
+// the task's words come to cite one issue more, and the read of the tree's new set fails. The name
+// the earlier answer gave stands, while the view says the read failed; a read under that key that
+// succeeds names the second issue too, still in one read, and nothing has failed any more.
+test("a names read that fails for words that cite more keeps the cited names it gave, and says it failed", async () => {
   const cited = "dispatch://CORE-7";
   const added = "dispatch://CORE-8";
   let words = `Draw the tree as ${cited} asks.`;
   let failing = false;
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    // The one more read names only what the task's words cite, so it never names the task.
-    if (failing && !refs.includes(TASK_REF)) throw new Error("the names read failed");
-    return {
-      targets: namedTargets(refs).targets.map((target) => {
-        if (target.ref === TASK_REF) {
-          return {
-            ...target,
-            name: `:::plan_task{#t1}\n${words}\n:::`,
-            text_tree: {
-              content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-              type: "doc",
-            },
-          };
-        }
-        if (target.ref === cited) return { ...target, kind: "issue", name: "The cited issue" };
-        return target.ref === added
-          ? { ...target, kind: "issue", name: "The added issue" }
-          : target;
-      }),
-    };
+  const asked: (readonly [readonly string[], unknown])[] = [];
+  const stubs = stubTreeReads(async (refs, options) => {
+    asked.push([[...refs], options]);
+    if (failing) throw new Error("the names read failed");
+    const cites = words.includes(added) ? [cited, added] : [cited];
+    return citingAnswer(refs, options, cites, (target) => {
+      if (target.ref === TASK_REF) return taskTarget(target, words);
+      if (target.ref === cited) return { ...target, kind: "issue", name: "The cited issue" };
+      return target.ref === added ? { ...target, kind: "issue", name: "The added issue" } : target;
+    });
   });
   // No retry: the read under the new key fails on its first attempt.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1337,11 +1326,11 @@ test("one more read that fails for words that cite more keeps the names it gave,
       { wrapper }
     );
     await waitFor(() => expect(view.result.current.names).toEqual(["The cited issue", undefined]));
-    expect(asked.at(-1)).toEqual([cited]);
+    expect(asked).toHaveLength(1);
     expect(view.result.current.tree.namesFailure).toBeUndefined();
 
-    // The task's words come to cite the second issue too, which the first read of a tree that
-    // grew by a comment answers; the one more read, of both issues, fails.
+    // The task's words come to cite the second issue too, and the read of the tree that grew by a
+    // comment fails.
     words = `Draw the tree as ${cited} and ${added} ask.`;
     failing = true;
     await act(async () => {
@@ -1349,7 +1338,8 @@ test("one more read that fails for words that cite more keeps the names it gave,
       await Promise.resolve();
     });
     await waitFor(() => expect(view.result.current.tree.namesFailure).toBeDefined());
-    expect(asked.at(-1)).toEqual([cited, added]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]?.[0]).toContain(TASK_REF);
     expect(view.result.current.names).toEqual(["The cited issue", undefined]);
 
     // The failed read is read again, and this time it answers.
@@ -1361,163 +1351,9 @@ test("one more read that fails for words that cite more keeps the names it gave,
       expect(view.result.current.names).toEqual(["The cited issue", "The added issue"])
     );
     expect(view.result.current.tree.namesFailure).toBeUndefined();
-    view.unmount();
-  } finally {
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
-
-// The names' line stands for the one more read alone where that read fails and the first holds:
-// it counts that read's failures, says it runs again while it does, and its Retry asks that read
-// again and not the first. Once that read answers, nothing has failed any more.
-test("one more read that fails while the first holds says so, and its Retry asks that read again", async () => {
-  const cited = "dispatch://CORE-7";
-  const words = `Draw the tree as ${cited} asks.`;
-  let failing = true;
-  // Where set, the one more read stays out until it settles.
-  let out: Promise<void> | undefined;
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    // The one more read names only what the task's words cite, so it never names the task.
-    if (!refs.includes(TASK_REF)) {
-      await out;
-      if (failing) throw new Error("the names read failed");
-    }
-    return {
-      targets: namedTargets(refs).targets.map((target) => {
-        if (target.ref === TASK_REF) {
-          return {
-            ...target,
-            name: `:::plan_task{#t1}\n${words}\n:::`,
-            text_tree: {
-              content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-              type: "doc",
-            },
-          };
-        }
-        return target.ref === cited
-          ? { ...target, kind: "issue", name: "The cited issue" }
-          : target;
-      }),
-    };
-  });
-  // No retry: the one more read fails on its first attempt.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>
-      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
-    </QueryClientProvider>
-  );
-  try {
-    const view = renderHook(
-      () => {
-        const tree = useIssueTree(issue);
-        return { name: useKnownReferenceName(cited), tree };
-      },
-      { wrapper }
-    );
-    await waitFor(() => expect(view.result.current.tree.namesFailure).toBeDefined());
-    expect(asked, "the first read was not read once, and the one more read after it").toHaveLength(
-      2
-    );
-    expect(asked[1]).toEqual([cited]);
-    expect(view.result.current.tree.namesFailure?.failure).toBe(1);
-    expect(view.result.current.tree.namesFailure?.retrying).toBe(false);
-    expect(view.result.current.name).toBeUndefined();
-
-    // Its Retry reads the one more read again, and the first not: while that read is out the
-    // names still stand failed, busy.
-    failing = false;
-    const again = Promise.withResolvers<void>();
-    out = again.promise;
-    await act(async () => view.result.current.tree.namesFailure?.retry());
-    await waitFor(() => expect(view.result.current.tree.namesFailure?.retrying).toBe(true));
-    expect(view.result.current.tree.namesFailure?.failure).toBe(1);
-    expect(asked, "the Retry read other than the one more read again").toEqual([
-      asked[0],
-      [cited],
-      [cited],
-    ]);
-    out = undefined;
-    await act(async () => again.resolve());
-    await waitFor(() => expect(view.result.current.tree.namesFailure).toBeUndefined());
-    expect(view.result.current.name).toBe("The cited issue");
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(asked).toHaveLength(3);
-    view.unmount();
-  } finally {
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
-
-// The one more read's kept answer stands only for what it is asked for now. A plan task's words
-// cite two issues, which the one more read names. Then the first issue is renamed and a comment
-// cites it, so the first read names it now, with its new name; the one more read is asked for the
-// second issue alone, and that read fails. Its kept answer still holds the first issue's old name,
-// which must not stand over the first read's newer one.
-test("a failed one more read's kept answer stands over no name the first read now gives", async () => {
-  const cited = "dispatch://CORE-7";
-  const added = "dispatch://CORE-8";
-  const words = `Draw the tree as ${cited} and ${added} ask.`;
-  let title = "The cited issue";
-  let failing = false;
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    // The one more read names only what the task's words cite, so it never names the task.
-    if (failing && !refs.includes(TASK_REF)) throw new Error("the names read failed");
-    return {
-      targets: namedTargets(refs).targets.map((target) => {
-        if (target.ref === TASK_REF) {
-          return {
-            ...target,
-            name: `:::plan_task{#t1}\n${words}\n:::`,
-            text_tree: {
-              content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-              type: "doc",
-            },
-          };
-        }
-        if (target.ref === cited) return { ...target, kind: "issue", name: title };
-        return target.ref === added
-          ? { ...target, kind: "issue", name: "The added issue" }
-          : target;
-      }),
-    };
-  });
-  // No retry: the one more read under its new key fails on its first attempt.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>
-      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
-    </QueryClientProvider>
-  );
-  try {
-    const view = renderHook(
-      () => {
-        const tree = useIssueTree(issue);
-        return { names: [useKnownReferenceName(cited), useKnownReferenceName(added)], tree };
-      },
-      { wrapper }
-    );
-    await waitFor(() =>
-      expect(view.result.current.names).toEqual(["The cited issue", "The added issue"])
-    );
-    expect(asked.at(-1)).toEqual([cited, added]);
-
-    // The first issue is renamed and a comment cites it: the first read names it now, and the
-    // one more read, of the second issue alone, fails.
-    title = "The cited issue, renamed";
-    failing = true;
-    await act(async () => {
-      client.setQueryData(["comments", KEY], [{ ...comment, body: `Read ${cited} again.` }]);
-      await Promise.resolve();
-    });
-    await waitFor(() => expect(view.result.current.tree.namesFailure).toBeDefined());
-    expect(asked.some((refs) => refs.length === 1 && refs[0] === added)).toBe(true);
-    await waitFor(() =>
-      expect(view.result.current.names).toEqual(["The cited issue, renamed", "The added issue"])
-    );
+    expect(asked[2]?.[0]).toEqual(asked[1]?.[0]);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();

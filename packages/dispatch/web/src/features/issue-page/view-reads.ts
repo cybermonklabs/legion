@@ -21,7 +21,6 @@ import {
   issueResultsQuery,
   issueResultsViewQuery,
   myRepliesOwnerQuery,
-  referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
@@ -51,6 +50,7 @@ import {
   sends,
   type TreeAnswers,
   treeDocumentIds,
+  treeNamesQuery,
   unnamedTree,
 } from "./useIssueTree";
 
@@ -508,8 +508,9 @@ export function useViewPress(issue: PageIssue): (to: Preset) => void {
           view,
           cachedAnswers(queryClient, issue, view, actChecks)
         );
+        // The tree's own names read, cited=include and all (`treeNamesQuery`), under its key.
         if (refs.length > 0) {
-          void queryClient.prefetchQuery({ ...referenceTargetsQuery(refs), ...EVENT_FRESH });
+          void queryClient.prefetchQuery({ ...treeNamesQuery(refs), ...EVENT_FRESH });
         }
         if (to !== "conversation" && to !== "decisions") return;
         // Only a drawn thread mark reads the owner's replies, with the same initial fold that

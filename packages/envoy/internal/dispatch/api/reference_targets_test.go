@@ -580,3 +580,54 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		deleteMarked("the blocks alone", blocks[index], member, editedAt[2*index+1], deletedAt[2*index+1])
 	}
 }
+
+// Under cited=include an answer carries at most referenceTargetsCitedMax members that its blocks
+// cite. A requirement whose words cite that many addresses no ref names, of issues nobody holds,
+// is answered with each of them after itself, in the order its words write them, each of kind
+// issue, gone and marked cited, and itself unmarked. One whose words cite one more is refused 400
+// CAP_EXCEEDED naming the count and the cap, so no address it cites is dropped in silence.
+func TestReferenceTargetsCitedRefuseAnAnswerPastTheCitedCap(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	cites := func(count int) []string {
+		addresses := make([]string, count)
+		for index := range addresses {
+			addresses[index] = "dispatch://CORE-" + strconv.Itoa(1000+index)
+		}
+		return addresses
+	}
+	atCap, pastCap := cites(referenceTargetsCitedMax), cites(referenceTargetsCitedMax+1)
+	issue := createSpecIssue(t, handler, "CORE",
+		":::requirement{#at-cap}\nIt cites "+strings.Join(atCap, " ")+".\n:::\n\n"+
+			":::requirement{#past-cap}\nIt cites "+strings.Join(pastCap, " ")+".\n:::\n")
+	read := func(block string) *httptest.ResponseRecorder {
+		t.Helper()
+		target := referenceTargetsOf("dispatch://"+issue.Key+"/spec#b-"+block) + "&cited=include"
+		return listRead(t, handler, target, listReadOptions{trees: true})
+	}
+
+	at := read("at-cap")
+	if at.Code != http.StatusOK {
+		t.Fatalf("a block citing %d addresses answered status=%d body=%s, want 200", referenceTargetsCitedMax, at.Code, at.Body.String())
+	}
+	members := decodeBody[referenceTargetsCited](t, at).Targets
+	if len(members) != 1+referenceTargetsCitedMax || members[0].Cited || members[0].Kind != "block" {
+		t.Fatalf("a block citing %d addresses answered %d members, the first %+v: want the block unmarked and then each address",
+			referenceTargetsCitedMax, len(members), members[0])
+	}
+	for index, address := range atCap {
+		if member := members[index+1]; member.Ref != address || !member.Cited || !member.Gone || member.Kind != "issue" {
+			t.Fatalf("cited member %d is %+v, want %s of kind issue, gone and cited", index, member, address)
+		}
+	}
+
+	past := read("past-cap")
+	count := strconv.Itoa(referenceTargetsCitedMax + 1)
+	want := "cite " + count + " addresses no ref names, 1 over the " + strconv.Itoa(referenceTargetsCitedMax)
+	if past.Code != http.StatusBadRequest || !strings.Contains(past.Body.String(), `"code":"CAP_EXCEEDED"`) ||
+		!strings.Contains(past.Body.String(), want) {
+		t.Fatalf("a block citing %s addresses answered status=%d body=%s, want 400 CAP_EXCEEDED naming %q",
+			count, past.Code, past.Body.String(), want)
+	}
+}

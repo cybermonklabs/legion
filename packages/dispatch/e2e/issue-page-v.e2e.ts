@@ -27,7 +27,7 @@ import {
   recordCheckResult,
   retractCheckResult,
 } from "./api";
-import { namesPath } from "./first-load-fixture";
+import { treeNamesPath } from "./first-load-fixture";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -876,9 +876,9 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         `GET /api/v1/issues/${seeded.key}/asks?state=all&words=none`,
         `GET /api/v1/issues/${seeded.key}/coverage?words=none`,
         // LatestResult's Author uses useAgentText's cached titles; it mounts no AgentName read.
-        // A check row that holds its own words asks no name of itself (`omitOwnChecks`).
-        `GET ${namesPath([`dispatch://${seeded.key}`, ...statements.map((statement) => statement.ref)])}`,
-        `GET ${namesPath([`dispatch://${seeded.key}/artifact/${seeded.documents.cited}`])}`,
+        // A check row that holds its own words asks no name of itself (`omitOwnChecks`). The one
+        // names read, under cited=include, names the document the requirements' words cite too.
+        `GET ${treeNamesPath([`dispatch://${seeded.key}`, ...statements.map((statement) => statement.ref)])}`,
       ].sort()
     );
 

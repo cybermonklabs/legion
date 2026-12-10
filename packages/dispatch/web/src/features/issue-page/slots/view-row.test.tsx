@@ -9,11 +9,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { api } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
-import {
-  issueAsksWithoutWordsQuery,
-  issueResultsViewQuery,
-  referenceTargetsQuery,
-} from "../../../api/queries";
+import { issueAsksWithoutWordsQuery, issueResultsViewQuery } from "../../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type {
   ArtifactBlock,
@@ -496,45 +492,51 @@ test("under a words filter the view row keeps drawing its counts while the names
   }
 });
 
-// The one more names read names only what a block's words cite, and gives no node its words, so
-// a step's words are held once the first names read has answered. A step whose words matched
-// `?q=` and cited an address nothing else names left the row drawing no count until the one more
-// read, of that address, answered, and none for good while it stood failed.
-test("under a words filter the view row draws Plan's count while the one more names read stands failed", async () => {
+// A step's words come from the names read, and what they cite is named in that same read, under
+// cited=include, so a step whose words match `?q=` and cite an address nothing else names is
+// counted once that one read has answered, and no second names read is sent for the address.
+test("under a words filter the view row draws Plan's count from the one names read, which names what the step's words cite too", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
   const cited = "dispatch://CORE-7";
-  // The first names read names the step, whose words cite an issue nothing else names; the one
-  // more read, of that issue alone, fails.
-  reads.names.mockImplementation(async (refs: readonly string[]) => {
-    if (!refs.includes(STEP)) throw new Error("the one more names read failed");
-    return {
-      targets: [
-        {
-          gone: false,
-          kind: "block",
-          name: `Hang the lanterns first, as ${cited} asks.`,
-          ref: STEP,
-        },
-      ],
-    } as never;
-  });
+  // The names read names the step, whose words cite an issue nothing else names, and under
+  // cited=include that issue too, marked cited.
+  reads.names.mockImplementation(
+    async (_refs: readonly string[], options?: { readonly cited?: "include" }) =>
+      ({
+        targets: [
+          {
+            gone: false,
+            kind: "block",
+            name: `Hang the lanterns first, as ${cited} asks.`,
+            ref: STEP,
+          },
+          ...(options?.cited === "include"
+            ? [{ cited: true, gone: false, kind: "issue", name: "The cited issue", ref: cited }]
+            : []),
+        ],
+      }) as never
+  );
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
     await waitFor(() =>
       expect(
-        client.getQueryState(referenceTargetsQuery([cited]).queryKey)?.status,
-        "the one more names read, of the issue the step's words cite, did not fail"
-      ).toBe("error")
-    );
-    await waitFor(() =>
-      expect(
         drawnCounts(view.container).plan,
-        "Plan did not count the step its words match with the one more names read failed"
+        "Plan did not count the step its words match once the names read answered"
       ).toBe("1")
     );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    // The tree's names read, the one that names the step, is read once and under cited=include.
+    expect(
+      reads.names.mock.calls.filter(([refs]) => refs.includes(STEP)),
+      "the step's names were not read once, under cited=include"
+    ).toEqual([[expect.arrayContaining([STEP]), { cited: "include" }]]);
+    expect(
+      reads.names.mock.calls.some(([refs]) => refs.includes(cited)),
+      "a names read was sent for the issue the step's words cite"
+    ).toBe(false);
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -560,7 +562,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
   try {
     await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
     expect(reads.names.mock.calls, "the names read named more than the issue's own key").toEqual([
-      [[own]],
+      [[own], { cited: "include" }],
     ]);
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});

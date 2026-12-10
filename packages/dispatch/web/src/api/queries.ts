@@ -1,3 +1,4 @@
+import type { CitedReferenceTarget } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
@@ -19,6 +20,7 @@ import {
   isGitHubTokenUnavailable,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
+  type ReferenceTargetsOptions,
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
@@ -31,7 +33,6 @@ import type {
   IssueDetails,
   LegionIssueResponse,
   MyRepliesResponse,
-  ReferenceTarget,
 } from "./types";
 
 /** The signed-in principal (`/auth/whoami`). One key shared by every surface that reads it; it
@@ -303,9 +304,11 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-/** What a names read (`referenceTargetsQuery`) holds: one member per address it names. */
+/** What a names read (`referenceTargetsQuery`) holds: one member per address it names, and under
+ *  `cited: "include"` one more for each address their blocks cite that it names not, marked
+ *  `cited` (`CitedReferenceTarget`); a read without the option holds no mark. */
 export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
+  readonly targets: readonly CitedReferenceTarget[];
 }
 
 /** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
@@ -322,15 +325,27 @@ export interface ReferenceTargetsAnswer {
  *  for the request line (`REFERENCE_TARGETS_MAX_QUERY_CHARS`), which a full batch of comment or
  *  message addresses passes. A set inside both bounds is one request. The batches are built
  *  when the query runs, not when its options are made.
- */
-export const referenceTargetsQuery = (refs: readonly string[]) => {
+ *
+ *  With `options` (`cited: "include"`) each batch also answers what its blocks cite, and the key
+ *  names the option after the set, so such a read never shares an answer with a read of the same
+ *  set without it, and every rule that refreshes a names read by its prefix and its set
+ *  (`["reference-targets", <addresses>]`) refreshes it too. */
+export const referenceTargetsQuery = (
+  refs: readonly string[],
+  options?: ReferenceTargetsOptions
+) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
     enabled: named.length > 0,
-    queryKey: ["reference-targets", named],
+    queryKey:
+      options === undefined ? ["reference-targets", named] : ["reference-targets", named, options],
     queryFn: async (): Promise<ReferenceTargetsAnswer> => {
       const answers = await Promise.all(
-        referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
+        referenceTargetBatches(named).map((batch) =>
+          options === undefined
+            ? api.getReferenceTargets(batch)
+            : api.getReferenceTargets(batch, options)
+        )
       );
       return { targets: answers.flatMap((answer) => answer.targets ?? []) };
     },
