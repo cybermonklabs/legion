@@ -2099,23 +2099,39 @@ func TestAPreInvalidationFullReadPublishesNoRoleFreshness(t *testing.T) {
 }
 
 // disconnectRoleWatcher reports a disconnect to rig's role claim watcher and has it rewatch in
-// the background, so its read count moves once the overtaken comparison has let its locks go.
+// the background (rewatchInBackground), so its read count moves once the overtaken comparison has
+// let its locks go. It runs inside the comparison (roleCheckSeams.compared), on the test's
+// goroutine, and waits for nothing there.
 func disconnectRoleWatcher(t *testing.T, rig *repairRig) {
 	rig.reg.roleWatcher.Disconnected()
-	go rewatchRoleWatcher(t, rig)
+	rewatchInBackground(t, rig)
 }
 
 // rewatchRoleWatcher moves rig's role claim watcher with a Rewatch. Its install waits for the
 // role copy's mutex, which an equal comparison holds while it publishes, so it runs in the
-// background and returns once the watcher's generation has moved.
+// background (rewatchInBackground), and rewatchRoleWatcher returns once the watcher's generation
+// has moved.
 func rewatchRoleWatcher(t *testing.T, rig *repairRig) {
 	generation := rig.reg.roleWatcher.ReadPoint().Generation
+	rewatchInBackground(t, rig)
+	waitFor(t, func() bool { return rig.reg.roleWatcher.ReadPoint().Generation != generation })
+}
+
+// rewatchInBackground starts a Rewatch of rig's role claim watcher on a goroutine of its own, which
+// reports a Rewatch that fails to the test, and has the test's end wait for that Rewatch to return
+// (testwait.Receive) before the cleanups registered ahead of this one run: cleanups run last
+// registered first, so the rig's, which close its bus client, do not close it under a Rewatch
+// still making its watch.
+func rewatchInBackground(t *testing.T, rig *repairRig) {
+	t.Helper()
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := rig.reg.roleWatcher.Rewatch(context.Background(), rig.conn); err != nil {
 			t.Errorf("the rewatch: %v", err)
 		}
 	}()
-	waitFor(t, func() bool { return rig.reg.roleWatcher.ReadPoint().Generation != generation })
+	t.Cleanup(func() { testwait.Receive(t, "the background rewatch of the role claim watcher to return", done) })
 }
 
 // A local release during the comparison is no difference even when the entry's fence is gone:
