@@ -397,26 +397,19 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 	}
 }
 
-// The lease holder's correction of a fresh-mode current judges the current as the nats package
-// types it (correctFreshDurable, jetstreamInfo), which carries no pause_until, so the update it
-// sends carries none. nats-server sets an existing consumer's pause back to its own on every
-// update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go :12678-12680), so the
-// correction leaves a pause an operator set on the current where it stands. The control is the
-// drift the correction repairs, a max deliver of 5, which shows that the correction sent an update.
+// The lease holder's correction of a fresh-mode current that has drifted leaves a pause on that
+// current where it stands. The holder judges the current as the nats package types it
+// (correctFreshDurable, jetstreamConfig), which carries no pause_until, so the update it sends to
+// the paused consumer carries none; nats-server sets an existing consumer's pause back to its own
+// on every update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go :12678-12680). The
+// control is the drift the correction repairs, a max deliver of 5, made before the pause, which
+// shows that the correction sent an update to the paused consumer.
 func TestTheHoldersFreshCorrectionKeepsAPauseOnTheCurrent(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
 	ctx := context.Background()
 	r.bind(t)
 	current := r.current(t)
-	js, err := jetstream.New(r.conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pauseUntil := time.Now().Add(time.Hour).UTC()
-	if _, err := js.PauseConsumer(ctx, bus.Stream, current, pauseUntil); err != nil {
-		t.Fatalf("pause %s: %v", current, err)
-	}
 	legacy, err := r.conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
@@ -429,6 +422,14 @@ func TestTheHoldersFreshCorrectionKeepsAPauseOnTheCurrent(t *testing.T) {
 	config.MaxDeliver = 5
 	if _, err := legacy.UpdateConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("drift %s's max deliver: %v", current, err)
+	}
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauseUntil := time.Now().Add(time.Hour).UTC()
+	if _, err := js.PauseConsumer(ctx, bus.Stream, current, pauseUntil); err != nil {
+		t.Fatalf("pause %s: %v", current, err)
 	}
 	info, err := listenerDurable(ctx, r.client, r.durable)
 	if err != nil || info == nil || info.Name != current || info.Config.MaxDeliver != 5 {

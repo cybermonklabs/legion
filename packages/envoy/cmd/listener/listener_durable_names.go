@@ -231,20 +231,6 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	return &out, nil
 }
 
-// jetstreamInfo is info as nats.go's jetstream package types it, natsInfo's other way, which the
-// fresh correction judges (correctFreshCurrent): every setting the nats package carries is kept.
-func jetstreamInfo(info *nats.ConsumerInfo) (*jetstream.ConsumerInfo, error) {
-	var out jetstream.ConsumerInfo
-	data, err := json.Marshal(info)
-	if err == nil {
-		err = json.Unmarshal(data, &out)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("listener durable %s's info as the jetstream package types it: %w", info.Name, err)
-	}
-	return &out, nil
-}
-
 // ensureFreshDurable is the fresh mode's create of the durable (correctFreshDurable, when the lease
 // holder reads no current): the durable's current through its record, brought in place to the whole
 // configuration the durable's create gives, or a fresh <durable>~<random> at the record's start,
@@ -311,41 +297,46 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string)
 	if err != nil {
 		return "", err
 	}
-	if _, err := correctFreshCurrent(ctx, client, durable, info); err != nil {
+	if _, err := correctFreshCurrent(ctx, client, durable, info.Config); err != nil {
 		return "", err
 	}
 	return current, nil
 }
 
-// correctFreshCurrent brings current, a consumer of the listener's durable named durable as the
-// server answered it, in place to the whole configuration the durable's create gives
-// (durableCreateConfig), by the update bus.CorrectedConfig gives, made only when something drifted,
-// and reports whether it made one. Both fresh-mode corrections use it: ensureFreshDurable's of a
-// current it selected, and correctFreshDurable's of the current the lease holder read.
-func correctFreshCurrent(ctx context.Context, client *bus.Client, durable string, current *jetstream.ConsumerInfo) (bool, error) {
-	create, err := jetstreamConfig(durableCreateConfig(client, current.Name, durable))
+// correctFreshCurrent brings current, the configuration of a consumer of the listener's durable
+// named durable, in place to the whole configuration the durable's create gives
+// (durableCreateConfig, named by current.Durable), by the update bus.CorrectedConfig gives, made
+// only when something drifted, and reports whether it made one. Both fresh-mode corrections use
+// it: ensureFreshDurable's of a current it selected, read as the server answers it, and
+// correctFreshDurable's of the current the lease holder read, as nats.go's nats package types it
+// (jetstreamConfig). That second form lacks four settings the jetstream package reads, and none of
+// them changes what the correction does:
+//   - The pause reads as none on both sides of the comparison, so it is no drift, and an update
+//     that carries none changes no pause: nats-server sets an existing consumer's pause back to
+//     its own on every update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go
+//     :12678-12680; bus's settingFixed).
+//   - nats-server refuses a priority policy, priority groups and a pinned TTL on a push consumer
+//     (v2.15.1 consumer.go :999-1022), which every durable the listener receives is (Adopt
+//     refuses any other), so they are absent from every current.
+func correctFreshCurrent(ctx context.Context, client *bus.Client, durable string, current jetstream.ConsumerConfig) (bool, error) {
+	create, err := jetstreamConfig(durableCreateConfig(client, current.Durable, durable))
 	if err != nil {
 		return false, err
 	}
-	corrected, changed := bus.CorrectedConfig(current.Config, create)
+	corrected, changed := bus.CorrectedConfig(current, create)
 	if !changed {
 		return false, nil
 	}
-	return true, client.UpdateConsumer(ctx, corrected)
+	if err := client.UpdateConsumer(ctx, corrected); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // correctFreshDurable is correctListenerDurable in the fresh naming mode: with no current (info
 // nil) a create through the record (ensureFreshDurable), read back by the physical name it answers;
 // with one, correctFreshCurrent over info, the current as durableInfo read it, whose metadata names
-// the durable (ownedDurable), read back only when it was updated. info's nats package type is
-// judged as it is (jetstreamInfo), with no second read: of the settings it lacks against the
-// jetstream package's, the pause reads as none on both sides of the comparison, so it is no drift,
-// and an update that carries none changes no pause: nats-server sets an existing consumer's pause
-// back to its own on every update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go
-// :12678-12680; bus's settingFixed), so no correction unpauses a current. And nats-server refuses
-// a priority policy, priority groups and a pinned TTL on a push consumer (v2.15.1 consumer.go
-// :999-1022), which every durable the listener receives is (Adopt refuses any other), so they are
-// absent from every current.
+// the durable (ownedDurable), judged with no second read and read back only when it was updated.
 func correctFreshDurable(ctx context.Context, client *bus.Client, durable string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	name := ""
 	if info == nil {
@@ -355,13 +346,16 @@ func correctFreshDurable(ctx context.Context, client *bus.Client, durable string
 		}
 		name = physical
 	} else {
-		current, err := jetstreamInfo(info)
+		current, err := jetstreamConfig(info.Config)
 		if err != nil {
 			return nil, err
 		}
 		changed, err := correctFreshCurrent(ctx, client, durable, current)
-		if err != nil || !changed {
-			return info, err
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return info, nil
 		}
 		name = info.Name
 	}
