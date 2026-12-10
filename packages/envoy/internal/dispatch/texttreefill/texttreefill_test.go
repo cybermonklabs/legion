@@ -239,11 +239,15 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 // cannot see among them: a broadcast's body and a direct message's. Each text's stored tree is
 // the bytes a reader is served, in the mode the reader is shown it in - a body in the body mode,
 // which no latest-mode row of it stands beside, and every other text in the latest mode - so a
-// read of it after the pass copies them and parses nothing.
+// read of it after the pass copies them and parses nothing. The pass takes one row a batch, so it
+// crosses from each kind to the next at a batch's edge and reads every kind past a key, the
+// component's pair of a project and an id among them: nine rows, two of them asks, and a last batch
+// that finds none past the component.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
 	texts := seedOneOfEveryKind(t, database)
+	withFillBatch(t, 1)
 
 	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), unpaced())
 	if err != nil {
@@ -252,8 +256,9 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	if !done.finished {
 		t.Errorf("the pass did not finish; it took %d texts in %d batches", done.texts, done.batches)
 	}
-	if done.texts != len(texts) {
-		t.Errorf("the pass took %d texts, want the %d seeded", done.texts, len(texts))
+	if done.texts != len(texts) || done.rows != 9 || done.batches != 10 {
+		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 9 rows in 10 batches",
+			done.texts, done.rows, done.batches, len(texts))
 	}
 	for _, text := range texts {
 		mode := pmdoc.DisplayLatest
@@ -294,9 +299,10 @@ func seedBroadcasts(t *testing.T, database *store.Store, count int) []string {
 }
 
 // A pass that stops - a shutdown, a deploy, a pod replaced - starts again at the cursor its last
-// batch committed, and takes only the texts below it. Making the cursor's write the thing under
-// test is what the negative control turns off: a pass that stores its batch and leaves the cursor
-// where it was reads the whole corpus again on the next process.
+// batch committed, and takes only the texts past it. The cursor is the kind the batch reached and
+// the last key it stored of that kind, in the kind's key order. Making the cursor's write the thing
+// under test is what the negative control turns off: a pass that stores its batch and leaves the
+// cursor where it was reads the whole corpus again on the next process.
 func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -306,16 +312,27 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	version := pmdoc.DisplayTreeVersionNow()
 
 	// One batch, as far as a process that is stopped right after its first batch commits gets.
-	through, _, err := openCursor(ctx, fill, version)
+	at, err := openCursor(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
 	}
-	first, err := fillOneBatch(ctx, fill, texttrees.New(fill), version, through)
+	first, err := fillOneBatch(ctx, fill, texttrees.New(fill), version, at)
 	if err != nil {
 		t.Fatalf("take the first batch: %v", err)
 	}
-	if first.texts != 2 || first.last {
-		t.Fatalf("the first batch took %d texts and said last=%v, want 2 and false", first.texts, first.last)
+	if first.texts != 2 || first.next.done {
+		t.Fatalf("the first batch took %d texts and said done=%v, want 2 and false", first.texts, first.next.done)
+	}
+	var kind, after, second string
+	if err := database.Pool.QueryRow(ctx, `
+		select kind, after_id, (select id::text from broadcasts order by id offset 1 limit 1)
+		  from text_tree_rebuild where version = $1
+	`, version).Scan(&kind, &after, &second); err != nil {
+		t.Fatalf("read the cursor row: %v", err)
+	}
+	if kind != kindBroadcast || after != second {
+		t.Errorf("the cursor row reads kind %q after %q, want %q after %q, the second broadcast in key order",
+			kind, after, kindBroadcast, second)
 	}
 
 	// The process that comes back reads the cursor, not the clock.
@@ -327,8 +344,97 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 		t.Errorf("the pass after the restart did not finish")
 	}
 	if want := seeded - first.texts; done.texts != want {
-		t.Errorf("the pass after the restart took %d texts, want the %d below the cursor: it started again rather than resuming",
+		t.Errorf("the pass after the restart took %d texts, want the %d past the cursor: it started again rather than resuming",
 			done.texts, want)
+	}
+}
+
+// A pass reads only the rows written before its time bound, text_tree_rebuild.through: a row
+// written at or after it was stored by its write, or by a pass of the release before, which moves
+// the bound down past the rows it stores. Of six broadcasts, the three written after a bound set
+// between them get no tree from the pass, and the three before it do.
+func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	bodies := seedBroadcasts(t, database, 6)
+	version := pmdoc.DisplayTreeVersionNow()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_tree_rebuild (version, through) values ($1, now() - interval '3 minutes 30 seconds')
+	`, version); err != nil {
+		t.Fatalf("write the bound: %v", err)
+	}
+
+	done, err := fillVersion(ctx, fill, version, unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("fill under the bound: finished=%v, %v", done.finished, err)
+	}
+	for index, body := range bodies {
+		_, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body)
+		if before := index >= 3; held != before {
+			t.Errorf("broadcast %d, written %d minutes ago, has a tree: %v, want %v", index, index+1, held, before)
+		}
+	}
+}
+
+// planNodes is every node of an EXPLAIN (FORMAT JSON) plan, each as its fields.
+func planNodes(node map[string]any) []map[string]any {
+	nodes := []map[string]any{node}
+	children, _ := node["Plans"].([]any)
+	for _, child := range children {
+		if plan, ok := child.(map[string]any); ok {
+			nodes = append(nodes, planNodes(plan)...)
+		}
+	}
+	return nodes
+}
+
+// Each kind's batch reads its rows in the order of its table's primary key, from that key's
+// index, past the key the cursor holds, so a batch costs about the pages of the rows it takes
+// wherever the pass stands, where a read in another order would sort every row of the table under
+// the bound on every batch. Each statement is planned with sorts and sequential and bitmap scans
+// priced out (enable_sort, enable_seqscan and enable_bitmapscan off), so the plan holds a Sort only
+// where no index gives the order, and its scan of the table names the index that does: a plan with
+// a Sort, or whose scan of the table is not its primary key's index, is one whose batches read the
+// whole table.
+func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, source := range treeSources {
+		table := strings.Fields(source.from)[0]
+		for name, query := range map[string]string{"first": source.firstQuery, "after": source.afterQuery} {
+			args := []any{time.Now(), 1000}
+			if name == "after" {
+				args = append(source.afterArgs(cursor{through: time.Now(), owner: "TEST", id: "00000000-0000-4000-8000-000000000000"}), 1000)
+			}
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			if _, err := tx.Exec(ctx, `set local enable_sort = off; set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
+				t.Fatalf("price out the other plans: %v", err)
+			}
+			var plan []map[string]map[string]any
+			err = tx.QueryRow(ctx, `explain (format json) `+query, args...).Scan(&plan)
+			_ = tx.Rollback(ctx)
+			if err != nil {
+				t.Fatalf("explain the %s read of %q: %v", name, source.kind, err)
+			}
+			var scanned bool
+			for _, node := range planNodes(plan[0]["Plan"]) {
+				if node["Node Type"] == "Sort" {
+					t.Errorf("the %s read of %q sorts (%v): no index gives its order", name, source.kind, node["Sort Key"])
+				}
+				if node["Relation Name"] == table {
+					scanned = true
+					if index := node["Index Name"]; index != table+"_pkey" {
+						t.Errorf("the %s read of %q reads %s by %v, want its primary key's index %s_pkey", name, source.kind, table, index, table)
+					}
+				}
+			}
+			if !scanned {
+				t.Errorf("the %s read of %q has no scan of %s in its plan", name, source.kind, table)
+			}
+		}
 	}
 }
 
@@ -505,7 +611,7 @@ func TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft(t *testing.T) {
 
 // A pass stopped between two batches - the process stopped for DISPATCH_TEXT_TREE_FILL=off, a
 // deploy or a pod replaced - takes no batch after the rest it was stopped in, and the next pass
-// takes only the texts below the cursor the stopped one left.
+// takes only the texts past the cursor the stopped one left.
 func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -533,7 +639,7 @@ func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
 		t.Fatalf("the pass after the stop: %v", err)
 	}
 	if !again.finished || again.texts != 2 {
-		t.Errorf("the pass after the stop took %d texts and finished=%v, want the 2 below the cursor and true: it started again rather than resuming",
+		t.Errorf("the pass after the stop took %d texts and finished=%v, want the 2 past the cursor and true: it started again rather than resuming",
 			again.texts, again.finished)
 	}
 }
@@ -729,10 +835,9 @@ const (
 // after each batch as long as the batch ran (pacer). What is measured is a pass over a seeded
 // corpus of corpusMix's shape - every batch, every reading, every insert and every rest the real
 // pass makes - and what is extrapolated from it is the time the same pass takes over 140,622 texts
-// and 5.8 GB, by text and by byte, plus the candidate scans, which are the one cost that grows
-// with the corpus rather than with the batch: each batch reads every kind's head and then the rows
-// of its range, so the whole pass makes 2 * 140,622 / fillBatch such passes over the rows that
-// hold stored texts.
+// and 5.8 GB, by text and by byte, plus the count of the rows left, which is the one read that
+// grows with the corpus rather than with the batch: a batch reads its rows by key, but the pass
+// counts every row under its bound once as it begins (rowsLeft).
 //
 // Seeding a corpus of 5.8 GB to measure the same rate would take an hour of a CI run and a disk
 // to put it on; the rate per byte and per text is what the bound needs, and that is measured
@@ -753,18 +858,17 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 			done.texts, done.batches, done.finished, texts)
 	}
 
-	// One round of every kind's head over the seeded corpus, which is the cost a batch pays
-	// twice - once to choose its cut and once to take its range - however few texts it takes.
-	scanned := time.Now()
-	if _, err := headMoments(ctx, fill, time.Now()); err != nil {
-		t.Fatalf("time a candidate scan: %v", err)
+	// The count a pass makes as it begins, over the seeded corpus: every row of every kind under
+	// the bound, read once a pass however many batches follow.
+	counted := time.Now()
+	if _, err := rowsLeft(ctx, fill, cursor{through: time.Now()}); err != nil {
+		t.Fatalf("time the count of the rows left: %v", err)
 	}
-	scan := time.Since(scanned)
+	count := time.Duration(float64(time.Since(counted)) * corpusTexts / float64(texts))
 
 	byText := time.Duration(float64(elapsed) * corpusTexts / float64(texts))
 	byByte := time.Duration(float64(elapsed) * corpusBytes / float64(bytes))
-	scans := time.Duration(float64(scan)*corpusTexts/float64(texts)) * 2 * (corpusTexts/time.Duration(fillBatch) + 1)
-	projected := max(byText, byByte) + scans
+	projected := max(byText, byByte) + count
 
 	rows, trees, total, relation := tableSize(t, database)
 	if rows != texts {
@@ -776,9 +880,9 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 		float64(texts)/elapsed.Seconds(), float64(bytes)/elapsed.Seconds()/(1<<20))
 	t.Logf("text_trees after the pass: %d rows holding %d bytes of tree, %d bytes on disk in all, %d bytes of table",
 		rows, trees, total, relation)
-	t.Logf("extrapolated to %d texts and %.1f GB: %s by text, %s by byte, %s of candidate scans, %s in all",
+	t.Logf("extrapolated to %d texts and %.1f GB: %s by text, %s by byte, %s of the count, %s in all",
 		corpusTexts, corpusBytes/1e9, byText.Round(time.Second), byByte.Round(time.Second),
-		scans.Round(time.Second), projected.Round(time.Second))
+		count.Round(time.Second), projected.Round(time.Second))
 	if projected >= corpusBound {
 		t.Errorf("the pass projects to %s over the whole corpus, want under %s", projected, corpusBound)
 	}
