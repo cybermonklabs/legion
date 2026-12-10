@@ -34,6 +34,7 @@ internal/record Postgres.UnclaimedKept 1 same token
 internal/record agentNow 1 same token
 internal/record parkedDecisions 1 same token
 internal/record readRoleClaims 1 same token
+internal/store ClaimMessageMarkTx 1 changed token
 internal/store ClaimTx 1 same token
 internal/store IssueHasLiveRoleTx 1 same issue
 internal/store MarkClaimMessageTx 1 same token
