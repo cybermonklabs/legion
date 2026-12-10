@@ -41,9 +41,10 @@ import (
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
 // and both retry a failed fetch, a timeout, a 5xx, a 408, a 429 and a 409 KEY_IN_FLIGHT under it
 // (retriesUnderKey in packages/contracts), none of which says whether the first attempt ran.
-// keyedWrites, which register wraps around every route keyedMethod keys - every POST and PATCH,
-// and every PUT and DELETE of a route the rules of /api/v2 bind (apiRoute.v2Bound) - makes that
-// retry safe with one request_keys row per key (migration 0137):
+// keyedWrites, which register wraps around every route keyedMethod keys - of the routes not
+// declared with NoRequestKey, every POST and PATCH, and every PUT and DELETE of a route the rules
+// of /api/v2 bind (apiRoute.v2Bound) - makes that retry safe with one request_keys row per key
+// (migration 0137):
 //
 //   - The row is inserted in flight, in a statement of its own, before the handler runs, and on a
 //     context the client's cancellation does not reach. A repeat that finds it answers from it
@@ -145,7 +146,11 @@ const (
 	keyedBodyMax = maxArtifactBlobSize + 1<<20
 	// keyedBookkeeping bounds the layer's work around the handler - the claim before it, and each
 	// statement recording its answer after it - which runs on past a client that went away, since
-	// its retry needs the key claimed and the answer recorded.
+	// its retry needs the key claimed and the answer recorded. The claim, settlement and release
+	// deadlines run on the server's clock (server.clock), as the handler's own bound does. Three
+	// other statements take the same bound on the process's clock (context.WithTimeout): the lease
+	// renewal (renewRequestKey), the drained repeat's read of its key (answerFromKeyAlone), and the
+	// read of the key's recovery point for an unjudged KEY_IN_FLIGHT (writeUnjudgedKeyInFlight).
 	keyedBookkeeping = 10 * time.Second
 	// keyedClaimTries bounds how often one request goes round the claim's insert, read and takeover
 	// when another request moves the row between them; each pass is one such move.
@@ -331,11 +336,13 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 	WriteJSON(w, status, current)
 }
 
-// keyedMethod reports whether register keys route: every write method of a route the rules of
-// /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE, and a POST or a
-// PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already and stay unkeyed,
-// so no /api/v1 answer changes (R3); so do a test hook's and a row of the INFRA-979 tree's at either
-// version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET writes nothing.
+// keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
+// keyed, whatever its method or version. Of the rest, register keys every write method of a route
+// the rules of /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE,
+// and a POST or a PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already
+// and stay unkeyed, so no /api/v1 answer changes (R3); so do a test hook's and a row of the
+// INFRA-979 tree's at either version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET
+// writes nothing.
 //
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
@@ -1132,7 +1139,7 @@ func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWri
 func (s *server) claimRequestKey(
 	w http.ResponseWriter, r *http.Request, login, key, digest string, route keyedRoute,
 ) (claim requestKeyClaim, answered bool) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	pool := s.deps.Store.Pool
 	// recovery is the point of the row the last round found and could not take over, which a
@@ -1707,7 +1714,7 @@ func (s *server) settleRequestKey(
 		// Non-nil, so an empty answer is stored as empty rather than as one not kept.
 		response = append([]byte{}, answer.body.Bytes()...)
 	}
-	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
 	if response != nil {
@@ -1730,7 +1737,7 @@ func (s *server) settleRequestKey(
 // marked - keeps it, and is released at once, so the next attempt is answered from that point, or
 // KEY_COMMITTED, rather than making the write a second time.
 func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
-	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		with released as (
