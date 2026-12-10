@@ -188,8 +188,9 @@ function watch(reader: Reader, scenario: Plugin[] = []): Watch {
         const root: Transaction | undefined = tr.getMeta("appendedTransaction");
         const kept = root !== undefined && !root.getMeta(ySyncPluginKey)?.isChangeOrigin;
         const before: Taken | null | undefined = yUndoPluginKey.getState(oldState)?.prevSel;
-        const upstream =
-          kept && before != null ? json(before) : json(getRelativeSelection(binding, oldState));
+        const upstream = kept
+          ? json(before as Taken)
+          : json(getRelativeSelection(binding, oldState));
         compare("the undo plugin", `prevSel for ${kind(tr)}`, json(taken), upstream);
         return null;
       },

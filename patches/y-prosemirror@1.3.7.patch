@@ -538,12 +538,12 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
          return {
            undoManager,
 -          prevSel: getRelativeSelection(binding, oldState),
-+          // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass the document the
-+          // binding's mapping holds (`_mappedDocNow()`), or nothing where it knows none, so the
-+          // walk starts at the block that holds each end of `oldState`'s selection and answers as
-+          // upstream's walk over the mapping does. Neither `oldState.doc` nor `state.doc` would:
-+          // in `_typeChanged`'s dispatch the mapping holds the new nodes, and in a transaction
-+          // the binding has not yet written to Yjs it holds the old ones.
++          // Patched by legion (patches/y-prosemirror@1.3.7.patch): a transaction appended to a local
++          // edit keeps the caret its root saved (`val.prevSel`), as prosemirror-history keeps a
++          // root's selection. Every other transaction walks with the document the binding's mapping
++          // holds (`_mappedDocNow()`), or none where it knows none, not `oldState.doc` or `state.doc`:
++          // in `_typeChanged`'s dispatch the mapping holds the new nodes; before the binding writes
++          // to Yjs it holds the old ones.
 +          prevSel: appendedToALocalEdit ? val.prevSel : getRelativeSelection(binding, oldState, binding._mappedDocNow()),
            hasUndoOps,
            hasRedoOps
@@ -1018,12 +1018,12 @@ index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff
          return {
            undoManager,
 -          prevSel: getRelativeSelection(binding, oldState),
-+          // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass the document the
-+          // binding's mapping holds (`_mappedDocNow()`), or nothing where it knows none, so the
-+          // walk starts at the block that holds each end of `oldState`'s selection and answers as
-+          // upstream's walk over the mapping does. Neither `oldState.doc` nor `state.doc` would:
-+          // in `_typeChanged`'s dispatch the mapping holds the new nodes, and in a transaction
-+          // the binding has not yet written to Yjs it holds the old ones.
++          // Patched by legion (patches/y-prosemirror@1.3.7.patch): a transaction appended to a local
++          // edit keeps the caret its root saved (`val.prevSel`), as prosemirror-history keeps a
++          // root's selection. Every other transaction walks with the document the binding's mapping
++          // holds (`_mappedDocNow()`), or none where it knows none, not `oldState.doc` or `state.doc`:
++          // in `_typeChanged`'s dispatch the mapping holds the new nodes; before the binding writes
++          // to Yjs it holds the old ones.
 +          prevSel: appendedToALocalEdit ? val.prevSel : getRelativeSelection(binding, oldState, binding._mappedDocNow()),
            hasUndoOps,
            hasRedoOps
