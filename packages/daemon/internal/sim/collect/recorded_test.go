@@ -863,3 +863,51 @@ func TestQueryBoundCoversWhatGitHubChargedForHeads(t *testing.T) {
 		t.Errorf("the bound of a query of %d pull requests' facts is %d, want 1", factsBatch, got)
 	}
 }
+
+// A repository whose pull-request listing GitHub refuses (for example a fork with pull requests
+// disabled, which answers 404 on /pulls while /repos/<owner>/<name> answers 200) is named unread
+// as a repository and does not end the collection; a fatal error such as 401 still ends it.
+func TestARefusedWeekPullListingRecordsUnreadAndDoesNotStopTheCollection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{name: "404 pull requests disabled", status: http.StatusNotFound},
+		{name: "401 unauthorized still fails", status: http.StatusUnauthorized, wantErr: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+			}))
+			t.Cleanup(server.Close)
+			reader, err := newGitHubReader(Config{GitHubAPI: server.URL, GitHubTokens: map[string]string{"acme": "synthetic-token"},
+				Stderr: io.Discard})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &collection{github: reader, out: t.TempDir()}
+			err = c.readRecorded(context.Background(), &repoReads{name: "acme/fork-no-prs", owner: "acme"})
+			if row.wantErr {
+				if err == nil {
+					t.Fatal("401 returned nil error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("404 ended readRecorded: %v", err)
+			}
+			if len(c.recorded) != 0 {
+				t.Errorf("recorded facts for an unreadable repository: %+v", c.recorded)
+			}
+			if !slices.ContainsFunc(c.unread, func(u window.UnreadableInput) bool {
+				return u.Kind == "repository" && u.Subject == "acme/fork-no-prs" && u.Reason == "http-404"
+			}) {
+				t.Errorf("missing repository unread entry: %+v", c.unread)
+			}
+		})
+	}
+}

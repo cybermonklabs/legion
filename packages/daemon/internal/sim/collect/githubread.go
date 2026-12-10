@@ -872,21 +872,25 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 // and git-wants rest on, so neither the walks of the base branches nor the merges of git name
 // them, and a resume sends the reads before the walk it carries on as an uninterrupted
 // collection sent them.
-func (c *collection) readWeek(ctx context.Context, r *repoReads) error {
+func (c *collection) readWeek(ctx context.Context, r *repoReads) (bool, error) {
 	listed, err := c.readWeekPulls(ctx, r)
 	if err != nil {
-		return err
+		if reason, detail, failed := readFailure(err); failed {
+			c.cannotRead("repository", r.name, reason, "the pull requests of "+r.name+": "+detail)
+			return false, nil
+		}
+		return false, err
 	}
 	for _, number := range slices.Sorted(maps.Keys(listed)) {
 		if slices.Contains(r.numbers, number) {
 			continue
 		}
 		if err := c.readPullAndTimeline(ctx, r, number, listed[number]); err != nil {
-			return err
+			return false, err
 		}
 		r.week = append(r.week, number)
 	}
-	return nil
+	return true, nil
 }
 
 // factPulls is each pull request whose recorded facts the collection reads, in order: the

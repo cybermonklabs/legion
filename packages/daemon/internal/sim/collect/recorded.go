@@ -54,7 +54,7 @@ func (c *collection) readRecorded(ctx context.Context, r *repoReads) error {
 	if c.out == "" {
 		return nil
 	}
-	if err := c.readWeek(ctx, r); err != nil {
+	if listed, err := c.readWeek(ctx, r); err != nil || !listed {
 		return err
 	}
 	if err := c.readPullFacts(ctx, r); err != nil {
