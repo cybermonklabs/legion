@@ -496,7 +496,7 @@ describe("executeDispatchTool", () => {
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
     expect(read).toStartWith(
-      "GET http://dispatch.test/api/v1/issues/DSP-1 answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(read).not.toContain("<");
     expect(read).toEndWith("so a retry may succeed.");
@@ -8503,7 +8503,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -8671,7 +8671,7 @@ describe("executeDispatchTool", () => {
     });
     // One read of the issue's comments, unfiltered, so the replies come back with their roots.
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -8900,9 +8900,9 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/file-7/versions/2",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/file-7/versions/1",
     ]);
   });
@@ -8926,7 +8926,10 @@ describe("executeDispatchTool", () => {
         "dispatch doc-read cannot show it. GET /api/v1/artifacts/image-8/versions/1 serves its bytes.",
       details: { issue: "DSP-42" },
     });
-    expect(requests).toEqual(["/api/v1/issues/DSP-42", "/api/v1/artifacts/image-8/versions/1"]);
+    expect(requests).toEqual([
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/artifacts/image-8/versions/1",
+    ]);
   });
 
   // INFRA-4071 R15: a plan stored as a file becomes a document with the next Markdown upload, and
@@ -8994,9 +8997,9 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/1",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
     ]);

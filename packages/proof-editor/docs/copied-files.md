@@ -279,6 +279,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The existing staged-attribute default remains `null`, and the scalar markdown and DOM serializers keep the reference whole.
     `tests/issue-scalar.test.ts` covers command, paste, roundtrip and creation boundaries.
 
+79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

@@ -537,6 +537,8 @@ go_test(
         "no_repository_scratch_dispatch_test.go",
         "notice_exceptions_envelope_test.go",
         "notice_exceptions_forms_test.go",
+        "notice_exceptions_no_reader_order_test.go",
+        "notice_exceptions_no_reader_test.go",
         "notice_exceptions_test.go",
         "notice_routing_architect_test.go",
         "notice_routing_test.go",
@@ -869,6 +871,10 @@ go_test(
         "workflow_start_after_stop_test.go",
         "workflow_test.go",
         "workspace_dir_test.go",
+        "workspace_no_reader_notice_test.go",
+        "workspace_reader_lifecycle_test.go",
+        "workspace_reader_no_reader_test.go",
+        "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
     # job's tests are daemon_plugin_pack_test's.
