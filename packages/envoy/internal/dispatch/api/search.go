@@ -811,6 +811,34 @@ func (k searchKinds) candidateKinds() searchKinds {
 	return k
 }
 
+// searchMeaningUnindexedKinds are the kinds whose windows have no vector index of their own: a
+// document's (document_block) and a comment's (comment_block). The issue, ask and message arms
+// each have an HNSW index of their own kind's vectors alone to walk (migrations 20261206023335 to
+// 20261206023337). A document or comment arm either reads every vector of its kind, each an
+// out-of-line vector(1536), or walks embeddings_cosine, which holds every kind's vectors, under
+// a kind filter, and on a corpus of production's size either read alone outlasts the statement's
+// bound (SearchStatementBound). So every meaning statement of the present, search's in each
+// project scope and the related-item check's, leaves those two arms out
+// (buildSearchMeaningBody), and finds documents and comments by their keyword arms alone until
+// those kinds have an index of their own. A search of the present whose kinds are those alone has
+// nothing for its meaning half to read, so on a server with an embedder runSearch answers it by
+// its keyword statement, unstamped and with no embedding call, and searchKinds.statements builds
+// such a set no meaning text: a meaning statement with no arm names the query's vector, the floor
+// and the embedder's identity without reading them, which Postgres cannot type and refuses to
+// prepare. A search at a cut reads their windows by walks of its own (searchAsOfMeaningBody) and
+// keeps both arms. An index of their own for those two kinds, a binary HNSW graph of each kind's
+// vectors alone, removes every use of this set at once: the mask in buildSearchMeaningBody,
+// runSearch's keyword route for a set that readsMeaning refuses, and the empty meaning texts
+// searchKinds.statements leaves such a set. Restoring the arms alone would leave a search of
+// comments or documents alone answered by keywords for good.
+const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
+
+// readsMeaning reports whether the meaning statement of the present over this set reads any
+// window: whether the set ranks a kind outside searchMeaningUnindexedKinds.
+func (k searchKinds) readsMeaning() bool {
+	return k|searchMeaningUnindexedKinds != searchNoKind
+}
+
 // ranked is the names of the kinds this set ranks, in searchIndexedKinds' order, and nil for the
 // zero set: it leaves out nothing, which is what a search that named no kind means, so it names
 // none (a search's record leaves its kinds filter out).
@@ -862,7 +890,7 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
 	pair.once.Do(func() {
-		exclude := k.exclusion()
+		exclude, readsMeaning := k.exclusion(), k.readsMeaning()
 		k = k.candidateKinds()
 		one := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchSince, k)
 		several := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, k)
@@ -874,6 +902,9 @@ func (k searchKinds) statements() *searchStatements {
 			searchQueryBody(oneUntil, searchFusedSQL, exclude, searchSeenParamUntil)
 		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
 			searchQueryBody(severalUntil, searchFusedSQL, exclude, searchSeenParamUntil)
+		if !readsMeaning { // No meaning text for this set (searchMeaningUnindexedKinds).
+			return
+		}
 		meaning := func(legs string, scope meaningProjectScope) string {
 			return searchQOpener(12) +
 				buildSearchMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope, searchSince, k)
@@ -1206,7 +1237,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
 // per leg. The document and comment arms walk embeddings_cosine, which holds every kind's vectors
-// and most of them theirs; the issue, ask and message arms each have the HNSW index of its own
+// and most of them theirs. The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -1444,8 +1475,9 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
-	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
-		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, kinds)
+	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
+	return joinMeaningSearchArms(arms, [...]string{issue, document, comment, ask, message}) +
+		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms)
 }
 
 // searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
@@ -1806,8 +1838,10 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 
 // The shapes a search's request line names as search_shape (noteShape): the statement the search
 // chose, noted before it runs, so a line that ends in 503 or 499 names it too: keyword is
-// searchQuery for a request that asked for keywords alone, keyword-degraded is searchQuery because
-// no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
+// searchQuery for a request that asked for keywords alone, or for a set runSearch answers by its
+// keyword statement (searchKinds.readsMeaning), keyword-degraded is
+// searchQuery because no embedder answered, and the three meaning shapes name
+// meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
 // (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
 // meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
@@ -2203,6 +2237,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
+	case parameters.versions == nil && !parameters.kinds.readsMeaning(): // searchMeaningUnindexedKinds
+		run = s.runKeywordsOnly
 	default:
 		// Reserve a slot before calling the embedder, so an overloaded request neither
 		// waits for an embedding nor sends another expensive statement to the database.
