@@ -5008,9 +5008,12 @@ Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's cop
 
 - `ci_heads`, keyed by lower-cased canonical repository and head SHA, records the newest revision, its settled and complete flags, its time, and the enrollment and last-ask times.
   A null revision distinguishes a head enrolled by a results read from a head whose evidence intake has supplied, including a head with no check runs.
+
 - `ci_head_checks`, keyed by repository, head SHA, App id and check-run id, stores each run's name, App slug, check-suite id, workflow event, status, conclusion, start and completion times, URL, output title and summary, unresolved flag, the record sequence and read point the contract's order reads (`seq`, `read_boundary`, `read_at`), and revision.
   The index on `(repo, head_sha, name)` serves a results read's lookup of its named runs.
+
 - `ci_head_statuses`, keyed by repository, head SHA and context, stores the status's state, target URL, description, GitHub creation time and status id, creator login and id, and revision.
+
 - `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times and a count.
   Repeated reads update that row rather than adding another one; a missing-head or incomplete comparison records its outcome as the field.
 
