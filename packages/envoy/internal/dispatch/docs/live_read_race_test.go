@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,12 +60,28 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			_, err := service.Blocks(ctx, artifactID)
 			return err
 		}},
+		{"GET text with blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, _, err := service.TextWithBlocks(ctx, artifactID)
+			return err
+		}},
+		{"GET text with token and blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, _, _, err := service.TextWithTokenAndBlocks(ctx, artifactID)
+			return err
+		}},
+		{"GET kept text", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, err := service.KeptText(ctx, artifactID, true)
+			return err
+		}},
 		{"GET block path", func(ctx context.Context, service *Service, artifactID, headingID string) error {
 			_, err := service.BlockPath(ctx, artifactID, headingID)
 			return err
 		}},
 		{"rendered text", func(ctx context.Context, service *Service, artifactID, _ string) error {
 			_, err := service.Text(ctx, artifactID)
+			return err
+		}},
+		{"admission held tree", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, _, err := service.heldTree(ctx, artifactID)
 			return err
 		}},
 		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
@@ -120,10 +137,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// A version's capture reads the room inside the Apply that holds it, between a transaction's
 	// database work and the version's, so a run counts as overlapping only when the first peer's
 	// update reached the room after the capture held the room (afterReadWarm), and its document
-	// leads with a longer run of rules, as settlement's does. A capture that walks the room's
-	// replica holds the replica's lock across the walk, which the update observer of a peer's
-	// update takes next, so each peer lands at most one update in that walk: a second peer types
-	// beside the first.
+	// leads with a longer run of rules, as settlement's does. A second peer types beside the first.
 	t.Run("version capture", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded, clocktest.Held())
@@ -247,9 +261,51 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		})
 	})
 
-	// The room's own update observer renders the room after each update, while another peer's
-	// update can be applying: two peers type as fast as the room takes their keystrokes until the
-	// room has applied observedKeystrokes of each one's.
+	// TextWithAsks on an ask-holding resident room beside a peer that inserts and deletes a second
+	// ask block: each answer's asks must name exactly the ask blocks of its own markdown read back
+	// with pmdoc.ParseRendering, proving the tree and rendering come from one generation.
+	t.Run("TextWithAsks", func(t *testing.T) {
+		t.Parallel()
+		askSeed := "# Heading\n\n" + rules(200) +
+			":::ask{#ask-kept urgency=\"high\" multiple=\"false\"}\n" +
+			"Keep this ask?\n\n" +
+			"* Yes: Keep\n" +
+			"* No: Drop\n" +
+			":::\n\n" +
+			"after\n"
+		service, artifactID, serverURL := newPeeredService(t, askSeed, clocktest.Held())
+		peer := toggleAskInDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		// The shared wait's context ends a read that waits on the room at the shared wait's
+		// give-up, as the reads above do.
+		ctx := testwait.Context(t)
+		overlapping(t, func() bool {
+			before := peerApplied(service, artifactID, peer)
+			answer, err := service.TextWithAsks(ctx, artifactID, true)
+			if err != nil {
+				t.Fatalf("TextWithAsks: %v", err)
+			}
+			parsed, err := pmdoc.ParseRendering(answer.Markdown)
+			if err != nil {
+				t.Fatalf("parse TextWithAsks markdown: %v\n%s", err, answer.Markdown)
+			}
+			var want []string
+			pmdoc.WalkAskBlocks(parsed, func(id string) {
+				want = append(want, id)
+			})
+			got := make([]string, len(answer.Asks))
+			for index, ask := range answer.Asks {
+				got[index] = ask.BlockID
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("TextWithAsks asks = %q, want markdown's ask blocks %q", got, want)
+			}
+			return peerApplied(service, artifactID, peer) > before
+		})
+	})
+
+	// The room's own commit note renders the room under the write lock while another peer's
+	// update can be waiting to apply: two peers type as fast as the room takes their keystrokes
+	// until the room has applied observedKeystrokes of each one's.
 	t.Run("update observer", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, seeded, clocktest.Held())
@@ -454,67 +510,96 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 	return blocks[0].ID
 }
 
-// typists counts, per room, the peers typeIntoDocument and startTypist have typing into it.
+// typists counts, per room, the peers typeKeystrokes has typing into it.
 var typists sync.Map
 
-// keystrokeCycle is the cycle of a browser's keystrokes a typing peer writes into fragment: a
+// keystrokeRound is the round of a browser's keystrokes a typing peer writes into fragment: a
 // paragraph inserted at the start, a word typed into it, the paragraph deleted, each its own
 // update.
-type keystrokeCycle struct {
-	fragment  *crdt.YXmlFragment
-	paragraph *crdt.YXmlElement
-	run       *crdt.YXmlText
-	step      int
-}
-
-// next is the change of the cycle's next keystroke.
-func (c *keystrokeCycle) next() func(*crdt.Transaction) {
-	step := c.step
-	c.step = (c.step + 1) % 3
-	switch step {
-	case 0:
-		return func(txn *crdt.Transaction) {
-			c.paragraph = crdt.NewYXmlElement("paragraph")
-			c.fragment.InsertElement(txn, 0, c.paragraph)
-			c.run = crdt.NewYXmlText()
-			c.paragraph.InsertText(txn, 0, c.run)
-		}
-	case 1:
-		return func(txn *crdt.Transaction) { c.run.Insert(txn, 0, "typed", nil) }
-	default:
-		// The room's own blocks reach the peer too, so it deletes its paragraph where it stands
-		// rather than whatever block comes first.
-		return func(txn *crdt.Transaction) {
-			for index, child := range c.fragment.Children() {
-				if any(child) == any(c.paragraph) {
-					c.fragment.Delete(txn, index, 1)
+func keystrokeRound(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
+	var paragraph *crdt.YXmlElement
+	var run *crdt.YXmlText
+	return []func(*crdt.Transaction){
+		func(txn *crdt.Transaction) {
+			paragraph = crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(txn, 0, paragraph)
+			run = crdt.NewYXmlText()
+			paragraph.InsertText(txn, 0, run)
+		},
+		func(txn *crdt.Transaction) { run.Insert(txn, 0, "typed", nil) },
+		// The room's own blocks reach the peer too, so it deletes its paragraph where it
+		// stands rather than whatever block comes first.
+		func(txn *crdt.Transaction) {
+			for index, child := range fragment.Children() {
+				if any(child) == any(paragraph) {
+					fragment.Delete(txn, index, 1)
 					return
 				}
 			}
-		}
+		},
 	}
 }
 
 // typeIntoDocument connects a peer that writes the document as a browser's keystrokes do
-// (keystrokeCycle), round after round until the test ends, waiting a random time up to gap between
+// (keystrokeRound), round after round until the test ends, waiting a random time up to gap between
 // updates so a read's start does not fall into step with them, and never running further ahead of
-// the room than keepUp allows. The pause is the peer's pace only: it ends no wait of the test, and
-// no verdict reads it. It returns, once the peer has sent its first update and the room is
-// resident, the peer's client id.
+// the room than keepUp allows (runPeerRounds). It returns, once the peer has sent its first update
+// and the room is resident, the peer's client id.
 func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration) crdt.ClientID {
+	t.Helper()
+	return runPeerRounds(t, service, serverURL, artifactID, gap, "update", keystrokeRound)
+}
+
+// toggleAskInDocument connects a peer that repeatedly inserts and deletes a second ask block at
+// the start of the fragment, beside reads of TextWithAsks.
+func toggleAskInDocument(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration) crdt.ClientID {
+	t.Helper()
+	return runPeerRounds(t, service, serverURL, artifactID, gap, "ask update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
+		var ask *crdt.YXmlElement
+		return []func(*crdt.Transaction){
+			func(txn *crdt.Transaction) {
+				ask = crdt.NewYXmlElement("ask")
+				fragment.InsertElement(txn, 0, ask)
+				ask.SetAttribute(txn, pmdoc.BlockIDAttr, "ask-peer")
+				ask.SetAttribute(txn, "urgency", "med")
+				ask.SetAttributeValue(txn, "multiple", false)
+				question := crdt.NewYXmlElement("paragraph")
+				ask.InsertElement(txn, 0, question)
+				text := crdt.NewYXmlText()
+				question.InsertText(txn, 0, text)
+				text.Insert(txn, 0, "Peer ask?", nil)
+			},
+			func(txn *crdt.Transaction) {
+				for index, child := range fragment.Children() {
+					if any(child) == any(ask) {
+						fragment.Delete(txn, index, 1)
+						return
+					}
+				}
+			},
+		}
+	})
+}
+
+// runPeerRounds connects a peer that runs the transactions round returns, round after round until
+// the test ends (typeKeystrokes), waiting a random time up to gap between updates and staying
+// within keepUp. The pause is the peer's pace only: it ends no wait of the test, and no verdict
+// reads it. It returns the peer's client id once the peer has sent its first update and the room
+// is resident.
+func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction)) crdt.ClientID {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, "alice")
 	first := make(chan struct{})
 	var wrote sync.Once
 	// exited closes when the writing goroutine returns, which before the test ends it does only
 	// once a send failed.
-	exited := typeKeystrokes(t, service, artifactID, peer, func(stopped <-chan struct{}) bool {
+	exited := typeKeystrokes(t, service, artifactID, peer, label, round, func(stopped <-chan struct{}) bool {
 		wrote.Do(func() { close(first) })
 		keepUp(service, artifactID, peer.Doc, stopped)
 		time.Sleep(rand.N(gap))
 		return true
 	})
-	waitFor(t, 0, "the peer's first update", func() bool {
+	waitFor(t, 0, "the peer's first "+label, func() bool {
 		select {
 		case <-first:
 			return true
@@ -522,7 +607,7 @@ func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID stri
 		}
 		select {
 		case <-exited:
-			t.Fatal("the peer stopped typing before its first update: its send failed")
+			t.Fatalf("the peer stopped typing before its first %s: its send failed", label)
 		default:
 		}
 		return false
@@ -533,7 +618,7 @@ func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID stri
 	return peer.Doc.ClientID()
 }
 
-// typingPeer is a peer that writes the document as typeIntoDocument's does (keystrokeCycle), round
+// typingPeer is a peer that writes the document as typeIntoDocument's does (keystrokeRound), round
 // after round until the test ends, each keystroke once the room has applied the one before: after
 // each keystroke it sends a sync step 1, which the room answers only once it has applied every
 // message the peer sent before it, since it reads a connection's messages in turn. So the peer is
@@ -557,7 +642,7 @@ func startTypist(t *testing.T, service *Service, serverURL, artifactID string) *
 	peer := connectPeer(t, serverURL, artifactID, "alice")
 	testwait.Receive(t, "the room's answer to the sync step 1 the peer sent as it connected", peer.Answers)
 	typist := &typingPeer{client: peer.Doc.ClientID()}
-	typeKeystrokes(t, service, artifactID, peer, func(stopped <-chan struct{}) bool {
+	typeKeystrokes(t, service, artifactID, peer, "keystroke", keystrokeRound, func(stopped <-chan struct{}) bool {
 		if err := peer.Write(ygsync.EncodeSyncStep1(peer.Doc)); err != nil {
 			t.Errorf("ask the room for what follows the peer's keystroke: %v", err)
 			return false
@@ -576,37 +661,39 @@ func startTypist(t *testing.T, service *Service, serverURL, artifactID string) *
 	return typist
 }
 
-// typeKeystrokes has peer, connected to artifactID's room, write the document as a browser's
-// keystrokes do (keystrokeCycle) on a goroutine of its own, round after round until the test ends,
-// running afterSend after each keystroke it sends: afterSend gets the channel closed as the test
-// ends and answers false to stop the writing. A send that fails fails the test without ending it
-// and stops the writing. The writing ends as the test ends, before the peer leaves the room as
-// every typing peer does (stopTyping) and before its connection closes. It returns the channel
-// closed when the writing goroutine returns.
-func typeKeystrokes(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, afterSend func(stopped <-chan struct{}) bool) <-chan struct{} {
+// typeKeystrokes has peer, connected to artifactID's room, write the transactions round returns
+// (keystrokeRound for a typing peer) on a goroutine of its own, round after round until the test
+// ends, running afterSend after each update it sends: afterSend gets the channel closed as the
+// test ends and answers false to stop the writing. A send that fails fails the test, naming label,
+// without ending it and stops the writing. The writing ends as the test ends, before the peer
+// leaves the room as every typing peer does (stopTyping) and before its connection closes. It
+// returns the channel closed when the writing goroutine returns.
+func typeKeystrokes(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction), afterSend func(stopped <-chan struct{}) bool) <-chan struct{} {
 	t.Helper()
-	cycle := keystrokeCycle{fragment: peer.Doc.GetXmlFragment(fragmentName)}
+	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	exited := make(chan struct{})
 	typing := startTyping(artifactID)
 	go func() {
 		defer close(exited)
 		for {
-			select {
-			case <-stopped:
-				return
-			default:
-			}
-			update := docspeer.Transact(peer.Doc, cycle.next())
-			if update == nil {
-				continue
-			}
-			if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
-				t.Errorf("send the peer's keystroke: %v", err)
-				return
-			}
-			if !afterSend(stopped) {
-				return
+			for _, change := range round(fragment) {
+				select {
+				case <-stopped:
+					return
+				default:
+				}
+				update := docspeer.Transact(peer.Doc, change)
+				if update == nil {
+					continue
+				}
+				if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+					t.Errorf("send peer %s: %v", label, err)
+					return
+				}
+				if !afterSend(stopped) {
+					return
+				}
 			}
 		}
 	}()

@@ -522,7 +522,7 @@ func installClassRecorder(service *Service) *recordedClasses {
 			var read recordedClass
 			switch published := origin.(type) {
 			case *liveWriteOrigin:
-				read.origin, read.marginOnly = publishedWriteClass, published.marginOnly
+				read.origin = publishedWriteClass
 			case string:
 				read.origin = published
 			default:
@@ -531,7 +531,7 @@ func installClassRecorder(service *Service) *recordedClasses {
 			if state := service.lockExistingState(room); state != nil {
 				for _, class := range state.updateClasses {
 					if bytes.Equal(class.update, update) {
-						read.found = true
+						read.found, read.seq = true, class.seq
 						read.contentChanged = class.contentChanged
 						read.durable = class.durable
 						read.credited = class.credit != nil

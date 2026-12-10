@@ -15,10 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond holds both browser observers
-// before they drain, then moves the replica to only the first update. All four reads must
-// answer the second commit even while the replica holds a rendering of the first.
-func TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond(t *testing.T) {
+// TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond commits two browser edits while both
+// update observers are held before they drain. Each commit's note sets the room's resident
+// rendering under the live document's write lock at its own generation, so a read after the first
+// commit answers the first and a read after the second answers the second, never serving the older
+// commit's rendering at the newer generation.
+func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 	t.Parallel()
 	const inserted = "The first commit inserted this paragraph."
 	const second = "The second commit changed the target."
@@ -27,13 +29,9 @@ func TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond(t *testing.T) 
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
 	room := peer.room()
-	replica := service.replicaOf(room)
-	if replica == nil {
-		t.Fatal("the resident room has no replica")
+	if service.renderingOf(room) == nil {
+		t.Fatal("the resident room has no rendering state")
 	}
-	// Start the replica from the log's base without changing the document or logging an update.
-	room.Transact(func(*crdt.Transaction) {})
-	replica.observe(id)
 
 	held := make(chan struct{}, 2)
 	proceed := make(chan struct{})
@@ -72,31 +70,13 @@ func TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond(t *testing.T) 
 		pmdoc.EnsureBlockIDs(tree)
 		return tree
 	})
+	wantFirst := residentReadOracle(t, strings.Replace(prose, residentTarget, residentTarget+"\n\n"+inserted, 1), blockID)
+	wantFirst.check(t, service, id)
+
 	secondDone := apply("second", replaceRun(residentTarget, second))
+	wantSecond := residentReadOracle(t, strings.Replace(prose, residentTarget, second+"\n\n"+inserted, 1), blockID)
+	wantSecond.check(t, service, id)
 
-	// Call takeLocked directly to split one drain between commits, which no observer does.
-	// The held observers will drain an empty log when released.
-	updates := func() []crdt.LoggedUpdate {
-		replica.lockForUpdate()
-		defer replica.mu.Unlock()
-		base, updates := replica.log.Drain()
-		if base != nil || len(updates) != 2 {
-			t.Fatalf("the held observers left a log with %d base bytes and %d updates, want no base and two updates", len(base), len(updates))
-		}
-		before := service.renderPaths.observerRendered.Load()
-		replica.takeLocked(id, nil, updates[:1])
-		if rendered := service.renderPaths.observerRendered.Load() - before; rendered != 1 {
-			t.Fatalf("the first update rendered the whole replica %d times, want one rendering with block offsets; otherwise the generation check refuses nothing", rendered)
-		}
-		return updates
-	}()
-
-	want := residentReadOracle(t, strings.Replace(prose, residentTarget, second+"\n\n"+inserted, 1), blockID)
-	want.check(t, service, id)
-
-	replica.lockForUpdate()
-	replica.takeLocked(id, nil, updates[1:])
-	replica.mu.Unlock()
 	release()
 	for i, done := range []<-chan error{firstDone, secondDone} {
 		err := testwait.Receive(t, fmt.Sprintf("update %d to finish applying", i+1), done)
@@ -104,14 +84,14 @@ func TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond(t *testing.T) 
 			t.Fatalf("update %d did not finish applying successfully: %v", i+1, err)
 		}
 	}
-	want.check(t, service, id)
+	wantSecond.check(t, service, id)
 }
 
-// TestConcurrentFirstReadsOfOneVersionShareOneBuild holds the first build inside its render
-// until all eight readers have started or joined a build. All must answer the edited version,
-// from one build and at most one whole render.
+// TestConcurrentFirstReadsOfOneVersionShareOneBuild holds the first build after it has taken its
+// snapshot and before it installs its entry until all eight readers have started or joined a build.
+// All must answer the edited version, from one build and at most one whole render.
 func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
-	// Not parallel: holds documentRenders, as countRenders does.
+	// Not parallel: countRenders installs documentRenders.
 	const changed = "The edit that all eight readers see."
 	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
@@ -119,15 +99,24 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	joins := requireResidentReadCounter(t, service, "ResidentReadJoinsForTest")
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	// A text splice leaves no rendering with block offsets for the first read to reuse.
 	peer.editTree(replaceRun(residentTarget, changed))
 	// Wait for the room's cursor to catch up before starting any reads. A read that sees a
 	// newer stored head while the append is landing bypasses the resident build.
 	waitForLandedAppends(t, service, id)
 	want := residentReadOracle(t, strings.Replace(prose, residentTarget, changed, 1), blockID)
 
-	buildsBefore, joinsBefore := builds(), joins()
-	record, unhold := holdRenders(t)
+	renders := countRenders(t)
+	buildsBefore, joinsBefore, rendersBefore := builds(), joins(), len(renders())
+	proceed := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, unhold)
+	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+	service.OnResidentBuildForTest(func(room string) {
+		if room != id {
+			return
+		}
+		<-proceed
+	})
 
 	type answer struct {
 		method      string
@@ -164,6 +153,7 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 		entered := builds() - buildsBefore + joins() - joinsBefore
 		return entered, entered >= readers
 	})
+	service.OnResidentBuildForTest(nil)
 	unhold()
 
 	for range readers {
@@ -186,7 +176,7 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 			want.checkDocumentToken(t, got.token, got.err)
 		}
 	}
-	if built, rendered := builds()-buildsBefore, len(record.rendered()); built != 1 || rendered > 1 {
+	if built, rendered := builds()-buildsBefore, len(renders())-rendersBefore; built != 1 || rendered > 1 {
 		t.Fatalf("%d concurrent first reads started %d resident builds and %d whole renders, want one build and at most one render", readers, built, rendered)
 	}
 }

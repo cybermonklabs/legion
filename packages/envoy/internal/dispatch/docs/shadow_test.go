@@ -25,9 +25,9 @@ func residentShadow(service *Service, room string) *roomShadow {
 }
 
 // retypeBlockID is a browser edit that writes id as the block id of the paragraph whose text is
-// find: a change the document's markdown does not carry, so the room's update observer measures
-// it as no content change (updateChangesMarkdown) and records the peers connected for the room's
-// shadow instead (unchangedCredit).
+// find: a change the document's markdown does not carry, so the room's commit note measures it
+// as no content change under the document's write lock. The update observer records the peers
+// connected for the room's shadow (unchangedCredit).
 func retypeBlockID(find, id string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -264,16 +264,13 @@ func documentOf(t *testing.T, markdown string) *crdt.Doc {
 }
 
 // The shadow measures only the classes of its own room instance inside its window, each once, and
-// each stored class carries the credit that class calls for: a class its observer measured as no
-// change that the shadow measures as one takes the authors the room recorded for it, and one it
-// measures as no change writes no author.
+// each stored class carries the credit that class calls for: a class the room's commit note
+// measured as no change that the shadow measures as one takes the authors the room recorded for
+// it, and one it measures as no change writes no author.
 func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing.T) {
 	t.Parallel()
 	base := documentOf(t, "First.\n")
-	fork, err := snapshotDocument(base)
-	if err != nil {
-		t.Fatalf("copy the document: %v", err)
-	}
+	fork := base.Clone(documentCopyOptions(maxUpdateItems)...)
 	_, added := peerEdit(t, base, appendBlocks(t, "Second.\n"))
 	instance, other := &roomCursor{}, &roomCursor{}
 	shadow := &roomShadow{doc: fork, cursor: instance, from: 1}
