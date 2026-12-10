@@ -858,12 +858,21 @@ export class ViewportAnchor extends Component<
   }
 
   /** True where this list shares the page with more than itself: its root, or an element between
-   *  it and the page's body, stands beside another element (`standsBesideMore`). A list alone in
-   *  the page leaves the window to the browser's own anchoring for a host that takes only its box
-   *  over, as a box that holds only this list is left to it (`boxHoldsMore`). Reads the tree
-   *  alone, no layout. */
+   *  it and the page's own root - the child of the body that holds it - stands beside another
+   *  element (`standsBesideMore`). What stands beside the page's root in the body is laid over the
+   *  page rather than in its flow - a preview card or a dialog portalled into the body - and comes
+   *  and goes while this list's page stays as it is, so it is not read. A list alone in the page
+   *  leaves the window to the browser's own anchoring for a host that takes only its box over, as
+   *  a box that holds only this list is left to it (`boxHoldsMore`). Reads the tree alone, no
+   *  layout. */
   private pageHoldsMore(): boolean {
-    return this.root !== null && standsBesideMore(this.root, document.body);
+    const root = this.root;
+    if (root === null) return false;
+    let page: Element = root;
+    for (let up = root.parentElement; up !== null && up !== document.body; up = up.parentElement) {
+      page = up;
+    }
+    return standsBesideMore(root, page);
   }
 
   /** The elements that set native anchoring for this scroll: a named box, or the document's
