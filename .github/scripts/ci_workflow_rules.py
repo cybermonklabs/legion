@@ -1233,65 +1233,76 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     Every save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a
     job of a workflow outside them is refused whatever its condition when its key's family or a
     path: of `disk_paths`, the fills' own Bazel disk directories, says it saves that cache
-    (disk_save_why), read as written and, for a composite action, under each call's inputs too. A
-    save whose key and path are both other expressions, such as formal-models' fuzz-corpus save
-    under `${{ steps.fuzz-cache.outputs.path }}`, is not recognised. A save whose key save_key
-    cannot resolve is refused, since it may be one."""
+    (disk_save_why). Each save is read as written, and each job's call of a local action under the
+    inputs it gives, following that action's own calls of other local actions (local_action_steps,
+    rule 19's walk). Two limits: a save whose key and path are both other expressions, such as
+    formal-models' fuzz-corpus save under `${{ steps.fuzz-cache.outputs.path }}`, is not
+    recognised; and a job's own with: values are read as written, so a value from a workflow_call
+    input or a matrix is not resolved. A save whose key save_key cannot resolve is refused, since
+    it may be one."""
     fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
 
-    def check(path: str, step: dict, steps: list, values: dict, by: str) -> bool:
-        """Refuses the save if it is one this rule refuses, and says whether it was."""
+    def refusal(step: dict, steps: list, values: dict, by: str) -> str | None:
+        """This rule's refusal of a save among `steps`, read under `values`, or None."""
         given = step.get("with") or {}
         key = save_key(step, steps)
         if key is None:
-            problems.append(error(path, (
-                f"a cache save{by} under `{str(given.get('key', '')).strip()}` names no "
-                f"actions/cache/restore of its steps, so this check cannot read its key, and it "
-                f"may save the Bazel disk cache outside its shared fill; save under the key text "
-                f"or the key of a restore of the same steps")))
-            return True
+            return (f"a cache save{by} under `{str(given.get('key', '')).strip()}` names no "
+                    f"actions/cache/restore of its steps, so this check cannot read its key, and "
+                    f"it may save the Bazel disk cache outside its shared fill; save under the key "
+                    f"text or the key of a restore of the same steps")
         key = resolved(key, values)
         paths = path_lines(resolved(str(given.get("path", "")), values))
         why = disk_save_why(key, paths, disk_paths)
         if why is None:
-            return False
-        problems.append(error(path, (
-            f"a save of the Bazel disk cache{by} under `{key}` outside the fill workflows "
-            f"({fills}), which alone save it, on every event; jobs and composite actions "
-            f"restore it only{why}")))
-        return True
+            return None
+        return (f"a save of the Bazel disk cache{by} under `{key}` outside the fill workflows "
+                f"({fills}), which alone save it, on every event; jobs and composite actions "
+                f"restore it only{why}")
 
-    def saves(steps: list) -> list:
-        return [step for step in steps
-                if str((step or {}).get("uses", "")).split("@")[0] in SAVE_ACTIONS]
+    def is_save(step) -> bool:
+        return str((step or {}).get("uses", "")).split("@")[0] in SAVE_ACTIONS
 
     holders = [(path, action.get("runs") or {}) for path, action in local_actions().items()]
     holders += [(path, job or {}) for path, workflow in directory_workflows().items()
                 if path not in CACHE_WORKFLOWS for job in (workflow.get("jobs") or {}).values()]
-    refused = set()
     for path, holder in holders:
         steps = holder.get("steps") or []
-        for step in saves(steps):
-            if check(path, step, steps, {}, ""):
-                refused.add(id(step))
-    # Each call of a composite action, with the values its inputs take there: a call adds a problem
-    # only for a save its inputs make a Bazel disk save, one the read as written did not refuse.
-    actions = {path.rsplit("/", 1)[0]: (path, action) for path, action in local_actions().items()}
+        for step in filter(is_save, steps):
+            if (found := refusal(step, steps, {}, "")) is not None:
+                problems.append(error(path, found))
+    # Each job's call of a local action, under the values its inputs take there, each nested
+    # call's with: read under the values of the action that makes it. A call adds a problem only
+    # for a save the read as written above did not refuse, and once however many of its paths
+    # reach that save.
+    written = {path.rsplit("/", 1)[0] for path in local_actions()}
     for path, workflow in directory_workflows().items():
         if path in CACHE_WORKFLOWS:
             continue
         for job_id, job in (workflow.get("jobs") or {}).items():
             for call in (job or {}).get("steps") or []:
-                used = str((call or {}).get("uses", "")).removeprefix("./").rstrip("/")
-                if used not in actions:
+                if not isinstance(call, dict):
                     continue
-                action_path, action = actions[used]
-                values = input_values(action, call)
-                steps = (action.get("runs") or {}).get("steps") or []
-                for step in saves(steps):
-                    if id(step) not in refused:
-                        check(path, step, steps, values,
-                              f" by action {action_path} in job {job_id}")
+                reported = set()
+                for chain, step in local_action_steps(call, lambda _: True):
+                    if step is None or not is_save(step):
+                        continue
+                    runs = chain[-1][1].get("runs")
+                    steps = results_steps(runs if isinstance(runs, dict) else {})
+                    if chain[-1][0] in written and refusal(step, steps, {}, "") is not None:
+                        continue
+                    values = {}
+                    for _, document, calling in chain:
+                        given = calling.get("with") if isinstance(calling.get("with"), dict) else {}
+                        values = input_values(document, {"with": {
+                            name: resolved(value, values) if isinstance(value, str) else value
+                            for name, value in given.items()}})
+                    actions = " -> ".join(action for action, _, _ in chain)
+                    by = f" by action {actions} in job {job_id}"
+                    found = refusal(step, steps, values, by)
+                    if found is not None and (chain[-1][0], repr(step)) not in reported:
+                        reported.add((chain[-1][0], repr(step)))
+                        problems.append(error(path, found))
 
 
 def check_action_restores(saves: list, calls: dict, problems: list) -> None:
@@ -1973,28 +1984,62 @@ def results_place(file: str, document: dict, path: tuple) -> str:
     return f"{file}'s {keys(path)}"
 
 
+def local_action_steps(step: dict, follow, seen: frozenset = frozenset()):
+    """Each step that a call of a local action (`uses: ./<dir>`, read from <dir>'s action.yml or
+    action.yaml) reaches, at any depth, in the order they stand: (the calls from `step` down, each
+    a (directory, document, calling step) triple, the step reached). A reached step is followed
+    where follow(step) holds; an action among `seen`, or already on the way down, is not entered.
+    An action that cannot be read ends its chain with document None, and the step is None. The
+    walk of cache_save (rule 19) and of check_pr_disk_cache_saves (rule 14)."""
+    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
+    if not str(step.get("uses", "")).startswith("./") or action in seen:
+        return
+    names = [name for name in ("action.yml", "action.yaml") if (REPO / action / name).is_file()]
+    document = load_repository_yaml(REPO / action / names[0]) if names else None
+    if document is None:
+        yield ((action, None, step),), None
+        return
+    runs = document.get("runs") if isinstance(document, dict) else None
+    for inner in results_steps(runs if isinstance(runs, dict) else {}):
+        yield ((action, document, step),), inner
+        if follow(inner):
+            for chain, reached in local_action_steps(inner, follow, seen | {action}):
+                yield ((action, document, step),) + chain, reached
+
+
+def own_cache_save(step: dict) -> tuple:
+    """(Whether a step's own uses: says how it saves a cache, how it does, or None where it saves
+    none): actions/cache, whose post step saves; actions/cache/save; and actions/setup-go with any
+    cache input but false, whose post step saves the Go caches."""
+    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
+    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+    if action in ("actions/cache", "actions/cache/save"):
+        return True, action if action.endswith("/save") else f"{action}, whose post step saves"
+    if action == "actions/setup-go":
+        return True, (None if spelt(given.get("cache", True)) == "false"
+                      else "actions/setup-go, whose cache input is not false")
+    return False, None
+
+
 def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
     """How a step saves a cache, or None where it saves none: actions/cache, whose post step
     saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
     saves the Go caches; and a local action whose steps save one, at any depth. A local action
     this rule cannot read may save one, so it is named as one."""
-    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
-    given = step.get("with") if isinstance(step.get("with"), dict) else {}
-    if action in ("actions/cache", "actions/cache/save"):
-        return action if action.endswith("/save") else f"{action}, whose post step saves"
-    if action == "actions/setup-go":
-        return None if spelt(given.get("cache", True)) == "false" else "actions/setup-go, whose cache input is not false"
-    if not str(step.get("uses", "")).startswith("./") or action in seen:
-        return None
-    document = next((load_repository_yaml(REPO / action / name) for name in ("action.yml", "action.yaml")
-                     if (REPO / action / name).is_file()), None)
-    if document is None:
-        return f"./{action}, which this rule cannot read, so it may save one"
-    runs = document.get("runs") if isinstance(document, dict) else None
-    for inner in results_steps(runs if isinstance(runs, dict) else {}):
-        found = cache_save(inner, seen | {action})
+    decided, found = own_cache_save(step)
+    if decided:
+        return found
+    for chain, inner in local_action_steps(step, lambda inner: not own_cache_save(inner)[0], seen):
+        if inner is None:
+            found = f"./{chain[-1][0]}, which this rule cannot read, so it may save one"
+        else:
+            found = own_cache_save(inner)[1]
         if found:
-            return f"./{action}, whose step {step_label(inner)} saves one: {found}"
+            # Each action on the way down names the step of its own that led there.
+            below = [calling for _, _, calling in chain[1:]] + ([] if inner is None else [inner])
+            for (action, _, _), led in reversed(list(zip(chain, below))):
+                found = f"./{action}, whose step {step_label(led)} saves one: {found}"
+            return found
     return None
 
 
