@@ -62,6 +62,7 @@ go_test(
         "keyed_writes_test.go",
         "log_restore_test.go",
         "parallel_rule_test.go",
+        "people_directory_test.go",
         "refusal_codes_test.go",
         "router_test.go",
         "rum_test.go",
