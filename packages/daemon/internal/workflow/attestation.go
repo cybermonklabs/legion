@@ -65,6 +65,9 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 		return completionRead{}, refused("ATTESTATION_WAITING", "This step waits for its inputs or its gate. Nothing was recorded.").Refusal
 	}
 	task, _ := s.plan.TaskOf(w.Task)
+	if refusal := rerunPushRefusal(w, task, fact, fails); refusal != nil {
+		return completionRead{}, refusal
+	}
 	expected, ready := s.plan.CompletionInputs(w.Task, w.Place.Position)
 	if !ready {
 		return completionRead{}, refused("ATTESTATION_INPUT_RUNNING", "An implementation input has not passed at a recorded head. Nothing was recorded.").Refusal
@@ -100,6 +103,20 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 	return result, nil
 }
 
+// rerunPushRefusal refuses the report of the step at w, a step of task that runs again for a stale
+// pass (record.PlanTask.RerunsStale, rerunStale), where the report fails nothing and names a head
+// other than the one task's last step passed at (JoinedHead): such a run only reads what changed up
+// to that head and pushes no commit (R24), so Legion refuses its pass at a head it pushed, and the
+// refusal records nothing. A report that fails goes back as any failure does.
+func rerunPushRefusal(w Walk, task record.PlanTask, fact intake.HandoffComplete, fails bool) *intake.Refusal {
+	if !task.RerunsStale || fails || fact.Commit == task.JoinedHead {
+		return nil
+	}
+	return refused("RERUN_COMMIT_PUSHED", fmt.Sprintf("Step %d of task %s runs again only to read what changed up to head %s, and pushes no commit: this report names head %s. "+
+		"Nothing was recorded. Report at %s, or report a failure where what changed needs a change of the work.",
+		w.Place.Position, task.Task, task.JoinedHead, fact.Commit, task.JoinedHead)).Refusal
+}
+
 // taskIsDone says whether task id of stored is done: it keeps the verdicts it was done with, so no
 // later read writes its evidence, and a read that fails it records a defect of the issue rather
 // than returning it (R7).
@@ -132,19 +149,67 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 }
 
 // attesterCovered checks all inputs of all the task's attesting steps. In particular, B is not
-// final while a later re-read of the same joined work can still return it alongside A.
+// final while a later re-read of the same joined work can still return it alongside A. A pass that
+// a step gave an input covers it only while no later change of the task's work made the pass stale
+// (passStale): the task merges, or is done, and the input is done, only once that step passed
+// again (rerunStale).
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
+	attester, _ := stored.TaskOf(task)
 	for _, step := range stored.Steps[task] {
 		for _, id := range stored.AttestedInputs(task, step.Position) {
 			input, _ := stored.TaskOf(id)
 			a, ok := evidenceOf(evidence, id, task, step.Position)
 			if !ok || input.PassedHead == "" || id != task && !input.State.StepsPassed() ||
-				a.SourceHead != input.PassedHead || a.Verdict != "pass" || a.ReadHead == "" {
+				a.SourceHead != input.PassedHead || a.Verdict != "pass" || a.ReadHead == "" || passStale(attester, input, a) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// passStale says whether a, the pass a step of attester gave input, went stale (R24): attester's
+// work changed after the head the pass read. The head that holds that work's latest change is
+// attester's joined head (record.PlanTask.JoinedHead): the head of the last read one of its steps
+// proved, which the pass of its last step moves to the head that step passed at, and a merge forward
+// of that head moves to the head the merge left once that step passed (moveJoinedHeadToLanded).
+// A commit of another step that attests, a join of another task's work and a merge of the base each
+// move it, and each makes the pass stale, unless every commit after the pass's head is a merge of
+// the base that resolved no conflict (cleanMainMerge). attester is input itself where it implements,
+// and a task that implements none attests the work of its inputs on its own branch, which its later
+// steps' commits change (R26). A pass of an input that is done never goes stale: a done task keeps
+// the verdicts it was done with, and no later read writes its evidence (R7).
+func passStale(attester, input record.PlanTask, a record.Attestation) bool {
+	return input.State != record.TaskDone && attester.JoinedHead != "" && a.ReadHead != attester.JoinedHead &&
+		!cleanMainMerge(attester, a.ReadHead, attester.JoinedHead)
+}
+
+// cleanMainMerge says whether every commit of task's work after head from, up to head to, is a merge
+// of the base into the task that resolved no conflict: such a merge changes none of the work a pass
+// read, so it makes no pass stale (R24). Nothing reads that yet, so it answers false, and every later
+// commit makes a pass stale, a forward merge of the base among them, which runs its step again. The
+// read of the commits between the two heads, of whether each is a merge of the base, and of whether
+// that merge resolved a conflict, fills it.
+func cleanMainMerge(task record.PlanTask, from, to string) bool {
+	return false
+}
+
+// staleStepPass is the pass of the first step of task, and of the first input that step attests,
+// that went stale (passStale), and false where each such pass stands. Only a pass of an input's work
+// as its last implementation passed it counts: a pass of an earlier implementation read other work,
+// which no later step's commit changed, and attesterCovered refuses it as a pass of no work that
+// stands now.
+func staleStepPass(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (record.Attestation, bool) {
+	for _, step := range stored.Steps[task.Task] {
+		for _, id := range stored.AttestedInputs(task.Task, step.Position) {
+			input, _ := stored.TaskOf(id)
+			a, ok := evidenceOf(evidence, id, task.Task, step.Position)
+			if ok && a.Verdict == "pass" && a.SourceHead == input.PassedHead && passStale(task, input, a) {
+				return a, true
+			}
+		}
+	}
+	return record.Attestation{}, false
 }
 
 // A co-read input remains returnable until every attester of that read's inputs has passed.
@@ -460,6 +525,10 @@ func firstAttestingPlace(stored *record.StoredPlan, task string) record.TaskPlac
 	return record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 }
 
+// rejoinAttester takes task, a task that attests its inputs and implements none, back to its first
+// step that attests, to read again the inputs its last join read: an input that changed since made
+// the pass of each of its steps stale, or an input its report failed was repaired. Its start says
+// which inputs changed, at the head the join read and the head each stands at now (changedInputs).
 func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	s, _ := scopeOn(issue, stored, task.Task)
 	place := firstAttestingPlace(stored, task.Task)
@@ -493,12 +562,154 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	s.walk.Wait, s.walk.JoinAttempt = record.StepWaitJoin, attempt
+	reason := "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	if changed := changedInputs(stored, task); changed != "" {
+		reason = "This step runs again on what changed since its last read: " + changed + ". " + reason
+	}
 	return e.startMove(ctx, tx, s, nil, moveStart{into: to, role: s.walk.endingRole(to), start: record.WaitedStart{
-		StepWaitFrom: from, StartMovedBack: true, StartReason: "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."}})
+		StepWaitFrom: from, StartMovedBack: true, StartReason: reason}})
+}
+
+// changedInputs says which of the inputs of task, a task that attests, moved since its last join
+// (joinedCurrent): each input whose head the join did not read, by the head the join read and the
+// head it stands at now, in the order of its key; "" where none moved or an input runs.
+func changedInputs(stored *record.StoredPlan, task record.PlanTask) string {
+	inputs, ready := stored.JoinInputs(task.Task)
+	if !ready {
+		return ""
+	}
+	var changed []string
+	for _, id := range slices.Sorted(maps.Keys(inputs)) {
+		head := inputs[id]
+		if task.JoinedInputs[id] == head || task.JoinedHead == head {
+			continue
+		}
+		name := "task " + id
+		if work, ok := strings.CutPrefix(id, "work:"); ok {
+			name = "the work of task " + work
+		}
+		if read := task.JoinedInputs[id]; read != "" {
+			changed = append(changed, fmt.Sprintf("%s moved from %s to %s", name, read, head))
+		} else {
+			changed = append(changed, fmt.Sprintf("%s now stands at %s", name, head))
+		}
+	}
+	return strings.Join(changed, "; ")
+}
+
+// rerunStale runs again the step whose pass stale is: the pass a step of task gave an input, task's
+// own work where task implements, before a later change of task's work made it stale, found once
+// task's last step passed (settleAttestations, R24). A step whose role the deployment no longer
+// defines starts no role: the task stops where it stands, naming that step, as a move into such a
+// step stops it (stopLostRole). Otherwise the task moves back to that step, a move that is no
+// return, so no count of returns moves, and the step's agent, the agent that gave the pass, starts
+// it in its own session as each start of the step does (R6). Where the step is the task's last,
+// whose pass a merge forward made stale (moveJoinedHeadToLanded), the task stands at it already,
+// and its start ends the wait at the gate. The start says what changed: the head the pass read, and
+// the head task's work stands at now, which the run reads up to and where it pushes no commit
+// (staleRerunReason). The task is marked as standing at such a step (record.PlanTask.RerunsStale),
+// so the completion refuses a pass of the run at any other head (completionAttestations) and the
+// pass of a step before the last takes the task back to its last step (rerunPassed). An open
+// Dispatch child that holds the start holds it as it holds any start (holdForChildren).
+func (e *Engine) rerunStale(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, stale record.Attestation) error {
+	s, _ := scopeOn(issue, stored, task.Task)
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: stale.Position}
+	if lost, ok := s.walk.lostAt(place, e.cfg.Deployment); ok {
+		return e.stopLostRole(ctx, tx, s, lost, stepStopped)
+	}
+	if s.walk.Place == place && s.walk.Wait != record.StepWaitNone {
+		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.Task, record.StepWaitNone, nil); err != nil {
+			return err
+		}
+		s.walk.Wait, s.walk.WaitSince = record.StepWaitNone, nil
+	}
+	to := plan.RunsAs(stored.Steps[task.Task][stale.Position-1].Role)
+	reason := staleRerunReason(task, stale)
+	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, to)
+	if err != nil {
+		return err
+	}
+	if len(open) > 0 {
+		if err := e.holdForChildren(ctx, tx, s, TriggerStalePass, to, place, record.PhaseRow{}, pr, reason, open, s.walk.endingRole(s.at())); err != nil {
+			return err
+		}
+		return e.store.MarkRerunsStale(ctx, tx, issue.Key, issue.Generation, task.Task)
+	}
+	from, _, err := e.arrive(ctx, tx, &s, TriggerStalePass, to, place, nil, record.PhaseRow{}, pr, "")
+	if err != nil {
+		return err
+	}
+	if err := e.store.MarkRerunsStale(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+		return err
+	}
+	return e.startMove(ctx, tx, s, pr, moveStart{into: to, role: s.walk.endingRole(to), start: record.WaitedStart{
+		StepWaitFrom: from, StartMovedBack: true, StartReason: reason}})
+}
+
+// staleRerunReason is what the start of the step that gave stale, a pass that went stale, tells its
+// agent where the step runs again (rerunStale): that it runs again, the head its pass read and the
+// head task's work stands at now, which holds the later change, so it reads what changed between
+// the two; and that a run that only reads pushes no commit, a pass at any other head being refused,
+// while a change the work needs goes back as a failure (R24, R26).
+func staleRerunReason(task record.PlanTask, stale record.Attestation) string {
+	return fmt.Sprintf("Step %d of task %s runs again: its pass read head %s, and a later commit of the task's work made that pass stale, "+
+		"so read what changed from %s to %s, the head the task's work stands at now. "+
+		"A run that only reads what changed pushes no commit, and Legion refuses a pass of this run at any head but %s; "+
+		"where what changed needs a change of the work, report a failure",
+		stale.Position, task.Task, stale.ReadHead, stale.ReadHead, task.JoinedHead, task.JoinedHead)
+}
+
+// moveJoinedHeadToLanded moves the joined head of s's task, the head its work stands at
+// (record.PlanTask.JoinedHead), to landed, where a merge forward of that head landed there
+// (mergeForwardLanded): asked is that merge forward, which the implementer or the merger made,
+// never a commit of a step that only reads. It moves it where the merge changed work that a pass
+// read after the task's last step passed (R24): where a step of the task runs again for a stale pass
+// (record.PlanTask.RerunsStale), and where the task's last step passed, so the task is passed or
+// waits at that step's gate (record.StepWaitAttestation). A task that implements none also waits at
+// its step while an input it failed is repaired (returnAttested); its inputs then are not the ones
+// it joined (joinedCurrent), and it reads them again from its first step once they pass
+// (rejoinAttester), so the merge moves nothing there. The pass of each step read the head the merge
+// replaced, so each went stale, the last step's among them, and the fact's settle runs the earliest
+// again (settleAttestations, rerunStale) before the task merges or starts the tasks that need it:
+// no step passes a merge that resolved a conflict unread. Until a read of a merge's conflicts fills
+// cleanMainMerge, a merge of the base that resolved none makes them stale too. A rerun's report at
+// landed then passes, its report at the head the merge replaced is refused as any report of a
+// merged-forward head is (mergedForwardRefusal), and a commit of its own above either is still
+// refused (rerunPushRefusal). A task in merging stands at no step, so a merge forward that lands
+// there moves nothing here.
+func (e *Engine) moveJoinedHeadToLanded(ctx context.Context, tx pgx.Tx, s TaskScope, asked record.MergeForward, landed string) error {
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok || !s.plan.TaskAttestations || asked.Head != task.JoinedHead || landed == task.JoinedHead {
+		return nil
+	}
+	lastPassed := task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation &&
+		task.Place == record.TaskPlace{Kind: record.PlaceStep, Position: len(s.walk.Steps)} &&
+		(s.plan.Implements(task.Task) || joinedCurrent(s.plan, task))
+	if !task.RerunsStale && !lastPassed {
+		return nil
+	}
+	return e.store.SetJoinedHeads(ctx, tx, s.issue.Key, s.issue.Generation, task.Task, landed, task.JoinedInputs)
+}
+
+// rerunPassed takes s's task, whose step before its last ran again for a stale pass and passed
+// (rerunStale), back to its last step, which passed before the rerun, rather than on to the step
+// after it: the run read the head the task's work stands at and pushed nothing (rerunPushRefusal),
+// so the pass of each later step that read that head still stands. The run ends passed with its
+// report (arrive), and the task waits at its last step's gate (waitAttestation), where the fact's
+// settle reads it again (settleAttestations): it runs the next step whose pass is stale, or passes
+// the last step again, which takes the task to its merge, or to its done where it does not merge,
+// once the gate holds.
+func (e *Engine) rerunPassed(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest) error {
+	last := record.TaskPlace{Kind: record.PlaceStep, Position: len(s.walk.Steps)}
+	if _, _, err := e.arrive(ctx, tx, &s, trigger, record.PhaseAt(s.walk.Line, last, record.TaskRunning), last, nil, handoff, pr, ""); err != nil {
+		return err
+	}
+	return e.waitAttestation(ctx, tx, s, trigger, handoff)
 }
 
 // settleAttestations is run for every relevant fact, including boot/replay and late head facts.
-// It promotes passed work, re-joins suspended readers and rechecks the sink before any merge move.
+// It promotes passed work, re-joins suspended readers, runs again each step of a task whose pass
+// went stale once the task's last step passed, and rechecks the sink before any merge move.
 func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []string) error {
 	for _, key := range keys {
 		issue, err := e.store.Issue(ctx, tx, key)
@@ -525,6 +736,10 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 		if stored == nil || !stored.TaskAttestations {
 			continue
 		}
+		evidence, err := e.store.Attestations(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
 		for _, task := range stored.Tasks {
 			_, inputsReady := stored.JoinInputs(task.Task)
 			if !stored.Implements(task.Task) && inputsReady && (task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitNone &&
@@ -533,6 +748,20 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 					return err
 				}
 				continue
+			}
+			// A task whose last step passed runs each of its steps whose pass a later change of its
+			// work made stale again before it merges or is done (R24, R13): the earliest first, in the
+			// session of the agent that gave the pass (rerunStale). Its gate holds while one is stale
+			// (attesterCovered). A task that implements none and whose inputs moved since its join
+			// reads them again from its first step instead (rejoinAttester, above or below).
+			if (stored.Implements(task.Task) || joinedCurrent(stored, task)) && (task.State == record.TaskPassed ||
+				task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
+				if stale, ok := staleStepPass(stored, task, evidence); ok {
+					if err := e.rerunStale(ctx, tx, *issue, stored, task, stale); err != nil {
+						return err
+					}
+					continue
+				}
 			}
 			if task.State != record.TaskRunning || task.StepWait != record.StepWaitAttestation || !inputsReady {
 				continue

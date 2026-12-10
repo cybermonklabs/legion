@@ -823,6 +823,7 @@ go_test(
         "tasks_release_rig_test.go",
         "tasks_release_test.go",
         "tasks_rig_test.go",
+        "tasks_stale_rerun_test.go",
         "tasks_test.go",
         "terminal_fact_behind_the_serializer_test.go",
         "tester_withdrawal_interleave_test.go",

@@ -915,6 +915,18 @@ test("the description names a done input's failure as a defect and the daemon's 
   expect(missing).toEqual([]);
 });
 
+// A tester or reviewer whose pass went stale reads here that its step runs again, that such a run
+// pushes no commit, and the code the daemon refuses a pass of it with at another head.
+test("the description names a stale step's rerun, that it pushes no commit, and the daemon's refusal of its pass elsewhere", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const missing = namesMissing(description, [
+    "made stale runs again in its own session",
+    "pushes no commit",
+    "RERUN_COMMIT_PUSHED",
+  ]);
+  expect(missing).toEqual([]);
+});
+
 // A host that carries request_backward_move or read_build states it in its own text with the
 // sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
 // backticked, and accepting, the phase an architect moves its issue back from; the build's names

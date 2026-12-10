@@ -4039,6 +4039,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return err
 		}
 	}
+	// A step before the task's last that ran again for a stale pass (rerunStale) and passed takes its
+	// task back to its last step, which passed before the rerun, and not on to the step after it,
+	// whose pass still stands (rerunPassed). The last step's own run passes as that step does, and
+	// the move past it ends the mark. A move back is no pass: a failure's return, which goes back to
+	// an earlier step (returnOf), and a worker's backward move go back as they would from any run.
+	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Place.Position < len(w.Steps) && !movedBack {
+		if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
+			return e.rerunPassed(ctx, tx, s, trigger, handoff, pr)
+		}
+	}
 	// A move into the step of a role the deployment no longer defines starts no role: the task
 	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
 	// move would have ended it. A move to done moves into no step: the last step of a line with no
@@ -4087,6 +4097,21 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		if !ready {
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+		}
+	}
+	// A task that does not merge passes its last step, which starts each task that needs it, only
+	// once the pass of each of its steps stands: while one is stale it waits at that step's gate, as
+	// a task that merges waits for its merge (mergeAttested), and the fact's settle runs the stale
+	// step again first (settleAttestations, rerunStale).
+	if w.TaskAttestations && !w.Merges && row.To == phase.Done && !movedBack {
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if task, _ := s.plan.TaskOf(w.Task); task.State != record.TaskDone {
+			if _, stale := staleStepPass(s.plan, task, evidence); stale {
+				return e.waitAttestation(ctx, tx, s, trigger, handoff)
+			}
 		}
 	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
@@ -4640,6 +4665,10 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // row a move writes is empty, so without that reason the architect reads a completion with no
 // summary and no verdict and cannot tell it from a worker that finished its phase.
 //
+// The move back to a step of the task whose pass went stale (TriggerStalePass, rerunStale) says in
+// its reason which step runs again and why, which an open child that holds that start names as the
+// start's cause (holdForChildren, heldCause); no worker finished a phase there.
+//
 // ended is the role whose step the move ends, read on the moved task's walk before the move
 // (Walk.endingRole).
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
@@ -4652,6 +4681,8 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
+	case TriggerStalePass:
+		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Reason: reason}
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}

@@ -299,9 +299,11 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The newest way back runs first: 20261209233918_plan_task_attests drops plan_tasks.attests and
-	// its version row, so the roll forward adds the column again to the plan_tasks the owner's plan
-	// way back drops and the roll forward makes again.
+	// The newest way backs run first: 20261210084029_plan_task_reruns drops plan_tasks.reruns_stale,
+	// and 20261209233918_plan_task_attests drops plan_tasks.attests, each with its version row, so
+	// the roll forward adds each column again to the plan_tasks the owner's plan way back drops and
+	// the roll forward makes again.
+	r.exec(r.wayBackEnding("_plan_task_reruns.up.sql"))
 	r.exec(r.wayBackEnding("_plan_task_attests.up.sql"))
 	// Remove the newer declared waits before folding runs, then undo the older attestations.
 	r.exec(r.wayBackEnding("_step_run_waits.up.sql"))

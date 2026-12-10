@@ -941,7 +941,11 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // The architect and the role asked are told nothing more: the architect's checks-red notice
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers
-// (record.TreeLingers, where every role is suspended) records and tells nothing.
+// (record.TreeLingers, where every role is suspended) records and tells nothing. Where the merge
+// replaced the head s's task's work stood at once its last step passed, while a step of it runs
+// again for a stale pass or the task waits at that step's gate or passed, the merge moves that head
+// to the head the merge left, so each pass that read the replaced head runs again
+// (moveJoinedHeadToLanded).
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
@@ -989,6 +993,9 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	landed.Landed = pr.HeadSHA
 	pr.MergeForward = &landed
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return err
+	}
+	if err := e.moveJoinedHeadToLanded(ctx, tx, s, *asked, pr.HeadSHA); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the merge forward landed", "issue", issue.Key, "tree", issue.Tree, "phase", at,

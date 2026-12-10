@@ -368,6 +368,7 @@ go_test(
         "stack_rebase_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
+        "stale_rerun_test.go",
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",

@@ -1,0 +1,38 @@
+-- 20261210084029_plan_task_reruns.up.sql — whether a task stands at a step of its own that runs
+-- again for a stale pass (record's plan.go).
+--
+-- plan_tasks.reruns_stale is record.PlanTask.RerunsStale: true while the task stands at one of its
+-- own steps that runs again because a later change of the task's work made that step's pass stale,
+-- once the task's last step had passed (workflow's rerunStale). The run reads what changed up to
+-- the task's joined head (plan_tasks.joined_head), the head the last step passed at or the head a
+-- merge forward of it left (workflow's moveJoinedHeadToLanded), and pushes no commit, and the pass
+-- of a step before the last takes the task back to its last step rather than on to the step after
+-- it (workflow's rerunPassed). The rerun's move writes it (record.Postgres.MarkRerunsStale), every
+-- later move of the task clears it (MoveTask), the daemon reads it with the task (planTaskColumns),
+-- and a carry that carries the task's run copies it (CarryPlan).
+--
+-- It back-fills nothing. Every row the upgrade finds takes the default, false: no step of a task
+-- the release before walked runs again for a stale pass.
+--
+-- The column is added with a constant default, which Postgres keeps in the catalog without
+-- rewriting plan_tasks; the statement takes ACCESS EXCLUSIVE on plan_tasks for that catalog change
+-- alone. A daemon of the release before names each column of plan_tasks in every statement it runs
+-- (its record's PutPlan, CarryPlan, MoveTask and planTaskColumns), so it boots beside this column
+-- and reads none of it: each task it adds takes the default, and its writes of a task leave the
+-- column as it stands. A task that stands at a step running again when such a daemon takes over
+-- walks on from that step as a first walk does: the steps after it run again.
+--
+-- The way back is the transaction that ends this header (migrations.WayBack), run with every daemon
+-- on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, before the way back
+-- of 20261117034837_issue_plans and of every migration below this one. It drops the column and
+-- deletes this migration's version row, so the roll forward adds the column again, false on every
+-- task: a task that stood at a step running again for a stale pass walks on from that step as a
+-- first walk does. Each statement runs again with no error, also once the way back of 20261117034837
+-- has dropped plan_tasks, so a second way back before any roll forward leaves the store as the first
+-- left it.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists reruns_stale;
+-- delete from schema_version where version = 20261210084029;
+-- commit;
+alter table plan_tasks add column reruns_stale boolean not null default false;

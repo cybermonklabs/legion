@@ -29,6 +29,11 @@ const (
 	TriggerChecksPassed TriggerKind = "checks_passed"
 	TriggerSignOff      TriggerKind = "sign_off"
 	TriggerBackward     TriggerKind = "backward"
+	// TriggerStalePass is the move of a task whose last step passed back to one of its own steps
+	// whose pass a later change of its work made stale, which runs again there (rerunStale): no row
+	// of the table holds it, it is no return, and it ends no step, since no run of the task is open
+	// once its last step passed.
+	TriggerStalePass TriggerKind = "stale_pass"
 )
 
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that a step whose pass a later commit
+    of its task's work made stale runs again in its own session once the task's last step passed,
+    reading what changed up to the head its task names and pushing no commit, and names the daemon's
+    refusal of such a run's pass at another head, `RERUN_COMMIT_PUSHED`. It also says that a step of
+    a task with no implementer, reading its inputs again, is told each input that moved since its
+    last read, as the daemon of the same release does.
+time: 2026-12-10T09:34:37Z
+custom:
+    Issue: INFRA-6539

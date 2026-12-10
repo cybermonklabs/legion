@@ -226,6 +226,23 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
+// MarkRerunsStale marks task of the plan of issue at generation as standing at a step of its own
+// that runs again because a later change of the task's work made that step's pass stale
+// (PlanTask.RerunsStale). The rerun's move has put the task at that step, so a task at no step is
+// refused; its next move ends the mark (MoveTask).
+func (s *Postgres) MarkRerunsStale(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set reruns_stale = true
+		where issue = $1 and generation = $2 and task = $3 and running_kind = 'step'`, issue, int64(generation), task)
+	if err != nil {
+		return fmt.Errorf("mark the stale rerun of task %s of %s: %w", task, issue, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the stale rerun of task %s of %s: the plan holds no such task at a step", task, issue)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)

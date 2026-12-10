@@ -469,6 +469,9 @@ export function legionToolDescription(host: {
     "(FAILED_TASKS_REQUIRED). Legion returns only those of them that are not done to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "A failed input that is done does not return: it keeps the verdicts it was done with, Legion records the failure as a reported defect of the issue, " +
     "and a report that fails only done inputs counts as a pass of its step. " +
+    "When a step of a task with no implementer reads its inputs again, its task names each input that moved since its last read, from the head it read to the head it stands at now. " +
+    "A step whose pass a later commit of its task's work made stale runs again in its own session once the task's last step has passed: " +
+    "its task names the head its pass read and the head to read up to, and a run that only reads what changed pushes no commit. " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record your session wrote of the phase your role works or, once the issue has moved on, of the phase it left, " +
@@ -517,7 +520,9 @@ export function legionToolDescription(host: {
     "decide), " +
     "DEFECT_LIMIT_REACHED (the report fails a done input while the issue holds twenty open reported defects: nothing was recorded, and the same " +
     "report applies once the architect withdraws one), DEFECT_HEAD_REQUIRED (the report fails a done input and its `commit` is not the full " +
-    "40-character lower-case commit it read: complete again naming it); " +
+    "40-character lower-case commit it read: complete again naming it), RERUN_COMMIT_PUSHED (the pass of a stale step's run names a head other " +
+    "than the one its task named to read up to: nothing was recorded; complete at that head, or report a failure where what changed needs a " +
+    "change of the work); " +
     "a refused completion changed " +
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
