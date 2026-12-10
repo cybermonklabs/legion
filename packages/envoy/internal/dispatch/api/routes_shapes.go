@@ -142,6 +142,20 @@ type asOfQuery struct {
 	AsOf string `query:"as_of"`
 }
 
+// issueReadQuery is GET /api/v1/issues/{key}'s query.
+type issueReadQuery struct {
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
+	// Artifacts, brief, answers each document with its newest version alone and version_count, and
+	// each file and picture with its identity, name, kind, newest version's number and
+	// version_count alone.
+	Artifacts string `query:"artifacts" enum:"brief"`
+	// ReferencedByCount, `none`, reads no count of the issue's backlinks, and the answer's
+	// referenced_by_count is null (issueReadCountsBacklinks); absent, the read counts them. Any
+	// other value, an empty one or a repeat is 400 INVALID_QUERY.
+	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
+}
+
 // projectArtifactsQuery is GET /api/v1/projects/{key}/artifacts's query.
 type projectArtifactsQuery struct {
 	// Unlinked, `true`, lists only the project's documents that belong to no issue.
@@ -237,16 +251,6 @@ type issueResultsQuery struct {
 	CheckWords string `query:"check_words" enum:"none"`
 	// Check is the block id of the one check the read answers.
 	Check string `query:"check"`
-}
-
-// issueReadQuery is GET /api/v1/issues/{key}'s query.
-type issueReadQuery struct {
-	// AsOf is the cut the route answers as of (asOfQuery).
-	AsOf string `query:"as_of"`
-	// Artifacts, brief, answers each document with its newest version alone and version_count, and
-	// each file and picture with its identity, name, kind, newest version's number and
-	// version_count alone.
-	Artifacts string `query:"artifacts" enum:"brief"`
 }
 
 // agentsQuery is GET /api/v1/agents's query: the sessions and the roles it keeps the rows of
