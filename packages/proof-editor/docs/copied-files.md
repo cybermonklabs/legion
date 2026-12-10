@@ -274,6 +274,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It draws the host's drawing under a paragraph that holds one link and nothing else as a widget decoration, without changing document nodes.
     Dispatch owns which links it draws (a GitHub line link's lines), the read of them and the drawing's styles.
 
+77. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

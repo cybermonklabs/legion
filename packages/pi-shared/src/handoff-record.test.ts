@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstat, realpath, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
@@ -8,13 +8,14 @@ import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import {
   findHandoffReport,
   findPushedBranchHead,
@@ -1085,77 +1086,74 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
 
 // The revsets are jj's, so a fake cannot prove them: one real repository with a bare origin, the
 // round's change committed and the branch pushed, run through PATH's jj, as a pane is. A host
-// with no jj runs neither row and says so, once for the file. The jj the rows below run is the one
-// this walk found, so no spawn of theirs walks PATH again.
-const jjProgram = hostTool("jj");
+// with no jj runs none of the rows and says so, once for the file. The jj and git the rows run,
+// and the PATH's jj the code under test (`pathJj`) starts, are the binaries this host's `jj` and
+// `git` run (`jjBinary`, `gitBinary`), linked into a directory first on PATH: a wrapper on the
+// host's PATH finds its jj from the HOME and PATH it is given, which here are the test's, and may
+// change what jj or git does.
 const withoutJj = skipWithout("jj");
 
 // `isolatedHome` puts these on the test process as well, so the jj that the code under test
-// (`pathJj`) starts reads the test's home rather than the developer's.
-restoreEnvironment(versionControlNames);
+// (`pathJj`) starts is the test's and reads the test's home rather than the developer's.
+restoreEnvironment([...versionControlNames, "PATH"]);
 
 /**
  * The environment this file's real jj and git run in, and the one it puts on the test process: the
  * shared isolation fixture over a home under `root`, so neither the developer's
- * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result. It
- * reaches the test process too, because `pathJj` — the code under test — starts jj with the
- * process's own environment.
- *
- * Its children are named no shared public leak check. In an issue pod the `git` first on `PATH` is
- * Legion's wrapper, whose pre-push hook runs the leak guard, and that hook clears a push that can
- * only write to a local path: the rows' pushes go to the bare `origin.git` under `root`, so they
- * pass there as they do on a runner whose git has no such wrapper.
+ * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result, and a
+ * PATH whose first directory holds the jj and git binaries themselves. It reaches the test process
+ * too, because `pathJj` — the code under test — starts jj with the process's own environment.
+ * A push of the rows below runs that git, so no wrapper's leak guard stands in front of it.
  */
-function isolatedHome(root: string): Record<string, string> {
-  const isolated = versionControlEnvironment(path.join(root, "home"));
+async function isolatedHome(root: string): Promise<Record<string, string>> {
+  const bin = path.join(root, "bin");
+  await mkdir(bin);
+  await symlink(await jjBinary(root), path.join(bin, "jj"));
+  await symlink(await gitBinary(root), path.join(bin, "git"));
+  const isolated = {
+    ...versionControlEnvironment(path.join(root, "home")),
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  };
   Object.assign(process.env, isolated);
-  return { PATH: process.env.PATH ?? "", ...isolated };
+  return isolated;
 }
 
-/** Runs `program` in `cwd` with the test's own environment, failing on a non-zero exit. */
+/** Runs `program` — `jj` or `git` as `env`'s PATH finds it — in `cwd` with the test's own
+ * environment, failing on a non-zero exit (`runTool`). */
 async function run(
-  program: string,
+  program: "jj" | "git",
   cwd: string,
   env: Record<string, string>,
-  args: string[]
+  ...args: string[]
 ): Promise<string> {
-  const child = Bun.spawn([program, ...args], {
-    cwd,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) {
-    throw new Error(`${path.basename(program)} ${args.join(" ")} exited ${code}:\n${stderr}`);
-  }
-  return stdout.trim();
+  const found = Bun.which(program, { PATH: env.PATH ?? "" });
+  if (found === null) throw new Error(`no ${program} on ${env.PATH}`);
+  return await runTool(found, cwd, env, args);
 }
+
+/** Where the rows below make their repositories: the memory root (`memoryRoot`). Their jj and git
+ * leave about 90 to 210 entries a row, which the afterEach above removes under Bun's 5 s for a
+ * hook; with the scratch on a dev box's shared disk at a load near 1,500 that removal timed out. */
+const jjScratchRoot = memoryRoot();
+const jjScratchDir = temporaryDirectories("legion-handoff-jj", { root: jjScratchRoot });
 
 /** Runs jj in `cwd` with the test's own environment, failing on a non-zero exit. */
-function jj(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
-  return run(jjProgram ?? "jj", cwd, env, args);
-}
+const jj = (cwd: string, env: Record<string, string>, ...args: string[]) =>
+  run("jj", cwd, env, ...args);
 
-/** Runs PATH's git, the one a pane's `git commit` and `git push` run, as {@link jj} runs jj. */
-function git(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
-  return run("git", cwd, env, args);
-}
+/** Runs PATH's git, the one a pane's `git commit` and `git push` run, as {@link jj} runs jj: the
+ * linked git binary isolatedHome puts first on that PATH. */
+const git = (cwd: string, env: Record<string, string>, ...args: string[]) =>
+  run("git", cwd, env, ...args);
 
 test.skipIf(withoutJj)(
   "against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a record naming another commit, and names @- once it is pushed and recorded",
   async () => {
-    const root = scratchDir("jj");
+    const root = jjScratchDir("jj");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
-    await Bun.spawn(["git", "init", "--bare", "--quiet", path.join(root, "origin.git")], {
-      env: childEnv,
-    }).exited;
+    await run("git", root, childEnv, "init", "--bare", "--quiet", path.join(root, "origin.git"));
     await jj(root, childEnv, "git", "init", workspace);
     await jj(workspace, childEnv, "git", "remote", "add", "origin", path.join(root, "origin.git"));
     await writeFile(path.join(workspace, "main.py"), 'print("hi")\n');
@@ -1271,12 +1269,12 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "against a real jj workspace that is a git worktree, the implementer's report answers a commit made with git commit and pushed with git push",
   async () => {
-    const root = scratchDir("worktree");
+    const root = jjScratchDir("worktree");
     const origin = path.join(root, "origin.git");
     const seed = path.join(root, "seed");
     const clone = path.join(root, "clone");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     // The fixture's environment writes no git identity, and `git commit` reads none of jj's.
     const gitEnv = {
       ...childEnv,
@@ -1365,10 +1363,10 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "against a real jj workspace whose branch was deleted at origin, the implementer's report names the merged head it stands on, refuses the push without a merge, and names the merged head from a later commit",
   async () => {
-    const root = scratchDir("merged");
+    const root = jjScratchDir("merged");
     const origin = path.join(root, "origin.git");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
     /** The commit the workspace stands on. */
     const standing = () =>
@@ -1453,9 +1451,9 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "a jj that fails on a stale git lock names it, its age, and when it goes",
   async () => {
-    const root = scratchDir("lock");
+    const root = jjScratchDir("lock");
     const workspace = path.join(root, "workspace");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     await jj(root, childEnv, "git", "init", "--colocate", workspace);
     await writeFile(path.join(workspace, "main.py"), 'print("hi")\n');
     const lock = path.join(workspace, ".git", "index.lock");
