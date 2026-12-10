@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's health-probe tests (`cmd/dispatch`) run the database probe's bound on a clock the
+  tests never move, so a slow first connection does not fail a test of the reported health fields.
+  The server keeps its two-second bound on the real clock, and so do the two outage tests,
+  `TestHealthzAnswersWhilePostgresStopsAnswering` and
+  `TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering`. Before, every test probe ran that
+  bound on the real clock, so a first connection slower than two seconds made `/healthz` answer 503
+  with `db` false.
+time: 2026-12-10T17:06:48Z
+custom:
+    Issue: health-fixture-clocks
