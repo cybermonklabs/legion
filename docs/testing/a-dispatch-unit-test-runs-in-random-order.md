@@ -38,6 +38,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   State a module keeps across rows on purpose stays, such as the loaded Markdown engine (`markdown-engine.ts`).
   Without that reset, `row-references.test.ts` fails on a rerun:
   a row that counts readings finds texts read, or ids of lists of keys given, by rows that ran before it, and counts fewer reads than it expects.
+  A row that counts the engine's parses spies on `parse` for that row alone, passes every argument through and restores it after its cleanup, since every later file parses with that one engine (`web/src/features/refs/stored-text-drawing.test.tsx`).
 
 - `bun run test:web:cold` is `test:web` with `web/src/__tests__/hold-lazy-loads.ts` added last to its preloads.
   That file registers its plugin in its `beforeAll`, where the test file's rows begin.
