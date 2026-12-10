@@ -52,7 +52,7 @@ import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { inboxAttemptUUID, inboxUserUUID } from "./legion-inbox"
+import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./legion-inbox"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
 import { readStateFile } from "./state-file"
 
@@ -308,7 +308,10 @@ export interface UserTurnState {
 }
 
 /** Restored plain reservations whose native write still needs evidence. Commands have their
- *  own saved outcome, and withdrawals must finish their Stop answer, not a write receipt. */
+ *  own saved outcome, and withdrawals must finish their Stop answer, not a write receipt. An
+ *  attempt above `ATTEMPT_MAX`, which only a forged frame names, has no row id of its own
+ *  (`inboxAttemptUUID` refuses it), so no transcript holds evidence of its write: it is left to
+ *  recovery as a reservation with no native evidence. */
 export function restoredNativeCandidates(
   restored: UserTurnStateFile,
 ): readonly { readonly key: string; readonly messageId: string; readonly attempt: number }[] {
@@ -318,7 +321,7 @@ export function restoredNativeCandidates(
   for (const [key, status] of restored.receipt_states ?? []) {
     if (status !== "reserved" || commands.has(key) || withdrawn.has(key)) continue
     const parsed = parseAttemptKey(key)
-    if (parsed !== undefined) candidates.push({ key, ...parsed })
+    if (parsed !== undefined && parsed.attempt <= ATTEMPT_MAX) candidates.push({ key, ...parsed })
   }
   return candidates
 }

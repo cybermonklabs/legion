@@ -173,17 +173,18 @@ export function createInboxNotifier(
                 ? reason
                 : "the bridge gave no reason",
           })
-        } else if (
-          answer["ok"] === false &&
-          (answer["code"] === "legacy_unknown" || answer["code"] === "superseded")
-        ) {
-          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          pending.settle.reject(new InboxLegacyConflictError(pending.id, answer["code"], reason))
         } else {
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          pending.settle.reject(
-            new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
-          )
+          if (
+            answer["ok"] === false &&
+            (answer["code"] === "legacy_unknown" || answer["code"] === "superseded")
+          ) {
+            pending.settle.reject(new InboxLegacyConflictError(pending.id, answer["code"], reason))
+          } else {
+            pending.settle.reject(
+              new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
+            )
+          }
         }
       },
       (error) => {
@@ -242,7 +243,7 @@ export function inboxUserUUID(id: string): string {
 
 /** The most attempts of one message Dispatch stores (`message_deliveries.attempt`, a Postgres
  *  `int`), which is the most the low 31 bits of a row id hold. */
-const ATTEMPT_MAX = 0x7fff_ffff
+export const ATTEMPT_MAX = 0x7fff_ffff
 
 /**
  * The native user row id of a person's Send of one Dispatch attempt, and of a card of that same

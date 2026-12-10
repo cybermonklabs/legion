@@ -28,6 +28,7 @@ import {
   HANDLED_ATTEMPTS_MAX,
   pruneStaleSessionTurns,
   readUserTurnState,
+  restoredNativeCandidates,
   UserTurnStateSchema,
   userTurnState,
   userTurnStateFile,
@@ -412,6 +413,14 @@ test("an observer record that cannot persist posts no receipt and a later owned 
   expect(userTurnState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
 })
 
+/** A session file holding one reserved attempt, `key`, as a frame of it left it. */
+const reservedAttempt = (key: string) => ({
+  handled: [key],
+  commands: [],
+  rows: [],
+  receipt_states: [[key, "reserved"]] as [string, "reserved"][],
+})
+
 /** A turn file holding two restored plain reservations, one of a message the bridge wrote and
  *  one of a message it did not, beside a reserved command and a reserved withdrawal, which
  *  native evidence never settles. */
@@ -545,6 +554,42 @@ test("a row under a message's tag alone counts no restored attempt written and l
   // The evidence stays in memory: the file still holds each reservation as it was.
   await state.handle("other#1")
   expect((await readUserTurnState(file)).receipt_states).toContainEqual(["held#1", "reserved"])
+})
+
+// An attempt above `ATTEMPT_MAX`, which a forged frame can name and Dispatch never stores, has no
+// row id of its own (`inboxAttemptUUID` refuses it). A file holding its reservation still
+// restores: the reservation is no native candidate, so it waits on no read of the transcript and
+// stays reserved for recovery, while a candidate beside it is settled by the read.
+test("a restored reservation of an attempt past what a row id holds restores as no native candidate and stays reserved for recovery", async () => {
+  const unnamed = "past-row-ids#2147483648"
+  const file = userTurnStateFile(commandState(), "attempt-past-row-ids")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [unnamed, "written-message#1"],
+      commands: [],
+      rows: [],
+      receipt_states: [
+        [unnamed, "reserved"],
+        ["written-message#1", "reserved"],
+      ],
+    })}\n`,
+  )
+  const restored = await readUserTurnState(file)
+  const state = userTurnState(file, restored, undefined, {
+    read: async () => new Set([FIRST_ATTEMPT_ROW["written-message"]]),
+  })
+  expect(restoredNativeCandidates(restored)).toEqual([
+    { key: "written-message#1", messageId: "written-message", attempt: 1 },
+  ])
+  expect(state.nativeUnknown(unnamed)).toBe(false)
+  expect(state.nativeUnknown("written-message#1")).toBe(true)
+  await state.readNativeWrites()
+  expect(state.nativeWritten("written-message#1")).toBe(true)
+  expect(state.nativeWritten(unnamed)).toBe(false)
+  expect(state.canRecover(unnamed)).toBe(true)
+  expect(state.receiptAttempts()).toContain(unnamed)
 })
 
 // A guarded bridge's hold of an attempt's line proves no write, written or still waiting: the
@@ -769,14 +814,7 @@ test("a withdrawal read back from the file and made again with a write that fail
   const key = "again#1"
   const state = userTurnState(
     file,
-    {
-      handled: [key],
-      commands: [],
-      rows: [],
-      receipt_states: [[key, "reserved"]],
-      withdrawn: [[key, ""]],
-      withdrawn_recorded_at: [],
-    },
+    { ...reservedAttempt(key), withdrawn: [[key, ""]], withdrawn_recorded_at: [] },
     () => 1_000_000,
   )
   expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
@@ -784,14 +822,6 @@ test("a withdrawal read back from the file and made again with a write that fail
   await expect(state.withdraw(key, "")).rejects.toThrow()
   expect(state.withdrawal(key)).toBe("")
   expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
-})
-
-/** A session file holding one reserved attempt, `key`, as a frame of it left it. */
-const reservedAttempt = (key: string) => ({
-  handled: [key],
-  commands: [],
-  rows: [],
-  receipt_states: [[key, "reserved"]] as [string, "reserved"][],
 })
 
 // A withdrawal is saved with when it was recorded, beside its pair, so a session that restarts
