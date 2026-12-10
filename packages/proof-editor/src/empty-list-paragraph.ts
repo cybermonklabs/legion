@@ -10,12 +10,25 @@ type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
 /** A node of a container's flow, as remark hands it to a `join` rule. */
 type FlowNode = Parameters<Join>[0];
 
-/** Whether `item` opens with a paragraph that holds nothing, which the preset's paragraph writer
- *  writes as nothing: the live editor leaves out the preset's preserved-line plugin
- *  (`PRESET_REMARK_PLUGINS` in ./lib.ts), and the headless engine registers none. */
+/** Whether `node` is a paragraph that the writer writes as nothing. One that holds nothing is: the
+ *  preset's paragraph writer writes it so, since the live editor leaves out the preset's
+ *  preserved-line plugin (`PRESET_REMARK_PLUGINS` in ./lib.ts) and the headless engine registers
+ *  none. So is one that holds hard breaks alone: the writer writes a paragraph's final run of hard
+ *  breaks as nothing (./hard-break-before-html.ts), as the Go renderer's `asWritten` drops it
+ *  before its list writer asks whether a paragraph is empty. A soft line break (a hard break with
+ *  `isInline`) is written as a line ending, so a paragraph holding one is not empty. */
+function isEmptyParagraph(node: ProseMirrorNode | null | undefined): boolean {
+  if (node?.type.name !== "paragraph") return false;
+  for (let index = 0; index < node.childCount; index++) {
+    const child = node.child(index);
+    if (child.type.name !== "hardbreak" || child.attrs.isInline === true) return false;
+  }
+  return true;
+}
+
+/** Whether `item` opens with a paragraph that the writer writes as nothing (`isEmptyParagraph`). */
 function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
-  const first = item.firstChild;
-  return first?.type.name === "paragraph" && first.content.size === 0;
+  return isEmptyParagraph(item.firstChild);
 }
 
 /** Whether a node of type `name` is a bullet list or an ordered list. */
@@ -198,7 +211,7 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
     const first = child.firstChild;
     if (
       before?.type.name === "paragraph" &&
-      before.content.size > 0 &&
+      !isEmptyParagraph(before) &&
       isListType(child.type.name) &&
       first !== null &&
       spreadAndOpensWithBlock(first)
@@ -261,11 +274,25 @@ function holdsBreak(nodes: readonly Phrasing[]): boolean {
   return nodes.some((node) => node.type === "break" || holdsBreak(node.children ?? []));
 }
 
+/** Whether `node`, a node of the tree Milkdown's serializer hands remark, is a paragraph that the
+ *  writer writes as nothing (`isEmptyParagraph` says why): it holds nothing, where Milkdown's
+ *  serializer leaves `children` off, or hard breaks alone, which Milkdown writes as `break` nodes,
+ *  less the paragraph's last. Milkdown writes a soft line break as a text, so a paragraph holding
+ *  one is not empty. */
+function isEmptyMdastParagraph(
+  node:
+    | { readonly type: string; readonly children?: readonly { readonly type: string }[] }
+    | undefined
+): boolean {
+  return (
+    node?.type === "paragraph" && (node.children ?? []).every((child) => child.type === "break")
+  );
+}
+
 /**
  * Whether `block`, a list, a list item or a quote, ends in a paragraph that holds text, directly
  * or in a list or a quote it ends in: a line of text right after it would be a lazy line of that
  * paragraph. It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go).
- * Milkdown's serializer leaves `children` off a paragraph it closed with nothing in it.
  */
 function endsInParagraph(block: FlowNode): boolean {
   switch (block.type) {
@@ -276,7 +303,7 @@ function endsInParagraph(block: FlowNode): boolean {
       return last !== undefined && endsInParagraph(last);
     }
     case "paragraph":
-      return block.children?.length > 0;
+      return !isEmptyMdastParagraph(block);
     default:
       return false;
   }
@@ -334,8 +361,7 @@ function continuesTable(block: FlowNode): boolean {
       if (block.ordered && (block.start ?? 1) !== 1) return true;
       const first = block.children[0];
       const only = first?.children.length === 1 ? first.children[0] : undefined;
-      // Milkdown's serializer leaves `children` off a paragraph it closed with nothing in it.
-      return only?.type === "paragraph" && !only.children?.length;
+      return isEmptyMdastParagraph(only);
     }
     default:
       return false;
@@ -415,8 +441,7 @@ function continuesTable(block: FlowNode): boolean {
  */
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (parent.type !== "listItem") return;
-  // Milkdown's serializer leaves `children` off a paragraph it closed with nothing in it.
-  if (left.type === "paragraph" && !left.children?.length) {
+  if (isEmptyMdastParagraph(left)) {
     if (parent.children[0] === left && typeof parent.checked !== "boolean") return 0;
     return;
   }
@@ -435,7 +460,7 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   // marker's line without its empty paragraph, so it opens with that here and takes no blank line.
   const first = right.children.at(0);
   const opening = first?.children.at(0);
-  if (opening?.type !== "paragraph" || opening.children?.length) return;
+  if (!isEmptyMdastParagraph(opening)) return;
   // A task item writes its box only before words, so an empty one is a bare marker too. Before a
   // block, a task's box stands at the start of the next line: the exception the doc comment names.
   if (first?.children.at(1) === undefined || typeof first?.checked !== "boolean") return 1;

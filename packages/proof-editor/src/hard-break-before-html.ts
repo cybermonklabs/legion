@@ -40,6 +40,14 @@
  * `hardbreak` case of the Go renderer
  * (packages/envoy/internal/dispatch/pmdoc/render_inline.go).
  *
+ * A paragraph's final run of hard breaks, every break after its last other inline node, is written
+ * as nothing, as the Go renderer writes it (`childrenAsWritten` in
+ * packages/envoy/internal/dispatch/pmdoc/render.go): CommonMark has no spelling of a hard break at
+ * the end of a block, where both readers read the default's backslash as text, and Milkdown's
+ * commonmark preset drops only the paragraph's last break. A paragraph of hard breaks alone is so
+ * written as the empty paragraph, and the node before a final run as at the paragraph's end: a
+ * trailing space or backslash escaped, inline HTML judged as the paragraph's last node.
+ *
  * In a heading and in a table cell, both handlers write a break before inline HTML, and the HTML,
  * as the defaults do: the rules above for inline HTML hold only on the lines `htmlOnBreakLines`
  * finds, a set the Go renderer defines the same way. Where a line ending cannot stand (a table
@@ -148,10 +156,21 @@ function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info:
   );
 }
 
-/** remark-stringify `break` handler: the default, with two spaces for its backslash after a
- *  backslash, and before inline HTML (`breaksLineBeforeHtml`) without the line ending of either
- *  spelling, which it leaves to the HTML. Before any other inline HTML, in a heading or a table
- *  cell, it writes the default. */
+/** Whether `parent` is a paragraph whose children from `start` on are hard breaks alone, or are
+ *  none: what stands there is the paragraph's final run of breaks as remark receives it. */
+function onlyBreaksFrom(parent: Parent, start: number): boolean {
+  if (parent.type !== "paragraph" || start < 0) return false;
+  for (let index = start; index < parent.children.length; index++) {
+    if (parent.children[index]?.type !== "break") return false;
+  }
+  return true;
+}
+
+/** remark-stringify `break` handler: nothing for a break of a paragraph's final run
+ *  (`onlyBreaksFrom`), else the default, with two spaces for its backslash after a backslash, and
+ *  before inline HTML (`breaksLineBeforeHtml`) without the line ending of either spelling, which it
+ *  leaves to the HTML. Before any other inline HTML, in a heading or a table cell, it writes the
+ *  default. */
 function breakBeforeHtmlHandler(
   node: Break,
   parent: Parent | undefined,
@@ -162,13 +181,26 @@ function breakBeforeHtmlHandler(
   const spelled = written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
   if (parent === undefined) return spelled;
   const index = indexIn(parent, node, state);
+  if (onlyBreaksFrom(parent, index)) return "";
   if (parent.children[index + 1]?.type !== "html") return spelled;
   return breaksLineBeforeHtml(parent, index, state, info) ? spelled.slice(0, -1) : written;
 }
-// A peek reads the first character alone. The default's is the one this handler writes, except
-// after a backslash, where this handler writes a space: there the peek's backslash is what makes
-// the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
-breakBeforeHtmlHandler.peek = defaultHandlers.break;
+// A peek reads the first character alone, from which the node before decides its escapes at its
+// end. The default's is the one this handler writes, except after a backslash, where this handler
+// writes a space: there the peek's backslash is what makes the text before escape its own trailing
+// backslash (`x\\`), which is the Go renderer's spelling. A break of a paragraph's final run writes
+// nothing, so its peek is the line ending every flow container and the writer's root hand a
+// paragraph as what follows it, and the node before is written as at the paragraph's end: with a
+// trailing space or backslash escaped, as the Go renderer, which drops the run, writes it.
+breakBeforeHtmlHandler.peek = (
+  node: Break,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): string =>
+  parent !== undefined && onlyBreaksFrom(parent, indexIn(parent, node, state))
+    ? "\n"
+    : defaultHandlers.break(node, parent, state, info);
 
 /** An mdast node, as `htmlOnBreakLines` reads it. */
 interface TreeNode {
@@ -219,21 +251,22 @@ function rootHandler(node: Root, parent: Parent | undefined, state: State, info:
   return defaultHandlers.root(node, parent, state, info);
 }
 
-/** Whether nothing follows the first line of inline HTML whose value is `value` on that line,
- *  `parent` being the HTML's parent and `next` the node after it there: the value holds a line
- *  ending, which ends that line, or the HTML is the last child of its paragraph, or the text after
- *  it opens with a line ending. The handler is handed the HTML's own phrasing parent, and the last
- *  child of an emphasis, strong, delete or link has that mark's closing (`*`, `**`, `~~`, `](…)`)
- *  after it on its line. Milkdown's commonmark preset writes a soft line break (`hardbreak` with
- *  `isInline`) as the text "\n", so a soft break after the HTML is such a text, as is a text whose
- *  own value opens with a line feed. Anything else is written on the HTML's line: a hard break
- *  after it, for one, writes its backslash there. */
-function firstLineEnds(value: string, parent: Parent, next: Phrasing | undefined): boolean {
+/** Whether nothing follows the first line of the inline HTML at `index` among `parent`'s children,
+ *  whose value is `value`, on that line: the value holds a line ending, which ends that line, or
+ *  the HTML ends its paragraph but for a final run of hard breaks (`onlyBreaksFrom`), which writes
+ *  nothing, or the text after it opens with a line ending. The handler is handed the HTML's own
+ *  phrasing parent, and the last child of an emphasis, strong, delete or link has that mark's
+ *  closing (`*`, `**`, `~~`, `](…)`) after it on its line. Milkdown's commonmark preset writes a
+ *  soft line break (`hardbreak` with `isInline`) as the text "\n", so a soft break after the HTML
+ *  is such a text, as is a text whose own value opens with a line feed. Anything else is written on
+ *  the HTML's line: a hard break after it that another node follows, for one, writes its backslash
+ *  there. */
+function firstLineEnds(value: string, parent: Parent, index: number): boolean {
+  const next = parent.children[index + 1];
   return (
     value.includes("\n") ||
-    (next === undefined
-      ? parent.type === "paragraph"
-      : next.type === "text" && next.value.startsWith("\n"))
+    onlyBreaksFrom(parent, index + 1) ||
+    (next?.type === "text" && next.value.startsWith("\n"))
   );
 }
 
@@ -359,8 +392,7 @@ function htmlAfterBreakHandler(
   const index = indexIn(parent, node, state);
   const afterBreak = breaksLineBeforeHtml(parent, index - 1, state, info);
   const indent =
-    afterBreak &&
-    interruptsParagraph(value, firstLineEnds(value, parent, parent.children[index + 1]))
+    afterBreak && interruptsParagraph(value, firstLineEnds(value, parent, index))
       ? PAST_ANY_BLOCK
       : "";
   const [first = "", ...later] = value.split("\n");
