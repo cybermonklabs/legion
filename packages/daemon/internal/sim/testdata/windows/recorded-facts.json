@@ -3,67 +3,182 @@
   "project": "ACME",
   "from": "2001-03-05T10:00:00Z",
   "to": "2001-03-05T12:00:00Z",
-  "parts": [{"from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z","release":"fixture","commit":"0000000","rule":"main"}],
-  "caps": [{"at":"2001-03-05T10:00:00Z","cap":2}],
+  "parts": [
+    {
+      "from": "2001-03-05T10:00:00Z",
+      "to": "2001-03-05T12:00:00Z",
+      "release": "fixture",
+      "commit": "0000000",
+      "rule": "main"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T10:00:00Z", "cap": 2 }],
   "tickInterval": "1h0m0s",
   "issues": {
     "ACME-1": {
-      "key":"ACME-1", "project":"ACME", "repo":"acme/repo-1",
-      "status":[{"at":"2001-03-05T10:00:00Z","status":"todo"}],
-      "priority":[{"at":"2001-03-05T10:00:00Z","priority":""}],
-      "resolvedPriority":[{"at":"2001-03-05T10:00:00Z","priority":"","recorded":true}],
-      "rank":[{"at":"2001-03-05T10:00:00Z","rank":"a0"}]
+      "key": "ACME-1",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "" }],
+      "resolvedPriority": [{ "at": "2001-03-05T10:00:00Z", "priority": "", "recorded": true }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }]
     },
     "OTHERA-1": {
-      "key":"OTHERA-1", "project":"OTHERA", "repo":"acme/repo-1",
-      "status":[{"at":"2001-03-05T10:00:00Z","status":"todo"}],
-      "priority":[{"at":"2001-03-05T10:00:00Z","priority":""}],
-      "resolvedPriority":[{"at":"2001-03-05T10:00:00Z","priority":"","recorded":true}],
-      "rank":[{"at":"2001-03-05T10:00:00Z","rank":"a1"}]
+      "key": "OTHERA-1",
+      "project": "OTHERA",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "" }],
+      "resolvedPriority": [{ "at": "2001-03-05T10:00:00Z", "priority": "", "recorded": true }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }]
     }
   },
   "repositories": {
     "acme/repo-1": {
-      "baseBranch":"main",
-      "baseCommits":[{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"main","at":"2001-03-05T10:00:00Z","pathSet":-1}],
-      "recordedFacts":[
-        {"kind":"draft","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"head","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"base","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"stack","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"checks","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"statuses","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"required-checks","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
-        {"kind":"reviewer-permission","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"}
-      ],
-      "requiredChecks":[{"branch":"main","from":"2001-03-05T10:00:00Z","contexts":["unit","deploy"],"read":true}],
-      "permissions":[
-        {"login":"alice","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:01:00Z","level":"write"},
-        {"login":"bob","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:01:00Z","level":"read"}
-      ],
-      "pullRequests":[
+      "baseBranch": "main",
+      "baseCommits": [
         {
-          "number":10,"issue":"ACME-1","linkedIssue":"ACME-1","state":"open","base":"main","headRef":"legion/ACME-1","created":"2001-03-05T10:00:00Z",
-          "heads":[{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","at":"2001-03-05T10:00:00Z","pathSet":-1}],
-          "drafts":[{"at":"2001-03-05T10:00:00Z","draft":false}],
-          "bases":[{"at":"2001-03-05T10:00:00Z","name":"main"}],
-          "stacks":[{"at":"2001-03-05T10:00:00Z","number":0}],
-          "reviews":[{"id":1,"at":"2001-03-05T10:20:00Z","actor":"alice","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"APPROVED"}],
-          "checkRuns":[{"head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","id":11,"name":"unit","appId":1,"status":"completed","conclusion":"success","started":"2001-03-05T10:05:00Z","completed":"2001-03-05T10:15:00Z"}],
-          "statuses":[{"head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","context":"deploy","state":"success","at":"2001-03-05T10:15:00Z"}]
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "at": "2001-03-05T10:00:00Z",
+          "pathSet": -1
+        }
+      ],
+      "recordedFacts": [
+        { "kind": "draft", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        { "kind": "head", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        { "kind": "base", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        { "kind": "stack", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        { "kind": "checks", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        { "kind": "statuses", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        { "kind": "required-checks", "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z" },
+        {
+          "kind": "reviewer-permission",
+          "from": "2001-03-05T10:00:00Z",
+          "to": "2001-03-05T12:00:00Z"
+        }
+      ],
+      "requiredChecks": [
+        {
+          "branch": "main",
+          "from": "2001-03-05T10:00:00Z",
+          "contexts": ["unit", "deploy"],
+          "read": true
+        }
+      ],
+      "permissions": [
+        {
+          "login": "alice",
+          "from": "2001-03-05T10:00:00Z",
+          "to": "2001-03-05T12:01:00Z",
+          "level": "write"
         },
         {
-          "number":20,"linkedIssue":"OTHERA-1","state":"open","base":"main","headRef":"legion/OTHERA-1","created":"2001-03-05T10:00:00Z",
-          "heads":[{"sha":"cccccccccccccccccccccccccccccccccccccccc","at":"2001-03-05T10:00:00Z","pathSet":-1}],
-          "drafts":[{"at":"2001-03-05T10:00:00Z","draft":false}],
-          "bases":[{"at":"2001-03-05T10:00:00Z","name":"main"}],
-          "stacks":[{"at":"2001-03-05T10:00:00Z","number":0}],
-          "reviews":[{"id":2,"at":"2001-03-05T10:20:00Z","actor":"alice","head":"cccccccccccccccccccccccccccccccccccccccc","state":"approved"}],
-          "checkRuns":[{"head":"cccccccccccccccccccccccccccccccccccccccc","id":21,"name":"unit","appId":1,"status":"completed","conclusion":"failure","started":"2001-03-05T10:05:00Z","completed":"2001-03-05T10:15:00Z"}],
-          "statuses":[{"head":"cccccccccccccccccccccccccccccccccccccccc","context":"deploy","state":"success","at":"2001-03-05T10:15:00Z"}]
+          "login": "bob",
+          "from": "2001-03-05T10:00:00Z",
+          "to": "2001-03-05T12:01:00Z",
+          "level": "read"
+        }
+      ],
+      "pullRequests": [
+        {
+          "number": 10,
+          "issue": "ACME-1",
+          "linkedIssue": "ACME-1",
+          "state": "open",
+          "base": "main",
+          "headRef": "legion/ACME-1",
+          "created": "2001-03-05T10:00:00Z",
+          "heads": [
+            {
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "at": "2001-03-05T10:00:00Z",
+              "pathSet": -1
+            }
+          ],
+          "drafts": [{ "at": "2001-03-05T10:00:00Z", "draft": false }],
+          "bases": [{ "at": "2001-03-05T10:00:00Z", "name": "main" }],
+          "stacks": [{ "at": "2001-03-05T10:00:00Z", "number": 0 }],
+          "reviews": [
+            {
+              "id": 1,
+              "at": "2001-03-05T10:20:00Z",
+              "actor": "alice",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "state": "APPROVED"
+            }
+          ],
+          "checkRuns": [
+            {
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "id": 11,
+              "name": "unit",
+              "appId": 1,
+              "status": "completed",
+              "conclusion": "success",
+              "started": "2001-03-05T10:05:00Z",
+              "completed": "2001-03-05T10:15:00Z"
+            }
+          ],
+          "statuses": [
+            {
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "context": "deploy",
+              "state": "success",
+              "at": "2001-03-05T10:15:00Z"
+            }
+          ]
+        },
+        {
+          "number": 20,
+          "linkedIssue": "OTHERA-1",
+          "state": "open",
+          "base": "main",
+          "headRef": "legion/OTHERA-1",
+          "created": "2001-03-05T10:00:00Z",
+          "heads": [
+            {
+              "sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "at": "2001-03-05T10:00:00Z",
+              "pathSet": -1
+            }
+          ],
+          "drafts": [{ "at": "2001-03-05T10:00:00Z", "draft": false }],
+          "bases": [{ "at": "2001-03-05T10:00:00Z", "name": "main" }],
+          "stacks": [{ "at": "2001-03-05T10:00:00Z", "number": 0 }],
+          "reviews": [
+            {
+              "id": 2,
+              "at": "2001-03-05T10:20:00Z",
+              "actor": "alice",
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "state": "approved"
+            }
+          ],
+          "checkRuns": [
+            {
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "id": 21,
+              "name": "unit",
+              "appId": 1,
+              "status": "completed",
+              "conclusion": "failure",
+              "started": "2001-03-05T10:05:00Z",
+              "completed": "2001-03-05T10:15:00Z"
+            }
+          ],
+          "statuses": [
+            {
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "context": "deploy",
+              "state": "success",
+              "at": "2001-03-05T10:15:00Z"
+            }
+          ]
         }
       ]
     }
   },
-  "expect":{"seeds":[1],"runs":[],"record":{"neverStarted":2}}
+  "expect": { "seeds": [1], "runs": [], "record": { "neverStarted": 2 } }
 }
