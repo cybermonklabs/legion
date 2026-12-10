@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useCallback, useState } from "react";
+import { memo, type ReactNode, type RefCallback, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -39,6 +39,13 @@ const LABELS_CONTROL_NAME = "Edit labels";
  * the labels' control pressed.
  */
 export function DetailsSlot({ issue }: SlotProps): ReactNode {
+  return <DetailsContents issue={issue} />;
+}
+
+/** Keep the panel's React parent and stage through address changes, without redrawing its owners. */
+const DetailsContents = memo(function DetailsContents({
+  issue,
+}: Pick<SlotProps, "issue">): ReactNode {
   const state = useQuery(userStateQuery()).data;
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   // The one editor open in a row of Details - the parent's or the route's - which the rows'
@@ -123,7 +130,7 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
       <DetailsFill holdPanel={holdPanel} />
     </>
   );
-}
+});
 
 /**
  * Details' fill of the shell's margin slot: the host that holds the panel's stage, with the

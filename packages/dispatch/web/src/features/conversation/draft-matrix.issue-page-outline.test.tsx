@@ -10,11 +10,11 @@
  * the reader - makes one move of the page's, comes back, and asserts what the box holds.
  *
  * Host: the new issue page's one box at the foot of its outline (`IssueComposer` in
- * `features/issue-page/IssueComposer.tsx`, which `FootSlot` draws for a reader whose issue page
- * choice is the outline, `issue.page`), which mounts the composer in its outline look twice: the
- * line that writes a comment on the issue, a reply to a row or a comment on a statement
- * (`WriteLine`, under the writer's send name), and the line that edits the reader's own comment
- * (`EditLine`, under that name and the comment's id). The page is drawn as
+ * `features/issue-page/IssueComposer.tsx`, which `FootContents` in `slots/foot.tsx` draws for a
+ * reader whose issue page choice is the outline, `issue.page`), which mounts the composer in its
+ * outline look twice: the line that writes a comment on the issue, a reply to a row or a comment
+ * on a statement (`WriteLine`, under the writer's send name), and the line that edits the
+ * reader's own comment (`EditLine`, under that name and the comment's id). The page is drawn as
  * `features/issue-page/composer-fixture.tsx` draws it for the box's own cases too: the outline's
  * tree and the box under the page's writer and its words, as `IssueOutlinePage.tsx` draws the
  * stage and the foot slot, and the page's moves are made as the reader makes them - a row's `r`,

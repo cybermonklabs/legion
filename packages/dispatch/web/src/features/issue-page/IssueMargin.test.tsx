@@ -60,7 +60,7 @@ import {
   savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
@@ -110,6 +110,7 @@ import { Publisher, publishedNames } from "./projection-fixture";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
+import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -5904,6 +5905,71 @@ test("the margin's own cards are drawn only while a document's editor is on the 
     ).toBe(development);
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+test("Details keeps its parent editor through a preset switch and drawer close while cache and document context stay live", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const client = detailsQueryClient();
+  function Drawer(): ReactNode {
+    const { pathname, search } = useLocation();
+    const route = parseIssuePath(pathname, search);
+    const details = useQuery(issueQuery(issue.key)).data;
+    const [open, setOpen] = useState(true);
+    if (route === undefined || details === undefined) return null;
+    return (
+      <MarginSlotProvider drawer={{ open, setOpen, setPage: () => {} }} drawsSlot>
+        <DetailsSlot issue={details} route={route} />
+        <button onClick={() => setOpen((held) => !held)} type="button">
+          Toggle Details
+        </button>
+        <aside hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+          <MarginBody />
+        </aside>
+        <DocumentEditor />
+      </MarginSlotProvider>
+    );
+  }
+  const view = renderAtBrowserEntry(
+    "/issues/CORE-1/plan",
+    <AppProviders client={client}>
+      <Drawer />
+    </AppProviders>
+  );
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.set_parent }));
+    const editor = await screen.findByLabelText(PROPERTY_LABELS.parent);
+    await user.type(editor, "CORE-9");
+    view.follow("/issues/CORE-1/spec");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+
+    await user.click(screen.getByRole("button", { name: "Toggle Details" }));
+    expect(screen.queryByRole("textbox", { name: PROPERTY_LABELS.parent })).toBeNull();
+    drawIssue(getIssue, client, { ...issue, due_date: "2026-12-03" });
+    await user.click(screen.getByRole("button", { name: "Toggle Details" }));
+    expect(await screen.findByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+    await within(detailsRow(PROPERTY_LABELS.due_date)).findByText("2026-12-03");
+
+    await user.click(screen.getByRole("button", { name: "Open the document" }));
+    await screen.findByText("A thread anchored in the document");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+    await user.click(screen.getByRole("button", { name: "Close the document" }));
+    await waitFor(() =>
+      expect(screen.queryByText("A thread anchored in the document")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
+    );
+    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-9" });
+  } finally {
+    view.unmount();
+    references.mockRestore();
+    priorities.mockRestore();
     restore();
   }
 });

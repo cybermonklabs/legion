@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
   Switching views on the new issue page shows the selected view and its loading place before
-  drawing the destination. Initial page loads draw as before. A later switch cancels an older
-  pending destination, and a reader who moves on during the acknowledgment keeps their focus.
+  drawing the destination. Changing views avoids recomputing unchanged header, Details, footer
+  and view counts. These parts still follow address, context and data updates. Initial page loads
+  draw as before. A later switch cancels an older pending destination, and a reader who moves on
+  during the acknowledgment keeps their focus.
 time: 2026-12-09T17:26:01Z
 custom:
     Issue: view-switch-acknowledgment

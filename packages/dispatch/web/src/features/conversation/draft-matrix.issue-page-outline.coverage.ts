@@ -167,30 +167,51 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("IssueComposer | EditLine | form | place={place}", { reason: REASONS[7] }),
 
-  // The foot slot and the page above the box.
+  // The foot's contents, the foot slot and the page above the box.
   ...answers(
-    "FootSlot | IssueComposer | address prop | documentOpen={place.documentOpen}",
+    "FootContents | IssueComposer | address prop | documentOpen={place.documentOpen}",
     cells(`${HOST} · a document opened, then back`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | isClosed={issue.closed_at !== null}",
+    "FootContents | IssueComposer | address prop | isClosed={issue.closed_at !== null}",
     cells(`${HOST} · the issue closed, then open again`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | issueKey={issue.key}",
+    "FootContents | IssueComposer | address prop | issueKey={issue.key}",
     cells(`${HOST} · issue left, then back`),
     cells(`${EDITING} · issue left, then Edit again`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | viewOn={place.viewOn}",
+    "FootContents | IssueComposer | address prop | viewOn={place.viewOn}",
     cells(`${HOST} · a view, then back`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | tree={readsHeld && namesHeld ? root : undefined}",
+    "FootContents | IssueComposer | address prop | tree={readsHeld && namesHeld ? root : undefined}",
     GONE_ROWS,
     { reason: REASONS[10] }
   ),
-  ...answers("FootSlot | IssueComposer | conditional | !(threads) ? …", { reason: REASONS[11] }),
+  ...answers("FootContents | IssueComposer | conditional | !(threads) ? …", {
+    reason: REASONS[11],
+  }),
+  ...answers(
+    "FootSlot | FootContents | address prop | documentOpen={address.document !== undefined}",
+    cells(`${HOST} · a document opened, then back`)
+  ),
+  ...answers(
+    "FootSlot | FootContents | address prop | issue={issue}",
+    cells(`${HOST} · the issue closed, then open again`),
+    cells(`${HOST} · issue left, then back`),
+    cells(`${EDITING} · issue left, then Edit again`),
+    GONE_ROWS,
+    { reason: REASONS[10] }
+  ),
+  ...answers('FootSlot | FootContents | address prop | threads={address.preset === "threads"}', {
+    reason: REASONS[11],
+  }),
+  ...answers(
+    'FootSlot | FootContents | address prop | viewOn={address.preset !== "conversation"}',
+    cells(`${HOST} · a view, then back`)
+  ),
   ...answers(
     "IssueOutline | FootSlot | address prop | <FootSlot {...props}>",
     cells(`${HOST} · issue left, then back`),

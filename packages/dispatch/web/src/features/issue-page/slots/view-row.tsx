@@ -1,18 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
+import { parseIssuePath } from "../../refs/page-routes";
 import { useMediaQuery } from "../../shell/useDialog";
 import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
-import { filterSignals, type PresetSignal } from "../presets";
+import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
@@ -43,28 +44,50 @@ import { useIssueKeymap } from "../useIssueKeymap";
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
  */
-export function ViewRowSlot(props: SlotProps): ReactNode {
-  const { issue, route } = props;
+export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
-  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const { filter } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  return <ViewRowCounts filter={filter} issue={issue} />;
+}
+
+/** Counts follow the issue and the words filter, not the view selected by the address. */
+const ViewRowCounts = memo(function ViewRowCounts({
+  filter,
+  issue,
+}: Pick<SlotProps, "issue"> & { readonly filter: string }): ReactNode {
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
   const signals = useMemo(
     () =>
-      readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
-        ? filterSignals(root, address.filter)
+      readsHeld && viewer !== undefined && (namesHeld || filter === "")
+        ? filterSignals(root, filter)
         : undefined,
-    [address.filter, namesHeld, readsHeld, root, viewer]
+    [filter, namesHeld, readsHeld, root, viewer]
   );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
-  const threads = threadsSignal(waiting);
+  return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
+});
+
+/** Read the live route below the count boundary, as the row's key bindings do. */
+function ViewRowControls({
+  issue,
+  signals,
+  threads,
+}: Pick<SlotProps, "issue"> & {
+  readonly signals: Readonly<Record<Filter, PresetSignal>> | undefined;
+  readonly threads: PresetSignal | undefined;
+}): ReactNode {
+  const { hash, pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
+  if (route === undefined) return null;
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
@@ -76,7 +99,9 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
-          paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
+          paned || address.preset !== "conversation" ? undefined : (
+            <OutlineSheet slot={{ issue, route }} />
+          )
         }
         signals={signals}
         threads={threads}

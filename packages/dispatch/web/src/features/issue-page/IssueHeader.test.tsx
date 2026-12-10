@@ -36,7 +36,7 @@ import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, userStateQuery } from "../../api/queries";
 import type {
   ApprovalGateLine,
   ArtifactReview,
@@ -67,6 +67,7 @@ import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
+import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -293,6 +294,50 @@ async function openIssueActions(): Promise<void> {
     await user.click(control);
   }
 }
+
+test("the header follows issue and user-state cache updates after a preset-only address change", async () => {
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = renderAtBrowserEntry(
+    "/issues/CORE-1/plan",
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <IssueScope />
+        <HeaderAlone />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
+    await openIssueActions();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+
+    view.follow("/issues/CORE-1/spec");
+    act(() => {
+      queryClient.setQueryData(issueQuery(issue.key).queryKey, {
+        ...issue,
+        primary_artifact_id: "",
+        title: "Review the updated spec",
+      });
+    });
+    await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
+    await openIssueActions();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+    act(() => {
+      queryClient.setQueryData(userStateQuery().queryKey, {
+        [issue.key]: { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 },
+      });
+    });
+    await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue });
+    expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 test("the header updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
