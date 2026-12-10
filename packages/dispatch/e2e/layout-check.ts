@@ -487,6 +487,20 @@ async function readListParts(
   const reading = await page.evaluate(measureWidths, {
     parts: { row: list.row, within: list.list },
   });
+  // CONTROL ONLY: how many of each positive case the load read, and by which condition each held.
+  const tally: Record<string, Record<string, number>> = {};
+  for (const part of reading.parts ?? []) {
+    if (!part.selector.startsWith('[data-testid="positive-')) continue;
+    const held =
+      part.passes ??
+      (part.contentWidth !== undefined && Math.abs(part.contentWidth - part.width) <= 1
+        ? "content"
+        : "none");
+    const entry = tally[part.selector] ?? {};
+    entry[held] = (entry[held] ?? 0) + 1;
+    tally[part.selector] = entry;
+  }
+  console.log(`POSITIVE ${place.width} ${load}: ${JSON.stringify(tally)}`);
   return judgeListParts(place, load, reading, list.row);
 }
 
