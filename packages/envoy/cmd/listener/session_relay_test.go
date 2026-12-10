@@ -1167,7 +1167,7 @@ func TestSessionConsumerRelayLosingItsSessionReturnsTheMessageItHolds(t *testing
 	requireWholeRelayHandOver(t, rig, sessionID, 1)
 	requireImmediateRelayNaks(t, delays, len(frames))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
@@ -2017,7 +2017,7 @@ func openNextOwnerPull(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 	if err != nil {
 		t.Fatalf("read the consumer of %s before its next owner pulls it: %v", sessionID, err)
 	}
-	pull, err := consumers.Pull(ctx, sessionID)
+	pull, err := consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
