@@ -8,7 +8,7 @@
 -- that every page reads. Deregistration and prune remove this row with the registry row.
 -- A prune from an older release may leave an orphan, ignored by the live join and removed by
 -- the current prune. Old releases ignore this table. No row is scanned, refused or rewritten.
--- The census answers 0. Rollback leaves the table in place and retains the separate off-first rollout.
+-- Rollback leaves the table in place and retains the separate off-first rollout.
 create table server_process_mergeable_barriers (
     instance uuid primary key,
     read_since timestamptz not null
