@@ -109,7 +109,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 	stillOpen(t, pool, root.Key, phase.Retro, "sign-off")
 	mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: headOne}))
+		Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 	stillOpen(t, pool, root.Key, phase.Merging, "retro")
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne}))
 	closedDone(t, pool, root.Key, "the merge of #42")

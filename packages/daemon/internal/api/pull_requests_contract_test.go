@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -161,8 +162,11 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // store, served through the route each plugin reads, and the record route serves each issue as the
 // state does.
 //
-// No issue below has plan rows, so the pull request on its own branch is its task's own, its merge,
-// and each pull request of another repository is one it links:
+// LEGION-401, LEGION-403 and LEGION-404 have no plan rows, so the pull request on an issue's own
+// branch is its task's own, its merge. LEGION-405 stands in reviewing on its run, which the seed of
+// that phase writes (recordtest.SeedAt): its plan is the default plan, whose one task, default,
+// holds the issue's own branch, so the pull request there is that task's own. Each pull request of
+// another repository is one its issue links:
 //   - LEGION-401's own acme/widgets#40 is open beside acme/gadgets#7, which GitHub changed after #40
 //     and whose number is the lower. Its `pullRequest` is #40.
 //   - LEGION-403's own acme/widgets#43 merged and GitHub deleted its branch, which the record holds
@@ -178,7 +182,9 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 //     the decision of its own round: #14 approved, #45 none.
 //
 // A caller at the entry reads each issue's set under `pullRequests`, in the order of repositories
-// and numbers, each marked linked or not, with no task, since no issue has plan rows.
+// and numbers, each marked linked or not, with the task whose branch it is on: default for
+// LEGION-405's own #45, and no task for every other pull request, since a linked pull request of
+// another repository is no task's and the other issues have no plan rows.
 //
 // The faults it catches are a `pullRequest` that is a newer open pull request of the set in place of
 // the task's own, open (LEGION-401) or merged (LEGION-403); one that is the first open pull request
@@ -200,6 +206,10 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 		key    string
 		phase  phase.Phase
 		status string
+		// seeded is whether the issue stands on the plan and the run of its phase, as the seed of
+		// that phase writes them (recordtest.SeedAt); every other issue is written with no plan
+		// rows (record.Store.PutIssue).
+		seeded bool
 		pulls  []record.PullRequest
 		want   servedPullRequests
 	}{
@@ -236,7 +246,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			},
 			want: servedPullRequests{pullRequest: `acme/gizmos#3 open decision=""`, set: []string{
 				`acme/gadgets#12 open task="" linked=true decision=""`, `acme/gizmos#3 open task="" linked=true decision=""`}}},
-		{key: "LEGION-405", phase: phase.Reviewing, status: "needs_review",
+		{key: "LEGION-405", phase: phase.Reviewing, status: "needs_review", seeded: true,
 			pulls: []record.PullRequest{
 				{Issue: "LEGION-405", Repo: "acme/widgets", Number: 45, Branch: claim.IssueBranch("LEGION-405"), Base: "main",
 					HeadSHA: "4545454545454545454545454545454545454545", State: record.PullRequestMerged, HeadUpdatedAt: merged,
@@ -247,14 +257,21 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 					ReviewDecision: &record.ReviewDecision{State: "approved", Head: "1414141414141414141414141414141414141414"}},
 			},
 			want: servedPullRequests{pullRequest: `acme/widgets#45 merged decision=""`, set: []string{
-				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="" linked=false decision=""`},
+				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="default" linked=false decision=""`},
 				waitsOn: "1414141414141414141414141414141414141414"}},
 	}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: issue.key, Tree: issue.key, Project: pullRequestsProject, Title: issue.key,
+			written := record.Issue{Key: issue.key, Tree: issue.key, Project: pullRequestsProject, Title: issue.key,
 				Phase: issue.phase, Generation: 1, Status: issue.status, Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",
-				DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+				DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			var err error
+			if issue.seeded {
+				_, err = recordtest.SeedAt(ctx, tx, records, written, issue.phase)
+			} else {
+				err = records.PutIssue(ctx, tx, written)
+			}
+			if err != nil {
 				return err
 			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.key, treelifecycle.AuthorityWorkflow); err != nil {

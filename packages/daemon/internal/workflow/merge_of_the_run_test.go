@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -178,16 +179,24 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 // A run with no plan rows takes the pull request on its issue's own branch in the issue's
 // repository as its own, linked or not (dispatch://INFRA-5910 D2, which holds in every run): its
 // merge is the run's own merge, and the issue, in merging with nothing else holding its close,
-// closes at it. LEGION-208 has no plan rows, and links its own #42 on legion/LEGION-208. In the
-// second row an open pull request of an earlier run, #41 on legion/LEGION-208.a, a branch no task
-// holds now and the issue does not link, stands beside it, at a lower number and onto main.
+// closes at it. LEGION-208 is written as the release before the step runs leaves it, in that
+// release's columns (storeBeforeTheStepRuns, legacyRoot): in merging, with no plan rows, and its own
+// #42 open on legion/LEGION-208. The deploy's migrate then upgrades the store, and its fill gives a
+// run with no plan rows its plan of one task, default, on the issue's own branch
+// (step_runs_unplanned). LEGION-208 then links its own #42. In the second row an open pull request
+// of an earlier run, #41 on legion/LEGION-208.a, a branch no task holds now and the issue does not
+// link, stands beside it, at a lower number and onto main.
 //
-// The fault it catches: a run with no plan rows whose own pull request is chosen among each
-// unlinked pull request of its repository, whatever its branch, beside those on its own branch
-// (record's ownPullRequest), under which #41 is the run's own, #42's merge is handled as the
-// merge of a linked pull request that is not the run's own, and LEGION-208 waits in merging for
-// #41; and a run with no plan rows that takes only unlinked pull requests as its own, under which
-// #42 is the run's own in neither row.
+// The faults it catches: an upgrade whose fill passes over a run that stands in a working phase
+// with no plan rows (its control: step_runs_unplanned's
+// `or i.phase not in ('admitted', 'awaiting_person', 'verifying', 'done'))` read as `or false)`),
+// under which LEGION-208 holds no plan rows after the upgrade and stands at admitted, so #42's
+// merge does not close it; a run whose own pull request is chosen among each unlinked pull request
+// of its repository, whatever its branch, beside those on its own branch (record's
+// ownPullRequest), under which #41 is the run's own, #42's merge is handled as the merge of a
+// linked pull request that is not the run's own, and LEGION-208 waits in merging for #41; and a run
+// that takes only unlinked pull requests as its own, under which #42 is the run's own in neither
+// row.
 func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -199,12 +208,32 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool := migratedPool(t)
-			root := stepRoot(t, pool, phase.Merging)
-			if tc.earlier {
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 41,
-					Branch: "legion/LEGION-208.a", Base: "main", HeadSHA: "head-41", Failing: []string{}})
+			st, pool, pending := storeBeforeTheStepRuns(t)
+			const key = "LEGION-208"
+			legacyRoot(t, pool, key, phase.Merging, nil, "in_progress")
+			// Each pull request is written in the release before's columns, as
+			// TestTheStepRunMigrationDrivesEachRunningStepOn writes them: this release's write of one
+			// names the run's columns of step_starts (record.Store.PutPullRequest), which that
+			// release has not.
+			legacyPullRequest := func(number int, branch, head, base string) {
+				execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
+					fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+					required_workflows, required_workflows_head, mergeability, merge_state, base)
+					values ($1, 'sjawhar/legion', $2, $3, $4, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE',
+					'clean', $5)`, key, number, branch, head, base)
 			}
+			legacyPullRequest(42, claim.IssueBranch(key), "head", "")
+			if tc.earlier {
+				legacyPullRequest(41, "legion/LEGION-208.a", "head-41", "main")
+			}
+			if got := textRows(t, pool, `select concat_ws(' ', (select count(*) from issue_plans where issue = $1),
+				(select count(*) from plan_tasks where issue = $1))`, key); !slices.Equal(got, []string{"0 0"}) {
+				t.Fatalf("premise: before the upgrade %s holds plans and plan tasks %q, want none: the release before left it with no plan rows", key, got)
+			}
+			if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
+				t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
+			}
+			root := storedIssue(t, pool, key)
 			apply := applyFacts(t, pool, noCheckEngine())
 			mustSpend(t, "the link of #42", apply("linked-42", linkEvent(t, pool, root.Key, "", 2, intake.PullRequestLink{Repo: "sjawhar/legion", Number: 42})))
 			if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || !pr.Linked || pr.Branch != claim.IssueBranch(root.Key) {

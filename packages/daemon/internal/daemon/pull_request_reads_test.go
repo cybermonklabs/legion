@@ -349,8 +349,11 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 // webhook would have carried, which records it and moves the issue on; a pull request the record
 // holds closed is applied as its reopen. It names the repository as a webhook's fact does, the
 // spelling GitHub intake hears it by when the heard set names it (heardSpelling), so the webhooks
-// that follow find the record. An issue whose implementer has not completed, or whose pull
-// request is recorded open or merged, costs no read.
+// that follow find the record. An issue whose pull request is recorded open or merged costs no
+// read. An issue whose implementer has not completed costs one list of its branch, since its task
+// has begun with no pull request recorded there (taskBranchesUnrecorded): the read records the open
+// pull request GitHub lists, and the issue stays in implementing with nobody told, since only an
+// implementing task whose implementer completed is told of a missing pull request (tellMissing).
 func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -366,7 +369,7 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 		{"the implementer completed", "handoff", "", "", phase.Testing, 1, "acme/widgets"},
 		{"the implementer completed on a pull request recorded closed", "handoff", record.PullRequestClosed, "", phase.Testing, 1, "acme/widgets"},
 		{"GitHub intake hears the repository in another spelling", "handoff", "", "Acme/Widgets", phase.Testing, 1, "Acme/Widgets"},
-		{"the implementer has not completed", "", "", "", phase.Implementing, 0, ""},
+		{"the implementer has not completed", "", "", "", phase.Implementing, 1, "acme/widgets"},
 		{"the pull request is recorded open", "handoff", record.PullRequestOpen, "", phase.Implementing, 0, ""},
 		{"the pull request is recorded merged", "handoff", record.PullRequestMerged, "", phase.Implementing, 0, ""},
 	} {
@@ -405,6 +408,17 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 			}
 			if got := headReads(t, pool, "opened-read"); got != 1 {
 				t.Fatalf("the read applied %d opened facts, want 1", got)
+			}
+			if tc.handoff == "" {
+				var told int
+				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = 'CAPTURE-1' and kind = any($1)`,
+					[]string{string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice)}).Scan(&told); err != nil {
+					t.Fatalf("read the notices of CAPTURE-1: %v", err)
+				}
+				if applied := headReads(t, pool, "pull-request-missing"); told != 0 || applied != 0 {
+					t.Fatalf("the read queued %d notices of CAPTURE-1 and applied %d missing pull requests, want none: its implementer has not completed",
+						told, applied)
+				}
 			}
 		})
 	}
