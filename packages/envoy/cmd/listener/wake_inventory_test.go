@@ -24,9 +24,9 @@ type wakeCallSite struct {
 	file, function, callee string
 }
 
-// wakeProducerSites is list 1, the wake producers by call site, with the number of calls each
-// site makes. Every site but listener_ready's has as many rows in wakeProducers, whose site text
-// begins with the file and the function, which TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne
+// wakeProducerSites is the wake producers by call site, with the number of calls each site makes.
+// Every site but listener_ready's has as many rows in wakeProducers, whose site text begins with
+// the file and the function, which TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne
 // drives; listener_ready's has a row of its own there.
 var wakeProducerSites = map[wakeCallSite]int{
 	{"send_role.go", "handOffOrKeepRoleSend", "reportRoleWake"}:         2,
@@ -71,15 +71,15 @@ func calledPublisher(call *ast.CallExpr) string {
 	return ""
 }
 
-// TestEveryCallerOfAWakePublishHasARowInTheProducerInventory walks the package's sources
-// (listenerSources), as the package's other source walks read them, for every call of a function
-// a wake report is published through (wakePublishers). A call one of those functions makes of
-// another is the publish's own path and is passed over. Every other call site is a producer: the
-// test fails naming each one, by file and function, that list 1 (wakeProducerSites) does not hold,
-// or holds with another number of calls, and each one list 1 holds that has no row of its own in
-// the rows that store each wake on both subjects (wakeProducers).
-func TestEveryCallerOfAWakePublishHasARowInTheProducerInventory(t *testing.T) {
-	t.Parallel()
+// requireWakeProducerInventory walks the package's sources (listenerSources), as the package's
+// other source walks read them, for every call of a function a wake report is published through
+// (wakePublishers). A call one of those functions makes of another is the publish's own path and
+// is passed over. Every other call site is a producer: it fails the test naming each one, by file
+// and function, that wakeProducerSites does not hold, or holds with another number of calls, and
+// each one wakeProducerSites holds that has no row of its own in the rows that store each wake on
+// both subjects (wakeProducers).
+func requireWakeProducerInventory(t *testing.T) {
+	t.Helper()
 	found := map[wakeCallSite]int{}
 	for file, source := range listenerSources(t) {
 		for _, decl := range source.Decls {
@@ -99,16 +99,16 @@ func TestEveryCallerOfAWakePublishHasARowInTheProducerInventory(t *testing.T) {
 	}
 	for _, site := range slices.SortedFunc(maps.Keys(found), compareWakeCallSites) {
 		if want, listed := wakeProducerSites[site]; !listed {
-			t.Errorf("%s %s calls %s %d times, and list 1 holds no such producer: add its row to wakeProducers and its site to wakeProducerSites",
+			t.Errorf("%s %s calls %s %d times, and wakeProducerSites holds no such producer: add its row to wakeProducers and its site to wakeProducerSites",
 				site.file, site.function, site.callee, found[site])
 		} else if found[site] != want {
-			t.Errorf("%s %s calls %s %d times, and list 1 holds %d", site.file, site.function, site.callee, found[site], want)
+			t.Errorf("%s %s calls %s %d times, and wakeProducerSites holds %d", site.file, site.function, site.callee, found[site], want)
 		}
 	}
 	rows := wakeProducers()
 	for _, site := range slices.SortedFunc(maps.Keys(wakeProducerSites), compareWakeCallSites) {
 		if found[site] == 0 {
-			t.Errorf("list 1 holds %s %s's call of %s, which the sources no longer make", site.file, site.function, site.callee)
+			t.Errorf("wakeProducerSites holds %s %s's call of %s, which the sources no longer make", site.file, site.function, site.callee)
 		}
 		if site.function == "startListenerReadyReports" {
 			continue
@@ -118,6 +118,14 @@ func TestEveryCallerOfAWakePublishHasARowInTheProducerInventory(t *testing.T) {
 			t.Errorf("%s %s makes %d calls of %s, and wakeProducers has %d rows for it", site.file, site.function, wakeProducerSites[site], site.callee, got)
 		}
 	}
+}
+
+// TestEveryCallerOfAWakePublishHasARowInTheProducerInventory holds every call site of a wake
+// publisher in the package's sources to wakeProducerSites and to the rows of wakeProducers
+// (requireWakeProducerInventory).
+func TestEveryCallerOfAWakePublishHasARowInTheProducerInventory(t *testing.T) {
+	t.Parallel()
+	requireWakeProducerInventory(t)
 }
 
 func compareWakeCallSites(a, b wakeCallSite) int {

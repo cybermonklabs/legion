@@ -18,9 +18,14 @@ import (
 )
 
 // update has each test of this package that holds what it computes to a committed fixture write
-// that fixture from what it computed instead. testdata/README.md names each such fixture and the
-// command that wrote it.
-var update = flag.Bool("update", false, "rewrite the fixtures this package's tests compare with (testdata/README.md names each)")
+// that fixture from what it computed instead. Two tests read it, and the command that writes each
+// fixture names its test with -run, so it writes that fixture alone:
+// TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json,
+// run at the baseline commit testdata/README.md names with the files it names copied in, since the
+// file holds main's counts; TestTheProjectWakeFixtureIsTheListenersEnvelope writes
+// packages/contracts/fixtures/legion-wake-envelopes.json, run at this tree, as the README beside
+// that file says. Each README has its command.
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, or packages/contracts/fixtures/legion-wake-envelopes.json, as legion-wake-envelopes.README.md beside it says")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.

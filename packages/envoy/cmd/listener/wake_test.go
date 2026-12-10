@@ -487,11 +487,12 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	awaitNoWakeInFlight(t, reporter)
 }
 
-// List 2, the wake subjects of R5: the topics bus.IsLegionWakeSubject names, as the publish route
-// hands it a topic it has trimmed, and the topics it does not. A token no daemon names (INFRA) is
-// still of the form, and so is a wildcard token, whose stored copy a consumer filtering that place
-// with a wildcard reads. Each is spelled out, so a listener that builds a wake subject another way
-// fails the rows.
+// listedWakeSubjects are the wake subjects the publish route refuses, the topics
+// bus.IsLegionWakeSubject names as the publish route hands it a topic it has trimmed, and
+// listedOtherSubjects topics it does not name. A token no daemon names (INFRA) is still of the
+// form, and so is a wildcard token, whose stored copy a consumer filtering that place with a
+// wildcard reads. Each is spelled out, so a listener that builds a wake subject another way fails
+// the rows.
 var (
 	listedWakeSubjects = []string{
 		"notifications.legion.wake",
@@ -510,8 +511,9 @@ var (
 	}
 )
 
-// The publish route's test of a wake subject (bus.IsLegionWakeSubject) names each wake subject of
-// list 2 and none of its other subjects. A subject whose token is empty is none either.
+// The publish route's test of a wake subject (bus.IsLegionWakeSubject) names each subject of
+// listedWakeSubjects and none of listedOtherSubjects. A subject whose token is empty is none
+// either.
 func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 	t.Parallel()
 	for _, subject := range listedWakeSubjects {
@@ -526,9 +528,9 @@ func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 	}
 }
 
-// Security[untrusted-input]: the publish route refuses every wake subject of list 2, the shared one
-// and each project's, to every caller. A Legion daemon acts on what it reads there - it wakes the
-// pod a role token or a session names, and holds its whole release gate open on a
+// Security[untrusted-input]: the publish route refuses every subject of listedWakeSubjects, the
+// shared one and each project's, to every caller. A Legion daemon acts on what it reads there - it
+// wakes the pod a role token or a session names, and holds its whole release gate open on a
 // `listener_ready` report - and a caller of this route chooses every field of the envelope and the
 // payload, source "envoy" included, so a session that could publish there could wake pods at will
 // and keep that gate open with a report dated in the future.
@@ -632,12 +634,13 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 	})
 }
 
-// Each producer of list 1 stores its wake of project A on A's wake subject and on the shared one:
-// one copy on each, one envelope but for its topic, each copy's topic the subject that stores it,
-// the shared copy under the report's key and the project copy under that key with its subject
-// appended (bus.ForwardMsgID). The rows are an inventory of list 1, one for each call site
-// (wakeProducers, and TestEveryCallerOfAWakePublishHasARowInTheProducerInventory holds the list to
-// the sources), and listener_ready's row reads both its reports on the shared subject alone.
+// Each wake producer (wakeProducerSites) stores its wake of project A on A's wake subject and on
+// the shared one: one copy on each, one envelope but for its topic, each copy's topic the subject
+// that stores it, the shared copy under the report's key and the project copy under that key with
+// its subject appended (bus.ForwardMsgID). The rows are an inventory of the producers, one for each
+// call site (wakeProducers), and listener_ready's row reads both its reports on the shared subject
+// alone. Before any row runs, the test holds the package's sources to that inventory
+// (requireWakeProducerInventory), so a producer with no row fails it.
 //
 // A report counts as stored only once both copies are. A row of each producer's retry rule holds
 // the project copy's first publish past its attempt bound on a fake clock (projectCopyHeld), and
@@ -647,6 +650,7 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 // and stores no second one.
 func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Parallel()
+	requireWakeProducerInventory(t)
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
 	// The rows run one after the other on the rig: they share its stream and its routes.

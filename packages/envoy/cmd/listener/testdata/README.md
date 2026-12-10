@@ -17,6 +17,8 @@ go test -count=1 -run '^TestRecipientCountsEqualMainsOverOneThousandPublishes$' 
 ```
 
 Two runs of that command at the baseline wrote byte-identical files, and so did a run at main `e1406d7c2db599fec9c590e69fcacfdd88fc0b37`.
+Run that command only at the baseline, since the file holds main's counts: at a later tree it writes that tree's counts.
+The command names its test with `-run` because the package's one `-update` flag, which `recipients_main_counts_test.go` declares, also has `TestTheProjectWakeFixtureIsTheListenersEnvelope` write `packages/contracts/fixtures/legion-wake-envelopes.json`, which `packages/contracts/fixtures/legion-wake-envelopes.README.md` describes.
 
 ### The baseline's cost
 

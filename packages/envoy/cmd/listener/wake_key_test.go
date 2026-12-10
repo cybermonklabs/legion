@@ -9,7 +9,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -35,49 +34,15 @@ func agentWakeKeyOf(sessionID, eventID string) string {
 	return "legion.wake.agent." + sessionID + "." + eventID
 }
 
-// storedWake is one wake report the stream holds on bus.LegionWakeTopic: the stream message id it
-// was stored under (empty for one stored under none), its envelope and its payload.
-type storedWake struct {
-	msgID  string
-	item   contracts.Envelope
-	report wakeReport
-}
-
-func (w storedWake) String() string {
-	return fmt.Sprintf("{msg id %q, event %s, dedupe key %q}", w.msgID, w.item.EventID, w.item.DedupeKey)
-}
-
-// storedWakesOf is every wake report of kind naming name (wakeNamed) that the stream on client's
-// server holds, in stream order, read from the stream itself.
-func storedWakesOf(t *testing.T, client *bus.Client, kind, name string) []storedWake {
+// requireOneKeyedWake fails the test unless copies, the copies of the wake reports the stream holds
+// for one session or role (storedWakeCopies), are one report on the shared wake subject stored
+// under key as its stream message id and its dedupe key, with the event id keyedEventID makes of
+// key.
+func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy, key string) {
 	t.Helper()
-	messages, err := readStored(testwait.Context(t), client, bus.LegionWakeTopic)
-	if err != nil {
-		t.Fatalf("read the wake reports the stream holds: %v", err)
-	}
-	var found []storedWake
-	for _, message := range messages {
-		wake := storedWake{msgID: message.MsgID}
-		if err := json.Unmarshal(message.Data, &wake.item); err != nil {
-			t.Fatalf("decode the wake report at %d: %v", message.Sequence, err)
-		}
-		if err := json.Unmarshal([]byte(wake.item.Payload), &wake.report); err != nil {
-			t.Fatalf("decode the payload of the wake report at %d: %v", message.Sequence, err)
-		}
-		if wakeNamed(wake.report, kind, name) {
-			found = append(found, wake)
-		}
-	}
-	return found
-}
-
-// requireOneKeyedWake fails the test unless wakes, the reports the stream holds for one session or
-// role, are one report stored under key as its stream message id and its dedupe key, with the event
-// id keyedEventID makes of key.
-func requireOneKeyedWake(t *testing.T, what string, wakes []storedWake, key string) {
-	t.Helper()
+	wakes := copies[bus.LegionWakeTopic]
 	if len(wakes) != 1 {
-		t.Errorf("%s: the stream holds %d such wake reports %v, want one under %s", what, len(wakes), wakes, key)
+		t.Errorf("%s: the stream holds %d such wake reports %v on %s, want one under %s", what, len(wakes), wakes, bus.LegionWakeTopic, key)
 		return
 	}
 	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != keyedEventID(key) {
@@ -86,21 +51,22 @@ func requireOneKeyedWake(t *testing.T, what string, wakes []storedWake, key stri
 	}
 }
 
-// requireNoStoredWake fails the test when the stream holds a wake report of kind naming name. A
-// route raises a report before it answers (wakeReporter.report), so once reporter holds none in
-// flight (awaitNoWakeInFlight) a report the route raised is stored or was never raised.
+// requireNoStoredWake fails the test when the stream holds a wake report of kind naming name on
+// any wake subject (storedWakeCopies). A route raises a report before it answers
+// (wakeReporter.report), so once reporter holds none in flight (awaitNoWakeInFlight) a report the
+// route raised is stored or was never raised.
 func requireNoStoredWake(t *testing.T, what string, reporter *wakeReporter, client *bus.Client, kind, name string) {
 	t.Helper()
 	awaitNoWakeInFlight(t, reporter)
-	if wakes := storedWakesOf(t, client, kind, name); len(wakes) != 0 {
-		t.Errorf("%s: the stream holds the %s wake reports %v naming %s, want none", what, kind, wakes, name)
+	if copies := storedWakeCopies(t, client, kind, name); len(copies) != 0 {
+		t.Errorf("%s: the stream holds the %s wake reports %v naming %s, want none", what, kind, copies, name)
 	}
 }
 
 // heardWakeIDs waits on wakes, a core subscription of bus.LegionWakeTopic, for n publishes of a wake
 // report of kind naming name, passing over every other, and returns the stream message id each was
 // published under, in the order they arrived. It reads the reports the producers made; how many
-// the stream keeps is storedWakesOf's to say.
+// the stream keeps is storedWakeCopies's to say.
 func heardWakeIDs(t *testing.T, wakes *natsgo.Subscription, kind, name string, n int) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -202,7 +168,7 @@ func TestAnAgentWakeIsKeyedOnTheMessagesEventID(t *testing.T) {
 	if ids := heardWakeIDs(t, rig.wakes, wakeKindAgent, target, 2); ids[0] != key || ids[1] != key {
 		t.Errorf("the route's and the durable's wake reports crossed the bus under msg ids %q, want both under %s", ids, key)
 	}
-	requireOneKeyedWake(t, "the route's and the durable's wake of one message", storedWakesOf(t, rig.harness.client, wakeKindAgent, target), key)
+	requireOneKeyedWake(t, "the route's and the durable's wake of one message", storedWakeCopies(t, rig.harness.client, wakeKindAgent, target), key)
 }
 
 // TestARepeatedSendToAStoppedSessionStoresOneWake: a repeat under one idempotency key of a send to
@@ -238,7 +204,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 				t.Errorf("the send's and the repeat's wake reports crossed the bus under msg ids %q, want both under %s (the repeat answered event %s)",
 					ids, key, repeat.EventID)
 			}
-			requireOneKeyedWake(t, "the wakes of a send and its repeat", storedWakesOf(t, rig.harness.client, wakeKindAgent, target), key)
+			requireOneKeyedWake(t, "the wakes of a send and its repeat", storedWakeCopies(t, rig.harness.client, wakeKindAgent, target), key)
 		})
 	}
 }
@@ -262,10 +228,10 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 	t.Parallel()
 	rig := newWakeKeyRig(t)
 	steer := map[string]any{"payload": `{"delivery":{"mode":"steer"}}`}
-	agentWakes := func(t *testing.T, target string) []storedWake {
+	agentWakes := func(t *testing.T, target string) map[string][]wakeCopy {
 		t.Helper()
 		awaitNoWakeInFlight(t, rig.deps.wakes)
-		return storedWakesOf(t, rig.harness.client, wakeKindAgent, target)
+		return storedWakeCopies(t, rig.harness.client, wakeKindAgent, target)
 	}
 	requestEventID := func(t *testing.T, answer limitedAnswer) string {
 		t.Helper()
@@ -338,7 +304,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		refused.requireOutcome(t, "the send whose publish the grant refuses", outcomePublishDenied)
 		refused.requireNamed(t, "the send whose publish the grant refuses", sender)
 		awaitNoWakeInFlight(t, denied.deps.wakes)
-		requireOneKeyedWake(t, "the refused publish's wake", storedWakesOf(t, client, wakeKindAgent, target), agentWakeKeyOf(target, requestEventID(t, refused)))
+		requireOneKeyedWake(t, "the refused publish's wake", storedWakeCopies(t, client, wakeKindAgent, target), agentWakeKeyOf(target, requestEventID(t, refused)))
 		if held := denied.storedOn(t, contracts.LegacyAgentSubject(target)); held != 0 {
 			t.Errorf("the refused send stored %d messages on %s's subject, want none", held, target)
 		}
@@ -434,7 +400,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		requireNoStoredWake(t, "the kept marked send", marked.deps.wakes, client, wakeKindAgent, away)
 		// The route's role wake is one report for each publish: a key of its own, which is its
 		// stream message id, and not the sweep's key of the role's interval (sweptRoleWakeID).
-		roleWakes := storedWakesOf(t, client, wakeKindRole, awayRole)
+		roleWakes := storedWakeCopies(t, client, wakeKindRole, awayRole)[bus.LegionWakeTopic]
 		if len(roleWakes) != 1 {
 			t.Fatalf("the stream holds the role wake reports %v naming %s, want the kept send's one", roleWakes, awayRole)
 		}

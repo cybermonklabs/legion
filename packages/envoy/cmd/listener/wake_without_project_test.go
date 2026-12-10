@@ -47,13 +47,12 @@ var noProjectSeries = [][2]string{
 
 var noProjectSample = regexp.MustCompile(`(?m)^` + noProjectMetric + `\{kind="([^"]*)",cause="([^"]*)"\} (\d+)$`)
 
-// noProjectCounts is each series of the counter that met's /metrics shows, by kind and cause.
+// noProjectCounts is each series of the counter that met's /metrics shows (registryBody), by kind
+// and cause.
 func noProjectCounts(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	counts := map[[2]string]int64{}
-	for _, match := range noProjectSample.FindAllStringSubmatch(recorder.Body.String(), -1) {
+	for _, match := range noProjectSample.FindAllStringSubmatch(registryBody(t, met), -1) {
 		value, err := strconv.ParseInt(match[3], 10, 64)
 		if err != nil {
 			t.Fatalf("read the sample %q: %v", match[0], err)
@@ -157,12 +156,13 @@ func (rig *noProjectRig) followedRaise(t *testing.T, cfg listenerDeliveryHandler
 }
 
 // TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone has one row for each cause the listener
-// knows no project for a wake (list 4): a role that is no Legion role token (not_a_legion_role); an
-// agent wake and a followed-topic wake of a session the registry holds no entry for (no_entry); and
-// a read of the entry that ran past legionRegistryReadBound, one the registry answered with an
-// error, a registry that is not open, and an entry that does not decode (unread). Each wake is on
-// the shared wake subject alone, on no project's, and its kind's series under its cause rises by
-// one, every other series standing. The first row reads every series at 0 before the first wake.
+// knows no project for a wake (noProjectSeries): a role that is no Legion role token
+// (not_a_legion_role); an agent wake and a followed-topic wake of a session the registry holds no
+// entry for (no_entry); and a read of the entry that ran past legionRegistryReadBound, one the
+// registry answered with an error, a registry that is not open, and an entry that does not decode
+// (unread). Each wake is on the shared wake subject alone, on no project's, and its kind's series
+// under its cause rises by one, every other series standing. The first row reads every series at 0
+// before the first wake.
 func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newNoProjectRig(t)

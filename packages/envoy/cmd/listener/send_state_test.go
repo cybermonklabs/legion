@@ -892,16 +892,20 @@ func wakeReportIn(t *testing.T, msg *natsgo.Msg) wakeReport {
 }
 
 // wakeNamed reports whether report is of kind and names name in the field that kind names: the
-// session of an agent wake, and the role of a role wake. A report of any other kind names neither.
+// session of an agent or followed-topic wake, and the role of a role wake. A listener_ready report
+// names no one, so it is named by the empty name alone, and a report of any other kind names
+// nothing.
 func wakeNamed(report wakeReport, kind, name string) bool {
 	if report.Kind != kind {
 		return false
 	}
 	switch kind {
-	case wakeKindAgent:
+	case wakeKindAgent, wakeKindFollowed:
 		return report.Session == name
 	case wakeKindRole:
 		return report.Role == name
+	case wakeKindReady:
+		return name == ""
 	}
 	return false
 }

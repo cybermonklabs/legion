@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -12,8 +13,9 @@ import (
 )
 
 // legionWakeFixture is packages/contracts/fixtures/legion-wake-envelopes.json, read from this
-// package's directory: the two copies of each project wake kind as the listener stores them, which
-// the daemon's tests decode (its README names the test that writes it).
+// package's directory: the two copies of each project wake kind as the listener stores them, for
+// the Legion daemon's future tests of its decode of a project's wake subject (its README names the
+// test that writes it).
 const legionWakeFixture = "../../../contracts/fixtures/legion-wake-envelopes.json"
 
 // legionWakeFixtureCopy is one stored copy of a wake report: the subject that stores it, its
@@ -30,24 +32,61 @@ type legionWakeFixtureEntry struct {
 	Project legionWakeFixtureCopy `json:"project"`
 }
 
-// wakeFixtureMadeNew stands in the comparison for each field a report makes new: its event id
-// and what is made of it, its trace id and its time.
+// wakeFixtureMadeNew stands in the comparison for each part of a wake report that the report makes
+// new: the last segment of its key, what is made of the key (its event id), its trace id and its
+// time.
 const wakeFixtureMadeNew = "<made new by each report>"
 
+// wakeFixtureKeyForm is key, a wake report's key (its shared copy's stream message id and its
+// dedupe key), with its last segment written as wakeFixtureMadeNew. That segment is what each
+// report makes new: a new id for the route's role wake (freshWakeID), the message's event id for an
+// agent wake (agentWakeID), and the time of its interval for a followed-topic wake
+// (followedWakeID). The rest is the form the listener gives the key of each kind, and the
+// comparison holds it.
+func wakeFixtureKeyForm(t *testing.T, key string) string {
+	t.Helper()
+	last := strings.LastIndexByte(key, '.')
+	if last < 0 {
+		t.Fatalf("the wake key %q has no segment after a dot, which each report makes new", key)
+	}
+	return key[:last+1] + wakeFixtureMadeNew
+}
+
+// wakeFixtureMsgIDForms is the stream message ids of entry's two copies in the key's form
+// (wakeFixtureKeyForm): the shared copy's is the report's key in that form, and the project copy's
+// is that form followed by what the project copy's id adds to the key, the subject that
+// bus.ForwardMsgID appends, as requireWakeFixtureEntry holds.
+func wakeFixtureMsgIDForms(t *testing.T, entry legionWakeFixtureEntry) (shared, project string) {
+	t.Helper()
+	key := entry.Shared.StreamMessageID
+	added, ok := strings.CutPrefix(entry.Project.StreamMessageID, key)
+	if !ok {
+		t.Fatalf("the project copy's msg id %q does not begin with the shared copy's %q", entry.Project.StreamMessageID, key)
+	}
+	form := wakeFixtureKeyForm(t, key)
+	return form, form + added
+}
+
 // wakeFixtureFields is raw, a stored envelope, decoded with each field a report makes new written
-// as wakeFixtureMadeNew: the event id, the source event id and the dedupe key made of the report's
-// key, the trace id, issued_at, and its payload's at, the payload decoded.
+// as wakeFixtureMadeNew: the event id and the source event id, which are made of the report's key
+// (keyedEventID), the trace id, issued_at, and its payload's at, the payload decoded. Its dedupe
+// key, the report's key, is written in the key's form (wakeFixtureKeyForm).
 func wakeFixtureFields(t *testing.T, raw json.RawMessage) map[string]any {
 	t.Helper()
 	var fields map[string]any
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatalf("decode the envelope %s: %v", raw, err)
 	}
-	for _, field := range []string{"event_id", "source_event_id", "dedupe_key", "trace_id", "issued_at"} {
+	for _, field := range []string{"event_id", "source_event_id", "trace_id", "issued_at"} {
 		if _, ok := fields[field]; ok {
 			fields[field] = wakeFixtureMadeNew
 		}
 	}
+	key, ok := fields["dedupe_key"].(string)
+	if !ok {
+		t.Fatalf("the envelope %s carries no dedupe key", raw)
+	}
+	fields["dedupe_key"] = wakeFixtureKeyForm(t, key)
 	text, _ := fields["payload"].(string)
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(text), &payload); err != nil {
@@ -104,8 +143,9 @@ func requireWakeFixtureEntry(t *testing.T, what string, entry legionWakeFixtureE
 // followed-topic wake of session fixture-session, whose registry entry names acme, the second for a
 // message on notifications.team.fixture - and holds both stored copies of each, subject, stream
 // message id and envelope, to packages/contracts/fixtures/legion-wake-envelopes.json, field by
-// field, but for the fields each report makes new (wakeFixtureFields). With -update it writes the
-// file from what it built.
+// field, but for the parts each report makes new: the stream message ids and the dedupe key in the
+// key's form (wakeFixtureMsgIDForms, wakeFixtureKeyForm), and the other fields as
+// wakeFixtureFields writes them. With -update it writes the file from what it built.
 func TestTheProjectWakeFixtureIsTheListenersEnvelope(t *testing.T) {
 	t.Parallel()
 	const role, sessionID, topic = "legion-acme-acme-1-reviewer", "fixture-session", "notifications.team.fixture"
@@ -164,15 +204,25 @@ func TestTheProjectWakeFixtureIsTheListenersEnvelope(t *testing.T) {
 			continue
 		}
 		requireWakeFixtureEntry(t, "the fixture's "+kind+" wake", held)
+		listenerShared, listenerProject := wakeFixtureMsgIDForms(t, entry)
+		fileShared, fileProject := wakeFixtureMsgIDForms(t, held)
 		for _, pair := range []struct {
-			copy           string
-			listener, file legionWakeFixtureCopy
-		}{{"shared", entry.Shared, held.Shared}, {"project", entry.Project, held.Project}} {
+			copy                     string
+			listener, file           legionWakeFixtureCopy
+			listenerMsgID, fileMsgID string
+		}{
+			{"shared", entry.Shared, held.Shared, listenerShared, fileShared},
+			{"project", entry.Project, held.Project, listenerProject, fileProject},
+		} {
 			if pair.listener.Subject != pair.file.Subject {
 				t.Errorf("the %s wake's %s copy is on %s, and the fixture's on %s", kind, pair.copy, pair.listener.Subject, pair.file.Subject)
 			}
+			if pair.listenerMsgID != pair.fileMsgID {
+				t.Errorf("the %s wake's %s copy is stored under msg id %q and the fixture's under %q: they differ in more than the part each report makes new (%q against %q)",
+					kind, pair.copy, pair.listener.StreamMessageID, pair.file.StreamMessageID, pair.listenerMsgID, pair.fileMsgID)
+			}
 			if listener, file := wakeFixtureFields(t, pair.listener.Envelope), wakeFixtureFields(t, pair.file.Envelope); !reflect.DeepEqual(listener, file) {
-				t.Errorf("the %s wake's %s copy differs from the fixture's but for the fields each report makes new:\nlistener: %v\nfixture:  %v",
+				t.Errorf("the %s wake's %s copy differs from the fixture's but for the parts each report makes new:\nlistener: %v\nfixture:  %v",
 					kind, pair.copy, listener, file)
 			}
 		}
