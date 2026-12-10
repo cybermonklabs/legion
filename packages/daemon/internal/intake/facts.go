@@ -986,14 +986,43 @@ type IssueStatus struct {
 	// showed them. The copy of Dispatch's issues is their one reader.
 	Labels []string
 	Rank   string
+	// Source is what the turn read of the issue's Dispatch event log behind a todo this reading
+	// shows of a recorded member whose committed status is done, at a sequence past that record's
+	// (record.ClosedMemberTodo; the daemon's workflowRuntime.sourceTodoReadings). It is nil for
+	// every other reading and for one whose read failed. It lives in memory with the tick and is
+	// never stored or sent: the mirror writes none of it, and only the workflow reads it, judging
+	// it again in the tick's own transaction (workflow's keepStaleTodo), where it can grant nothing
+	// but the record of this reading with the committed done kept.
+	Source *TodoSource
+}
+
+// TodoSource is the event-log read behind one todo reading of a controller turn
+// (IssueStatus.Source). The reading's own sequence (Reading.Seq) is the observation's; the
+// sequence of the status change (Change.Seq) is the source's, which a later comment or edit leaves
+// below the reading's, so the workflow never takes the one for the other.
+type TodoSource struct {
+	// Reading is the whole reading the status was taken from, as a fact at the reading's sequence:
+	// a listing's summary (ListedIssue) or a single read of the issue (ObservedIssue). It holds
+	// only values Dispatch showed.
+	Reading DispatchIssue
+	// LinksAfter is the record sequence the preparation read. For a listing, Reading carries the
+	// newest known links in the fetched events in (LinksAfter, Reading.Seq], so recording the
+	// reading cannot fence out an unseen links-only edit. A single read keeps its own links.
+	LinksAfter int64
+	// Change is the newest status change of the issue's whole event log at or below Reading.Seq
+	// (NewestStatusChange over dispatch.Client.EventsAfter from sequence 0), nil where the log
+	// holds none there. It can stand at or below the record's applied sequence, which a read after
+	// that sequence would never see.
+	Change *StatusChange
 }
 
 // ControllerTick is the daemon's periodic wake for the project's controller, applied as a
 // synthetic fact every `controller_wake_interval_seconds` and never decoded from an event. Three
 // handlers act on it, in the order the daemon wires them (the workflow runtime's openWorkflow):
-// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine runs its
-// status repair (workflow.Engine.correctStatuses), and admission decides whether to wake the
-// controller (admit.Admission.wakeController and its callers).
+// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine records each
+// todo reading whose source proves it a closed member's stale todo (workflow.Engine.keepStaleTodo)
+// and runs its status repair (workflow.Engine.correctStatuses), and admission decides whether to
+// wake the controller (admit.Admission.wakeController and its callers).
 type ControllerTick struct {
 	// Observed is what the turn's own re-read of Dispatch saw: the issues anything is currently
 	// waiting on, as Dispatch answers for them now (workflowRuntime.tickController reads them

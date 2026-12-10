@@ -571,6 +571,7 @@ go_test(
         "parent_waits_live_test.go",
         "parent_waits_no_slot_test.go",
         "parent_waits_restart_live_test.go",
+        "parent_waits_stale_todo_live_test.go",
         "parent_waits_testing_echo_live_test.go",
         "parked_decision_test.go",
         "pause_checks_test.go",

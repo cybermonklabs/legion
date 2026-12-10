@@ -517,6 +517,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.WorkerBackgroundStalled:
 		return e.workerBackgroundStalled(ctx, tx, fact)
 	case intake.ControllerTick:
+		// The turn's todo readings are judged before the status repair, whose sweep retires the
+		// identities of next changes' todo writes the record has passed.
+		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
+			return intake.Result{}, err
+		}
 		return e.statusRepairTick(ctx, tx)
 	case intake.EntrySweep:
 		return intake.Result{}, e.expireDeferredReviews(ctx, tx)

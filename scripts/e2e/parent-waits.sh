@@ -55,6 +55,14 @@
 # leaves it out, and commit its real checks close before the first retry pass, with the consumer
 # caught up. Once the read answers again, that pass applies a person's history-only round trip,
 # which holds the parent, or keeps the close over the daemon's own testing and the parent's work.
+# Three more runs read mirror-only todos through the actual controller's HTTP source recovery.
+# A failed after-merge check starts a real next change and its marked todo request; a passing read
+# ends that change and the real checks close commits while later status writes stay unrun.
+# The marked todo keeps the close and parent's work before and after native delivery and across
+# later admission passes with no reading. After the native identity sweep, a non-status comment
+# raises the reading sequence but its consumed status source still keeps that work.
+# A person's subsequent away-and-back todo, a fresh unmarked todo after a real close, and the
+# architect's actual rerun_child todo before its route applies must each hold the parent.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -75,16 +83,17 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the sixteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the nineteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,
 # testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/, closed-root-child/,
 # restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/,
 # restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/,
-# held-listing-person/, retry-after-close-person/ and retry-after-close-echo/. It needs no kube
-# context, no tmux, no agent and no GitHub, so it runs in a Legion pod, in CI and on a devbox
-# alike. Ten negative controls each change the daemon and run the whole script; the separate
-# retry, held-person and retry keep-rule controls are in docs/parent-waits.md.
+# held-listing-person/, retry-after-close-person/, retry-after-close-echo/, stale-marked-todo/,
+# unmarked-mirror-todo/ and rerun-before-apply/. It needs no kube context, no tmux, no agent and no
+# GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Ten negative controls each change
+# the daemon and run the whole script; the separate retry, held-person, retry keep-rule and todo
+# source controls are in docs/parent-waits.md.
 # With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
@@ -92,9 +101,9 @@
 # fails, because the mirrored testing, newer than the record's retro, reads as a reopen of the
 # committed close. The close-before-echo run passes under that mutation: its mirror shows testing
 # at the record's own sequence, so record.closedByRecord closes the child before ChildOpen reads it.
-# With that branch's return expression replaced by false, the run fails at step 6, before
-# the newer mirrored reopen reaches the child's record. With the `recorded.DispatchStatus ==
-# DoneStatus` term of that return expression dropped, the testing-echo run fails, because the
+# Replacing the todo arm's `return ClosedMemberTodo(*recorded, child.Status, child.Seq)` with
+# false fails step 6 before the newer mirrored reopen reaches the child's record. Dropping
+# `recorded.DispatchStatus == DoneStatus` from the phase-status return fails testing-echo, because the
 # mirrored testing, newer than the record's retro, reads as a reopen before the record applies
 # Dispatch's close. With workflow's echoUnderClose (packages/daemon/internal/workflow/engine.go)
 # made to answer false, the late-testing-echo run fails, because the applied testing echo
@@ -282,6 +291,30 @@ begin retry-after-close-echo
   live_daemon_proof 'parent waits retry after close echo' parent-waits-retry-close-echo \
     TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive \
     "$parent_waits_evidence/retry-after-close-echo" '' "$parent_waits_driver"
+)
+pass
+
+begin stale-marked-todo
+(
+  live_daemon_proof 'parent waits stale marked todo' parent-waits-marked-todo \
+    TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive \
+    "$parent_waits_evidence/stale-marked-todo" '' "$parent_waits_driver"
+)
+pass
+
+begin unmarked-mirror-todo
+(
+  live_daemon_proof 'parent waits unmarked mirror todo' parent-waits-unmarked-todo \
+    TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive \
+    "$parent_waits_evidence/unmarked-mirror-todo" '' "$parent_waits_driver"
+)
+pass
+
+begin rerun-before-apply
+(
+  live_daemon_proof 'parent waits rerun before apply' parent-waits-rerun-todo \
+    TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive \
+    "$parent_waits_evidence/rerun-before-apply" '' "$parent_waits_driver"
 )
 pass
 run_end

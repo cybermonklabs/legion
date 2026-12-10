@@ -14,12 +14,21 @@ body: |-
     can require that paged walk at boot or retry. A person's proven status move still applies after
     the wait, including a move away from and back to the last observed Dispatch status; a later
     comment, ordinary edit or same-status write alone does not replace the close. Once the child's
-    record has applied Dispatch's echo of the close, a newer reopen in the Dispatch mirror holds
-    the parent, even before the reopen's event reaches the child's record. A person's move of a
-    closed child back to an active status still holds its parent once the daemon has applied it.
-    A move to backlog or triage parks the child and holds nothing. A child that runs as a tree of
-    its own is still read by its own record. A child list that carries no sequence keeps its
-    existing rules.
+    record has applied Dispatch's echo of the close, a newer phase-status reopen in the Dispatch
+    mirror holds the parent, even before the reopen's event reaches the child's record. A person's
+    move of a closed child back to an active status still holds its parent once the daemon has
+    applied it. A move to backlog or triage parks the child and holds nothing. A child that runs as
+    a tree of its own is still read by its own record. A child list that carries no sequence keeps
+    its existing rules.
+    A newer mirror-only todo of a closed member holds its parent unless the controller's event-log
+    read proves no unapplied status change or the exact marked todo of the member's own ended or
+    superseded next change. The read pages the whole event log from sequence zero and selects the
+    newest actual status change at or below the observation. The deciding transaction rechecks the
+    committed close and source, records the actual observation and its known links with done kept,
+    and leaves later admission passes unchanged, including after the native identity sweep.
+    A later comment cannot renew a consumed status change. A person's newer todo, including a move
+    away and back to the already observed todo, and rerun_child's unmarked todo before its apply
+    still hold. Mirror status grants no movement, person-confirmation or readmission authority.
     An equal-sequence todo listing can refresh observation data without re-admitting a closed root
     or changing its generation. A genuinely newer todo still re-admits a root when the workflow
     leaves it to admission, and unsequenced listings keep their existing re-admission rules.

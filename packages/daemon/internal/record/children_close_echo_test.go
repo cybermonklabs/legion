@@ -7,8 +7,10 @@ import (
 )
 
 // The close is committed before its Dispatch echo, and the record's last applied Dispatch status
-// is still testing. Until the record applies Dispatch's close, no mirrored status proves a reopen:
-// a newer status can be the echo of a status the daemon wrote before the close.
+// is still testing. Until the record applies Dispatch's close, no newer mirrored phase status, and
+// no status that is not newer, proves a reopen: a newer status can be the echo of a status the
+// daemon wrote before the close. A newer todo is no such echo
+// (TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt).
 func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 	const parent, child = "LEGION-720", "LEGION-721"
 	for _, tree := range []string{parent, child} {
@@ -21,7 +23,6 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 			{name: "same-sequence todo before the close echo", status: "todo", seq: 40},
 			{name: "same-sequence testing before the close echo", status: "testing", seq: 40},
 			{name: "mirrored done before the record applies the close echo", status: "done", seq: 41},
-			{name: "newer todo before the close echo", status: "todo", seq: 42},
 			{name: "newer testing before the close echo", status: "testing", seq: 42},
 			{name: "newer backlog before the close echo", status: "backlog", seq: 42},
 			{name: "newer unknown status before the close echo", status: "future_status", seq: 42},
@@ -41,6 +42,45 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A newer mirrored todo is no phase echo. The one todo the daemon writes to an issue it closed is
+// the marked write that starts the issue's next change, and only the controller turn's read of the
+// issue's event log tells that stale write from a reopen (workflow's keepStaleTodo), which then
+// records the reading, so the row is no longer newer than the record. Until the record takes it, a
+// newer todo holds a member's parent whatever Dispatch status the record last applied: before the
+// close echo, after it, and over a todo the record already applied, which the record alone would
+// close as no newer status (closedByRecord). A child that is a tree of its own is read by its own
+// record, and a todo at or below the record's sequence holds nothing.
+func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing.T) {
+	const parent, child = "LEGION-770", "LEGION-771"
+	for _, tc := range []struct {
+		name, tree, applied string
+		seq                 int64
+		open                bool
+	}{
+		{name: "member, newer todo before the close echo", tree: parent, applied: "testing", seq: 42, open: true},
+		{name: "member, newer todo after the close echo", tree: parent, applied: DoneStatus, seq: 42, open: true},
+		{name: "member, newer todo over the todo its record applied", tree: parent, applied: "todo", seq: 42, open: true},
+		{name: "member, todo at the record's sequence", tree: parent, applied: "todo", seq: 40},
+		{name: "member, older todo", tree: parent, applied: "testing", seq: 39},
+		{name: "own root, newer todo before the close echo", tree: child, applied: "testing", seq: 42},
+		{name: "own root, newer todo over the todo its record applied", tree: child, applied: "todo", seq: 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorded := Issue{Key: child, Tree: tc.tree, Parent: ParentOf(parent), Phase: phase.Done,
+				Status: DoneStatus, DispatchStatus: tc.applied, LastDispatchSeq: 40}
+			row := DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: tc.seq}
+			if got := ChildOpen(row, &recorded); got != tc.open {
+				t.Errorf("ChildOpen(%+v, %+v) = %t, want %t", row, recorded, got, tc.open)
+			}
+			pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
+			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
+			if _, held := waits[parent]; held != tc.open {
+				t.Errorf("childWaits = %+v, want %s held %t", waits, parent, tc.open)
+			}
+		})
 	}
 }
 

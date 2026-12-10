@@ -152,7 +152,8 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 // checks read again where no read stands, which reads its children from Dispatch too, and is
 // judged (judgeEachVerifying). Its first run of each UTC day also tells the owning architect of
 // each issue that still waits what holds its close (tellEachStanding). It returns the zero
-// intake.Result: the workflow owns no other part of the tick.
+// intake.Result. The workflow's one other part of the tick, which the engine runs before this,
+// records each todo reading whose source proves it a closed member's stale todo (keepStaleTodo).
 //
 // It reads the project's live records (LiveIssues), not every record the project keeps, because a
 // fact's cost must not grow with the done records a project holds for good

@@ -59,6 +59,7 @@ go_library(
         "run_end.go",
         "scope.go",
         "silence.go",
+        "stale_todo.go",
         "standing.go",
         "status_repair.go",
         "step_models.go",

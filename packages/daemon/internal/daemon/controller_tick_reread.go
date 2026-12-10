@@ -2,7 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +37,9 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 // observeWaitedOn is what Dispatch says now about the issues this daemon is holding something
 // back for, and about the children of every issue whose phases have started or whose first phase
 // waits on its children. It is empty on a turn where nothing waits and no such issue stands —
-// nothing read from Dispatch at all — and empty is the tick exactly as it has always been.
+// nothing read from Dispatch at all — and empty is the tick exactly as it has always been. Each
+// todo it reads of a closed member past that member's record carries the source the turn read for
+// it (sourceTodoReadings).
 //
 // A failed read never costs the turn: it is logged and the tick is applied with whatever was
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
@@ -47,7 +53,8 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueSta
 	if len(keys) == 0 && len(parents) == 0 {
 		return nil
 	}
-	return w.readObserved(ctx, keys, parents)
+	readings := make(map[string]intake.DispatchIssue)
+	return w.sourceTodoReadings(ctx, w.readObserved(ctx, keys, parents, readings), readings)
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
@@ -83,9 +90,10 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, err
 //
 // A list that fails is logged, one warning for each parent it names, and leaves out what it would
 // have read: the rest of the turn goes on, and the row of a child left out keeps the last thing
-// Dispatch said about it.
-func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []string) []intake.IssueStatus {
-	observed := w.readWaited(ctx, keys, parents)
+// Dispatch said about it. Every todo the turn reads is kept in readings as the whole reading
+// (readWaited, readBlocker), for the turn's read of its source (sourceTodoReadings).
+func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []string, readings map[string]intake.DispatchIssue) []intake.IssueStatus {
+	observed := w.readWaited(ctx, keys, parents, readings)
 	if len(parents) == 0 {
 		return observed
 	}
@@ -113,7 +121,7 @@ func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []stri
 		if _, held := closed[child.Key]; held {
 			continue
 		}
-		if status, ok := w.readBlocker(ctx, child.Key); ok {
+		if status, ok := w.readBlocker(ctx, child.Key, readings); ok {
 			observed = append(observed, status)
 		}
 	}
@@ -196,7 +204,7 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 // what it would have read: above the bound the turn goes on with nothing read, and where a parent
 // stands it leaves out the children of parents, and the turn reads this project's keys one at a
 // time instead, as it reads them where no parent stands.
-func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string) []intake.IssueStatus {
+func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string, readings map[string]intake.DispatchIssue) []intake.IssueStatus {
 	listProject, all, single := blockers.ReadPlan(w.dispatchProject, keys, parents)
 	if all {
 		summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
@@ -206,11 +214,11 @@ func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string
 		}
 		observed := make([]intake.IssueStatus, 0, len(summaries)+len(single))
 		for _, summary := range summaries {
-			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
+			observed = append(observed, w.observedSummary(summary, readings))
 		}
-		return w.readSingly(ctx, observed, single)
+		return w.readSingly(ctx, observed, single, readings)
 	}
-	observed := w.readSingly(ctx, make([]intake.IssueStatus, 0, len(keys)), single)
+	observed := w.readSingly(ctx, make([]intake.IssueStatus, 0, len(keys)), single, readings)
 	if !listProject {
 		return observed
 	}
@@ -223,21 +231,31 @@ func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string
 				own = append(own, key)
 			}
 		}
-		return w.readSingly(ctx, observed, own)
+		return w.readSingly(ctx, observed, own, readings)
 	}
 	for _, summary := range summaries {
 		if blockers.Taken(w.dispatchProject, summary, keys, parents) {
-			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
+			observed = append(observed, w.observedSummary(summary, readings))
 		}
 	}
 	return observed
 }
 
+// observedSummary is summary, one of the project's listing, as the turn's observation
+// (blockers.Observed). Where it shows todo, readings keeps the whole summary as a fact
+// (intake.ListedIssue), for the turn's read of its source (sourceTodoReadings).
+func (w *workflowRuntime) observedSummary(summary dispatch.IssueSummary, readings map[string]intake.DispatchIssue) intake.IssueStatus {
+	if summary.Status == "todo" {
+		readings[summary.Key] = intake.ListedIssue(summary)
+	}
+	return blockers.Observed(w.dispatchProject, summary)
+}
+
 // readSingly is observed with the answer of each of keys read one at a time (readBlocker) after
 // it, a key whose read fails or that Dispatch no longer serves left out.
-func (w *workflowRuntime) readSingly(ctx context.Context, observed []intake.IssueStatus, keys []string) []intake.IssueStatus {
+func (w *workflowRuntime) readSingly(ctx context.Context, observed []intake.IssueStatus, keys []string, readings map[string]intake.DispatchIssue) []intake.IssueStatus {
 	for _, key := range keys {
-		if status, read := w.readBlocker(ctx, key); read {
+		if status, read := w.readBlocker(ctx, key, readings); read {
 			observed = append(observed, status)
 		}
 	}
@@ -254,8 +272,10 @@ func (w *workflowRuntime) readSingly(ctx context.Context, observed []intake.Issu
 // way: its row would be written under the empty project, which drops it out of every project's
 // read, and leaving it out keeps the row as the last answer that named one left it. The key's
 // own prefix decides which keys the turn reads singly (blockers.ReadPlan, blockers.OwnKey); the
-// project a mirror row carries is the one this read saw on the issue.
-func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.IssueStatus, bool) {
+// project a mirror row carries is the one this read saw on the issue. An answer that shows todo is
+// kept in readings as the whole read (intake.ObservedIssue), for the turn's read of its source
+// (sourceTodoReadings).
+func (w *workflowRuntime) readBlocker(ctx context.Context, key string, readings map[string]intake.DispatchIssue) (intake.IssueStatus, bool) {
 	issue, err := w.dispatch.IssueRow(ctx, key)
 	if err != nil {
 		if dispatch.Missing(err) {
@@ -273,7 +293,122 @@ func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.I
 		w.log.Warn("the controller tick re-read a blocker whose answer names no project", "issue", key)
 		return intake.IssueStatus{}, false
 	}
+	if issue.Status == "todo" {
+		readings[key] = intake.ObservedIssue(issue)
+	}
 	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Blockers: issue.BlockedBy,
 		Seq: issue.LastSeq, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
 		Labels: issue.Labels, Rank: issue.Rank}, true
+}
+
+// sourceTodoReadings is observed with the source of each reading that shows todo of a closed
+// member past that member's record (record.ClosedMemberTodo): the whole reading, as readings kept
+// it, and the newest status change of the issue's Dispatch event log at or below the reading's
+// sequence (intake.NewestStatusChange), read here, outside any intake transaction
+// (intake.TodoSource). Each such issue gets one log read for the reading, and no other reading gets
+// one. The workflow judges each source again in the tick's own transaction (workflow's
+// keepStaleTodo), which grants it nothing but the record of the reading with the committed done
+// kept, and only where the source proves the todo the issue's own stale write.
+//
+// The read is of the issue's whole log, from sequence 0 through its current end, paged by the
+// client (dispatch.Client.EventsAfter), unlike the boot listing's read after the record's applied
+// sequence (listedWrite). The newest change at or below the reading can be one the record has
+// applied already, a todo it took with its committed done kept and a comment after it raised the
+// reading's sequence, and a read after the record's sequence would never see that change. The
+// reading's sequence bounds which change answers (NewestStatusChange), never the network read.
+//
+// A reading of an issue the daemon does not record, or of a record the rule does not name, carries
+// no source. So does one whose records or log the turn could not read, which is logged: the
+// mirror's todo then holds the member's parent (record.ChildOpen), and the next turn reads again.
+func (w *workflowRuntime) sourceTodoReadings(ctx context.Context, observed []intake.IssueStatus, readings map[string]intake.DispatchIssue) []intake.IssueStatus {
+	if len(readings) == 0 {
+		return observed
+	}
+	var issues []record.Issue
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issues, err = w.records.IssuesOf(ctx, tx, w.dispatchProject, slices.Sorted(maps.Keys(readings)))
+		return err
+	}); err != nil {
+		w.log.Warn("the controller tick could not read the records behind the todos it read; each closed member's newer todo holds its parent", "error", err)
+		return observed
+	}
+	recorded := make(map[string]record.Issue, len(issues))
+	for _, issue := range issues {
+		recorded[issue.Key] = issue
+	}
+	for i := range observed {
+		status := &observed[i]
+		reading, kept := readings[status.Key]
+		issue, held := recorded[status.Key]
+		if !kept || !held || reading.Seq != status.Seq || !record.ClosedMemberTodo(issue, status.Status, status.Seq) {
+			continue
+		}
+		// One read for the issue on this turn, whatever else of the turn names it.
+		delete(readings, status.Key)
+		events, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
+		if err != nil {
+			w.log.Warn("the controller tick could not read the event log behind a closed member's newer todo; the todo holds its parent",
+				"issue", issue.Key, "seq", status.Seq, "error", err)
+			continue
+		}
+		source, err := w.todoReadingSource(reading, issue.LastDispatchSeq, events)
+		if err != nil {
+			w.log.Warn("the controller tick could not read the event log behind a closed member's newer todo; the todo holds its parent",
+				"issue", issue.Key, "seq", status.Seq, "error", err)
+			continue
+		}
+		status.Source = source
+	}
+	return observed
+}
+
+// todoReadingSource selects the bounded status source and completes a listing's unknown links
+// from the same fetched history. It uses the newest event in (after, V] whose native decoder names
+// known links. With no such event the links did not change since after, and LinksKnown stays false.
+// An unreadable new event or links field makes the reading inconclusive; no record advances past
+// it. A single-issue reading keeps its own links. Decoding supplies no actor or movement authority.
+func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after int64, events []json.RawMessage) (*intake.TodoSource, error) {
+	change, err := intake.NewestStatusChange(events, reading.Seq)
+	if err != nil {
+		return nil, err
+	}
+	detailLinks := reading.LinksKnown
+	var reached int64
+	var status string
+	for _, raw := range events {
+		var mark struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &mark); err != nil {
+			return nil, err
+		}
+		reached = mark.Seq
+		if mark.Seq > reading.Seq {
+			break
+		}
+		if mark.Seq <= after && (change == nil || mark.Seq != change.Seq) {
+			continue
+		}
+		decoded, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, reading.Key, raw)
+		if err != nil {
+			return nil, err
+		}
+		if mark.Seq > after && slices.ContainsFunc(unread, func(field string) bool { return strings.HasPrefix(field, "external_links ") }) {
+			return nil, fmt.Errorf("the event of %s at %d names unreadable links", reading.Key, mark.Seq)
+		}
+		if fact, ok := decoded.(intake.DispatchIssue); ok {
+			status = fact.Status
+			if mark.Seq > after && fact.LinksKnown && !detailLinks {
+				reading.Links, reading.LinksKnown = fact.Links, true
+			}
+		}
+	}
+	if reached < reading.Seq {
+		return nil, fmt.Errorf("the event log of %s ends at %d, before its reading at %d", reading.Key, reached, reading.Seq)
+	}
+	if status != "" && status != reading.Status {
+		return nil, fmt.Errorf("the bounded event log of %s shows %s, not the reading's %s", reading.Key, status, reading.Status)
+	}
+	return &intake.TodoSource{Reading: reading, LinksAfter: after, Change: change}, nil
 }

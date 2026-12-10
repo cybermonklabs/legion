@@ -34,10 +34,14 @@ type parentWaitsCloseLive struct {
 	holdReads atomic.Bool
 	// holdDone, while set, leaves the child's done status write unrun in the outbox (holdOutbox),
 	// so a daemon can stop with the close committed and its done write not made yet (restart).
-	holdDone     atomic.Bool
-	closeBlocked chan struct{}
-	releaseClose func()
-	apply        func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	holdDone atomic.Bool
+	// holdChangeWrites leaves phase and close writes unrun after a next change starts, while
+	// allowing its actual marked todo request to reach Dispatch.
+	holdChangeWrites atomic.Bool
+	controllerTicks  chan time.Time
+	closeBlocked     chan struct{}
+	releaseClose     func()
+	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	// tune is the boot's seams, and appliers the channel its supervising seam hands each booted
 	// daemon's apply on, kept so a restart boots the next daemon on the same seams.
 	tune     func(*overrides)
@@ -93,7 +97,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	writePrompt(t, p.cfg, merger)
 	p.note("seeded: %s merging on open pull request #%d at %s under %s; no close result is seeded",
 		p.child, p.childPR, parentWaitsChildHead, p.key)
-	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1)}
+	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), controllerTicks: make(chan time.Time)}
 	r.holdReads.Store(true)
 	release := make(chan struct{})
 	r.releaseClose = sync.OnceFunc(func() { close(release) })
@@ -101,12 +105,15 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	recordOutboxWrites(t, r.st.Pool())
 	r.tune = func(o *overrides) {
 		// No timer races the deliberately withheld echo or the mirror-only reopen.
-		o.controllerTicks = make(chan time.Time)
+		o.controllerTicks = r.controllerTicks
 		o.holdOutbox = func(row record.OutboxRow) bool {
 			if row.Issue != r.child {
 				return false
 			}
 			if row.Kind == record.OutboxKindCloseRead && r.holdReads.Load() {
+				return true
+			}
+			if write, ok := statusWriteOf(row); ok && r.holdChangeWrites.Load() && write.Kind != record.NextChangeStatusRow {
 				return true
 			}
 			if !r.holdDone.Load() {

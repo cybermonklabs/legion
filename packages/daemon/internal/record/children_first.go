@@ -234,7 +234,9 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //	| done                               | any                                                                | no    |
 //	| icebox                             | any                                                                | no    |
 //	| any                                | a tree of its own that has left the workflow                       | no    |
-//	| any sequenced status               | committed done, Dispatch's close echo not applied yet              | no    |
+//	| todo, newer than the record        | a member with committed done (ClosedMemberTodo)                    | yes   |
+//	| todo, not newer                    | committed done                                                     | no    |
+//	| any other sequenced status         | committed done, Dispatch's close echo not applied yet              | no    |
 //	| a newer status in the workflow     | committed done, Dispatch's close echo applied                      | yes   |
 //	| backlog or triage, or not newer    | committed done, Dispatch's close echo applied                      | no    |
 //	| backlog                            | none                                                               | yes   |
@@ -262,12 +264,19 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 // daemon wrote before the close, applied after it, leaves the committed done in place
 // (workflow's echoUnderClose).
 //
-// Until the record applies the close echo, a newer mirrored status proves no reopen. It can be
-// the echo of a status that the daemon wrote before the close, such as testing at the entry to
+// Until the record applies the close echo, a newer mirrored phase status proves no reopen. It can
+// be the echo of a status that the daemon wrote before the close, such as testing at the entry to
 // verifying. The daemon keeps no sequence for its own done write. So only a sequence past the
-// applied close echo shows a status that came after the close. A reopen in this interval holds
-// the parent when the record applies it. It also holds the parent when the record applies the
-// close echo and the mirror shows the reopen at a newer sequence.
+// applied close echo shows such a status that came after the close. A reopen in this interval
+// holds the parent when the record applies it. It also holds the parent when the record applies
+// the close echo and the mirror shows the reopen at a newer sequence.
+//
+// A newer todo is no phase echo, and it holds the parent whatever Dispatch status the record last
+// applied (ClosedMemberTodo). The one todo the daemon writes to an issue it closed is the marked
+// write that starts a next change, and the controller turn tells that stale write from a reopen
+// only by the issue's event log, in the turn's own transaction (workflow's keepStaleTodo). Where
+// the log proves it, the turn records the reading with the committed done kept, so the row is no
+// longer newer than the record and holds nothing at this pass or any later one.
 //
 // After the close echo, a mirror row past the record's sequence (Issue.Behind) at a status in the
 // workflow reopens the child. It holds the parent before its event reaches the record. A newer
@@ -296,6 +305,9 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 		return InWorkflow(*recorded)
 	}
 	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
+		if child.Status == "todo" {
+			return ClosedMemberTodo(*recorded, child.Status, child.Seq)
+		}
 		return recorded.DispatchStatus == DoneStatus && recorded.Behind(child.Seq) && !OutOfWorkflow(child.Status)
 	}
 	switch child.Status {
@@ -319,9 +331,25 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 // another status can be a reopen that intake has not applied yet. The boot listing or the
 // controller tick's re-read can write such a row before intake applies the event. So the record
 // does not close that child either, and ChildOpen judges it. A row ahead of the record with the
-// same status carries no newer status, so the record still closes the child.
+// same status carries no newer status, so the record still closes the child, but for a newer todo
+// of a closed member (ClosedMemberTodo): a person can move the child away and back to the todo the
+// record last applied, and only the controller turn's read of the event log can tell that reopen
+// from the record's own todo, so ChildOpen judges that row too.
 func closedByRecord(row DispatchIssueRow, child *Issue) bool {
-	return child != nil && OutOfWorkflow(child.Status) && !(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
+	return child != nil && OutOfWorkflow(child.Status) && !ClosedMemberTodo(*child, row.Status, row.Seq) &&
+		!(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
+}
+
+// ClosedMemberTodo says whether status and seq, a reading of Dispatch, show todo of recorded at a
+// sequence past its record (Issue.Behind), where recorded is a member of its tree, neither handed
+// over nor its own tree's root, whose committed status is done. Such a reading holds the member's
+// parent (ChildOpen, closedByRecord) until the record takes it, and it is the one reading the
+// controller turn reads the issue's event log for (the daemon's sourceTodoReadings), so the
+// workflow can record it where the log proves it the stale todo of the issue's own next change
+// (workflow's keepStaleTodo).
+func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
+	return status == "todo" && recorded.Status == DoneStatus && recorded.HandedOverFrom == "" &&
+		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
 // childWaits is the children-first judgement of one admission pass: for each parent of children,
