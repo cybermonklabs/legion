@@ -823,6 +823,38 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
   }
 });
 
+// A failure answers for the read that failed, not for the sessions it named: a read the page sent
+// before a newer one that answered the same session must not hide that answer when it fails late
+// (a slow read, or one whose retry the page's growing set cancelled). Found on the stub replay of
+// `agent-name.stub.e2e.ts:91` at b31c096a, where the chip stayed unknown for a whole poll.
+test("a chunk read that fails after a newer read answered its sessions leaves them in the newer answer's state", async () => {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  const held = Promise.withResolvers<AgentStateRow[]>();
+  view.states.mockImplementationOnce(() => held.promise);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1", "s-2"]} />);
+    expect(view.states).toHaveBeenCalledTimes(1);
+    // The page's set grows while the first read is out, so it cuts a new chunk and reads it.
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1", "s-2"]} />
+        <Reader name="b" sessions={["s-3"]} />
+      </>
+    );
+    expect(text("a")).toBe("s-1:running:- s-2:running:-");
+    expect(text("b")).toBe("s-3:running:-");
+    await act(async () => {
+      held.reject(new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Listener unavailable." }));
+    });
+    await tick(0);
+    expect(text("a")).toBe("s-1:running:- s-2:running:-");
+    expect(text("b")).toBe("s-3:running:-");
+  } finally {
+    view.end();
+  }
+});
+
 test("a live row's lastSeen is undefined from a chunk and the row's last_seen from the full list; an unresponsive row's is its last_seen from either", async () => {
   const seen = NOW - 20 * 60_000;
   const listed = [
