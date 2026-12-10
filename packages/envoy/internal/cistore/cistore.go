@@ -620,6 +620,14 @@ type Store struct {
 	// slotHook, when set, runs with a head each time a source change of it finds both its revision
 	// slots owed and waits (changeHead). Nil in every store but a test's.
 	slotHook func(head cievidence.Head)
+	// sendHook, when set, runs with a head before each send of it reads the head to commit its
+	// first send (startSend), within the send's ctx: a test holds a sender there. Nil in every
+	// store but a test's.
+	sendHook func(ctx context.Context, head cievidence.Head)
+	// publishingHook, when set, answers the publishing state each head snapshot decides under in
+	// place of the state the stream's leader answered (readPublishing): a test plants an old read
+	// there. Nil in every store but a test's.
+	publishingHook func(publishingState) publishingState
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since

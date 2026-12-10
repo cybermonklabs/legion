@@ -438,9 +438,10 @@ func TestTheWaitOfARevisionGrowsTo5Minutes(t *testing.T) {
 
 // The eligibility boundary the publishing state keeps survives each restart in one accepting period:
 // it is set at the stream's first acknowledgement after it refused every revision, kept by every
-// later acknowledgement of every process started again, and moved only by the first acknowledgement
-// after the stream refused again. What turning the setting on, per-head activation and the hourly
-// line's ages do to it is t-join's and the accounting part's.
+// later acknowledgement of every process started again with the setting unchanged, and moved only by
+// the first acknowledgement after the stream refused again. What turning the setting on and one
+// head's activation do to it, TestActivationIsPerHeadWithinThePublishingEpoch holds; the hourly
+// line's ages are the accounting part's.
 func TestPublicationEligibilitySurvivesRestart(t *testing.T) {
 	fake := standingFake()
 	r := newRevisionRig(t, evidenceBucketConfig())

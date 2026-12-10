@@ -32,7 +32,7 @@ var evidenceWrites = []string{"Put", "PutString", "Create", "Update", "Delete", 
 // compare-and-swap of its own key, never a head's.
 var (
 	fencedHeadWriter = "commitHead"
-	controlWriters   = []string{"keepLease", "releaseLease", "markPublishing", "refreshPublishing"}
+	controlWriters   = []string{"keepLease", "releaseLease", "markPublishing", "refreshPublishing", "recordSetting"}
 )
 
 // Every write of the evidence bucket's head keys carries the head fence (D3): series creation, a

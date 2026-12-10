@@ -52,6 +52,7 @@ var sharedFiles = []string{
 	"internal/cistore/evidence_bridge.go", "internal/cistore/evidence_bridge_test.go",
 	"internal/cistore/evidence_head.go", "internal/cistore/evidence_value.go", "internal/cistore/head_fence_test.go",
 	"internal/cistore/revision_loop.go", "internal/cistore/revision_loop_test.go", "internal/cistore/revision_test.go",
+	"internal/cistore/revision_setting.go", "internal/cistore/revision_setting_test.go", "internal/cistore/revision_join_test.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/cistore_test.go", "internal/cistore/e2e_test.go",

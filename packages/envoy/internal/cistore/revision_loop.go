@@ -87,8 +87,11 @@ type RevisionLoopConfig struct {
 	// deployment declares (cievidence.RevisionsStream). The loop makes no stream: while none takes
 	// its revisions, they stay owed.
 	Revisions jetstream.JetStream
-	// Send says whether the loop starts sends. Without it the loop keeps its index of the revisions
-	// owed, takes no lease and starts no send.
+	// Send is the setting ENVOY_CI_REVISIONS (CIRevisionsSetting), which the loop records in the
+	// publishing state at its start (recordSetting): turning it on starts a new publishing epoch,
+	// and a start with it unchanged keeps the epoch. On, the loop takes the lease and sends each
+	// owed revision. Off, it keeps its index of the revisions owed, takes no lease, starts no send
+	// and probes no stream, and keeps the publishing state from the bucket's age.
 	Send bool
 	// Clock times the loop's own waits (a failed send's, the probe's, the rate's, the lease's and
 	// the stream's acknowledgement) and stamps its moments; the store's clock when nil.
@@ -105,11 +108,12 @@ type RevisionLoopConfig struct {
 // row the copy dropped finds each owed revision again from the bucket, with no new delivery. Each
 // send reads its head from the stream's leader through the head fence, never from the row.
 //
-// One process sends at a time: the holder of the lease revisionLeaseKey. A send commits the
-// revision's first send under the head fence (startSend), publishes its text with a message id of
-// its head and sequence, and marks it acknowledged under the fence (ackSend) once the stream answers,
-// or records its failure (failSend). A send again keeps the sequence, text and message id of the
-// first. Sending runs apart from settlement: no failure of it holds a settlement or another head.
+// One process sends at a time: the holder of the lease revisionLeaseKey, among the loops whose
+// setting is on. A send commits the revision's first send under the head fence (startSend), publishes
+// its text with a message id of its head and sequence, and marks it acknowledged under the fence
+// (ackSend) once the stream answers, or records its failure (failSend). A send again keeps the
+// sequence, text and message id of the first. Sending runs apart from settlement: no failure of it
+// holds a settlement or another head.
 type RevisionLoop struct {
 	store     *Store
 	revisions jetstream.JetStream
@@ -173,13 +177,21 @@ type revisionHead struct {
 
 // StartRevisionLoop starts the revision loop of store's evidence bucket, which must be open
 // (WithEvidenceBucket), and returns it; it runs until ctx ends, and then lets the lease go and ends
-// its watch (Done). It makes no stream and no bucket: it takes both handles from its caller.
+// its watch (Done). It makes no stream and no bucket: it takes both handles from its caller. Before
+// it returns, it records its setting (config.Send) in the publishing state, so every head write after
+// its start decides under it, and it refuses to start where it cannot.
 func StartRevisionLoop(ctx context.Context, store *Store, config RevisionLoopConfig) (*RevisionLoop, error) {
 	if !store.evidence.Opened() {
 		return nil, errors.New("cistore: the revision loop needs the evidence bucket")
 	}
 	if config.Send && config.Revisions == nil {
 		return nil, errors.New("cistore: a revision loop that sends needs the revisions stream's handle")
+	}
+	recording, cancel := context.WithTimeout(ctx, RecordWait)
+	_, err := store.recordSetting(recording, config.Send)
+	cancel()
+	if err != nil {
+		return nil, err
 	}
 	c := config.Clock
 	if c == nil {
@@ -220,13 +232,14 @@ func (l *RevisionLoop) signal() {
 	}
 }
 
-// run is the loop: without sending, it keeps its index until ctx ends; with it, it keeps the lease,
-// renewed every revisionLeaseRenew, and dispatches the queued heads at each wake.
+// run is the loop: without sending, it keeps its index and the publishing state until ctx ends;
+// with it, it keeps the lease, renewed every revisionLeaseRenew, and dispatches the queued heads at
+// each wake.
 func (l *RevisionLoop) run(ctx context.Context) {
 	defer close(l.done)
 	defer l.stop()
 	if !l.send {
-		<-ctx.Done()
+		l.keepPublishing(ctx)
 		return
 	}
 	l.keepLease(ctx)
@@ -607,20 +620,35 @@ func (l *RevisionLoop) releaseLease() {
 	}
 }
 
-// publishingState is the value of publishingKey (D11, D15): EligibleFrom, when the stream first took
-// a revision after it last refused every revision (or ever), and RefusingSince, when it began
-// refusing every revision, zero while it takes them. A restart reads it back, so it starts no new
-// accepting period, and one head's failed send moves neither.
+// publishingState is the value of publishingKey (D3, D11, D15). Setting is the setting of the
+// process that started last (recordSetting). Epoch is the publishing epoch: each turn of the setting
+// on starts a new one, and a start with the setting unchanged keeps it, so each head's activation in
+// it survives a restart. EligibleFrom is when the stream first took a revision after the setting
+// turned on or after the stream last refused every revision, and RefusingSince is when it began
+// refusing every revision, zero while it takes them. A restart reads the state back, so it starts no
+// new accepting period, and neither one head's failed send nor one head's activation moves it. Each
+// writer of a head reads it from the stream's leader inside its head snapshot (readHead), and
+// decides and stamps its transition under its setting and epoch.
 type publishingState struct {
 	Kind          string    `json:"kind"`
+	Setting       string    `json:"setting,omitempty"`
+	Epoch         uint64    `json:"epoch,omitempty"`
 	EligibleFrom  time.Time `json:"eligible_from,omitzero"`
 	RefusingSince time.Time `json:"refusing_since,omitzero"`
 }
 
+// on reports whether the state's setting is on. A state with no setting, which no process recorded,
+// is off.
+func (p publishingState) on() bool { return p.Setting == settingOn }
+
+// setting is the state's setting as a head transition records it.
+func (p publishingState) setting() string { return settingWord(p.on()) }
+
 // markPublishing records in the publishing state, by compare-and-swap, an acknowledgement at at
-// (accepted) or a refusal of every revision. The first acknowledgement after a refusal, or ever,
-// sets EligibleFrom; a refusal sets RefusingSince where none is set. Any other leaves the state as
-// it is, which the loop knows without a read once it has read it so.
+// (accepted) or a refusal of every revision. The first acknowledgement after a refusal, or since the
+// setting turned on (recordSetting clears the boundary), sets EligibleFrom; a refusal sets
+// RefusingSince where none is set. Any other leaves the state as it is, which the loop knows without
+// a read once it has read it so. It keeps the state's setting and epoch as it read them.
 func (l *RevisionLoop) markPublishing(ctx context.Context, accepted bool, at time.Time) {
 	l.mu.Lock()
 	known := l.accepting == accepted && accepted
@@ -700,7 +728,7 @@ func (l *RevisionLoop) setAccepting(accepting bool) {
 
 // refreshPublishing writes the publishing state again, unchanged, once it is publishingRefresh old,
 // reading its age once a publishingCheck: a same-value compare-and-swap, so the bucket's physical
-// MaxAge never removes the eligibility boundary while a holder runs.
+// MaxAge never removes the setting, the epoch or the eligibility boundary while a loop runs.
 func (l *RevisionLoop) refreshPublishing(ctx context.Context) {
 	now := l.clock.Now()
 	l.mu.Lock()
@@ -718,6 +746,26 @@ func (l *RevisionLoop) refreshPublishing(ctx context.Context) {
 	}
 	if _, err := l.store.evidence.Update(publishingKey, entry.Value(), entry.Revision()); err != nil && !bus.IsCASConflict(err) {
 		l.log.Warn("ci publishing state not refreshed", "error", err.Error())
+	}
+}
+
+// keepPublishing is the loop of a process whose setting is off: until ctx ends, once a
+// publishingCheck, it writes the publishing state again where it is publishingRefresh old
+// (refreshPublishing). While every process's setting is off no loop holds the lease, and with no
+// write the bucket's physical MaxAge would remove the state whose epoch each head writer reads.
+func (l *RevisionLoop) keepPublishing(ctx context.Context) {
+	check := l.clock.NewTimer(publishingCheck)
+	defer check.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-check.C():
+			refresh, cancel := context.WithTimeout(ctx, RecordWait)
+			l.refreshPublishing(refresh)
+			cancel()
+			check.Reset(publishingCheck)
+		}
 	}
 }
 

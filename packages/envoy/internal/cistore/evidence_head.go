@@ -49,6 +49,15 @@ const (
 	transitionFail   = "fail"
 )
 
+// The modes of a head (headLedger.Mode, D12). In joining mode, a later change may join the head's
+// eligible unsent revision: before the head's activation, while the setting is off, and after a
+// failed send. In sending mode, the head is activated and each healthy change has a revision of its
+// own.
+const (
+	modeJoining = "joining"
+	modeSending = "sending"
+)
+
 // The reasons a send of a revision fails (failedCounts), a bounded set (sendFailure).
 const (
 	failNoStream   = "no stream"
@@ -83,11 +92,12 @@ var errSlotWait = errors.New("cistore: the change waits for a revision slot")
 // headLedger is a head's transition ledger (D3): the series it counts, the number of this
 // transition and of the one it follows, the counts of committed effects since the series began
 // (source changes, changes joined into a revision already owed, acknowledged revisions by their
-// flags, failed sends by reason, revisions expired while owed), the revisions the head owes after
-// the transition (at most two) and the transition's own delta. Each write of a head's state carries
-// the ledger the head fence read, moved on by exactly that write's transition (follow), so the
-// newest value of the head holds every count even where a reader missed a version of its other key.
-// Every field is bounded: no transition appends to it.
+// flags, failed sends by reason, revisions expired while owed), the setting and the epoch the
+// transition decided under, the head's mode after it, the revisions the head owes after it (at most
+// two) and the transition's own delta. Each write of a head's state carries the ledger the head fence
+// read, moved on by exactly that write's transition (headSnapshot.follow), so the newest value of
+// the head holds every count even where a reader missed a version of its other key. Every field is
+// bounded: no transition appends to it.
 type headLedger struct {
 	Series      string          `json:"series"`
 	Transition  uint64          `json:"transition"`
@@ -97,6 +107,9 @@ type headLedger struct {
 	Published   publishedCounts `json:"published"`
 	Failed      failedCounts    `json:"failed"`
 	Expired     uint64          `json:"expired"`
+	Setting     string          `json:"setting"`
+	Epoch       uint64          `json:"epoch"`
+	Mode        string          `json:"mode"`
 	Owed        []owedRange     `json:"owed,omitempty"`
 	Delta       ledgerDelta     `json:"delta"`
 }
@@ -163,31 +176,37 @@ type owedRange struct {
 	Seq       uint64 `json:"seq"`
 }
 
-// follow is the ledger after ledger, the head's newest, for one transition of series: the next
-// transition of the same series with ledger's counts, or the first of a new series, whose counts
-// start at zero. Its Owed is left for the transition to set.
-func (ledger headLedger) follow(series string, delta ledgerDelta) headLedger {
+// follow is the ledger after the head's newest (ledger) for one transition of series, decided under
+// the snapshot's publishing state: the next transition of the same series with the newest ledger's
+// counts, or the first of a new series, whose counts start at zero, stamped with the setting and the
+// epoch it decided under. changeHead decides no transition under an epoch older than the head's
+// (headSnapshot.epoch), so no transition moves a head to an older epoch. Owed and Mode are left for
+// the transition to set.
+func (snap *headSnapshot) follow(series string, delta ledgerDelta) headLedger {
+	ledger := snap.ledger()
 	next := ledger
 	if ledger.Series != series {
 		next = headLedger{Series: series}
 	}
 	next.Predecessor = next.Transition
 	next.Transition++
+	next.Setting, next.Epoch = snap.publishing.setting(), snap.publishing.Epoch
 	next.Owed = nil
 	next.Delta = delta
 	return next
 }
 
-// sentValue is a head's sending state, at its key sentKey (D3): the series it is of, the sequence
-// of the head's first frozen send, from which on the head is activated and its healthy changes join
-// no revision, the revision whose first send began and that the stream has not acknowledged with its
-// failed sends and the newest one's reason, the sequence of the series' newest acknowledged
-// revision, and the head's ledger as of the transition that wrote it. It holds no evidence and no
-// revision text.
+// sentValue is a head's sending state, at its key sentKey (D3): the series it is of; Activated, the
+// publishing epoch in which the sender committed the head's first frozen send with the setting on,
+// from which on, while the setting stays on in that epoch, the head is activated and its healthy
+// changes join no revision; the revision whose first send began and that the stream has not
+// acknowledged, with its failed sends and the newest one's reason; the sequence of the series'
+// newest acknowledged revision; and the head's ledger as of the transition that wrote it. It holds
+// no evidence and no revision text.
 type sentValue struct {
 	Kind      string     `json:"kind"`
 	Series    string     `json:"series"`
-	FirstSent uint64     `json:"first_sent"`
+	Activated uint64     `json:"activated,omitempty"`
 	Sending   *owedRange `json:"sending,omitempty"`
 	Failures  uint32     `json:"failures,omitempty"`
 	Failure   string     `json:"failure,omitempty"`
@@ -211,15 +230,18 @@ type headWrite struct {
 }
 
 // headSnapshot is one consistent read of a head's state (readHead): its source series and its
-// sending state, each with the stream sequence of its message, and the head's frontier, the stream
-// sequence of the newest write of any of its keys, which the head's next write names (changeHead).
+// sending state, each with the stream sequence of its message; the head's frontier, the stream
+// sequence of the newest write of any of its keys, which the head's next write names (changeHead);
+// and the publishing state as the stream's leader held it after the head's values, under which a
+// transition of the head decides (D3).
 type headSnapshot struct {
-	head     cievidence.Head
-	frontier uint64
-	source   evidenceValue
-	sourceAt uint64
-	sent     sentValue
-	sentAt   uint64
+	head       cievidence.Head
+	frontier   uint64
+	source     evidenceValue
+	sourceAt   uint64
+	sent       sentValue
+	sentAt     uint64
+	publishing publishingState
 }
 
 // take places msg, a message of a key of the head, in the snapshot. A message with no data, a marker
@@ -275,10 +297,53 @@ func (snap *headSnapshot) sending() *owedRange {
 	return nil
 }
 
-// activated reports whether the sender has committed a first frozen send of the head: from then on
-// a healthy change of the head joins no revision (D3, per-head activation).
+// activated reports whether the head is activated under the snapshot's publishing state (D3,
+// per-head activation): the setting is on and the sender committed the head's first frozen send in
+// the current epoch. From then on a healthy change of the head joins no revision. Another head's send
+// activates nothing here, and neither does a send in an earlier epoch or while the setting was off.
 func (snap *headSnapshot) activated() bool {
-	return snap.sent.FirstSent != 0
+	return snap.activatedBy(snap.sent)
+}
+
+// activatedBy reports whether a head whose sending state is sent is activated under the snapshot's
+// publishing state.
+func (snap *headSnapshot) activatedBy(sent sentValue) bool {
+	return snap.publishing.on() && sent.Activated != 0 && sent.Activated == snap.publishing.Epoch
+}
+
+// failing reports whether a send of the source series' revision failed and the stream has not
+// acknowledged it since: the head's later changes then join its eligible unsent revision (R4).
+func (snap *headSnapshot) failing() bool {
+	return snap.sending() != nil && snap.sent.Failures > 0
+}
+
+// collecting reports whether the source series' current revision may collect a change: its first
+// send has not begun (D3, the join and send start race).
+func (snap *headSnapshot) collecting() bool {
+	sending := snap.sending()
+	return sending == nil || sending.Seq != snap.source.Seq
+}
+
+// joining reports whether the head's next change joins its current revision where that revision
+// collects (D3): while the head is not activated, which is every head while the setting is off and
+// each head of a new epoch until its own first frozen send, and after a failed send.
+func (snap *headSnapshot) joining() bool {
+	return !snap.activated() || snap.failing()
+}
+
+// modeOf is the mode of the head once sent is its sending state and series its source series, under
+// the snapshot's publishing state (headLedger.Mode).
+func (snap *headSnapshot) modeOf(sent sentValue, series string) string {
+	if snap.activatedBy(sent) && (sent.Series != series || sent.Sending == nil || sent.Failures == 0) {
+		return modeSending
+	}
+	return modeJoining
+}
+
+// epoch is the newest publishing epoch the head's state names: of its newest transitions and of its
+// activation.
+func (snap *headSnapshot) epoch() uint64 {
+	return max(snap.source.Ledger.Epoch, snap.sent.Ledger.Epoch, snap.sent.Activated)
 }
 
 // owedRevision is one revision a head owes: its range, and whether the source series keeps it in
@@ -343,27 +408,27 @@ type revisionSlot int
 const (
 	// slotNew: the head owes nothing, so the change starts the current revision.
 	slotNew revisionSlot = iota
-	// slotJoin: the change joins the current revision, which is not frozen and whose head is not
-	// activated.
+	// slotJoin: the change joins the current revision, which collects and whose head joins
+	// (headSnapshot.collecting, headSnapshot.joining).
 	slotJoin
 	// slotKeep: the change keeps the current revision's text in the free kept slot and starts a new
 	// current revision.
 	slotKeep
-	// slotFull: the head owes two revisions and joins neither, so the change waits.
+	// slotFull: the head owes two revisions and may join neither, so the change waits.
 	slotFull
 )
 
 // slot is where the head's next change goes (D3): a head that owes nothing starts a revision; a
-// current revision whose first send has not begun collects the change while its head is not
-// activated; otherwise the current revision goes to the kept slot, frozen, where that slot is free,
-// and the change waits where it is not.
+// current revision whose first send has not begun collects the change where its head joins (before
+// its activation in the current epoch, while the setting is off, after a failed send); otherwise the
+// current revision goes to the kept slot, frozen, where that slot is free, and the change waits where
+// it is not. A healthy change of an activated head never joins, and no head owes a third revision.
 func (snap *headSnapshot) slot() revisionSlot {
 	acked := snap.acked()
 	if snap.source.Seq == 0 || snap.source.Seq <= acked {
 		return slotNew
 	}
-	sending := snap.sending()
-	if (sending == nil || sending.Seq != snap.source.Seq) && !snap.activated() {
+	if snap.collecting() && snap.joining() {
 		return slotJoin
 	}
 	if kept := snap.source.Kept; kept != nil && kept.Seq > acked {
@@ -383,7 +448,7 @@ func (snap *headSnapshot) sentFor(series string) sentValue {
 		}
 		return sent
 	}
-	return sentValue{Kind: sentKind, Series: series, FirstSent: snap.sent.FirstSent}
+	return sentValue{Kind: sentKind, Series: series, Activated: snap.sent.Activated}
 }
 
 // revision is the current revision value holds: its range, its flags and its record with held
@@ -394,15 +459,20 @@ func (value evidenceValue) revision() cievidence.Revision {
 
 // readHead reads head's state from the stream's leader in one consistent snapshot (D3): the newest
 // message of any key of the head, then the newest of the key kind it is not (the source series or
-// the sending state), then the newest of any key again. It takes the snapshot only where the two
-// reads of the head's newest message agree, which makes the newest value it read the head's
-// frontier; otherwise it reads again.
+// the sending state), then the publishing state, then the newest of any key of the head again. It
+// takes the snapshot only where the two reads of the head's newest message agree, which makes the
+// newest value it read the head's frontier; otherwise it reads again. A head with no state is read
+// with the publishing state alone.
 func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapshot, error) {
 	filter := evidenceFilter(head)
 	for attempt := 0; ; attempt++ {
 		snap := headSnapshot{head: head}
 		front, ok, err := s.lastOnLeader(ctx, filter)
-		if err != nil || !ok {
+		if err != nil {
+			return snap, err
+		}
+		if !ok {
+			snap.publishing, err = s.readPublishing(ctx)
 			return snap, err
 		}
 		snap.frontier = front.Sequence
@@ -422,6 +492,9 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 					return snap, err
 				}
 			}
+		}
+		if snap.publishing, err = s.readPublishing(ctx); err != nil {
+			return snap, err
 		}
 		again, _, err := s.lastOnLeader(ctx, filter)
 		if err != nil {
@@ -446,10 +519,14 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 // (a write of the filter is still being replicated), is classified by its code, counts nothing and
 // reads the head again. A write whose acknowledgement does not come is an unknown outcome: the
 // helper reads the head again and returns committed where the head's newest values carry this
-// call's identity (ledgerDelta.Op), else decides again. A transition that waits for a revision slot
-// (errSlotWait) reads the head again after a short pause, until the caller's deadline, and then
-// fails with ErrRevisionSlotsFull. decide answers nil for no transition; changeHead answers whether
-// a transition committed.
+// call's identity (ledgerDelta.Op), else decides again. A snapshot whose head names a newer
+// publishing epoch than the publishing state it read (headSnapshot.epoch) holds an old read of that
+// state: no transition decides under it, and the head is read again, so no writer moves a head to an
+// older epoch or joins after an activation it did not see. A transition that waits for a revision
+// slot (errSlotWait) reads the head again after a short pause, until the caller's deadline, and then
+// fails with ErrRevisionSlotsFull; a writer whose state of the setting was older than the head's can
+// only wait so, or keep a revision, and its next read decides again. decide answers nil for no
+// transition; changeHead answers whether a transition committed.
 func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide func(snap *headSnapshot, op string) (*headWrite, error)) (bool, error) {
 	op := id.New()
 	unknown := false
@@ -463,6 +540,12 @@ func (s *Store) changeHead(ctx context.Context, head cievidence.Head, decide fun
 		}
 		if unknown && (snap.source.Ledger.Delta.Op == op || snap.sent.Ledger.Delta.Op == op) {
 			return true, nil
+		}
+		if snap.epoch() > snap.publishing.Epoch {
+			if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
+				return false, err
+			}
+			continue
 		}
 		write, err := decide(&snap, op)
 		if errors.Is(err, errSlotWait) {
@@ -608,7 +691,8 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	if slot == slotJoin {
 		delta.Kind = transitionJoin
 	}
-	value.Ledger = snap.ledger().follow(value.Series, delta)
+	value.Ledger = snap.follow(value.Series, delta)
+	value.Ledger.Mode = snap.modeOf(snap.sent, value.Series)
 	value.Ledger.Changes++
 	if slot == slotJoin {
 		value.Ledger.Joined++
@@ -735,9 +819,14 @@ type pendingRevision struct {
 // first send under the head fence before the caller publishes it (D3, the join and send start race):
 // a change that commits first moves the frontier, and the send reads again; a send whose first
 // send began already (a send again, after a failure, a lost acknowledgement or a crash) commits
-// nothing and keeps the revision's sequence and text. The first frozen send of the head activates
-// it. It answers false where the head owes nothing.
+// nothing and keeps the revision's sequence and text. A first send committed while the setting is
+// on activates the head in the current epoch (sentValue.Activated), where its own first frozen send
+// of the epoch did not already; one committed while the setting is off activates nothing. It answers
+// false where the head owes nothing.
 func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRevision, bool, error) {
+	if s.sendHook != nil {
+		s.sendHook(ctx, head)
+	}
 	var next pendingRevision
 	_, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
 		next = pendingRevision{}
@@ -756,11 +845,12 @@ func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRev
 		sent := snap.sentFor(snap.source.Series)
 		sending := owed[0].owedRange
 		sent.Sending, sent.Failures, sent.Failure = &sending, 0, ""
-		if sent.FirstSent == 0 {
-			sent.FirstSent = sending.Seq
+		if snap.publishing.on() {
+			sent.Activated = snap.publishing.Epoch
 		}
-		sent.Ledger = snap.ledger().follow(sent.Series, ledgerDelta{Kind: transitionSend, Seq: sending.Seq, Op: op})
+		sent.Ledger = snap.follow(sent.Series, ledgerDelta{Kind: transitionSend, Seq: sending.Seq, Op: op})
 		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
+		sent.Ledger.Mode = snap.modeOf(sent, sent.Series)
 		return sent.write()
 	})
 	if err != nil {
@@ -783,9 +873,10 @@ func (s *Store) ackSend(ctx context.Context, head cievidence.Head, rev pendingRe
 		if sent.Sending != nil && sent.Sending.Seq <= rev.Seq {
 			sent.Sending, sent.Failures, sent.Failure = nil, 0, ""
 		}
-		sent.Ledger = snap.ledger().follow(rev.series, ledgerDelta{Kind: transitionAck, Seq: rev.Seq, Op: op})
+		sent.Ledger = snap.follow(rev.series, ledgerDelta{Kind: transitionAck, Seq: rev.Seq, Op: op})
 		sent.Ledger.Published.add(settled, complete)
 		sent.Ledger.Owed = owedRanges(snap.source, rev.Seq)
+		sent.Ledger.Mode = snap.modeOf(sent, rev.series)
 		return sent.write()
 	})
 }
@@ -805,9 +896,10 @@ func (s *Store) failSend(ctx context.Context, head cievidence.Head, rev pendingR
 		sent.Failures++
 		sent.Failure = reason
 		failures = sent.Failures
-		sent.Ledger = snap.ledger().follow(rev.series, ledgerDelta{Kind: transitionFail, Seq: rev.Seq, Reason: reason, Op: op})
+		sent.Ledger = snap.follow(rev.series, ledgerDelta{Kind: transitionFail, Seq: rev.Seq, Reason: reason, Op: op})
 		sent.Ledger.Failed.add(reason)
 		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
+		sent.Ledger.Mode = snap.modeOf(sent, rev.series)
 		return sent.write()
 	})
 	return failures, err

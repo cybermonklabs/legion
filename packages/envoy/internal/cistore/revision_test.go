@@ -435,11 +435,11 @@ func assertNoHeadOwesAThird(t *testing.T, writes *headWrites) {
 
 // The state machine of one revision (Lists named before code, "State tables"), on a real NATS server:
 // its states none, owed as the current revision, owed as kept text, sent, marked and refused, and the
-// events of this part. Each row the store's own transitions show runs here; each row a revision loop
-// shows is the named test that runs it. The rows of t-join (the setting off, the setting on, a restart
-// from on to off with two owed) and of the expiry part (expired, the source's seven-day receipt, a
-// write the leader stamps after the deadline it continues, the backstop's removal after the receipt
-// and the series made again) are theirs.
+// events of this part and of t-join's (the setting off, the setting on, a send started and failed, a
+// join, a restart from on to off with two owed). Each row the store's own transitions show runs here;
+// each row a revision loop shows is the named test that runs it. The rows of the expiry part (expired,
+// the source's seven-day receipt, a write the leader stamps after the deadline it continues, the
+// backstop's removal after the receipt and the series made again) are its own.
 func TestTheRevisionStateTable(t *testing.T) {
 	head := evidenceHead(capturedEvidenceRun(t))
 	t.Run("none/a_change", func(t *testing.T) {
@@ -464,14 +464,16 @@ func TestTheRevisionStateTable(t *testing.T) {
 	})
 	t.Run("owed/a_send", func(t *testing.T) {
 		r := newRevisionRig(t, evidenceBucketConfig())
+		state := r.recordSetting(t, true)
 		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
 		rev, ok, err := r.store.startSend(t.Context(), head)
 		if err != nil || !ok {
 			t.Fatalf("start the send: %v %v", ok, err)
 		}
 		snap := r.snapshot(t, head)
-		if sending := snap.sending(); sending == nil || *sending != rev.owedRange || snap.sent.FirstSent != rev.Seq || !snap.activated() || snap.sent.Ledger.Delta.Kind != transitionSend {
-			t.Fatalf("the started send left %+v", snap.sent)
+		if sending := snap.sending(); sending == nil || *sending != rev.owedRange || snap.sent.Activated != state.Epoch || !snap.activated() ||
+			snap.sent.Ledger.Delta.Kind != transitionSend || snap.sent.Ledger.Epoch != state.Epoch || snap.sent.Ledger.Setting != settingOn || snap.sent.Ledger.Mode != modeSending {
+			t.Fatalf("the started send in epoch %d with the setting on left %+v, want the head activated in it", state.Epoch, snap.sent)
 		}
 		text, err := snap.text(rev.owedRevision)
 		if err != nil || !bytes.Equal(text, rev.text) {
@@ -530,6 +532,48 @@ func TestTheRevisionStateTable(t *testing.T) {
 			t.Fatalf("a change after the first send owes %+v, want the frozen revision kept with its text and a revision of its own", owed)
 		}
 	})
+	t.Run("owed/the_setting_on", func(t *testing.T) {
+		r := newRevisionRig(t, evidenceBucketConfig())
+		off := r.recordSetting(t, false)
+		observeEvidence(t, r.store, capturedRunAt(t, "queued"))
+		if snap := r.snapshot(t, head); snap.source.Ledger.Setting != settingOff || snap.source.Ledger.Epoch != off.Epoch || snap.source.Ledger.Mode != modeJoining {
+			t.Fatalf("a change while the setting is off stamped %+v, want off in epoch %d, joining", snap.source.Ledger, off.Epoch)
+		}
+		// A send while the setting is off activates nothing.
+		rev, _, err := r.store.startSend(t.Context(), head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap := r.snapshot(t, head); snap.sent.Activated != 0 || snap.activated() {
+			t.Fatalf("a send while the setting is off activated the head: %+v", snap.sent)
+		}
+		if _, err := r.store.ackSend(t.Context(), head, rev, false, false); err != nil {
+			t.Fatal(err)
+		}
+		on := r.recordSetting(t, true)
+		if on.Epoch <= off.Epoch || !on.EligibleFrom.IsZero() {
+			t.Fatalf("turning the setting on left the publishing state %+v, want an epoch above %d and no eligibility boundary", on, off.Epoch)
+		}
+		if again := r.recordSetting(t, true); again.Setting != on.Setting || again.Epoch != on.Epoch || !again.EligibleFrom.IsZero() {
+			t.Fatalf("a start with the setting unchanged moved the publishing state from %+v to %+v", on, again)
+		}
+		observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+		if snap := r.snapshot(t, head); snap.activated() || snap.source.Ledger.Epoch != on.Epoch || snap.source.Ledger.Setting != settingOn {
+			t.Fatalf("the head is activated before its own first send in epoch %d: %+v", on.Epoch, snap.sent)
+		}
+		if _, _, err := r.store.startSend(t.Context(), head); err != nil {
+			t.Fatal(err)
+		}
+		if snap := r.snapshot(t, head); !snap.activated() || snap.sent.Activated != on.Epoch {
+			t.Fatalf("the head's first send in epoch %d left %+v, want it activated in that epoch", on.Epoch, snap.sent)
+		}
+		if kept := r.recordSetting(t, false); kept.Epoch != on.Epoch || r.snapshot(t, head).activated() {
+			t.Fatalf("turning the setting off moved the epoch to %d from %d or left the head activated", kept.Epoch, on.Epoch)
+		}
+	})
+	t.Run("owed/the_setting_off", TestTheSettingOffJoinsEachHeadsChangesIntoOneOwedRevision)
+	t.Run("owed/a_join_after_a_send_started_and_failed", TestTheChangesAfterAFailedSendJoinOneRevisionAndAreCounted)
+	t.Run("owed_two/a_restart_from_on_to_off", TestTurningTheSettingOffKeepsTheRevisionsAHeadOwes)
 	t.Run("owed_two/a_third_change_with_no_slot", TestTwoSlotsBackpressureAThirdHealthyRecordCommit)
 	t.Run("owed/a_change_of_an_activated_head", TestNoChangeJoinsAnotherWhileTheStreamTakesEachRevision)
 	t.Run("sent/a_lost_acknowledgement_and_a_crash_between_send_and_mark", TestASendAgainKeepsTheSequenceAndTextOfItsFirstSend)
@@ -1215,12 +1259,13 @@ func storedSize(subject string, header natsgo.Header, data int) int {
 	return size
 }
 
-// largestLedger is a ledger of series with every count, transition and sequence at its largest, two
-// owed ranges and the longest delta.
+// largestLedger is a ledger of series with every count, transition, epoch and sequence at its
+// largest, the longer setting and mode, two owed ranges and the longest delta.
 func largestLedger(series string) headLedger {
 	const most = ^uint64(0)
 	return headLedger{Series: series, Transition: most, Predecessor: most, Changes: most, Joined: most,
 		Published: publishedCounts{most, most, most, most}, Failed: failedCounts{most, most, most, most, most}, Expired: most,
+		Setting: settingOff, Epoch: most, Mode: modeJoining,
 		Owed:  []owedRange{{most, most}, {most, most}},
 		Delta: ledgerDelta{Kind: transitionChange, Seq: most, Reason: failFullStream, Op: "0123456789abcdefghijklmnopqrstuv"}}
 }
@@ -1324,7 +1369,7 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, evidenceFilter(longest))
 
 	most := ^uint64(0)
-	sent, err := json.Marshal(sentValue{Kind: sentKind, Series: snap.source.Series, FirstSent: most, Sending: &owedRange{most, most},
+	sent, err := json.Marshal(sentValue{Kind: sentKind, Series: snap.source.Series, Activated: most, Sending: &owedRange{most, most},
 		Failures: ^uint32(0), Failure: failFullStream, Acked: most, Ledger: largestLedger(snap.source.Series)})
 	if err != nil {
 		t.Fatal(err)
