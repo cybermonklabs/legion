@@ -8,4 +8,4 @@ body: |-
   `DISPATCH_SERVED_ORIGINS`. An empty `--audience` is still refused.
 time: 2026-12-10T00:25:46Z
 custom:
-  Issue: actions-result-proof-audience
+  Issue: pr8541
