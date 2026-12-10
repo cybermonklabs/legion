@@ -164,7 +164,8 @@ const childEnv = {
  * HOME gets childCwd with it: every such child starts through it, but jj in a fixture's workspace,
  * which runs in that workspace (workspaceParent), and the pane workerPane builds, whose processes
  * this file does not start. The other children of this file do not get the test's HOME: the key
- * command, the libpq probe and the model stand-in pass no environment, so they run under the
+ * command and the libpq probe pass no environment, and the model stand-in takes the caller's
+ * environment with its mode pinned to `standin` (SKILL_SCENARIOS_MODEL), so they run under the
  * caller's own HOME, where mise reads the caller's config as its global config. runProcess's child
  * gets PATH and SKILL_SCENARIO_RUN alone, and runs sleep, not a mise shim. The model stand-in row's
  * omp turn gets its profile's HOME and the system's PATH alone, in a workspace under this file's
@@ -8992,6 +8993,7 @@ describe("the model line of a stand-in label", () => {
       expect({ code: installed.code, stderr: installed.stderr }).toEqual({ code: 0, stderr: "" });
       const log = path.join(dir, "model-standin.jsonl");
       const server = Bun.spawn([process.execPath, path.join(scenarios, "model-standin.ts"), log], {
+        env: { ...process.env, SKILL_SCENARIOS_MODEL: "standin" },
         stdout: "pipe",
         stderr: "pipe",
         timeout: modelStandInBound,
