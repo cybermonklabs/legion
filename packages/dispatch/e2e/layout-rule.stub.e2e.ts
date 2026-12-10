@@ -38,6 +38,58 @@ for (const layoutCase of layoutCases) {
     test.setTimeout(layoutRowTimeoutMs(layoutCase));
     const keep = await routeLayoutSockets(page, testInfo);
     await answerIssueReadMarks(page);
+    // DIAG ONLY, never pushed: each window scroll with its caller, and each flip of the band.
+    page.on("console", (message) => {
+      if (message.text().startsWith("DIAG_BAND")) console.log(message.text());
+    });
+    await page.context().addInitScript(() => {
+      const log = (line: string) => console.log(`DIAG_BAND ${Math.round(performance.now())} ${line}`);
+      const where = () => (new Error().stack ?? "").split("\n").slice(2, 7).map((l) => l.trim().slice(0, 140)).join(" <- ");
+      let flips = 0;
+      const wrap = (owner: object, name: string) => {
+        const original = (owner as Record<string, unknown>)[name] as (...args: unknown[]) => unknown;
+        (owner as Record<string, unknown>)[name] = function (this: unknown, ...args: unknown[]) {
+          if (flips < 40 && (this === window || this === document.documentElement || name === "scrollIntoView"))
+            log(`call ${name} ${JSON.stringify(args).slice(0, 120)} y=${window.scrollY} ${where()}`);
+          return original.apply(this, args);
+        };
+      };
+      wrap(window, "scrollTo");
+      wrap(window, "scrollBy");
+      wrap(window, "scroll");
+      wrap(Element.prototype, "scrollIntoView");
+      wrap(Element.prototype, "scrollTo");
+      wrap(Element.prototype, "scrollBy");
+      const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      if (top?.set !== undefined) {
+        const set = top.set;
+        Object.defineProperty(Element.prototype, "scrollTop", {
+          ...top,
+          set(this: Element, value: number) {
+            if (flips < 40 && this === document.documentElement)
+              log(`set scrollTop ${value} y=${window.scrollY} ${where()}`);
+            set.call(this, value);
+          },
+        });
+      }
+      let last = -1;
+      window.addEventListener("scroll", () => {
+        if (flips < 40 && window.scrollY !== last) log(`scroll y=${window.scrollY} from ${last}`);
+        last = window.scrollY;
+      });
+      new MutationObserver((records) => {
+        for (const record of records) {
+          const header = record.target as Element;
+          if (record.attributeName !== "data-condensed") continue;
+          flips += 1;
+          if (flips > 40) continue;
+          const band = document.querySelector("[data-identity-block]")?.getBoundingClientRect();
+          log(
+            `flip ${flips} condensed=${header.getAttribute("data-condensed")} y=${window.scrollY} width=${window.innerWidth} band=${band?.height} anchor=${getComputedStyle(document.documentElement).overflowAnchor}`
+          );
+        }
+      }).observe(document, { attributes: true, attributeFilter: ["data-condensed"], subtree: true });
+    });
     try {
       await checkLayout(page, layoutCase, scene);
     } finally {
