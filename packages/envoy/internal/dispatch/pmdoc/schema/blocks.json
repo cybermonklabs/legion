@@ -168,7 +168,8 @@
         },
         "surface": {
           "kind": "enum",
-          "choices": ["browser", "cli", "api"]
+          "choices": ["browser", "cli", "api", "mobile"],
+          "choice_versions": { "mobile": { "since": 11, "creatable_since": 12 } }
         },
         "run": {
           "kind": "string"

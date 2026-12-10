@@ -29,6 +29,8 @@ import (
 // list there; TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it over a
 // store the backfill filled.
 //
+// PLANTED FAULT P1020: schema/blocks.json gives check.surface a new choice, mobile, read since 11 and creatable since 12, so this build creates an element no earlier release declares
+//
 //go:embed schema/blocks.json
 var blockSchemaJSON []byte
 
