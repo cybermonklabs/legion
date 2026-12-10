@@ -53,7 +53,7 @@ func TestCodeSpanParagraphKeepsTheBrowserDirectiveEscape(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			tree := codeSpanProbeTree(t, row.template, row.code)
+			tree := codeBudgetDocument(t, row.template, row.code)
 			markdown, err := Render(tree)
 			if err != nil {
 				t.Fatalf("Render() = %v", err)
@@ -65,33 +65,11 @@ func TestCodeSpanParagraphKeepsTheBrowserDirectiveEscape(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q) = %v", markdown, err)
 			}
-			if want := codeSpanProbeTree(t, row.template, row.reads); !back.Equal(want) {
+			if want := codeBudgetDocument(t, row.template, row.reads); !back.Equal(want) {
 				got, _ := back.JSON()
 				expected, _ := want.JSON()
 				t.Fatalf("Render() = %q reads back as %s, want %s", markdown, got, expected)
 			}
 		})
 	}
-}
-
-// codeSpanProbeTree is template's tree with the text of its one code span `probe` replaced by
-// code.
-func codeSpanProbeTree(t *testing.T, template, code string) *Node {
-	t.Helper()
-	tree, err := Parse(template)
-	if err != nil {
-		t.Fatalf("Parse(%q) = %v", template, err)
-	}
-	probes := 0
-	Walk(tree, func(node *Node) bool {
-		if node.Type == "text" && HasMark(node, "inlineCode") && node.Text == "probe" {
-			node.Text = code
-			probes++
-		}
-		return true
-	})
-	if probes != 1 {
-		t.Fatalf("%q holds %d code spans `probe`, want 1", template, probes)
-	}
-	return tree
 }
