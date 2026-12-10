@@ -65,7 +65,7 @@ func TestTaskSizePreservesAuthoredStringsAndRefusesInvalidValues(t *testing.T) {
 					t.Fatal("typed read lost size")
 				}
 			}
-			if err := validateAttributeValue(SizeAttribute, BlockAttributeSchema{Kind: BlockAttributeString}, row.Value); (err == nil) != row.OK {
+			if err := validateAttributeValue("plan_task", SizeAttribute, BlockAttributeSchema{Kind: BlockAttributeString}, row.Value); (err == nil) != row.OK {
 				t.Fatalf("tree size %q = %v, want valid %t", row.Value, err, row.OK)
 			}
 		})
@@ -74,7 +74,7 @@ func TestTaskSizePreservesAuthoredStringsAndRefusesInvalidValues(t *testing.T) {
 		t.Fatal("leading zeroes changed the accepted total")
 	}
 	for _, value := range []any{nil, true, 45, []string{"45m"}} {
-		if err := validateAttributeValue(SizeAttribute, BlockAttributeSchema{Kind: BlockAttributeString}, value); err == nil {
+		if err := validateAttributeValue("plan_task", SizeAttribute, BlockAttributeSchema{Kind: BlockAttributeString}, value); err == nil {
 			t.Errorf("accepted non-string size %v", value)
 		}
 	}
@@ -91,7 +91,7 @@ func TestTaskSizeRequiresAStringSchemaAndAValidDefault(t *testing.T) {
 			t.Errorf("accepted invalid size default %q", value)
 		}
 	}
-	if err := validateAttributeValue("steps", BlockAttributeSchema{Kind: BlockAttributeString}, "implementer reviewer"); err != nil {
+	if err := validateAttributeValue("plan_task", "steps", BlockAttributeSchema{Kind: BlockAttributeString}, "implementer reviewer"); err != nil {
 		t.Fatalf("unrelated string attribute changed: %v", err)
 	}
 }
