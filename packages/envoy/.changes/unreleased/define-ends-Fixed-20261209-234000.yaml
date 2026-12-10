@@ -13,6 +13,8 @@ body: |-
   commits the definition. A repeat under the same key whose first answer was lost is answered
   `201` with that definition, with no second model call and no second definition, where it was
   answered `409 KEY_COMMITTED`.
+  A keyed Define that fails after its model call answers every repeat under its key that
+  failure, replayed, with no second model call, where each repeat ran the Define again.
   A model call the provider answered with an error status gives the definition the failure
   `the model gave no definition: the model's provider answered 429 Too Many Requests` (or the
   status it got), where it read `provider_error`, and never the provider's own text.

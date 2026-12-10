@@ -413,8 +413,10 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. Keys belong to the signed-in login that sent
- * them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
+ * /api/v1/definitions` that had called its model, whose 5xx is stored and replayed so the model
+ * is not called again. Keys belong to the signed-in login that sent them and are kept
+ * `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST

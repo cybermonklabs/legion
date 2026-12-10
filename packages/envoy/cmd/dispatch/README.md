@@ -7207,6 +7207,7 @@ Post-commit side-question settlement uses the server's lifetime instead, so a re
 A keyed Define commits its definition's id as its key's recovery point, in the transaction that commits the definition and its Define use.
 A repeat under the same key whose first answer was lost, its process stopped after the commit or its answer never delivered, is answered `201` with that definition, read now: no second model call, no second definition and no second Define use.
 A repeat of a Define whose answer the key kept is answered that answer.
+Once Define has called its model, a `5xx` it answers is its key's answer: a repeat under the key is answered that `5xx`, replayed (`Idempotency-Replayed: ?1`), and the model is not called again.
 
 A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
 Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
@@ -7357,6 +7358,7 @@ Each item below names a status and code, then its meaning.
 
 A 5xx, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
+Define is the one exception, for a 5xx it answers once it has called its model: that 5xx is stored as its key's answer and replayed, so a repeat does not call the model again (Define completion and recovery, above).
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.

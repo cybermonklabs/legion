@@ -229,6 +229,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		held = heldWords(own, words)
 	}
+	// From here the run has asked the model, so a 5xx it answers - the definition's insert
+	// refused, or the Define's bound passed - is its key's answer (keepKeyedFailure): a repeat
+	// under the key is answered that 5xx, which the page reads as the Define's failure, instead
+	// of asking the model again.
+	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
 	failure := ""
 	var failed *reviewer.ModelError

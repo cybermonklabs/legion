@@ -1425,6 +1425,47 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	}
 }
 
+// A keyed Define that fails after its model call keeps that failure as its key's answer: the
+// repeat under its key is answered the same 500, replayed byte for byte, and calls the model no
+// more, so a page that sends the Define again never asks the model twice under one key. A Define
+// under a new key is a new request: it runs, and calls the model again. A trigger refuses every
+// insert on definitions, so each Define that runs fails after its model call.
+func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, nil)
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		create function refuse_definition() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses the definition'; end $$;
+		create trigger refuse_definition before insert on definitions
+			for each row execute function refuse_definition()`); err != nil {
+		t.Fatalf("refuse every definition: %v", err)
+	}
+	send := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
+	}
+
+	failed := send("define-failed")
+	if failed.Code != http.StatusInternalServerError || replayed(failed) {
+		t.Fatalf("a keyed Define whose definition the database refuses: %d %s (replayed %v), want 500 run",
+			failed.Code, failed.Body.String(), replayed(failed))
+	}
+	if again := send("define-failed"); again.Code != http.StatusInternalServerError || !replayed(again) || again.Body.String() != failed.Body.String() {
+		t.Fatalf("the repeat of the failed Define: %d %s (replayed %v), want its failure %s, replayed",
+			again.Code, again.Body.String(), replayed(again), failed.Body.String())
+	}
+	if calls := rig.defineCalls(); calls != 1 {
+		t.Fatalf("the failed Define and its repeat made %d model calls, want 1", calls)
+	}
+	if fresh := send("define-fresh"); fresh.Code != http.StatusInternalServerError || replayed(fresh) {
+		t.Fatalf("a Define under a new key: %d %s (replayed %v), want 500 run", fresh.Code, fresh.Body.String(), replayed(fresh))
+	}
+	if calls := rig.defineCalls(); calls != 2 {
+		t.Fatalf("the Define under a new key left %d model calls in all, want 2: it ran and called the model", calls)
+	}
+}
+
 // A Define whose write the database holds past defineBound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (keyedHandlerLimit, ten minutes), and the
