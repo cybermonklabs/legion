@@ -173,7 +173,7 @@ func heldSearchQueue(t *testing.T, database *store.Store, embedder embed.Embedde
 			t.Errorf("release the test queue hold: %v", err)
 		}
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return deps, release
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -143,7 +144,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(restored.Pool.Close)
+			testcleanup.Add(t, restored.Pool.Close)
 			read := func(db *store.Store) ([]string, []searchmodel.SearchCoverage, []string) {
 				t.Helper()
 				reader := &store.Store{Pool: storetest.Traced(t, db.Pool, nil, map[string]string{
