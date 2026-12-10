@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -951,7 +952,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		recordOwn := func() {
 			rig.stack.github.linksTo(ownHolds)
 			rig.record(t, ownAtShared, "k1", "pass", sharedCommit)
-			if repo := storedCommitRepo(t, rig.stack.rig.database, model.CheckResult{ID: rig.ids[ownAtShared]}); repo != nil {
+			if repo := storedCommitRepo(t, rig.stack.rig.database, displaymodel.CheckResult{ID: rig.ids[ownAtShared]}); repo != nil {
 				t.Fatalf("%s is stored as of %s, want the issue's own repository", ownAtShared, *repo)
 			}
 		}
@@ -1163,7 +1164,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 			rig.linksTools(t)
 			rig.record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
-			if repo := storedCommitRepo(t, rig.stack.rig.database, model.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
+			if repo := storedCommitRepo(t, rig.stack.rig.database, displaymodel.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
 				t.Fatalf("%s is stored as of %v, want %s", trunkAtLinked, repo, parityLinkedRepo)
 			}
 			repository := parityLinkedCall(parityRepository)
@@ -1672,7 +1673,7 @@ func (r *discoveryRig) recordLinked(t *testing.T) {
 func (r *discoveryRig) recordOfLinked(t *testing.T, name, check, commit string) {
 	t.Helper()
 	r.record(t, name, check, "pass", commit)
-	if repo := storedCommitRepo(t, r.stack.rig.database, model.CheckResult{ID: r.ids[name]}); repo == nil || *repo != parityLinkedRepo {
+	if repo := storedCommitRepo(t, r.stack.rig.database, displaymodel.CheckResult{ID: r.ids[name]}); repo == nil || *repo != parityLinkedRepo {
 		t.Fatalf("%s is stored as of %v, want %s", name, repo, parityLinkedRepo)
 	}
 }
@@ -1869,7 +1870,7 @@ func standsText(stands *model.ResultCommitStands) string {
 
 // passText is a check's answer to the gate's question in short: the answer, and its reason where
 // it gives one.
-func passText(stands model.CheckPassStands) string {
+func passText(stands displaymodel.CheckPassStands) string {
 	if stands.Reason == "" {
 		return stands.Answer
 	}
@@ -1878,7 +1879,7 @@ func passText(stands model.CheckPassStands) string {
 
 // subjectTexts is each subject of a check's answer in short, in order: its basis (parityBasisName),
 // its state and the state's reason where it gives one.
-func subjectTexts(stands model.CheckPassStands) []string {
+func subjectTexts(stands displaymodel.CheckPassStands) []string {
 	each := make([]string, 0, len(stands.Subjects))
 	for _, subject := range stands.Subjects {
 		text := parityBasisName(&subject.Basis) + ": " + subject.Answer
