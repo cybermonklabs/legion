@@ -964,17 +964,19 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
-Every `POST` and `PATCH` of `DispatchClient` carries one key.
-Each JSON and multipart call mints a
-`crypto.randomUUID()` `Idempotency-Key` per `POST` and `PATCH` call, once (`#writeCall`), or uses
+`DispatchClient` sends named `POST` and `PATCH` calls under one key, except the read-only `deliveryRank` POST.
+That route declares `NoRequestKey` and neither stores nor replays its answer.
+Raw `sendRoute` calls also carry no key.
+Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
 the key its caller gives (`docEdit` and a project's upload take one, and an empty key names
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
 build's answer of no route.
 So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
-(`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what); a `GET`, `PUT` or
-`DELETE` carries none, the `DELETE` of `deleteComment` and `deleteMessage` included, and is sent
+(`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what).
+A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` POST carries none, the `DELETE` of
+`deleteComment` and `deleteMessage` included, and is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
@@ -1117,11 +1119,23 @@ the outcome.
 A call that writes nothing (the markdown round trip, the related search, a result's dry run)
 never leaves "nothing sent", so it keeps its own answers.
 
-The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`). Each POST or PATCH declares the row its callers read and whether it stores anything. The markdown round trip, related-item check and result dry run store nothing. A successful answer is usable only when the table settles on it (it names this call's key back, and its body, read whole, is JSON or a bodiless 204 or 205) and it matches the row; extra members from a newer server are allowed. Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one: it is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry. An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing. A non-storing route instead reports `DispatchAnswerMissingError`. A 2xx without the matching key cannot settle a storing write.
+The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`).
+Each keyed POST or PATCH declares the row its callers read and whether it stores anything.
+The unkeyed `deliveryRank` POST bypasses that table and returns its complete JSON answer.
+The markdown round trip, related-item check and result dry run store nothing.
+A successful keyed answer is usable only when the table settles on it and it matches the row.
+It must name this call's key back, with its body read whole as JSON or a bodiless 204 or 205.
+Extra members from a newer server are allowed.
+Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one.
+It is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry.
+An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing.
+A non-storing keyed route instead reports `DispatchAnswerMissingError`.
+A 2xx without the matching key cannot settle a storing write.
 
-Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every `POST` and `PATCH` route
-(the deploy order below says when the client may rely on that). A retry
-therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
+Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on its `POST` and `PATCH` routes,
+except read-only computations declared `NoRequestKey`, such as delivery rank.
+The deploy order below says when the client may rely on that.
+A keyed retry therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
 process or session memory of a server capability. A transport failure, a silence cut, a gateway or
 Dispatch 5xx, a 408, a 429 and `409 KEY_IN_FLIGHT` each retry within the write's pacing and
 deadline. `dispatch-keyed-resend.test.ts` uses a Bun stand-in that stores one comment for a retry
@@ -1160,9 +1174,9 @@ cut short, split by markup or overlapping another leaves no such piece. A body n
 part is text is named
 by its size in bytes; only a body with nothing in it is "an empty body". A status that cannot clear
 answers the same until the Dispatch URL, or whatever
-answers in its place, is fixed. A 5xx, 408 or 429 may clear: a GET may succeed on a retry, as may
-a POST whose route stores nothing (the markdown round trip, the related search, a result's dry
-run), and so
+answers in its place, is fixed. A 5xx, 408 or 429 may clear: a GET may succeed on a retry.
+So may the unkeyed `deliveryRank` POST or a keyed POST whose route stores nothing
+(the markdown round trip, the related search, a result's dry run), and so
 may a write answered 429, the gateway's own rate limit, which it sends before it forwards anything
 (`mayHaveReachedDispatch` false); a write answered 5xx or 408 may or may not have reached Dispatch,
 since a gateway can time a request out after it forwarded it, so the advice is to check whether it
@@ -1228,8 +1242,10 @@ before retrying it, with no words of a key. A body lost so names the request and
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
 reached no server, such as a refused connection or a CONNECT the airlock proxy refused
-(`AirlockTunnelRefusedError`), are thrown as they are. A GET is never unsettled. The POSTs whose
-routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
+(`AirlockTunnelRefusedError`), are thrown as they are.
+A GET and the read-only `deliveryRank` POST are never unsettled.
+The latter returns Dispatch's 5xx and 408 as read refusals, without GET's extra 503 retries.
+The keyed POSTs whose routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
 dry run, keep their key and their attempts but are no writes, so none of their endings is a
 `DispatchWriteUnsettledError`: a refusal or a transport failure is thrown as a read's would be,
 with none of these words; a silence cut names the request ("<request> made no progress for 20 s,
@@ -1601,8 +1617,9 @@ lapses, until one ordinary trade renews it (the token files, below).
 Under a read-only token, a write prints Dispatch's refusal (`READ_ONLY_TOKEN: …`) and exits 1.
 `dispatch whoami` says that the credential may only read, and names its cut where it has one.
 Under a cut, each of the seven read commands reads Dispatch as of the cut, and the cut replaces
-any `--as-of` the call gives (Reads at a past time, below). Any other read of a route that holds
-no past answer prints Dispatch's refusal (`AS_OF_TOKEN_NOT_SERVED: …`) and exits 1.
+any `--as-of` the call gives (Reads at a past time, below). The caller-introspection routes,
+currently `GET /api/v2/openapi`, answer with no cut. Any other read of a route that holds no past
+answer prints Dispatch's refusal (`AS_OF_TOKEN_NOT_SERVED: …`) and exits 1.
 `dispatch issues` is not one of the seven: it reads no whoami first and sends no `as_of`.
 `GET /api/v1/issues` answers a token that carries a cut as of that cut, so under such a token
 `dispatch issues` lists the issues as they stood at the cut, with no `Left out at` line. A line of
@@ -1911,6 +1928,37 @@ the sign-in; each refresh must answer the same scopes, or the refresh is refused
 revoke it, and the file kept. Its tokens hold those scopes alone, never `approve`, and its
 credential enrolls no session and reads no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
+
+`dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank
+through `POST /api/v1/projects/<KEY>/delivery-rank`.
+It writes no row and appends no event.
+It sends no `Idempotency-Key` because the read-only route neither stores nor replays its answer.
+It works with block-mode AskGate without a review or marker.
+The body requires `returned` and `starting`, each an array of strings.
+`holding` and `waiting` are optional arrays of strings.
+Dispatch checks key validity, duplicates, waiting membership and bounds.
+The command prints the complete answer as JSON, including `unread` and fields a later server adds.
+A Dispatch refusal prints its code and exits 1.
+Malformed JSON or an invalid body shape exits 2 before any request.
+
+From the checkout root, use the source entry before the worker image includes this command.
+Run it in the agent's existing Dispatch session, with the checkout's dependencies installed:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json '{"returned":["CORE-1"],"starting":["CORE-2"],"holding":[],"waiting":["CORE-2"]}'
+```
+
+Save that JSON object in `delivery-rank.json` to read it from a file:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json-file ./delivery-rank.json
+```
+
+`--body-json-file -` reads the same object from stdin.
+These are the existing object-operand flags, not the string-body flags of `dispatch api`.
+After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
 
 `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
 request of a route under `/api/v1` that no other command sends (`apiCommand`,
