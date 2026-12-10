@@ -108,7 +108,7 @@ func leaveAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status strin
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, status)
+		return engine.leave(ctx, tx, *issue, status, "a test")
 	})
 
 }

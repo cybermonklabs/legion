@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
@@ -128,7 +129,7 @@ func commentMarkAnchor(ctx context.Context) bool {
 // and the browser's margin writes the mark again and sends the comment anew (margin-context.tsx,
 // reanchor), by quote once the refused append has closed the room for its issue and its browsers
 // have reconnected read-only (ProofDocument.tsx, the quote-comment action).
-func (s *Service) closedIssueCommentAnchor(ctx context.Context, q Queryer, artifactID string) (bool, error) {
+func (s *Service) closedIssueCommentAnchor(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
 	if !commentMarkAnchor(ctx) {
 		return false, nil
 	}

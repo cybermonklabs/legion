@@ -377,7 +377,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 // write queues records the version. That window is short and of the same class as a rollback's
 // (refs.StoredExcerpts). Once no process of that build can serve, the gate reads false on every
 // write and the release after this one can delete it with ClearExcerpts' call.
-func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
+func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error) {
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
 

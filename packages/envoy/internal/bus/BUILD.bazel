@@ -165,6 +165,7 @@ go_test(
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",
+        "request_cancel_lock_test.go",
         "request_denied_window_test.go",
         "request_lost_disconnect_line_test.go",
         "request_lost_test.go",

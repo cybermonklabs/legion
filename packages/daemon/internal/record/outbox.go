@@ -2383,7 +2383,8 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
 // completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
 // uuid every write of one run of the step computes, and the row's issue column is the issue. Each
-// other field is a field of the route's body under the same name.
+// other field is a field of the route's body under the same name, but the commits (StartCommit and
+// EndCommit), which Dispatch takes on a route of their own.
 //
 // Dispatch writes each field once and keeps every field a write leaves out, so the writes of one
 // run merge in any order and a write that runs again changes nothing. Every write carries the
@@ -2416,6 +2417,11 @@ type StepRecord struct {
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
+	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
+	// nil where the write does not name it. The release before decodes strictly, so the way back
+	// of 20261208143936_step_commits takes the two off each queued record.
+	StartCommit *string `json:"startCommit,omitempty"`
+	EndCommit   *string `json:"endCommit,omitempty"`
 	// PlanRating is the rating the retro gave the plan, with its reason: the one write that carries
 	// it is the retro's rating, which Dispatch takes on the record's rating route
 	// (dispatch.HTTPClient.PutStep), and every other write leaves it out. It is embedded, so its two
@@ -4950,7 +4956,7 @@ func namedClaim(named claim.Token, issue string) error {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
 	}
 	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
-		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
+		return fmt.Errorf("a row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

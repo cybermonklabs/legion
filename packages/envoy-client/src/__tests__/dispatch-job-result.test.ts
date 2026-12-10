@@ -1873,7 +1873,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
     // first SPEC_CHECK_OBSERVED_START of them, the note that says the middle was cut, and the last
     // SPEC_CHECK_OBSERVED_END. A text of the bound goes whole, and a character outside the basic
     // plane, two UTF-16 units, is one character of the count. A NUL, which Dispatch cannot store,
-    // and each byte that is not UTF-8 are sent as U+FFFD, so the result is still written.
+    // is sent as U+FFFD, so the result is still written. The last row's 0xFF reaches the command
+    // as U+FFFD only because this file's `runJob` hands it a lenient reader
+    // (`readFileSync(path, "utf-8")`). The `dispatch` entry hands it a strict one (`readFileText`),
+    // and with that reader the command refuses this file before it sends anything.
     const start = SPEC_CHECK_OBSERVED_START;
     const end = SPEC_CHECK_OBSERVED_END;
     const note = SPEC_CHECK_OBSERVED_CUT_NOTE;

@@ -13,12 +13,10 @@ questions, approve the spec, and review the pull request. Everything happens in
 
 - **The issue must be in a Dispatch project a Legion daemon runs.** Each daemon runs the projects its
   operator configured; ask your operator which ones.
-- **Assign the issue to the person who will answer for it.** The assignee's Inbox gets the
-  architect's questions and the spec approval for the whole tree. An issue an agent files without
-  one is not left unassigned: it takes its parent's assignee when the parent is in the same
-  project, else the project's default assignee, which every project names. An issue whose assignee
-  someone has cleared still runs, and its questions go to the project's default assignee until
-  someone takes the issue from its header.
+- **Assign the issue to the person who will answer for it.** Questions without an explicit
+  recipient reach the assignee, or the project's default while the issue has no assignee.
+  A create normally takes its creator, its same-project parent's assignee, or the project's
+  default. An API create with `unassigned: true` leaves the issue unassigned.
 - **Write the outcome, not the steps.** A title that says what someone can do afterwards, and a spec
   with the problem, the acceptance criteria and how you would check them, give the architect what it
   needs. It extends your spec rather than replacing it, and it asks about anything it cannot decide.

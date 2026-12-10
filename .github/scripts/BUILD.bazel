@@ -36,8 +36,9 @@ _WORKFLOW_CHECK_MODULES = [
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step
-# "Read the job's start off the real Runner.Worker" runs that case with --runner-worker.
+# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the test job runs
+# the complete native harness on the step's shell, including that case by default
+# (.github/workflows/ci-job-test.yaml).
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
@@ -85,6 +86,7 @@ harness_test(
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -205,7 +207,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow path model the path checks import.
+# Job test: the shared YAML loader.
 harness_test(
     name = "workflow_paths_test",
     src = "workflow_paths.test.sh",
@@ -346,14 +348,13 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check. A case holds the guide that names the check to exist.
+# Job test: the workflow boundary harness.
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -366,7 +367,6 @@ harness_test(
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -544,6 +544,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "workflow_conditions.py",
     ],
 )
 
@@ -590,17 +591,6 @@ harness_test(
         "test-lib.sh",
         "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",
-    ],
-)
-
-# Job test: the complete native Go-leg lister and its group rebalancer, over fixture modules.
-harness_test(
-    name = "go_legs_test",
-    src = "go-legs.test.sh",
-    data = [
-        "go_legs.py",
-        "go_legs_groups.py",
-        "test-lib.sh",
     ],
 )
 
@@ -844,16 +834,6 @@ harness_test(
     src = "dispatch-browser-shard-record.test.sh",
     data = [
         "dispatch-browser-shard-record.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the race memory sampler.
-harness_test(
-    name = "race_memory_test",
-    src = "race_memory.test.sh",
-    data = [
-        "race_memory.py",
         "test-lib.sh",
     ],
 )
@@ -1148,7 +1128,6 @@ harness_test(
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
-        "//:.github/ci-notes/README.md",
         "//:dispatch_spec",
         "//.github/actions:tree",
     ],

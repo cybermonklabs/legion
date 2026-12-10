@@ -104,6 +104,7 @@ go_test(
         "clear_generation_test.go",
         "close_wait_document_test.go",
         "close_wait_test.go",
+        "closed_by_record_test.go",
         "closed_check_failed_test.go",
         "copy_writers_test.go",
         "defects_test.go",

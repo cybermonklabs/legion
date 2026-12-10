@@ -2629,7 +2629,7 @@ async function bootAskNudge(
     readonly as_of?: string;
     readonly count?: number;
     readonly opened_since?: boolean;
-    readonly asks?: readonly { readonly question: string }[];
+    readonly asks?: readonly { readonly question: string; readonly age_seconds?: number }[];
   },
   options: {
     /** Transcript this session resumes from, as `getBranch()` returns it. */
@@ -2718,7 +2718,7 @@ async function bootAskNudge(
           kind: "question",
           urgency: "normal",
           created_at: "2026-09-13T00:00:00Z",
-          age_seconds: 0,
+          age_seconds: ask.age_seconds ?? 0,
           priority: null,
           owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
           human_replied: false,
@@ -6136,21 +6136,27 @@ describe("envoy OMP extension", () => {
     expect(session.fixture.deliveries).toEqual([]);
   });
 
-  test("names no open asks or the first five held ask questions in the self-check", async () => {
+  test("names no open asks, or the age and question of the first five held asks, in the self-check", async () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-prompt-asks"
     );
     const longQuestion = `A held question that exceeds the prompt limit: ${"x".repeat(130)}`;
-    const heldQuestions = [
-      "First held question",
-      "Second held question\u2028with details that do not belong in the prompt",
-      "Third held question\rwith details that do not belong in the prompt",
-      "Fourth held question with\ta bell\u0007character",
-      longQuestion,
-      "Sixth held question",
+    const heldAsks = [
+      { question: "First held question", age_seconds: 8_100 },
+      {
+        question: "Second held question\u2028with details that do not belong in the prompt",
+        age_seconds: 90_000,
+      },
+      {
+        question: "Third held question\rwith details that do not belong in the prompt",
+        age_seconds: 45,
+      },
+      { question: "Fourth held question with\ta bell\u0007character", age_seconds: 259_200 },
+      { question: longQuestion, age_seconds: 720 },
+      { question: "Sixth held question", age_seconds: 3_600 },
     ];
     const held = await bootAskNudge(envoyExtension, "ses_nudge_prompt_held", () => ({
-      asks: heldQuestions.map((question) => ({ question })),
+      asks: heldAsks,
     }));
     await held.userTurn();
     await held.stop();
@@ -6158,13 +6164,14 @@ describe("envoy OMP extension", () => {
     const heldPrompt = held.asked[0]?.prompt ?? "";
     const askListStart = heldPrompt.indexOf("Your open asks in Dispatch:");
     const askListEnd = heldPrompt.indexOf("\n\nAre you right now waiting");
+    // Each line gives the ask's age, then the first line of its question.
     expect(heldPrompt.slice(askListStart, askListEnd).split("\n")).toEqual([
       "Your open asks in Dispatch:",
-      "- First held question",
-      "- Second held question",
-      "- Third held question",
-      "- Fourth held question with a bell character",
-      `- ${longQuestion.slice(0, 119)}…`,
+      "- 2h 15m · First held question",
+      "- 1d 1h · Second held question",
+      "- 45s · Third held question",
+      "- 3d · Fourth held question with a bell character",
+      `- 12m · ${longQuestion.slice(0, 119)}…`,
       "+1 more",
     ]);
     expect(heldPrompt).not.toContain("with details that do not belong in the prompt");

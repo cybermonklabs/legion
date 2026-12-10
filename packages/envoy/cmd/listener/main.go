@@ -1478,10 +1478,10 @@ func main() {
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
 	// The kept role lanes' outcomes, none labelled by role: a deployment sees unboundedly many
 	// role tokens, and each would be a series of its own for the process's life.
-	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their hour, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, or dispatch_outbox) and whether the hour had ended more than an hour before the drop with no walk's claim on the copy (stale)")
+	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, dispatch_outbox, or dispatch_keep_for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
-	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its hour, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
+	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
@@ -1917,7 +1917,7 @@ func main() {
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAck,
+		keepPublish:           client.PublishStoredAckKeptFor,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
@@ -1941,7 +1941,7 @@ func main() {
 		// One agent-subject hand-off's bound, well inside the durable's ack wait
 		// (legionHandoffWindow).
 		handoffGiveUpWindow: legionHandoffWindow(),
-		// The listener's one clock for a kept copy's hour: the keep's answer, and the
+		// The listener's one clock for a kept copy's window: the keep's answer, and the
 		// handovers the claim route, the keep, the registration and the sweep start
 		// (role_keep.go).
 		now: time.Now,
@@ -2199,15 +2199,16 @@ func main() {
 	// goroutine of the process that started it, and only a claim the claim route grants, that
 	// route's refresh of a claimant that was not live, a keep or a registration that makes a holder
 	// live again starts one, so a listener restarted or replaced mid-handover leaves the copies
-	// behind its cursor for one of those, which seldom comes inside roleKeepWindow: a live holder
-	// claims no second time and its heartbeats start none. A role nobody holds is handed nothing
-	// at all, and its copies must still end at the end of their hour, each with a dead letter to
-	// its sender, while the copies still young wake the role again. This is the backstop over
+	// behind its cursor for one of those, which seldom comes inside a copy's keep window: a live
+	// holder claims no second time and its heartbeats start none. A role nobody holds is handed
+	// nothing at all, and its copies must still end at the end of their windows, with a dead
+	// letter to the sender or an expiry notice to Dispatch if the copy is owed one, while the
+	// copies still young wake the role again. This is the backstop over
 	// them, on the reapers' cadence and under their context, with its first pass inside its first
 	// interval, at the phase its pod name gives it (sweepPhaseSeed), so the shared listeners'
 	// passes stay apart however their restarts line up.
 	// Each pass walks the kept copies from where its last completed pass left off, about the last
-	// hour, and reads the head of each lane it finds there; the first pass of the process walks
+	// hour for default keeps, and reads the head of each lane it finds there; the first pass of the process walks
 	// every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go). Its cadence is the
 	// interval the repeated wake report is named by (roleWakeInterval). An edge listener runs none,
 	// since its grant writes no kept lane: the shared listeners' sweeps hand over the lanes of roles

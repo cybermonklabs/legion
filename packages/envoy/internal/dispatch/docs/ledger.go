@@ -138,9 +138,8 @@ type Ledger struct {
 	// numbers is, per document this transaction has numbered a version of, the number it gave the
 	// last one (NextVersion), and latest that version as it will stand once written, which
 	// latestVersion answers for it; now is the transaction's start, read once (Now). latest is read
-	// only while the ledger is unsealed (PendingVersionMarkdown, PendingVersionNumber,
-	// PendingMarkdown, queueFor), and Discard drops it: each entry holds its version's whole
-	// markdown.
+	// only while the ledger is unsealed (PendingVersionMarkdown, PendingMarkdown, queueFor), and
+	// Discard drops it: each entry holds its version's whole markdown.
 	numbers map[string]int
 	latest  map[string]latestVersionRow
 	now     *time.Time
@@ -415,7 +414,7 @@ func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 }
 
 // readNow reads the transaction's now() through q.
-func readNow(ctx context.Context, q Queryer) (time.Time, error) {
+func readNow(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var now time.Time
 	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return time.Time{}, fmt.Errorf("read the transaction's time: %w", err)
@@ -481,20 +480,6 @@ func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, nu
 		return "", false
 	}
 	return ledger.PendingVersionMarkdown(artifactID, number)
-}
-
-// PendingVersionNumber is the number of the version of artifactID this transaction last numbered
-// and queued and has not written yet: the document's newest, since the table holds the row only
-// once Commit has run the queue, so a reader before Commit that answers for the document as this
-// write leaves it - the standing review a question's advice names - takes it from here. False
-// when this transaction queued no version of the document, and once its write phase has begun,
-// when the table holds it.
-func (l *Ledger) PendingVersionNumber(artifactID string) (int, bool) {
-	if l == nil || l.sealed {
-		return 0, false
-	}
-	pending, queued := l.latest[artifactID]
-	return pending.Number, queued
 }
 
 // queuedVersion records pending as the latest version of artifactID, which this transaction has

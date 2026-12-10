@@ -619,12 +619,12 @@ func main() {
 		slog.Info("hold of refused people", "state", "off", "reason", "BROKER_PROJECT_ACCESS_URL is not set")
 	}
 	logPodRegistrars(cfg, identities)
-	// Every claim on a session name, the exchange's and an enrollment's alike, is BindSession's,
-	// and it reads two things off the store: the pairs of BROKER_SESSION_ACCOUNT_PAIRS, either of
-	// whose accounts takes a name the other holds, set here, and the names the exchange's entries
-	// fix, which no pair takes, set by oauth.New below from the policy it is composed with. Both
-	// are set before srv.Serve below hands the store its first request, and nothing writes them
-	// after, so the handlers read them with no lock.
+	// Every claim on a session name reads the store's account pairs and fixed names, which no
+	// pair takes. A token exchange also reads the declared handovers, matching the registrar its
+	// registration check proved; an enrollment carries no registrar and gets no handover. Set the
+	// pairs and handovers here, and oauth.New sets the fixed names from its composed policy below,
+	// before srv.Serve hands the store its first request. Nothing writes them after, so handlers
+	// read them with no lock.
 	paired := make([][2]string, len(cfg.SessionAccountPairs))
 	for i, pair := range cfg.SessionAccountPairs {
 		paired[i] = [2]string{identities.Registry.PodPrincipal(pair[0]), identities.Registry.PodPrincipal(pair[1])}
@@ -639,6 +639,17 @@ func main() {
 			written[i] = pair[0] + "=" + pair[1]
 		}
 		slog.Info("session account pairs", "state", "on", "pairs", strings.Join(written, " "))
+	}
+	oauthStore.SetSessionHandovers(cfg.SessionHandovers)
+	if len(cfg.SessionHandovers) == 0 {
+		slog.Info("session handovers", "state", "off",
+			"detail", "BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged")
+	} else {
+		sessions := make([]string, len(cfg.SessionHandovers))
+		for i, handover := range cfg.SessionHandovers {
+			sessions[i] = handover.Session
+		}
+		slog.Info("session handovers", "state", "on", "sessions", strings.Join(sessions, " "))
 	}
 	// verification_uri is Dispatch's machine-login page, where the person types the code. With
 	// no page (BROKER_MACHINE_LOGIN_URL unset) the provider composes no device grant at all:

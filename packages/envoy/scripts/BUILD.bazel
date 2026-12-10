@@ -459,6 +459,13 @@ exports_files(
     ],
 )
 
+# The Dispatch processes test runs the script's registration check.
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
+)
+
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the

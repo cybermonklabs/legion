@@ -978,5 +978,17 @@ curl -s -X POST -H "Proof: $(agent-secrets sign --method POST --url "$AGENT_SECR
   "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread"
 ```
 
+On a local stack, a `set`, `delete`, `restore` or `retag` replaces the memory store's file whole,
+then syncs the file's directory and reads the file back. When that sync or that read fails, the
+file may already hold the write, so the error says
+`the store's answer leaves open whether this write landed`, and the command exits 1.
+After a `set`, run the same `set` again to ensure the value is stored, since `secret show` reads
+no values. After a `delete`, `restore` or `retag`, read the state with
+`agent-secrets secret show NAME` and repeat the write if needed.
+A `retag` asks the broker to reread the secret, as after any retag whose outcome is open.
+A `set`, `delete` or `restore` asks for no reread: once the file holds what you want, ask for it
+with a call above. A write that fails before it replaces the file wrote nothing, and its error
+does not say that the outcome is open.
+
 [Troubleshooting](/legion/broker/guides/troubleshooting/#managing-a-secret) lists the messages the
 `secret` forms print and what to do about each.

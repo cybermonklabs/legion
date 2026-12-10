@@ -4204,10 +4204,11 @@ type Store interface {
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
-	// EndStepStart marks the open run of place on issue ended and answers its start and true, in
-	// the transaction that writes the run's end (workflow's endRun); false where that run has its
-	// end already, so one run gets one end.
-	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, bool, error)
+	// EndStepStart marks the open run of place on issue ended at endCommit, the commit its end
+	// names ("" for none), and answers its start and true, in the transaction that writes the
+	// run's end (workflow's endRun); false where that run has its end already, so one run gets one
+	// end.
+	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit string) (StepStart, bool, error)
 	// OpenUncountedStep marks open, at the daemon's boot, the row of a run at place that no start
 	// of this release counted — at the count 0 for a place with no row, the next count for one
 	// that reads RunUncounted — keeping the write run builds from that count as a start keeps its
@@ -4975,14 +4976,17 @@ type QueuedSupervise struct {
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
-// (activity_at, activity_background, activity_next_reminder_at), and the task it holds, nil for
-// none, with the task's delivery id, generation, phase, entry, the moments it was queued and
-// confirmed, whether a let-go took it back from a turn (interrupted), and the production check
-// look it was queued for with that look's id (check_look, check_opened_at, look_id). The
-// delivery id is what says the task is the daemon's own delivery of a relaunch's record
-// (supervise.Delivery.Relaunch), which a reader of a run reads as no work of the claim's
-// (supervise.HoldsTask: workflow's owed and readyWorkerTask), and the look and its id are what say
-// a look's task whose look no longer holds is no work either (LookHolds: readyWorkerTask).
+// (activity_at, activity_background, activity_next_reminder_at), the retro run and the production
+// check look it was left serving (serving_retro_run, serving_check_look, serving_check_opened_at),
+// and the task it holds, nil for none, with the task's delivery id, generation, phase, entry, the
+// moments it was queued and confirmed, whether a let-go took it back from a turn (interrupted),
+// the production check look it was queued for with that look's id (check_look, check_opened_at,
+// look_id), and the retro run it is of (retro_run). The delivery id is what says the task is the
+// daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a reader of a
+// run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and readyWorkerTask),
+// and the look and its id are what say a look's task whose look no longer holds is no work either
+// (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
+// turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
 	State supervise.ClaimState
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
@@ -5070,7 +5074,14 @@ type RoleClaim struct {
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
-	Pending   *supervise.Delivery
+	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
+	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
+	// phase and the production check look a turn with no task of its own behind it still works,
+	// zero for none. Their one reader is the close's notice to a kept turn, which tells no turn of
+	// a retro or of an open look that its phase work stops (workflow's phaseTurn).
+	ServingRetroRun  supervise.RetroRun
+	ServingCheckLook supervise.CheckLook
+	Pending          *supervise.Delivery
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

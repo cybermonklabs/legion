@@ -16,8 +16,10 @@ name: CI job envoy-infra-go
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
-# runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it
-# and runs its unit tests under the race detector, which a pull request runs. envoy-infra-go runs
+# runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
+# runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
+# head-only sample per TMPDIR forcing (space, single quote, question mark). A pull request runs
+# this job. envoy-infra-go runs
 # the live tests against nats-server and Postgres, a slow suite: its `envoy_infra_go` output is
 # held back on a pull request without the label lane:envoy_infra_go, so it runs in
 # the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
@@ -123,6 +125,7 @@ jobs:
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
@@ -198,11 +201,25 @@ jobs:
       - name: Vet and race-test envoy-infra
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-build
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
+      # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
+      # single quote, a question mark), and keep each sample's native events. Its record goes
+      # under go-test-events/quoted-path-control/, which the next step uploads.
+      - name: Prove quoted GCP test callers
+        run: scripts/quoted-path-control.sh
+        working-directory: packages/envoy/infra
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

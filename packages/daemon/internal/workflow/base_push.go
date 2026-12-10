@@ -19,7 +19,7 @@ import (
 // pull request is known to be needed rather than waited for; it decides nothing else, and the phase
 // of every issue is left exactly where it is. The pull request's own facts - a head, a
 // settlement, a review - are what move an issue, and a base that moved is none of them. So the
-// write below is one of the two in this package that write a pull request row through the store
+// write below is one of the three in this package that write a pull request row through the store
 // rather than through the helper that marks the issue moved (putPullRequest): the one field it
 // writes is no news of the pull request (pullRequestNews), the record of when the issue last
 // moved is left where it stands, and the walk holds each row already, which a read apiece would

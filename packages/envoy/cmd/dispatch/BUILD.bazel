@@ -194,6 +194,7 @@ go_test(
         "decisions_step_command_test.go",
         "decisions_step_test.go",
         "defect_causes_test.go",
+        "define_side_question_kill_test.go",
         "delivery_audit_test.go",
         "deploys_e2e_test.go",
         "devsignin_restart_test.go",
@@ -235,6 +236,7 @@ go_test(
         "merge_window_tail_test.go",
         "multiprocess_test.go",
         "named_builds_test.go",
+        "native_receipts_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
         "nats_unreachable_test.go",
@@ -336,6 +338,7 @@ go_test(
         "//packages/cipher-client:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
+        "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -400,6 +403,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -426,6 +430,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
@@ -534,14 +539,16 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The command served_addresses_e2e_test.go builds with the host go (cmd/dev-oidc-issuer, through
-# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
-# a run of dispatch_test compiles nothing of it.
+# The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
+# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
+# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
+# Bazel build compiles neither command.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/github-native-cost",
     ],
 )
 

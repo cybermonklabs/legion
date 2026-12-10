@@ -103,8 +103,8 @@ const HOST = "phone thread";
 const THREAD_KEY: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
 
 /** What a composer says of a stopped reply the reader took off its comment with the composer's
- *  own control. */
-const MOVED_NOTE = movedNote("as a reply");
+ *  own control: a reply to a comment is a comment. */
+const MOVED_NOTE = movedNote("comment", "as a reply");
 
 /** Comment A as the thread composer answers it, the reply a stopped send below was sent as. */
 const replyToA: ReplyTarget = {

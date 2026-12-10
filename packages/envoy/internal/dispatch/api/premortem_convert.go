@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -473,7 +474,7 @@ type premortemPrevention struct {
 // then the first risk no entry names; each is a PremortemMapError. It answers each entry by its
 // risk's number. That each check stands in the issue's project is the store's rule, which the
 // write holds (refusedPrevention).
-func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, document premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
+func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
 	checks, err := premortemChecks(ctx, q, who, entries)
 	if err != nil {
 		return nil, err
@@ -528,7 +529,7 @@ func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, doc
 // it. An address that decodes to no document block, a block no current version holds, one who may
 // not see, one that is gone and one that is no check are all absent, alike, so the answer tells
 // nothing of a node who may not see.
-func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, error) {
+func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
 	for _, entry := range entries {

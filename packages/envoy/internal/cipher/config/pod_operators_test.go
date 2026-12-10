@@ -327,6 +327,34 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			names: []string{"the BROKER_SESSION_ACCOUNT_PAIRS pair " + strconv.Quote(adaWorker+"="+adaAccount) + " names it"},
 		},
+		{
+			name: "a BROKER_SESSION_HANDOVERS entry hands a session name to it",
+			env: func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
+				e["BROKER_SESSION_HANDOVERS"] = `[{"session":"example-session","from":"person:grace@example.com","to":"` + kubernetes.Principal(adaAccount) + `","registrar":"system:serviceaccount:example-ns:example-daemon"}]`
+				return e
+			},
+			reachable: func(cfg Config) (string, bool) {
+				return "BROKER_SESSION_HANDOVERS hands example-session to " + adaAccount,
+					len(cfg.SessionHandovers) == 1 && cfg.SessionHandovers[0].To == kubernetes.Principal(adaAccount) && cfg.ServiceLogins[adaAccount] == adaLoginService
+			},
+			names: []string{`the BROKER_SESSION_HANDOVERS entry for the session "example-session" hands its session name to it`},
+		},
+		{
+			name: "a BROKER_SESSION_HANDOVERS entry takes a session name from it",
+			env: func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
+				e["BROKER_SESSION_HANDOVERS"] = `[{"session":"example-session","from":"` + kubernetes.Principal(adaAccount) + `","to":"` + kubernetes.Principal(adaWorker) + `","registrar":"system:serviceaccount:example-ns:example-daemon"}]`
+				return e
+			},
+			reachable: func(cfg Config) (string, bool) {
+				return "BROKER_SESSION_HANDOVERS takes example-session from " + adaAccount,
+					len(cfg.SessionHandovers) == 1 && cfg.SessionHandovers[0].From == kubernetes.Principal(adaAccount) && cfg.ServiceLogins[adaAccount] == adaLoginService
+			},
+			names: []string{`the BROKER_SESSION_HANDOVERS entry for the session "example-session" takes the session name from it`},
+		},
 	}
 }
 

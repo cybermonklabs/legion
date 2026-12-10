@@ -75,10 +75,10 @@ func Reason(err error) string {
 // For a Cognito ID token, Username is `cognito:username` (for a person federated
 // from an identity provider, `<provider>_<id>`), Groups is `cognito:groups`,
 // Providers names the providers of its `identities`, and Nonce is the sign-in's
-// nonce; a token that carries none of them leaves them empty. For a Google ID
-// token a domain-mode CodeFlow reads, Email is `email`, EmailVerified is
-// `email_verified` (true only for the JSON true or the string "true"), and
-// HostedDomain is `hd`, the account's Workspace domain; Verify never reads
+// nonce; a token that carries none of them leaves them empty. Name is the `name` claim a CodeFlow
+// session reads from a verified ID token. For a Google ID token a domain-mode CodeFlow reads,
+// Email is `email`, EmailVerified is `email_verified` (true only for the JSON true or the string
+// "true"), and HostedDomain is `hd`, the account's Workspace domain; Verify never reads Name or
 // these three, so it leaves them empty.
 type Claims struct {
 	Subject       string
@@ -89,6 +89,7 @@ type Claims struct {
 	Groups        []string
 	Providers     []string
 	Nonce         string
+	Name          string
 	Email         string
 	EmailVerified bool
 	HostedDomain  string

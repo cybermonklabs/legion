@@ -127,9 +127,10 @@ export interface MarginSheetModel {
     showResolved: boolean;
   };
   sheet: {
-    /** Back and Escape: refused while the thread's reply is out, until the send's deadline. Past
-     *  it they close the thread and the reply keeps its send; otherwise they drop the reply, its
-     *  draft and a refusal with it, as a Conversation phone thread's do. */
+    /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
+     *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
+     *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
+     *  brings back what its reply kept. */
     closeThread: () => void;
     expanded: boolean;
     /** That reply is out: Back holds. */

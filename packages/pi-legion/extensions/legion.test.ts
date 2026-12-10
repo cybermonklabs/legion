@@ -7,6 +7,7 @@ import {
   expect,
   jest,
   mock,
+  onTestFinished,
   setSystemTime,
   spyOn,
   test,
@@ -72,6 +73,7 @@ import {
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
+import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -2393,13 +2395,21 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      * names: one call's worth, taken by the call that finds it. The boot's own publish before it
      * registers (legion.ts's `persistedTranscript`, the one other caller) goes through. A
      * `session_stop` pass asks that check before anything else, so a held publish is the pass the
-     * runner stops waiting for. */
+     * runner stops waiting for. `taken` settles once a call has taken the hold: a row awaits it
+     * before the host ends the run, because the handlers that run before legion.ts's in the pass
+     * (pi-envoy's turn-end stale-ask read among them) can answer later than the row's next step,
+     * and the run's end would then take the hold itself. */
     const losingPublish = () => {
-      const publish: { hold: Promise<void> | undefined } = { hold: undefined };
+      const taken = Promise.withResolvers<void>();
+      const publish: { hold: Promise<void> | undefined; readonly taken: Promise<void> } = {
+        hold: undefined,
+        taken: taken.promise,
+      };
       const ensureOnDisk = async () => {
         if (new Error().stack?.includes("persistedTranscript") === true) return;
         const held = publish.hold;
         publish.hold = undefined;
+        if (held !== undefined) taken.resolve();
         await held;
         throw Object.assign(
           new Error(
@@ -2432,6 +2442,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const interrupted = new AbortController();
       const stop = settlingOn("Spec posted.", interrupted.signal);
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+      await publish.taken;
 
       // The runner stopped waiting for it: the host ends the run, and the next run starts.
       await architect.ends({ messages: [stop.last_assistant_message] });
@@ -2470,6 +2481,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       publish.hold = published.promise;
       const stop = settlingOn("Spec posted.");
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+      await publish.taken;
 
       // The runner stopped waiting for it at its timeout: the host ends the run with no
       // `willContinue`.
@@ -2821,7 +2833,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:6992-6998`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7096-7102`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -3548,11 +3560,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // INFRA-484: the update message reaches the worker as an inbound message, and
     // `ready_for_update` finishes nothing the daemon records. The turn the worker answers in must
     // still end: a continuation would do work the pod's replacement throws away, and before the
-    // round's bound the daemon waits for every turn to end before it replaces the pod.
+    // round's bound the daemon waits for every turn to end before it replaces the pod. The answer
+    // also marks the session (`@legion/pi-shared/update-answered`), which is what keeps pi-envoy's
+    // turn-end stale-ask check from continuing that turn; the record is process-wide, so the row
+    // clears the mark whatever its assertions did.
     test("a ready_for_update answer earns no continuation: the answering turn ends, and no timer is armed in the wait", async () => {
+      onTestFinished(() => clearUpdateAnswered("ses_stall"));
       const worker = await bootStalling({});
       await worker.arrives(assignment);
 
+      expect(hasUpdateAnswered("ses_stall")).toBe(false);
       const before = worker.requests.length;
       const result = await worker.legionTool.execute(
         "call-update",
@@ -3563,6 +3580,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
 
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+      expect(hasUpdateAnswered("ses_stall")).toBe(true);
       expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
         "/legion/v1/claims/ready-for-update",
       ]);
@@ -3594,6 +3612,72 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("Still waiting for the pod.")).toBeUndefined();
       expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
       expect(steered(worker)).toEqual([]);
+    });
+
+    // Oh My Pi's runner reads the extensions' `session_stop` answers in load order
+    // (`extensibility/extensions/runner.ts:2154-2170` at v18.18.6-sami.20261201-121057): it
+    // returns at the first `decision: "block"`, which skips every later extension's handler, and
+    // joins the text of every `{ continue: true, additionalContext }` with a blank line. pi-envoy's
+    // turn-end stale-ask check continues a turn too, so pi-legion answers a stop only in the form
+    // the runner joins, and one stop can carry both the phase reminder and the stale-ask
+    // continuation. A turn that ends with no `ready_for_update` leaves no update mark, so that
+    // check is free to continue it. `joinedStopAnswers` mirrors those runner lines, and the second
+    // extension's answer is a stand-in.
+    test("a turn that ends with no ready_for_update leaves no update mark, and pi-legion's stop answer is one the runner joins with another extension's continuation", async () => {
+      type StopAnswer = {
+        readonly decision?: string;
+        readonly continue?: boolean;
+        readonly additionalContext?: string;
+        readonly reason?: string;
+      };
+      const joinedStopAnswers = (answers: readonly unknown[]): StopAnswer | undefined => {
+        let joined: StopAnswer | undefined;
+        for (const answer of answers as readonly (StopAnswer | undefined)[]) {
+          if (!answer) continue;
+          if (answer.decision === "block") return answer;
+          const text = answer.additionalContext || answer.reason;
+          if (answer.continue === true && text) {
+            joined =
+              joined === undefined
+                ? answer
+                : {
+                    continue: true,
+                    additionalContext: `${joined.additionalContext || joined.reason}\n\n${text}`,
+                  };
+          }
+        }
+        return joined;
+      };
+      const staleAsks = { continue: true, additionalContext: "STALE-ASKS" };
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+
+      // A stop that earns the reminder: the claim still owes its phase.
+      const reminded = await worker.settles("Pushed.");
+      expect(reminded).toEqual(followUp("handoff_complete"));
+      expect(reminded).not.toHaveProperty("decision");
+      expect(hasUpdateAnswered("ses_stall")).toBe(false);
+      const reminder = (reminded as StopAnswer).additionalContext;
+      expect(joinedStopAnswers([reminded, staleAsks])).toEqual({
+        continue: true,
+        additionalContext: `${reminder}\n\nSTALE-ASKS`,
+      });
+      expect(joinedStopAnswers([staleAsks, reminded])).toEqual({
+        continue: true,
+        additionalContext: `STALE-ASKS\n\n${reminder}`,
+      });
+      // What a `decision: "block"` answer ahead of it would cost: the runner returns at it, and
+      // the reminder never reaches the stop.
+      const blocked = { decision: "block", reason: "BLOCKED" };
+      expect(joinedStopAnswers([blocked, reminded])).toBe(blocked);
+
+      // A stop that earns none: the daemon's record says this role owes nothing now, and the
+      // stand-in's continuation stands alone.
+      worker.answersOwed(owesNothing);
+      const quiet = await worker.settles("Answered the reviewer.");
+      expect(quiet).toBeUndefined();
+      expect(hasUpdateAnswered("ses_stall")).toBe(false);
+      expect(joinedStopAnswers([quiet, staleAsks])).toBe(staleAsks);
     });
 
     test("a successful handoff_complete posts the completion with a fresh grant and the commit found in the pane; once the daemon answers nothing is owed, no inbound message reminds, the daemon's update message included", async () => {
