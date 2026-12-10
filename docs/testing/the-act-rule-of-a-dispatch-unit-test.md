@@ -22,6 +22,12 @@ Each `web/src/` path in this section is under `packages/dispatch`.
   `ThreadBody.test.tsx`'s row "an Agent card whose thread moves on under a refused reply says what its box can do" failed 1 run in 20 that way.
   A row that reads what the timer does lets it run out inside `act` instead (`settleRefPickerSearch` in `web/src/features/refs/ref-picker-fixture.ts`).
 
+- A row that edits a draft and then presses, types or waits again holds the clock (`jest.useFakeTimers()` and `userOnFakeClock()` from `web/src/__tests__/user.ts`) and lets the edit's debounce run out inside `act` right after the edit, with `settleRefPickerSearch("fake")` and `tick(20)`, as `draftRested` in `web/src/features/conversation/MentionComposer.test.tsx` does.
+  On the real clock the machine's speed decides when such a timer fires, and its commit can then update the page outside `act`: an edit that takes a seeded mention out of the draft unmounts that mention's pill once the pills' debounce (`useSettled`) runs out, and the pill's ref and the agent registry's count of its states readers change with it.
+  Unmounting in a `finally` covers only a timer still set when the body ends, not one that fires during a later step of the row.
+  The rows "a send takes the Discard prompt with it and Escape raises none until the server answers" and "an Escape in Send's task cannot offer Discard" of that file paste over a seeded mention this way:
+  each reads the seed's pill drawn before the paste and gone after the settle, and gives its held send's refusal inside `await act(…)`.
+
 - A draft pill can queue a batched `getKnownSessions` request before the dialog unmounts.
   Keep the per-test API stub installed until `afterEach`, as `web/src/features/inbox/ComposeDialog.test.tsx` does.
   If the row restores the stub in the `finally` that unmounts the dialog, the batch can reach the network in the turn before `afterEach`.

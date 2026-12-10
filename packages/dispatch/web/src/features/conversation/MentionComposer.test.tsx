@@ -3990,14 +3990,22 @@ test("a file pasted or dropped into the box while a send is out uploads nothing"
 test("a send takes the Discard prompt with it and Escape raises none until the server answers", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { view } = renderComposer({ seedMentions: [plannerMention] });
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(screen.getByRole("region", { name: "References" })).toBeInTheDocument();
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
+    // The pills read the draft once the typing rests (`useSettled`), so the seed's pill goes when
+    // the clock moves: the clock is the test's, and it moves here, inside `act`, not during a
+    // later press or wait.
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(screen.queryByRole("region", { name: "References" })).not.toBeInTheDocument();
     // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
     // Escape is the box's again.
     await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
@@ -4011,13 +4019,17 @@ test("a send takes the Discard prompt with it and Escape raises none until the s
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
 
-    refused.reject(commentRefused);
+    await act(async () => {
+      refused.reject(commentRefused);
+      await refused.promise.catch(() => {});
+    });
     await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
     expect(field.value).toBe("@Planner hello");
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    realClock();
     createComment.mockRestore();
   }
 });
@@ -4072,14 +4084,20 @@ test("a send holds every suggestion control and a refusal restores the replaceme
 test("an Escape in Send's task cannot offer Discard", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { view } = renderComposer({ seedMentions: [plannerMention] });
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(screen.getByRole("region", { name: "References" })).toBeInTheDocument();
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
+    // The clock is the test's: the paste rests and the seed's pill goes here, inside `act`.
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(screen.queryByRole("region", { name: "References" })).not.toBeInTheDocument();
     act(() => {
       // One React batch: user-event renders between its own interactions.
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -4088,11 +4106,15 @@ test("an Escape in Send's task cannot offer Discard", async () => {
     });
 
     expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
-    refused.reject(commentRefused);
+    await act(async () => {
+      refused.reject(commentRefused);
+      await refused.promise.catch(() => {});
+    });
     await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
     expect(field.value).toBe("@Planner hello");
   } finally {
     view.unmount();
+    realClock();
     createComment.mockRestore();
   }
 });
