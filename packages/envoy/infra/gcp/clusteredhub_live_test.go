@@ -207,8 +207,13 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 }
 
 // helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values. It uses helm on PATH only at helmTool's exact version, else installs
-// that version into a directory of its own and checks the executable's Go build metadata.
+// namespace, from values. It runs the helm exec.LookPath finds on PATH only where that executable
+// answers `version --template '{{.Version}}'` with exactly the version of helmTool; otherwise it
+// installs helmTool with go install into a directory of its own and holds the executable's Go
+// build metadata to that pin. Before it reports a failed template, it logs one `helm-render`
+// receipt naming the executable it ran and the SHA-256 of that file, read when the render runs,
+// so a reader binds a PATH render to the job's `helm-install` record by path and digest and never
+// by the version string alone. A template failure fails the test with no second attempt.
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
 	setupStart := time.Now()
@@ -248,22 +253,25 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	executableSHA256 := fileSHA256(t, helm)
 	setupSeconds := time.Since(setupStart).Seconds()
 	templateStart := time.Now()
 	out, err := cmd.Output()
 	templateSeconds := time.Since(templateStart).Seconds()
 	receipt, receiptErr := json.Marshal(struct {
-		Executable      string  `json:"executable"`
-		Version         string  `json:"version"`
-		VersionEvidence string  `json:"version_evidence"`
-		Source          string  `json:"source"`
-		CLIExecutable   string  `json:"cli_executable,omitempty"`
-		CLIStdout       string  `json:"cli_stdout,omitempty"`
-		SetupSeconds    float64 `json:"setup_seconds"`
-		InstallSeconds  float64 `json:"install_seconds"`
-		TemplateSeconds float64 `json:"template_seconds"`
+		Executable       string  `json:"executable"`
+		ExecutableSHA256 string  `json:"executable_sha256"`
+		Version          string  `json:"version"`
+		VersionEvidence  string  `json:"version_evidence"`
+		Source           string  `json:"source"`
+		CLIExecutable    string  `json:"cli_executable,omitempty"`
+		CLIStdout        string  `json:"cli_stdout,omitempty"`
+		SetupSeconds     float64 `json:"setup_seconds"`
+		InstallSeconds   float64 `json:"install_seconds"`
+		TemplateSeconds  float64 `json:"template_seconds"`
 	}{
-		Executable: helm, Version: version, VersionEvidence: versionEvidence, Source: source,
+		Executable: helm, ExecutableSHA256: executableSHA256, Version: version,
+		VersionEvidence: versionEvidence, Source: source,
 		CLIExecutable: candidate, CLIStdout: cliStdout,
 		SetupSeconds: setupSeconds, InstallSeconds: installSeconds, TemplateSeconds: templateSeconds,
 	})

@@ -15,10 +15,18 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// helmTool is the Helm pulumi-kubernetes v4.35.0's provider renders charts with
-// (its provider/go.mod).
+// helmTool is the Helm pulumi-kubernetes v4.35.0's provider renders charts with (its
+// provider/go.mod), and the one pin of the Helm the natslive chart renders run. helmTemplate
+// runs the helm on PATH only where installedHelmVersion selects it at exactly this version, and
+// otherwise installs this module with go install in the render's own directory and holds the
+// executable's Go build metadata to it. .github/scripts/check-ci-tools.sh holds the helm and
+// helm-aarch64 rows of .github/ci-tools.yaml, which .github/actions/install-helm puts on a CI
+// runner's PATH, to this version.
 const helmTool = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 
+// installedHelmVersion runs candidate as `version --template '{{.Version}}'` under ctx and
+// returns its trimmed answer, its raw standard output, and whether it selects candidate: only an
+// answer that exits 0 and is exactly want does.
 func installedHelmVersion(ctx context.Context, candidate, want string) (version, stdout string, selected bool) {
 	out, err := exec.CommandContext(ctx, candidate, "version", "--template", "{{.Version}}").Output()
 	stdout = string(out)
