@@ -38,9 +38,8 @@
 -- 20261203071001 on the triggers keep its rows for that release's writes too. An image rollback
 -- leaves the table and the triggers behind, and the release before does not read the table.
 --
--- Locks and pre-deploy census: every statement here is a `set`, a `create table` or a
--- `create function`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, a `create table` or a `create function`, so no row of
+-- any existing table is read or rewritten.
 -- The foreign key takes SHARE ROW EXCLUSIVE on artifacts, which waits for writers and for no
 -- reader, under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration locks
 -- no other existing table. The triggers are a migration of their own because a version write

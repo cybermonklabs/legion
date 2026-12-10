@@ -13,7 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -439,7 +439,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			path: func(in seededCostIssue) string { return "/api/v1/issues/" + in.key + "/coverage" },
 			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 				t.Helper()
-				var cov model.IssueCoverage
+				var cov displaymodel.IssueCoverage
 				if err := json.Unmarshal(body, &cov); err != nil {
 					t.Fatalf("%s: decode coverage: %v", issue.shape.name, err)
 				}

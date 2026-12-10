@@ -764,6 +764,7 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -792,6 +793,7 @@ go_library(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -1222,6 +1224,7 @@ go_test(
         "issue_pull_request_test.go",
         "issue_read_batch_test.go",
         "issue_read_cost_test.go",
+        "issue_read_count_form_test.go",
         "issue_read_count_statement_test.go",
         "issue_reads_workload_test.go",
         "issue_references_link_kinds_test.go",
@@ -1284,6 +1287,7 @@ go_test(
         "live_events_horizon_test.go",
         "live_events_test.go",
         "live_socket_build_test.go",
+        "live_socket_cutover_test.go",
         "live_socket_deadline_test.go",
         "live_socket_shutdown_test.go",
         "live_socket_test.go",
@@ -1795,8 +1799,6 @@ go_test(
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
-        # issue_reads_workload_test.go reads the issue-read run's committed workload file.
-        "//packages/envoy/loadtest:issue-reads-workload.json",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
@@ -1865,6 +1867,7 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -2163,17 +2166,6 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "testdata/asof_corpus_derive.test.sql",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 

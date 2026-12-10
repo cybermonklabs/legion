@@ -199,7 +199,7 @@ func (held askedRead) failed() bool {
 
 // heldAskedRead is askedText's read of artifactID up to its cold read: the latest version's stored
 // text where withBlocks asks for no blocks (storedText), then the document as a transaction's fork
-// or a room of this process holds it (heldDocument), which readDocument reads before a cold read.
+// or a room of this process holds it, with an owned ask tree (heldDocument, readRenderedWithAsks).
 func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBlocks bool) askedRead {
 	var held askedRead
 	if !withBlocks {
@@ -215,7 +215,7 @@ func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBloc
 			held.stored = &AskedText{Markdown: markdown, Token: token}
 		}
 	}
-	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, true)
+	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRenderedWithAsks)
 	held.read, held.tree, held.err, held.cold = read, tree, err, err == nil && !isHeld
 	return held
 }
@@ -237,12 +237,15 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 		return s.storedAskedText(ctx, artifactID, *held.stored, err, kept)
 	}
 	// text is the rendering of tree where the read holds one: the cache's, whose blocks are every
-	// reader's.
+	// reader's. For a resident room, heldAskedRead supplies the owned tree alongside read
+	// and read.tree is nil; for a cold cache hit, read.tree holds the cached tree.
 	var text *renderedDocument
 	switch {
 	case read != nil:
 		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}
-		tree = read.tree
+		if tree == nil {
+			tree = read.tree
+		}
 	case tree == nil:
 		return AskedText{}, nil
 	}

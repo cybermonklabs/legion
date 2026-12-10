@@ -130,11 +130,12 @@ func misnamedAbsent(route, problem string) {
 		"route", route, "problem", problem)
 }
 
-// refusedAnswerHeaders are the headers of the answer that refuse replaces with its 500: the cut
-// and the members left out, which only an answer names, and the headers that the handler sets to
-// describe its body, which the 500 does not carry.
+// refusedAnswerHeaders describe the answer that refuse replaces with its 500, not the 500.
+// They name the cut, omitted members, and other properties of that answer.
+// Dispatch-Document-Retired names the document's retirement state at the cut (getArtifact).
 var refusedAnswerHeaders = []string{
 	contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader,
+	contracts.DispatchDocumentRetiredHeader,
 	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "ETag",
 }
 

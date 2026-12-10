@@ -13,20 +13,17 @@ const (
 // runner applies them: the table's migration takes SHARE ROW EXCLUSIVE on artifacts for its
 // foreign key, and the triggers' SHARE ROW EXCLUSIVE on artifact_versions.
 var versionCountMigrationFiles = []migrationLockSpec{
-	{"20261203071000_artifact_version_counts.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}},
-		"set and create table and create function", []string{"artifacts"}},
-	{"20261203071001_artifact_versions_version_count_triggers.up.sql", map[string][]string{"artifact_versions": {"ShareRowExclusiveLock"}},
-		"set and create trigger", []string{"artifact_versions"}},
+	{"20261203071000_artifact_version_counts.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
+	{"20261203071001_artifact_versions_version_count_triggers.up.sql", map[string][]string{"artifact_versions": {"ShareRowExclusiveLock"}}, []string{"artifact_versions"}},
 }
 
 // TestTheVersionCountMigrationsLockOneTableEach proves that each of the two migrations of the
 // kept version count locks one existing table above ACCESS SHARE, and waits for no reader that
 // holds both artifacts and artifact_versions, as every page's read of a document does: by reading
-// pg_locks while such a reader holds the two tables, and by pgmigrate's own census under a 1-byte
-// table limit (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above
-// ACCESS SHARE on each existing table to the migration's exact set: SHARE ROW EXCLUSIVE on
-// artifacts for 20261203071000, whose foreign key takes it, and SHARE ROW EXCLUSIVE on
-// artifact_versions for 20261203071001, whose `create trigger` takes it.
+// pg_locks while such a reader holds the two tables (requireMigrationsTakeNoAccessExclusiveLock
+// says how). It holds the modes above ACCESS SHARE on each existing table to the migration's exact
+// set: SHARE ROW EXCLUSIVE on artifacts for 20261203071000, whose foreign key takes it, and
+// SHARE ROW EXCLUSIVE on artifact_versions for 20261203071001, whose `create trigger` takes it.
 //
 // Negative control: an `alter table artifacts add column zz int;` added to 20261203071000 asks
 // ACCESS EXCLUSIVE on artifacts, which the reader holds, and the test fails as soon as that
@@ -38,7 +35,7 @@ var versionCountMigrationFiles = []migrationLockSpec{
 // [AccessExclusiveLock ShareRowExclusiveLock], want [ShareRowExclusiveLock]".
 func TestTheVersionCountMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, versionCountTableVersion, versionCountTriggersVersion,
+	requireMigrationsTakeNoAccessExclusiveLock(t, versionCountTableVersion,
 		versionCountMigrationFiles, []string{"artifacts", "artifact_versions"})
 }
 
@@ -64,7 +61,7 @@ func TestTheVersionCountMigrationsLockOneTableEach(t *testing.T) {
 // 20261203071001 waits only for the writers of artifact_versions.
 //
 // Negative control: one migration that creates the triggers on both tables, 20261203071001's two
-// `create trigger` statements moved into 20261203071000, 20261203071001 removed with its census,
+// `create trigger` statements moved into 20261203071000, 20261203071001 removed,
 // and its entry removed from versionCountMigrationFiles. The two-table check fails it on every
 // machine, since it reads the migration's statements and no timing, printing
 // "20261203071000_artifact_version_counts.up.sql locks [artifact_versions artifacts]: a migration

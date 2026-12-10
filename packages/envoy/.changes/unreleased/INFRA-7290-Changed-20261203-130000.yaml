@@ -4,15 +4,19 @@ body: |-
   outgoing artifact references and issue references) read each document's newest version by one
   index probe and its kept count of versions, never its whole version list, and the document rows
   carried by the `/api/v2` rename and upload answers are built from the same head and kept count;
-  the document version and text reads of both versions read the version asked for and one probe
-  for a newer one, so their cost no longer grows with a document's history. A new table,
+  version and text reads no longer load unrelated version lists. A present version download
+  probes once for a higher version. At a cut, it walks later-numbered versions until it finds one
+  that existed at the cut. That walk depends on versions made after the cut, not earlier history.
+  A new table,
   `artifact_version_counts`, holds the count: triggers in the database keep it for every build's
   writes, and a fill at boot counts the documents stored before it, before the server listens.
   The daemon's boot read, `GET /api/v2/issues/{key}?exclude=artifacts`, and every `/api/v2` issue
   read without `include=progress` no longer count the issue's children. Each read that has more
   than one form names it on its access line in a new `read_shape` field after the line's fixed
-  fields (members sorted, a filter as `set` and never its value). Every `/api/v1` answer keeps
-  its bytes.
+  fields (members sorted, a filter as `set` and never its value): a `GET /api/v1/issues/{key}`
+  read with `referenced_by_count=none`, which counts none of the issue's own backlinks, names
+  `referenced_by_count=none`, and the plain read, which counts them, names nothing. Every
+  `/api/v1` answer keeps its bytes.
 time: 2026-12-03T13:00:00Z
 custom:
     Issue: INFRA-7290

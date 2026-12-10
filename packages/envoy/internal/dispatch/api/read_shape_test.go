@@ -51,7 +51,8 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 // daemon's children read and from every other read of the path, and two spellings of one read name
 // one shape. A read with no query names none. A /api/v2 list names whether issue= and slug= were
 // given and never their values, beside its include= members and its page size, and with no query
-// its page size alone. The /api/v1 issue read names none.
+// its page size alone. The /api/v1 issue read names none with no query, and
+// referenced_by_count=none alone when it is read without the issue's own backlink count.
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)
@@ -80,6 +81,8 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 			route:  "/api/v2/projects/{key}/artifacts", shape: "include=text;issue=set;limit=20;slug=set"},
 		{name: "the project list with no query", target: projectList, route: "/api/v2/projects/{key}/artifacts", shape: "limit=50"},
 		{name: "the v1 issue read", target: "/api/v1/issues/" + issue.Key, route: "/api/v1/issues/{key}"},
+		{name: "the v1 issue read with no count", target: "/api/v1/issues/" + issue.Key + "?referenced_by_count=none",
+			route: "/api/v1/issues/{key}", shape: "referenced_by_count=none"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
@@ -160,16 +163,17 @@ type familyQueryMember struct {
 // added to one of those routes later fails TestEveryMultiFormRouteNotesItsShape until it is classed
 // here, and its route notes it where it changes the read.
 var familyQueryMembers = map[string]familyQueryMember{
-	"include":  {changesTheRead: true},
-	"exclude":  {changesTheRead: true},
-	"blocks":   {changesTheRead: true, send: "true"},
-	"download": {changesTheRead: true, send: "true"},
-	"limit":    {changesTheRead: true, send: "20"},
-	"issue":    {filter: true},
-	"slug":     {filter: true},
-	"unlinked": {filter: true, send: "true"},
-	"offset":   {left: "it moves the page, and a page of one size reads alike at every offset"},
-	"as_of":    {left: "a route of kind asOfAnswers is read at a cut, whatever it declares"},
+	"include":             {changesTheRead: true},
+	"exclude":             {changesTheRead: true},
+	"blocks":              {changesTheRead: true, send: "true"},
+	"download":            {changesTheRead: true, send: "true"},
+	"limit":               {changesTheRead: true, send: "20"},
+	"referenced_by_count": {changesTheRead: true, send: "none"},
+	"issue":               {filter: true},
+	"slug":                {filter: true},
+	"unlinked":            {filter: true, send: "true"},
+	"offset":              {left: "it moves the page, and a page of one size reads alike at every offset"},
+	"as_of":               {left: "a route of kind asOfAnswers is read at a cut, whatever it declares"},
 }
 
 // Every route of R1's family that reads in more than one form - a route whose query declaration
