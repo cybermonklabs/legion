@@ -24,6 +24,7 @@ import {
 } from "./reference-target";
 import { RecordIssue } from "./role-holders";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
+import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /** No reference read yet, shared so a line that names none keeps one identity across renders. */
@@ -294,6 +295,10 @@ export interface PlainHeadlineOptions {
    *  projection reads nothing of it: it names the surface a mount draws, which is how the list's
    *  unit test ties each mount to its row (`surface-lists.test.ts`). */
   readonly surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of the tree are the task form's comment, which the line reads as
+   *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
+   *  cut scope for a tree or text cut out of one. */
+  readonly taskComments: TaskCommentScope;
 }
 
 /**
@@ -331,7 +336,13 @@ export interface PlainHeadlineOptions {
 export function usePlainHeadline(
   tree: DisplayTree | undefined,
   markdown: string | undefined,
-  { firstLine = false, issue, max = Number.POSITIVE_INFINITY, source }: PlainHeadlineOptions = {}
+  {
+    firstLine = false,
+    issue,
+    max = Number.POSITIVE_INFINITY,
+    source,
+    taskComments,
+  }: PlainHeadlineOptions
 ): { reads: ReactNode; text: MarkdownHeadline | undefined } {
   const lookup = useNameLookup();
   const [asksQuestions, setAsksQuestions] = useState(false);
@@ -350,7 +361,7 @@ export function usePlainHeadline(
     () => ({ cited, names, projects, questions }),
     [cited, names, projects, questions]
   );
-  const text = useMarkdownHeadline(tree, max, markdown, naming, firstLine);
+  const text = useMarkdownHeadline(tree, max, taskComments, markdown, naming, firstLine);
   const holdsQuestions = text?.questions === true;
   // In the layout phase of the commit whose projection found the `#id`, before it is painted.
   useLayoutEffect(() => {
@@ -371,6 +382,7 @@ export function PlainText({
   max = Number.POSITIVE_INFINITY,
   source,
   surface,
+  taskComments,
   tree,
 }: {
   /** Draws whatever holds the line: the control the label names, the element the title is on.
@@ -382,11 +394,13 @@ export function PlainText({
   source?: TextSource;
   /** The row of the reading list this line is drawn on (`PlainHeadlineOptions`). */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment (`PlainHeadlineOptions`). */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, whose words the line is; absent for a text
    *  Dispatch does not store, whose `markdown` is parsed instead. */
   tree?: DisplayTree;
 }): ReactNode {
-  const { reads, text } = usePlainHeadline(tree, markdown, { max, source, surface });
+  const { reads, text } = usePlainHeadline(tree, markdown, { max, source, surface, taskComments });
   return (
     <>
       {reads}

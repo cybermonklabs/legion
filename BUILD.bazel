@@ -16,7 +16,7 @@ load("@gazelle//:def.bzl", "gazelle")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.

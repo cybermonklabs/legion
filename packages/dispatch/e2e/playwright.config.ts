@@ -47,6 +47,14 @@ const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // `webDistOf` reads it, so an empty value names no B there either.
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
+// The two-process witness file (e2e/concurrent-witness.multiprocess.e2e.ts), whose rows outside
+// witness mode take about 48 s each: it runs only in a run that names it,
+// `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1`
+// (e2e/witness/rows.ts reads the same value), so the other two-process runs do not wait on it
+// (e2e/README.md, "The Playwright configuration").
+const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
+const namesTwoProcessWitness =
+  process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -120,9 +128,11 @@ const multiprocessProjects = [
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
-        : namesBuildB
-          ? signInSpecs
-          : [signInSpecs, twoBuildsSpecs],
+        : [
+            signInSpecs,
+            ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+          ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },

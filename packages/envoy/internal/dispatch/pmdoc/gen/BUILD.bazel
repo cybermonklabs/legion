@@ -3,11 +3,13 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
-# committed one in the pmdoc package).
+# committed one in the pmdoc package). It reads and pastes the task form's fixtures through the
+# live editor with packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
+        "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
 )
@@ -19,7 +21,8 @@ bun_script_test(
 # Dispatch API modules. The root postinstall writes them, and the install of
 # bazel/bun/repositories.bzl does not run it (--ignore-scripts), so GEN_API writes them in the
 # copy first. tsconfig.json maps no path of a package it resolves through that package's
-# manifest, so the proof editor's sources are read through its exports.
+# manifest, so the proof editor's sources are read through its exports. gen/gen.ts also imports
+# packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
     before = GEN_API,
@@ -33,6 +36,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
+        "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
     directory = "packages/envoy",

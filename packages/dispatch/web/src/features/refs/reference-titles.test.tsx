@@ -3,13 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
+import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -88,7 +88,10 @@ test("an issue reference reads as its status mark and its key, its title in its 
   const queryClient = freshClient();
   queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
   const view = render(
-    withQueries(queryClient, <MarkdownBody markdown="Tied to dispatch://CORE-1 here." />)
+    withQueries(
+      queryClient,
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-1 here." />
+    )
   );
 
   try {
@@ -124,7 +127,10 @@ test("a message reference reads as its citation, as a comment's does", async () 
   const view = render(
     withQueries(
       freshClient(),
-      <MarkdownBody markdown="see dispatch://CORE-1/message/4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="see dispatch://CORE-1/message/4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d"
+      />
     )
   );
 
@@ -196,7 +202,10 @@ test("a reference to a deleted comment says it is deleted and never reads as an 
   const view = render(
     withQueries(
       freshClient(),
-      <MarkdownBody markdown={`see dispatch://CORE-1/comment/${DELETED_COMMENT}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`see dispatch://CORE-1/comment/${DELETED_COMMENT}`}
+      />
     )
   );
 
@@ -222,7 +231,10 @@ test("a reference to a deleted message says it is deleted and never reads as an 
   const view = render(
     withQueries(
       freshClient(),
-      <MarkdownBody markdown={`see dispatch://CORE-1/message/${DELETED_MESSAGE}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`see dispatch://CORE-1/message/${DELETED_MESSAGE}`}
+      />
     )
   );
 
@@ -251,6 +263,7 @@ test("a reference to an edited message marks it as edited, and one to a standing
     withQueries(
       freshClient(),
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`see dispatch://CORE-1/message/${EDITED_MESSAGE}\n\nand dispatch://CORE-1/message/${standing}`}
       />
     )
@@ -274,7 +287,12 @@ test("a reference whose target is missing reads as the words its author wrote", 
   );
   spies.push(getAsk);
   const written = `dispatch://CORE-1/ask/${ASK_ID}`;
-  const view = render(withQueries(freshClient(), <MarkdownBody markdown={`see ${written}`} />));
+  const view = render(
+    withQueries(
+      freshClient(),
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />
+    )
+  );
 
   try {
     // Once Dispatch has answered that the ask does not exist, never the short form `CORE-1 ask`
@@ -300,7 +318,10 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
   spies.push(getReferences, getAsk);
   const queryClient = freshClient();
   const view = render(
-    withQueries(queryClient, <MarkdownBody markdown="See dispatch://CORE-1/ask/2a7f1c90 here." />)
+    withQueries(
+      queryClient,
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="See dispatch://CORE-1/ask/2a7f1c90 here." />
+    )
   );
 
   try {
@@ -343,9 +364,9 @@ async function summaryReads(
     withQueries(
       queryClient,
       drawn === "painted" ? (
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       ) : (
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(text) => <span data-testid="line">{text ?? ""}</span>}
         </PlainText>
       )

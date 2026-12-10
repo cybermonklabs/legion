@@ -1,0 +1,80 @@
+{
+  "put": {
+    "description": "Test hook: pause this process's task progress worker, answering its state once it holds at rest, after the round it ran has ended, with no transaction and no owner lock open; 409 PAUSE_ARMED where a pause is asked or held already.",
+    "operationId": "putApiV2TestIssuesTaskProgressWorkerPause",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskProgressWorkerState"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  },
+  "delete": {
+    "description": "Test hook: end the pause of this process's task progress worker, which goes back to its wait for its tick and runs no round on the resume's account, answering its state; 404 PAUSE_NOT_ARMED where no pause is asked or held.",
+    "operationId": "deleteApiV2TestIssuesTaskProgressWorkerPause",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskProgressWorkerState"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

@@ -36,12 +36,19 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import type {
+  DisplayTree,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
@@ -2792,6 +2799,82 @@ test("an answer with no search id reports no opened hit", async () => {
   } finally {
     search.mockRestore();
     opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** A document hit on issue `LEGION-<issue>` whose snippet tree is `tree`, naming `eligible` as
+ *  its task form's comments where the test gives them. */
+function taskFormHit(issue: number, tree: DisplayTree, eligible?: number[]): SearchResult {
+  return {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: `/issues/LEGION-${issue}/spec?q=charlie`,
+    id: `document-${issue}`,
+    kind: "document",
+    owner: {
+      key: `LEGION-${issue}`,
+      kind: "issue",
+      status: "todo",
+      title: "Navigation instruments",
+    },
+    rank: 1 - issue / 100,
+    snippet: "- [x] <!-- -->\n  # Heading <mark>CHARLIE</mark>",
+    snippet_tree: tree,
+    ...(eligible === undefined ? {} : { snippet_tree_task_comments: eligible }),
+  };
+}
+
+/** A cut holding two `<!-- -->` nodes: a paragraph holding one alone, with no task around it,
+ *  then the task form's task, whose comment is the second. */
+function plainCommentThenForm(): DisplayTree {
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  const form = formTree("task-form-checked-heading");
+  return { ...form, content: [paragraph, ...(form.content as DisplayTree[])] };
+}
+
+// A hit's snippet tree is a cut of its text, which can drop the task around a `<!-- -->` or the
+// words after it, so the palette draws it with a cut's scope: it hides exactly the comments the
+// server judged on the whole text to be the task form's (`snippet_tree_task_comments`), each
+// drawing as the same tree with only those comments taken out, and a hit that names none draws
+// every comment as written, from a tree it leaves as it was.
+test("a hit's snippet hides only the comments the server names as the task form's", async () => {
+  const user = userOnFakeClock();
+  const named = taskFormHit(2, formTree("task-form-checked-heading"), [0]);
+  const namedReference = taskFormHit(3, withoutFormComments(formTree("task-form-checked-heading")));
+  const unnamed = taskFormHit(4, formTree("task-form-checked-heading"));
+  const onlyTheForm = taskFormHit(5, plainCommentThenForm(), [1]);
+  const onlyTheFormReference = taskFormHit(6, withoutFormComments(plainCommentThenForm()));
+  const hits = [named, namedReference, unnamed, onlyTheForm, onlyTheFormReference];
+  const before = hits.map((hit) => structuredClone(hit.snippet_tree));
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(hits));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "charlie");
+    const previews = await waitFor(() =>
+      hits.map((hit) => {
+        const found = document
+          .getElementById(optionId(hit))
+          ?.querySelector<HTMLElement>("[data-markdown-preview]");
+        expect(found?.textContent).toContain("Heading CHARLIE");
+        return found as HTMLElement;
+      })
+    );
+    const [drawnNamed, drawnNamedReference, drawnUnnamed, drawnOnly, drawnOnlyReference] = previews;
+    const commentsIn = (preview: HTMLElement) =>
+      (preview.textContent ?? "").split(COMMENT).length - 1;
+    expect(drawnNamed.innerHTML).toBe(drawnNamedReference.innerHTML);
+    expect(commentsIn(drawnNamed), "the comment the server names").toBe(0);
+    expect(commentsIn(drawnUnnamed), "a hit that names none").toBe(1);
+    expect(drawnOnly.innerHTML).toBe(drawnOnlyReference.innerHTML);
+    expect(commentsIn(drawnOnly), "the comment the server does not name").toBe(1);
+    expect(
+      hits.map((hit) => hit.snippet_tree),
+      "each hit's tree reads as it did before"
+    ).toEqual(before);
+  } finally {
+    search.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }

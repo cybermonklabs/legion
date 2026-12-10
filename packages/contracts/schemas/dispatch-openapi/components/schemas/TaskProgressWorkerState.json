@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "boot_done": {
+      "type": "boolean"
+    },
+    "last_round": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskProgressRound"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "maintenance": {
+      "type": "string"
+    },
+    "pause": {
+      "enum": [
+        "running",
+        "pausing",
+        "paused"
+      ],
+      "type": "string"
+    },
+    "rounds": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "boot_done",
+    "pause",
+    "rounds",
+    "last_round",
+    "maintenance"
+  ],
+  "type": "object"
+}

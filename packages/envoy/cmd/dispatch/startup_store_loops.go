@@ -127,11 +127,15 @@ func (startup *startupState) startStoreLoops() {
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
 	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
-	// Issues whose spec's task count is not their latest version's - every row the migration that
-	// added the count columns found, and any the task this one replaces versions while both run -
-	// are counted again once at start, so their progress shows without anyone editing them
-	// (LEGION-542). Every version write records its count in its own transaction, so no timer
-	// follows: only rows another writer held during the pass are retried, briefly.
+	// Issues whose stored task count is not this build's count of their spec's latest version -
+	// every row the migration that added the count columns found, every count an earlier build
+	// wrote with no stamp of the rule it read by (issue_task_progress_rules), and any version such
+	// a build writes while both run - are counted again at start and every minute
+	// (docs.Service.RunTaskProgressReconciliation). No event starts a round, since each round
+	// reads every issue; the minute still finds an earlier build's late count within a minute. It
+	// takes no lease: every process runs it, since a process of an earlier build could hold a
+	// shared lease without doing this work, and its batches try each issue's owner lock without
+	// waiting, so two processes never write one issue at once.
 	go documentService.RunTaskProgressReconciliation(ctx)
 	// The references route serves each document mention's stored excerpt; this fills the ones no
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs

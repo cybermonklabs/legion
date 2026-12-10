@@ -9,6 +9,7 @@ import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
+import { drawnTree, type TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
 import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
@@ -33,8 +34,10 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
   }
 }
 
-const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
-  element.replaceChildren(serializer.serializeFragment(parsed.content));
+/** The body whole. A task form's comment draws as nothing: the tree serialized is the one
+ *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
+const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments) => {
+  element.replaceChildren(serializer.serializeFragment(drawnTree(parsed, taskComments).content));
   finishBlock(element);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
@@ -88,14 +91,18 @@ function* appendNode(
   }
 }
 
-/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
+/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces, from the
+ *  same tree it serializes (`drawnTree`), so a piece serialized apart from its item draws the
+ *  task form's paragraph as the whole body does. */
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
-  for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(element, parsed.child(block), engine);
+  const drawn = drawnTree(parsed, taskComments);
+  for (let block = 0; block < drawn.childCount; block += 1) {
+    yield* appendNode(element, drawn.child(block), engine);
   }
   finishBlock(element);
   return element;
@@ -133,9 +140,10 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
 function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope
 ): Generator<SliceYield> {
-  const built = yield* buildBlockInSlices(parsed, engine);
+  const built = yield* buildBlockInSlices(parsed, engine, taskComments);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
   const held = document.createDocumentFragment();
@@ -189,6 +197,10 @@ interface MarkdownBodyProps {
    *  draws nothing from it: it names the surface a mount draws, which is how the list's unit
    *  test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the body draws as
+   *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
+   *  cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the body draws rather than parsing the
    *  markdown again. Absent for the three texts Dispatch does not store - a live agent turn, a
    *  GitHub body in a link preview, and a write the server has not stored yet - and for a stored
@@ -274,6 +286,7 @@ function PaintedBody({
   referenceText = markdown,
   softBreaks = "space",
   source,
+  taskComments,
   tree,
   variant = "block",
 }: MarkdownBodyProps): ReactNode {
@@ -307,6 +320,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      taskComments,
     }
   );
   // Each reference drawn in the body reads its role by the issue the record is on, and by no

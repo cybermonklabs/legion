@@ -9,7 +9,6 @@ import {
   useRef,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
@@ -22,6 +21,7 @@ import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
+import { blockTextScope, type TaskCommentScope } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
@@ -133,6 +133,7 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
+      taskComments={blockTextScope(tree)}
       tree={reading}
     />
   );
@@ -511,6 +512,7 @@ function DrawnText({
   onRedrawn,
   source,
   tabStops,
+  taskComments,
   tree,
 }: {
   focused: boolean;
@@ -518,6 +520,7 @@ function DrawnText({
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
+  taskComments: TaskCommentScope;
   tree: DisplayTree;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
@@ -575,6 +578,7 @@ function DrawnText({
             A link whose words its author wrote keeps those words alone, with no status mark. */}
         <WordedLinksMarked.Provider value={false}>
           <MarkdownBody
+            taskComments={taskComments}
             elementTiming="issue-page-row"
             markdown={markdown}
             onRendered={link}

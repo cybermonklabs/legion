@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -28,6 +27,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
@@ -179,6 +179,7 @@ function DecisionBlocks({
         key={index}
       >
         <MarkdownBody
+          taskComments={EMPTY_CUT}
           markdown={block.text}
           referenceText={block.references}
           source={source}
@@ -188,6 +189,7 @@ function DecisionBlocks({
       </div>
     ) : (
       <MarkdownBody
+        taskComments={EMPTY_CUT}
         // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
         markdown={block.text}
@@ -229,7 +231,12 @@ function TabDecision({
   const path = nodePath(decision.ref);
   // The heading's plain words word its link and name Keep and Change (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
-  const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const {
+    reads,
+    taskComments,
+    tree: headingTree,
+    words: heading,
+  } = useDecisionHeadingWords(decision, source);
   const blockId = decisionBlockId(decision) ?? decision.node.id;
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
@@ -238,6 +245,7 @@ function TabDecision({
     heading: {
       node: (
         <MarkdownBody
+          taskComments={taskComments}
           markdown={shown.heading}
           source={source}
           surface="issue-decision"
@@ -323,6 +331,7 @@ function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: str
     <li className={`rounded-lg border p-3 ${card}`}>
       <Link className={`text-sm ${linkText} ${linkHoverText}`} to={path}>
         <PlainText
+          taskComments={WHOLE_TEXT}
           markdown={entry.question ?? ""}
           source={textSourceOf("ask", entry.node.id, issueKey)}
           surface="issue-open-question"

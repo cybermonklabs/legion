@@ -615,7 +615,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		} {
 			args := slices.Clone(every.Args)
 			args[cutArgDepth] = depth
-			args[len(args)-1] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
+			args[searchMeaningSeenParam-1] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
 			run := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: side.sql, Args: args}, 0)}
 			for _, items := range arms {
 				if crowded := items.filler != ""; crowded != (depth == contracts.SearchKindDepth) {

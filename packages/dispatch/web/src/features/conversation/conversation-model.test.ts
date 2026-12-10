@@ -13,6 +13,7 @@ import type {
 import { activityDescription } from "../activity/activity-model";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   buildConversations,
   type Conversation,
@@ -710,6 +711,7 @@ test("an answer that replaced an earlier one reads as a change in the activity l
   const question = {
     prose: "Ship it?",
     source: { id: "ask-1", issue: "CORE-1", kind: "ask" as const },
+    taskComments: WHOLE_TEXT,
     tree: undefined,
   };
   expect(activityDescription(answered)).toEqual(["answered “", question, "”"]);

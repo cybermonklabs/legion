@@ -1194,7 +1194,7 @@ func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, 
 }
 
 // servesEdges counts the serves edges of a read whose far end is node.
-func servesEdges(edges []model.GraphEdge, node string) int {
+func servesEdges(edges []refs.Edge, node string) int {
 	count := 0
 	for _, edge := range edges {
 		if edge.Kind == "serves" && edge.Node.ID == node {

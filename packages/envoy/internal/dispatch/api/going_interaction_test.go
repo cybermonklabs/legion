@@ -329,7 +329,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the edges into alice's person node as her token: %v", err)
 	}
-	authored := slices.IndexFunc(edges, func(edge model.GraphEdge) bool {
+	authored := slices.IndexFunc(edges, func(edge refs.Edge) bool {
 		return edge.Kind == graphstore.TupleAuthoredBy && edge.Node.Kind == graphstore.KindInteraction && edge.Node.ID == asked.ID
 	})
 	if authored < 0 || edges[authored].Excerpt == nil || edges[authored].Excerpt.Text != asked.Words {
@@ -343,7 +343,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the edges into alice's person node as %s: %v", name, err)
 		}
-		if slices.ContainsFunc(edges, func(edge model.GraphEdge) bool { return edge.Node.Kind == graphstore.KindInteraction }) {
+		if slices.ContainsFunc(edges, func(edge refs.Edge) bool { return edge.Node.Kind == graphstore.KindInteraction }) {
 			t.Errorf("%s reads an interaction among the edges into alice's person node: %+v", name, edges)
 		}
 	}

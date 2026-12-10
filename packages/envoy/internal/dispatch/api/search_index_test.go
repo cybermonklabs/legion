@@ -44,7 +44,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(queryVector())
-	arguments := searchMeaningQueryArguments(
+	arguments := searchMeaningQueryArguments(ctx,
 		searchParameters{text: "cached meaning", project: "CACHE", limit: 5}, queryVector(), (&fakeEmbedder{}).Identity())
 	literals := make([]string, len(arguments))
 	for index, argument := range arguments {
@@ -87,6 +87,44 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	if restored != "force_generic_plan" {
 		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+	}
+}
+
+// The same prepared origin read takes its tree policy and cut from its arguments, with no
+// transaction setup. Both search argument builders bind them after the credential.
+func TestSearchSnippetOriginsAreStatementArguments(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const text = "- [ ] <!-- -->"
+	statement := `with r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::text as id),
+txt as (select '` + text + `'::text as text),
+src as (select txt.text from txt)
+select origin.text, $2::timestamptz from r cross join txt cross join src
+` + searchOriginLateral(0)
+	cut := asof.CutAt(time.Unix(1700000000, 0))
+	for _, atCut := range []bool{false, true} {
+		ctx := t.Context()
+		if atCut {
+			ctx = asof.WithCut(ctx, cut)
+		}
+		for _, trees := range []bool{false, true} {
+			parameters := searchParameters{trees: trees}
+			keyword := searchQueryArguments(ctx, parameters)
+			meaning := searchMeaningQueryArguments(ctx, parameters, queryVector(), "origin-test")
+			for _, arguments := range [][]any{keyword[searchSeenParam:], meaning[searchMeaningSeenParam:]} {
+				var source *string
+				var readCut *time.Time
+				if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&source, &readCut); err != nil {
+					t.Fatalf("trees=%t, atCut=%t: %v", trees, atCut, err)
+				}
+				if trees && (source == nil || *source != text) || !trees && source != nil {
+					t.Errorf("trees=%t: origin = %v, want the source only for trees", trees, source)
+				}
+				if atCut && (readCut == nil || !readCut.Equal(cut.Time())) || !atCut && readCut != nil {
+					t.Errorf("atCut=%t: cut = %v, want the request's cut or null", atCut, readCut)
+				}
+			}
+		}
 	}
 }
 
@@ -182,7 +220,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		"set local hnsw.iterative_scan = relaxed_order",
 		"set local plan_cache_mode = force_custom_plan",
 	}
-	arguments := searchMeaningQueryArguments(parameters, queryVector(), identity)
+	arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
 	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
 	if opaque == statement {
 		t.Fatal("the fixture did not replace the live query-parameter CTE")
@@ -306,7 +344,7 @@ func meaningPlanOf(
 ) (planNode, []byte) {
 	t.Helper()
 	const q = "index test"
-	return planTreeOf(t, database, statement, searchMeaningQueryArguments(
+	return planTreeOf(t, database, statement, searchMeaningQueryArguments(t.Context(),
 		searchParameters{text: q, project: project, limit: searchDefaultLimit},
 		queryVector(), embedder.Identity()), settings...)
 }
@@ -607,7 +645,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(
+	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(t.Context(),
 		searchParameters{text: "index test", limit: searchDefaultLimit}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
@@ -795,7 +833,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit}
-	plan := planWithoutSeqScans(t, database, searchQuery, searchQueryArguments(parameters)...)
+	plan := planWithoutSeqScans(t, database, searchQuery, searchQueryArguments(t.Context(), parameters)...)
 
 	matched := false
 	for _, scan := range explaintest.IndexScans(t, plan) {
@@ -1132,7 +1170,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit}
 	}
 	meaning := func(project string) []any {
-		return searchMeaningQueryArguments(subject(project), queryVector(), fixture.embedder.Identity())
+		return searchMeaningQueryArguments(t.Context(), subject(project), queryVector(), fixture.embedder.Identity())
 	}
 	for set := range searchKinds(len(searchStatementsByKinds)) {
 		// The kinds whose meaning arm the set's statements hold: each the set ranks but the ones
@@ -1197,8 +1235,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		for _, field := range set.statements().fields() {
 			switch {
 			case field.name == searchKeywordField:
-				run(field, ", every project", searchQueryArguments(subject("")), false)
-				run(field, ", one project", searchQueryArguments(subject(fixture.project)), false)
+				run(field, ", every project", searchQueryArguments(t.Context(), subject("")), false)
+				run(field, ", one project", searchQueryArguments(t.Context(), subject(fixture.project)), false)
 			case !set.readsMeaning():
 				// runSearch answers such a set by its keyword statement, and the set builds no
 				// meaning text to read.

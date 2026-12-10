@@ -729,7 +729,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	until := time.Now().Add(time.Hour)
 	arguments := func(project string, projects []string, end *time.Time) []any {
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit}
-		return searchMeaningQueryArguments(subject, queryVector(), fixture.embedder.Identity())
+		return searchMeaningQueryArguments(t.Context(), subject, queryVector(), fixture.embedder.Identity())
 	}
 	every, one, several := arguments("", nil, nil), arguments(fixture.project, nil, nil), arguments("", []string{fixture.project, "OPS"}, nil)
 	oneUntil, severalUntil := arguments(fixture.project, nil, &until), arguments("", []string{fixture.project, "OPS"}, &until)
@@ -803,7 +803,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	}
 
 	control := mainAt4975Statements(0).meaningEvery
-	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, every) {
+	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, searchArgumentsWithoutOrigins(every)) {
 		problems, tested := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 		explaintest.RequireControlFails(t, "main's meaningEvery at 497581c7, "+plan.mode+" plan", "the control",
 			"a statement that reads comment or document windows from one that does not", plan.plan, func(tb testing.TB) {

@@ -68,13 +68,10 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential every statement of this build binds last
-// (refs.VisibilityArg): these reads act for a credential that proves no author, which is what a
-// read of a corpus holding no author-private node answers for anyone. Search's own two
-// statements take it from searchQueryArguments; the related-item check's four are bound by
-// hand here, as the check binds them.
+// documentSearchSeen binds the credential and snippet-origin arguments that follow each search
+// statement's own parameters. These reads prove no author and request no display trees.
 func documentSearchSeen() []any {
-	return []any{refs.VisibilityArg(model.Actor{})}
+	return appendSearchOrigins(context.Background(), []any{refs.VisibilityArg(model.Actor{})}, false)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -192,8 +189,8 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
 	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
-	searchArguments := searchQueryArguments(subject)
-	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
+	searchArguments := searchQueryArguments(context.Background(), subject)
+	searchMeaningArguments := searchMeaningQueryArguments(context.Background(), subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
@@ -213,11 +210,12 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			statement: searchQueryMeaningScoped,
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
-			// reason document_search_oracle_test.go gives. It binds the eighteen parameters the
-			// statement does, so it takes the statement's own arguments rather than main's eight.
-			oracle:    mainAt4975SearchQueryMeaningScoped,
-			arguments: searchMeaningArguments,
-			holds:     documents,
+			// reason document_search_oracle_test.go gives. It binds the eighteen ranking, filter
+			// and credential parameters, without the snippet-origin flag and cut.
+			oracle:          mainAt4975SearchQueryMeaningScoped,
+			arguments:       searchMeaningArguments,
+			oracleArguments: searchArgumentsWithoutOrigins(searchMeaningArguments),
+			holds:           documents,
 		},
 		{
 			name:            "the related-item check's keyword stage",
@@ -228,11 +226,12 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			holds:           documents,
 		},
 		{
-			name:      "the related-item check's meaning stage",
-			statement: relatedMeaningScopedQuery,
-			oracle:    mainAt4975RelatedMeaningScopedQuery,
-			arguments: slices.Concat(relatedMeaning, documentSearchSeen()),
-			holds:     documents,
+			name:            "the related-item check's meaning stage",
+			statement:       relatedMeaningScopedQuery,
+			oracle:          mainAt4975RelatedMeaningScopedQuery,
+			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
+			oracleArguments: searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen())),
+			holds:           documents,
 		},
 		{
 			name:      "the related-terms probe",

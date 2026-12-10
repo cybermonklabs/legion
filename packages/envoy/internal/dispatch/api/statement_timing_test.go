@@ -173,7 +173,7 @@ func TestStatementTimings(t *testing.T) {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
-	afterSearchArguments := searchQueryArguments(searchParameters{
+	afterSearchArguments := searchQueryArguments(t.Context(), searchParameters{
 		text: word, project: subjects.Project, limit: searchDefaultLimit,
 	})
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
@@ -187,9 +187,8 @@ func TestStatementTimings(t *testing.T) {
 	// list of their own rather than nil: over a NULL array the filter is null of every row, and
 	// `where not` would then drop the lot and measure a statement that reads nothing.
 	excludedOwners := []any{[]string{"issue:" + subjects.Issue}}
-	// The acting credential is each of this release's related statements' last parameter, and
-	// the check binds one that proves no author (relatedSearch), which documentSearchSeen binds
-	// too. Main's two related texts, which the Before branch measures, bind none.
+	// The related check binds a credential that proves no author, then the snippet-origin flag
+	// and cut (documentSearchSeen). Main's two related texts in the Before branch bind none.
 	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
 	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
 	// The probe is measured on a subject of its own, subjects.ProbeLexemes, the project's twenty
@@ -251,13 +250,12 @@ func TestStatementTimings(t *testing.T) {
 	// five meaning arms read, so that text would measure a statement whose arms find nothing.
 	// The older main's own text still measures the pre-release schema, in the Before branch
 	// above, where the window kinds and the covers column do not exist. Main's text at 497581c7
-	// binds the same eighteen parameters as this release's, so both sides take the same
-	// arguments.
+	// binds the same ranking and filter parameters, but no snippet-origin flag or cut.
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
 	runner.Pair(t, "searchQueryMeaning, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: afterSearchMeaningArguments},
+		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: searchArgumentsWithoutOrigins(afterSearchMeaningArguments)},
 		benchtime.Statement{SQL: searchQueryMeaningScoped, Args: afterSearchMeaningArguments})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
@@ -295,7 +293,7 @@ func TestStatementTimings(t *testing.T) {
 	// excluding shape: relatedArguments binds the subject's project, which is what the check
 	// sends such a call (relatedMeaningStatementFor).
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()),
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen())),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 

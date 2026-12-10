@@ -87,6 +87,9 @@ func (read *placesRead) spans(body int, spans []textRange) {
 	}
 }
 
+// parsed leaves the tree as it is: the places are of the tree the read draws.
+func (*placesRead) parsed(ast.Node, []byte, int) {}
+
 func (read *placesRead) drawn(root ast.Node, body []byte, offset int) {
 	read.appendDisplayCode(root, body, read.body+offset)
 }

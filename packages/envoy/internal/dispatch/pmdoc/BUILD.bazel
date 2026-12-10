@@ -77,9 +77,11 @@ go_library(
         "run_spellings.go",
         "schema.go",
         "schema_generated.go",
+        "search_origins.go",
         "source_lines.go",
         "splice.go",
         "table.go",
+        "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
         "token.go",
@@ -216,10 +218,13 @@ go_test(
         "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
+        "search_origins_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
         "table_test.go",
+        "task_form_comments_test.go",
+        "task_form_test.go",
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
@@ -310,18 +315,26 @@ go_test_part(
     gc_goopts = ["-l"],
 )
 
-# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
-# engine answers and schema copies it writes, and the block schema gen/engine.ts reads
+# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the task form's
+# near set, main's live-editor readings it ties the live-policy trees to, the fixtures, task-form
+# tables, engine answers and schema copies it writes, and the block schema gen/engine.ts reads
 # (//packages/envoy/internal/dispatch/pmdoc/gen:check).
 # keep
 filegroup(
     name = "gen_check_inputs",
-    srcs = glob(["testdata/corpus/**"]) + [
+    srcs = glob([
+        "testdata/corpus/**",
+        "testdata/task-form-near/**",
+    ]) + [
         "schema/blocks.json",
         "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/splices.json",
+        "testdata/task-form-live.json",
+        "testdata/task-form-live-main.json",
+        "testdata/task-form-near.json",
+        "testdata/task-form-paste.json",
         "testdata/typed-fence-lines.json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
@@ -390,9 +403,10 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
-# grid for tests/hard-break-before-html.test.ts, and the directive-like text table for
-# tests/directive-like-text.test.ts.
+# the schema files, the fixture table for tests/live-headless-parity.test.ts, the task form's
+# near-set, live-policy and paste tables for tests/task-form-paste.test.ts and
+# tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, and
+# the directive-like text table for tests/directive-like-text.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -400,12 +414,16 @@ filegroup(
         "testdata/directive-like-text.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
+        "testdata/task-form-live.json",
+        "testdata/task-form-near.json",
+        "testdata/task-form-paste.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, and the display corpus
+# data: the block schema the web app imports, the fixture table and the task form's near-set,
+# live-policy and paste tables (web/src/__tests__/pmdoc-fixtures.ts), and the display corpus
 # e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it.
 # keep
 filegroup(
@@ -413,7 +431,12 @@ filegroup(
     srcs = glob([
         "schema/**",
         "testdata/corpus-display/**",
-    ]) + ["testdata/fixtures.json"],
+    ]) + [
+        "testdata/fixtures.json",
+        "testdata/task-form-live.json",
+        "testdata/task-form-near.json",
+        "testdata/task-form-paste.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

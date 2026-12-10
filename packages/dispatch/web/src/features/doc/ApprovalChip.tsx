@@ -1,7 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
 import {
   api,
   apiErrorMessage,
@@ -52,6 +51,7 @@ import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
@@ -242,6 +242,7 @@ function ReviewsDialog({
                       className={`mt-1 text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
                     >
                       <MarkdownBody
+                        taskComments={WHOLE_TEXT}
                         markdown={review.reason}
                         source={textSourceOf("artifact", artifactId, issueKey)}
                         surface="approval-review-reason"

@@ -351,6 +351,15 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 # above.
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
+# How often the task progress reconciliation runs a round, read before the sweep below and passed
+# under the same DISPATCH_TEST_HOOKS=1. 5s in place of the server's own minute
+# (taskProgressMaintenance, internal/dispatch/docs/task_progress.go): the loop runs only at start
+# and on that tick, so a row that writes a count no writer of this build stamped (e2e/reset.e2e.ts)
+# finds it counted again within the suite's expect timeout. A server of an earlier build reads no
+# such setting. A caller that set the variable itself keeps its own value, as it does for the
+# settle delay above.
+task_progress_maintenance="${DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE:-5s}"
+
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
@@ -533,6 +542,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
+  DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE="$task_progress_maintenance" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \

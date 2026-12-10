@@ -1,18 +1,26 @@
-// Regenerate fixtures.json, splices.json, typed-fence-lines.json, testdata/engine-answers.json
-// and schema/editor-node-names.json from the browser editor's engine.
+// Regenerate fixtures.json, splices.json, task-form-near.json, task-form-live.json,
+// task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json and
+// schema/editor-node-names.json from the browser editor's engine. task-form-live.json also takes
+// testdata/task-form-live-main.json, which `bun run gen/capture-main-live.ts --main <checkout>`
+// writes from a checkout of task-form-live.ts's MAIN.
 // With --check, compare the fixtures without writing them. With --questions, take the engine
 // inputs from the given JSONL file instead of testdata/engine-answers.json.
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createProofEditor } from "@legion/proof-editor";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
+import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import {
+  pasteDifferences,
+  pasteStages,
+  unstamped,
+  withLiveReader,
+} from "../../../../../proof-editor/tests/live-paste.ts";
 import { parseScriptArgs } from "./args.ts";
 import {
   createEngine,
@@ -21,7 +29,9 @@ import {
   editUpdate,
   entityNames,
   readBlockSchema,
+  yjsUpdateOf,
 } from "./engine.ts";
+import { liveFixtures, MAIN, mainReadings, taskFormInputs } from "./task-form-live.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file>]";
 const {
@@ -56,18 +66,88 @@ for (const file of readdirSync(corpus)
   const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
   const markdown = readFileSync(join(corpus, file), "utf8");
   const doc = engine.parseMarkdown(markdown);
-  const ydoc = new Y.Doc();
-  ydoc.clientID = 1;
-  prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
   fixtures.push({
     name: file.replace(/\.md$/, ""),
     markdown,
     pm_json: doc.toJSON(),
-    yjs_update_v1_b64: Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64"),
+    yjs_update_v1_b64: yjsUpdateOf(doc),
     rendered_by_milkdown: engine.serializeMarkdown(doc),
     reading: readDocument(doc, domDocument),
   });
 }
+
+// Near misses may be refused by the engine, and a document Go refuses cannot join the corpus.
+// Keep each reading or refusal beside the headless writer's output without requiring a round trip.
+const taskFormNear = join(here, "..", "testdata", "task-form-near");
+const taskFormNearOut = join(here, "..", "testdata", "task-form-near.json");
+const nearFixtures = [];
+for (const file of readdirSync(taskFormNear)
+  .filter((f) => f.endsWith(".md"))
+  .sort()) {
+  let blockNumber = 0;
+  const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
+  const markdown = readFileSync(join(taskFormNear, file), "utf8");
+  let doc: ProseMirrorNode;
+  try {
+    doc = engine.parseMarkdown(markdown);
+  } catch (error) {
+    nearFixtures.push({ name: file.replace(/\.md$/, ""), markdown, err: String(error) });
+    continue;
+  }
+  nearFixtures.push({
+    name: file.replace(/\.md$/, ""),
+    markdown,
+    pm_json: doc.toJSON(),
+    yjs_update_v1_b64: yjsUpdateOf(doc),
+    rendered_by_milkdown: engine.serializeMarkdown(doc),
+  });
+}
+const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
+
+// The task form's fixtures as the live editor's own parse reads them, each beside its pm_json
+// (task-form-live.ts), and what each step of a plain-text paste changes in each of those trees
+// (packages/proof-editor/tests/live-paste.ts). The head's editor reads only the fixtures whose
+// reading the head corrects; testdata/task-form-live-main.json holds MAIN's readings of the rest.
+const testdata = join(here, "..", "testdata");
+const taskFormLiveOut = join(testdata, "task-form-live.json");
+const taskFormPasteOut = join(testdata, "task-form-paste.json");
+const taskForm = taskFormInputs(testdata);
+const pmJsonOf = new Map<string, DocumentJSON>();
+for (const fixture of fixtures) pmJsonOf.set(fixture.name, fixture.pm_json);
+for (const fixture of nearFixtures) {
+  if ("pm_json" in fixture) pmJsonOf.set(fixture.name, fixture.pm_json);
+}
+const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
+const blockSchema = readBlockSchema();
+const liveTrees = await withLiveReader(blockSchema, (read) =>
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read)
+);
+const pastes = [];
+for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
+  const { markdown } = taskForm[index];
+  if (tree === undefined) {
+    // The live editor refuses to read the fixture, so its paste is refused too.
+    const outcome = await pasteStages(blockSchema, markdown);
+    if (!("refused" in outcome)) throw new Error(`${name}: the live editor pastes what it refuses`);
+    pastes.push({ name, ...outcome });
+    continue;
+  }
+  const parsed = unstamped(tree);
+  const outcome = await pasteStages(blockSchema, markdown, parsed);
+  if (!("stages" in outcome)) {
+    throw new Error(`${name}: the live editor refuses to paste its live tree: ${outcome.refused}`);
+  }
+  pastes.push({ name, differences: pasteDifferences(parsed, outcome.stages) });
+}
+const taskFormLive = {
+  schema: "pmdoc/task-form-live/v1",
+  main: MAIN,
+  soft_breaks: "inline",
+  fixtures: liveTrees,
+};
+const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
+const taskFormPaste = { schema: "pmdoc/task-form-paste/v1", fixtures: pastes };
+const nextTaskFormPaste = `${JSON.stringify(taskFormPaste, null, 2)}\n`;
 
 let spliceBlockNumber = 0;
 const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
@@ -635,6 +715,9 @@ if (check) {
   if (
     current !== next ||
     currentSplices !== nextSplices ||
+    readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
+    readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
+    readFileSync(taskFormPasteOut, "utf8") !== nextTaskFormPaste ||
     readFileSync(fenceOut, "utf8") !== nextFences ||
     readFileSync(editorNamesOut, "utf8") !== nextEditorNames
   ) {
@@ -649,14 +732,23 @@ if (check) {
     `fixtures up to date (${fixtures.length} documents, ${replaceRangeCases.length} splice cases)`
   );
   console.log(`engine-answers.json up to date (${answers.length} answers)`);
+  console.log(`task-form-near.json up to date (${nearFixtures.length} documents)`);
+  console.log(`task-form-live.json up to date (${liveTrees.length} documents)`);
+  console.log(`task-form-paste.json up to date (${pastes.length} pastes)`);
 } else {
   writeFileSync(out, next);
   writeFileSync(spliceOut, nextSplices);
+  writeFileSync(taskFormNearOut, nextTaskFormNear);
+  writeFileSync(taskFormLiveOut, nextTaskFormLive);
+  writeFileSync(taskFormPasteOut, nextTaskFormPaste);
   writeFileSync(fenceOut, nextFences);
   writeFileSync(editorNamesOut, nextEditorNames);
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
+  console.log(`wrote task-form-near.json (${nearFixtures.length} documents)`);
+  console.log(`wrote task-form-live.json (${liveTrees.length} documents)`);
+  console.log(`wrote task-form-paste.json (${pastes.length} pastes)`);
 }
 await proof.destroy();
 await domWindow.happyDOM.close();

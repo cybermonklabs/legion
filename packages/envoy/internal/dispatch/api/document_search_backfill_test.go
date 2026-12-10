@@ -140,7 +140,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 			arguments := []any{word, "FILL", searchDefaultLimit, firstTerm(word), headlineOptions,
 				0, contracts.SearchKindDepth, searchFusionK}
 			want := documentSearchRows(t, ctx, database, mainSearchQuery, arguments, nil)
-			got := documentSearchRows(t, ctx, database, searchQuery, searchQueryArguments(
+			got := documentSearchRows(t, ctx, database, searchQuery, searchQueryArguments(ctx,
 				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}), nil)
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)

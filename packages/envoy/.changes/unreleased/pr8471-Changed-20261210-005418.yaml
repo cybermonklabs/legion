@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch draws the empty HTML comment that alone fills a task's first
+  paragraph as nothing: the live editor, read-only documents and versions, ask
+  cards, the Inbox, search results, previews, hover cards and the reference
+  picker omit the comment without removing the task's checked state or blocks.
+  The stored Markdown and tree keep the comment, and every other comment draws
+  as before. In the editor, a paragraph after an empty list item keeps a
+  literal checkbox as text.
+time: 2026-12-10T00:54:18Z
+custom:
+  Issue: pr8471

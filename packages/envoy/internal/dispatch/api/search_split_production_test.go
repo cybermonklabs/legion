@@ -92,9 +92,13 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 		_, values[word.class] = searchSplitBound(t, subjects, word, subjects.oneProject(), searchSplitMeaning)
 	}
 	joined := func(kind searchSplitPlanKind, file string, word searchSplitWord, side string, run int) searchSplitExplain {
+		bound := values[word.class]
+		if side == searchSplitMain && len(bound) > 0 {
+			bound = searchArgumentsWithoutOrigins(bound)
+		}
 		return searchSplitExplain{kind: kind, file: filepath.Join("joined", file), word: word, side: side, run: run,
 			name: searchSplitPrepared(side, searchShapeMeaningJoined, false), sql: statements[side][searchShapeMeaningJoined].ranked,
-			settings: settings, values: values[word.class]}
+			settings: settings, values: bound}
 	}
 	var list []searchSplitExplain
 	if _, shape := meaningStatementFor(searchKinds(0).statements(), subjects.Project, subjects.Filled, false); shape != searchShapeMeaningJoined {

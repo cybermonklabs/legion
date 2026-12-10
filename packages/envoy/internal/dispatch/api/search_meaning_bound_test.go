@@ -934,7 +934,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
 			return served.beginKeywordScan(ctx, searchStatementBound)
 		}, "15s", false},
-		{"meaning", served.beginMeaningScan, "9s", true},
+		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningScan(ctx)
+		}, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			tx, err := scan.begin(atCut)

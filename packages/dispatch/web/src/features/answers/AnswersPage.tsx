@@ -1,7 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
 import type { MyAnswerRow } from "../../api/types";
@@ -27,6 +26,7 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeymapScope } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
@@ -116,6 +116,7 @@ function AnswerRow({
           as the reply below is to three; the note the person answered with is drawn whole
           (`MarkdownBody`). */}
       <MarkdownPreview
+        taskComments={WHOLE_TEXT}
         className={`mt-1 text-sm font-medium ${textPrimaryOnCanvas}`}
         fullTitle
         lines={2}
@@ -139,6 +140,7 @@ function AnswerRow({
                         renderer then parses it, as it parses every stored text of that server's
                         answers. */}
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={label}
                       source={source}
                       surface="answers-chosen-options"
@@ -153,6 +155,7 @@ function AnswerRow({
           {row.answer.text === null || row.answer.text === "" ? null : (
             <div className="mt-1">
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={row.answer.text}
                 source={source}
                 surface="answers-answer"
@@ -169,6 +172,7 @@ function AnswerRow({
             <EditedMark at={row.reply.edited_at} deleted={postDeletion(row.reply)} />:
           </span>{" "}
           <PostPreview
+            taskComments={WHOLE_TEXT}
             className="min-w-0 flex-1"
             deleted={postDeletion(row.reply)}
             lines={3}

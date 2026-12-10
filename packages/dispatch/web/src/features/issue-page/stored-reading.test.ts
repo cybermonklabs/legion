@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-
+import { pmdocFixtures } from "../../__tests__/pmdoc-fixtures";
 import type { DisplayTree } from "../../api/types";
 import {
   edgeSpaceReads,
@@ -11,6 +11,7 @@ import {
 } from "../decision-card/stored-reading";
 import fixtures from "../refs/__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { projectedNames } from "./projection-fixture";
 
@@ -52,9 +53,9 @@ test("a stored list that starts at 3 reads its first item as 3", () => {
   const [list] = (reading.content ?? []) as DisplayTree[];
   expect(list?.type).toBe("ordered_list");
   expect(list?.attrs).toEqual({ order: 3 });
-  expect(projectedNames(new Map([["stored", { tree: reading }]])).get("stored")).toBe(
-    "3. Ship it 4. Then the rest"
-  );
+  expect(
+    projectedNames(new Map([["stored", { taskComments: WHOLE_TEXT, tree: reading }]])).get("stored")
+  ).toBe("3. Ship it 4. Then the rest");
   const [bullets] = (storedReading("- Ship it").content ?? []) as DisplayTree[];
   expect(bullets?.attrs, "a bullet list holds no number").toBeUndefined();
 });
@@ -74,7 +75,9 @@ test("a stored text read to plain words keeps the author's private-use character
     ["\ue000\\! and `\ue020!`", "\ue000! and \ue020!"],
   ] as const) {
     expect(wordsOfText(stored), stored).toBe(words);
-    const projected = projectedNames(new Map([["stored", { tree: storedReading(stored) }]]));
+    const projected = projectedNames(
+      new Map([["stored", { taskComments: WHOLE_TEXT, tree: storedReading(stored) }]])
+    );
     expect(projected.get("stored"), stored).toBe(words);
   }
 });
@@ -83,7 +86,9 @@ test("a stored text read to plain words keeps the author's private-use character
  *  (`wordsOfText`), and the name the names store projects from that reading (`projectedNames`),
  *  `""` where the reading holds no word. */
 function plainLine(stored: string): { name: string; words: string } {
-  const projected = projectedNames(new Map([["stored", { tree: storedReading(stored) }]]));
+  const projected = projectedNames(
+    new Map([["stored", { taskComments: WHOLE_TEXT, tree: storedReading(stored) }]])
+  );
   return { name: projected.get("stored") ?? "", words: wordsOfText(stored) };
 }
 
@@ -570,4 +575,48 @@ test("an ordered list from 3 reads its start as the server's reading does, and o
   const fromOne = orderedListOf(storedReading("1. one\n2. two"));
   expect(fromOne?.type).toBe("ordered_list");
   expect(orderOf(fromOne)).toBeUndefined();
+});
+
+/** The corpus files of the task form's fixtures whose stored reading the rows below read: the
+ *  form before each block and each typed block, its `task-form-blank-*` cases and nested task, the
+ *  literal and escaped boxes and the emptied task as the writers write them, and a box in the
+ *  paragraph after an empty list item, the controls of that family among them. */
+const TASK_FORM_READINGS = pmdocFixtures.filter(
+  ({ name }) =>
+    /^task-form-(checked|unchecked|upper|typed|blank|nested-task)-/.test(name) ||
+    /^task-(literal-box|after-empty)-/.test(name) ||
+    ["task-escaped-box", "task-emptied-go", "task-emptied-browser"].includes(name)
+);
+
+/** `tree`, the server's reading of `markdown`, with each typed block in it read as the
+ *  stored-text parse reads a container directive (`STORED_TEXT_PARSE`): its fence lines, as
+ *  `markdown` writes them, around its content. */
+function withFenceLines(tree: DisplayTree, markdown: string): DisplayTree {
+  const content = (tree.content as readonly DisplayTree[] | undefined)?.map((child) =>
+    withFenceLines(child, markdown)
+  );
+  const opener = markdown
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.startsWith(`:::${tree.type}{`));
+  if (opener === undefined) return content === undefined ? tree : { ...tree, content };
+  const fences = [opener, ":::"].map((text) => ({
+    content: [{ text, type: "text" }],
+    type: "paragraph",
+  }));
+  return { content: [fences[0], ...(content ?? []), fences[1]], type: "blockquote" };
+}
+
+// The page's own reading of a stored text holds the words the server's reading holds of the same
+// text, a task box read as a task's state or as the text it is as the server reads it: after an
+// empty list item a box opens its paragraph's words (`[x] words`), and a literal or escaped box is
+// a word. The server's reading of each corpus file is the fixture table's tree, which Go's reader
+// is held to (`TestParseMatchesMilkdownForFixtures`); a typed block in it is read as the
+// stored-text parse reads one.
+test("each task form fixture's stored reading holds the server's words", () => {
+  expect(TASK_FORM_READINGS.length, "the task form's fixtures in the table").toBe(62);
+  for (const { name, markdown, pm_json } of TASK_FORM_READINGS) {
+    const server = withFenceLines(pm_json, markdown);
+    expect(wordsOfText(markdown), name).toBe(collapsed(wordsOf(server)));
+  }
 });

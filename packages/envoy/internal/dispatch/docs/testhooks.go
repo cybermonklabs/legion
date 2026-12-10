@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,6 +91,214 @@ func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID strin
 		})
 	})
 	return errors.Join(err, writeErr)
+}
+
+var (
+	// ErrSeedTreeRefused refuses the Yjs state SeedStoredVersionForTest is given for a document's
+	// tree: bytes that do not decode, an update that depends on state it does not carry, or a tree
+	// the Proof schema refuses or this build may not create.
+	ErrSeedTreeRefused = errors.New("the seeded tree is refused")
+	// ErrSeedTreeOverContent refuses a tree SeedStoredVersionForTest would write into a document
+	// whose live tree is not empty.
+	ErrSeedTreeOverContent = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
+	// ErrSeedMarkdownUncounted refuses markdown SeedStoredVersionForTest is given whose task items
+	// the reader cannot count (RecordTaskProgressMarkdown): markdown nested past its bounds.
+	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
+	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
+	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
+)
+
+// SeedTaskProgress is what SeedStoredVersionForTest does with the task count of the issue whose
+// primary document the seeded version is of.
+type SeedTaskProgress string
+
+const (
+	// SeedCounted records this build's count of the version's markdown, and its stamp, in the
+	// version's transaction (RecordTaskProgressMarkdown), as issue creation and an upload record
+	// theirs: the mode of the form fixtures.
+	SeedCounted SeedTaskProgress = "counted"
+	// SeedUncounted counts nothing: it clears the issue's three count columns together, as the
+	// migration that added them left every row, and leaves the stamp as it stood, absent or naming
+	// the version an earlier count read (clearSeededTaskProgress). The issue is then drift
+	// (TaskProgressDrift) to this build and to every earlier one, whose reconciliation counts it by
+	// its own rule: the fixture of a row in which a process of an earlier build writes the count.
+	SeedUncounted SeedTaskProgress = "uncounted"
+)
+
+// clearSeededTaskProgress clears the count of the issue whose primary document is $1, its three
+// columns in one update as their constraint holds them (issues_task_progress_complete), and
+// writes no stamp: SeedUncounted's write, after the version's insert. A document that is no
+// issue's primary updates no row.
+const clearSeededTaskProgress = `
+	update issues set tasks_done = null, tasks_total = null, tasks_version = null
+	where key = (select issue_key from artifacts where id = $1 and is_primary)`
+
+// SeedStoredVersionForTest appends to artifactID's history one version whose stored markdown is
+// markdown byte for byte, with no event, as the offline seed (cmd/dispatch-seed) writes a
+// document's versions, and does with the issue's task count what progress says, in the same
+// transaction. No parse a write makes reads markdown, so a test stores the spelling a fixture
+// holds - a CRLF line end, a form the read-back refuses, a control no writer of this build
+// stores - and every route that reads a version reads it as stored. It is mounted only through
+// Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
+// what a writer accepts.
+//
+// Under SeedCounted the count is recorded by RecordTaskProgressMarkdown, after the version's
+// insert, as issue creation and an upload record theirs. Markdown whose task items the reader
+// cannot count at all (nested past its bounds, pmdoc.ErrSchema) is refused,
+// ErrSeedMarkdownUncounted, and the transaction rolls back, so no version stands without the
+// count its markdown gives. With a tree the count is taken once before the tree is written too,
+// since the room stores the tree apart from this transaction and its rollback would not take the
+// tree back. Under SeedUncounted no count is taken at all, before or after the insert: the
+// issue's count is cleared (clearSeededTaskProgress) and its stamp left as it stood, so the
+// version stands uncounted until a reconciliation counts it. Any other progress is
+// ErrSeedTaskProgress.
+//
+// The version carries no render stamp (RenderStamp), so a read of the document's text renders
+// its tree, and it records the head of the stored history it is written at: a settlement owed
+// for updates stored before it finds no content past it and versions none of them over it.
+//
+// tree, where it is not empty, is the whole state of a document a browser wrote, as one Yjs V1
+// update (the corpus's yjs_update_v1_b64), and its tree is written into the document's live tree
+// first, through the room, as InjectEmptiedTaskForTest writes its tree. The update is decoded on a
+// document of its own and read there whole and inside the Proof schema before anything is written
+// (seedTree), or refused, ErrSeedTreeRefused. It is written only into a live tree that holds
+// nothing - no block, or the one empty paragraph a document with no content holds
+// (pmdoc.EmptyDocument) - and ErrSeedTreeOverContent refuses any other rather than merging the
+// two; a closed issue's document, whose room stores no write, is ErrIssueClosed. A refusal stores
+// nothing.
+//
+// The owner's lock (lockArtifactOwner) is taken first and held from before the tree is written
+// until the version commits, so the settlement the room's append of the tree leaves owed, which
+// takes that lock, runs after the version and writes none. The document's lock
+// (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
+// and the head is read under it.
+func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
+	if progress != SeedCounted && progress != SeedUncounted {
+		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
+	}
+	var seed pmdoc.ValidDocument
+	if len(tree) > 0 {
+		if progress == SeedCounted {
+			if _, err := pmdoc.CountTasksMarkdown(markdown); err != nil {
+				return model.Version{}, uncountedSeed(err)
+			}
+		}
+		var err error
+		if seed, err = seedTree(tree); err != nil {
+			return model.Version{}, err
+		}
+	}
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return model.Version{}, fmt.Errorf("begin the seeded version: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	_, open, err := lockArtifactOwner(ctx, tx, artifactID)
+	if err != nil {
+		return model.Version{}, err
+	}
+	if len(tree) > 0 {
+		if !open {
+			return model.Version{}, ErrIssueClosed
+		}
+		if err := s.seedLiveTree(ctx, artifactID, seed); err != nil {
+			return model.Version{}, err
+		}
+	}
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return model.Version{}, err
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{})
+	if err != nil {
+		return model.Version{}, err
+	}
+	switch progress {
+	case SeedCounted:
+		if err := RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown); err != nil {
+			return model.Version{}, uncountedSeed(err)
+		}
+	case SeedUncounted:
+		if err := writeExec(ctx, tx, "clear the seeded issue's task progress", clearSeededTaskProgress, artifactID); err != nil {
+			return model.Version{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.Version{}, fmt.Errorf("commit the seeded version: %w", err)
+	}
+	return version, nil
+}
+
+// uncountedSeed is err, a failure to count a seeded version's task items or to record the count,
+// marked ErrSeedMarkdownUncounted where it is the reader's refusal of the markdown
+// (pmdoc.ErrSchema) rather than a failure of the store or a bug of the reader.
+func uncountedSeed(err error) error {
+	if errors.Is(err, pmdoc.ErrSchema) {
+		return fmt.Errorf("%w: %w", ErrSeedMarkdownUncounted, err)
+	}
+	return err
+}
+
+// seedTree is the tree of update, the whole state of a document a browser wrote: decoded on a
+// document of its own, as a room decodes stored state, and read there inside the Proof schema
+// (pmdoc.ReadUnshared). An update holding structs or deletions that wait on state it does not
+// carry is refused, since the tree read without them is not the tree the browser held.
+func seedTree(update []byte) (pmdoc.ValidDocument, error) {
+	doc := newDocumentCopy()
+	if err := decodeStoredState(doc, update); err != nil {
+		return pmdoc.ValidDocument{}, fmt.Errorf("%w: the Yjs update does not decode: %w", ErrSeedTreeRefused, err)
+	}
+	if parked := doc.PendingStats(); parked.Items > 0 || parked.DeleteRanges > 0 {
+		return pmdoc.ValidDocument{}, fmt.Errorf("%w: the Yjs update depends on state it does not carry (%d structs and %d delete ranges wait on it); send the document's whole state, as Y.encodeStateAsUpdate writes it",
+			ErrSeedTreeRefused, parked.Items, parked.DeleteRanges)
+	}
+	tree, err := pmdoc.ReadUnshared(doc.GetXmlFragment(fragmentName))
+	if err != nil {
+		return pmdoc.ValidDocument{}, fmt.Errorf("%w: the Yjs update's tree is outside the schema: %w", ErrSeedTreeRefused, err)
+	}
+	return tree, nil
+}
+
+// seedLiveTree writes tree into artifactID's live tree through the document's room, loading the
+// room where none is resident, when that tree holds nothing, and waits until the room has stored
+// the update (SeedStoredVersionForTest). The emptiness is read in the transaction that writes, so
+// no edit lands between the two. The caller holds the owner's lock and read the issue's state
+// under it, so the injection carries that mark (withOwnerVerified) and reads the issue through no
+// second pooled connection.
+func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) error {
+	var writeErr error
+	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(transaction *crdt.Transaction) {
+			if len(fragment.Children()) > 0 {
+				live, err := pmdoc.ReadInTransaction(transaction, fragment)
+				if err != nil {
+					writeErr = fmt.Errorf("%w; it does not read: %w", ErrSeedTreeOverContent, err)
+					return
+				}
+				if !pmdoc.EmptyDocument(live) {
+					writeErr = ErrSeedTreeOverContent
+					return
+				}
+			}
+			if err := pmdoc.UpdateDocument(transaction, fragment, tree); err != nil {
+				writeErr = fmt.Errorf("%w: %w", ErrSeedTreeRefused, err)
+			}
+		})
+	})
+	if writeErr != nil {
+		return writeErr
+	}
+	// A tree equal to the empty one the document holds writes nothing.
+	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		return err
+	}
+	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
+		return err
+	}
+	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
+		return err
+	}
+	return s.roomFailure(artifactID)
 }
 
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner

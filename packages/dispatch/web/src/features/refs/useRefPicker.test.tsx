@@ -37,6 +37,7 @@ import {
 } from "./ref-picker";
 import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
+import { COMMENT, formTree } from "./task-form-drawing-fixture";
 import { useRefPicker } from "./useRefPicker";
 
 const now = Date.now();
@@ -1757,4 +1758,81 @@ test("a comment hit's label is the words of its body-mode tree: no comment the b
       )
     ).toEqual(Object.fromEntries(BODY_LABELS))
   );
+});
+
+/** A cut holding two `<!-- -->` nodes: the task form's task, whose comment is the first, then a
+ *  paragraph holding one alone, with no task around it. */
+function formThenPlainComment(): DisplayTree {
+  const form = formTree("task-form-checked-heading");
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  return { ...form, content: [...(form.content as DisplayTree[]), paragraph] };
+}
+
+// A hit's snippet is a cut of its record's text, which can drop the task around a `<!-- -->` or
+// the words after it, so the row draws it with a cut's scope: it reads as nothing exactly the
+// comments the server judged on the whole text to be the task form's
+// (`snippet_tree_task_comments`), and a hit that names none reads every comment as the picker
+// always has, from a tree the row leaves as it was.
+test("an ask hit's row reads as nothing only the comments the server names as the task form's", async () => {
+  const user = userEvent.setup();
+  const form = formTree("task-form-checked-heading");
+  const twice = formThenPlainComment();
+  const before = [structuredClone(form), structuredClone(twice)];
+  const hits = [
+    { snippet_tree: form, snippet_tree_task_comments: [0] },
+    { snippet_tree: form },
+    { snippet_tree: twice, snippet_tree_task_comments: [0] },
+  ].map(
+    (shape, index): SearchResult => ({
+      ...shape,
+      href: `/issues/CORE-2/asks/ask-${index + 1}`,
+      id: `ask-${index + 1}`,
+      kind: "ask",
+      owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+      rank: 0.1 - index / 100,
+      snippet: "- [x] <!-- -->\n  # Heading CHARLIE relay",
+    })
+  );
+  renderHost({ searchAnswer: async () => searchResponse(hits) });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => {
+    const words = hits.map(
+      (hit) =>
+        document.getElementById(hitRowId("ask", hit.href))?.querySelector("span span")?.textContent
+    );
+    expect(words).toEqual([
+      "Heading CHARLIE",
+      `${COMMENT} Heading CHARLIE`,
+      `Heading CHARLIE ${COMMENT}`,
+    ]);
+  });
+  expect([form, twice], "each hit's tree reads as it did before").toEqual(before);
+});
+
+// A block's excerpt is a cut of its record's text whose tree the server reads with the task
+// form's comment already left out where it can tell, so the row draws it with the empty cut
+// (`EMPTY_CUT`): a tree that looks like the task form reads its comment as written,
+// from a tree the row leaves as it was.
+test("a block's row whose excerpt tree looks like the task form reads its comment as written", async () => {
+  const user = userEvent.setup();
+  const page = renderHost();
+  const tree = formTree("task-form-unchecked-quote");
+  const before = structuredClone(tree);
+  const [edge] = blocks.edges ?? [];
+  if (edge === undefined) throw new Error("the fixture holds no block");
+  page.getReferences.mockResolvedValue({
+    ...blocks,
+    edges: [{ ...edge, excerpt: { text: "- [ ] <!-- -->\n  > quoted CHARLIE", text_tree: tree } }],
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => expect(drawnRows()).toContain("Comments: I saw the relay drop one"));
+  await user.click(screen.getByRole("button", { name: "Blocks" }));
+  await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${COMMENT} quoted CHARLIE`));
+  expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
 });

@@ -4,6 +4,7 @@
  *  server migrated and the psql session a worker holds. */
 import { once } from "node:events";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { dateIssueBack, resetDatabase, sqlLiteral, tablesTheResetMisses } from "./seed";
 import { expect, test } from "./test";
@@ -27,6 +28,15 @@ import { expect, test } from "./test";
 // `events` holds, grouped, after each. After the reset the table has to hold no row, since a pair a
 // reset left would stand for a session of an issue the next row writes again under the same key.
 //
+// The row holds the reset to the task counts' rule stamps too (`issue_task_progress_rules`,
+// migration 20261209152803), which no foreign key ties to an issue: before the reset it gives the
+// issue a spec, a count of the spec's version 1 and that count's stamp, and after the reset the
+// table has to hold no row. It then writes the same issue key with the same spec version again,
+// with a count an earlier reading rule took of it and no stamp, and waits for the server's
+// reconciliation, which every e2e server ticks every five seconds (e2e/run-server.sh): the server
+// has to count that version again and stamp it, which it would never do were a stamp the reset
+// left still vouching for the count.
+//
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's four groups (the comment above
 // `tables`, e2e/seed.ts), and the row fails naming each table in none, whether or not it holds a
@@ -46,6 +56,10 @@ import { expect, test } from "./test";
 const key = "hashtext('the abandoned reset of e2e/reset.e2e.ts')";
 const thisDatabase = "(select oid from pg_database where datname = current_database())";
 
+/** The rule the server reads task items by, which each stamp it writes names
+ *  (docs.TaskProgressRule, packages/envoy/internal/dispatch/docs/task_progress.go). */
+const taskProgressRule = "paragraph-task-markers-v1";
+
 const pairsIssue = "RSET-1";
 
 /** The statements that write the issue the pairs are of and its events, in one multi-row insert:
@@ -61,6 +75,25 @@ const pairsStatements = [
     ('${pairsIssue}', 3, 'message.created', '{"kind":"session","id":"reset-row-b"}', '{}', false, now() - interval '1 hour'),
     ('${pairsIssue}', 4, 'message.created', '{"kind":"user","id":"alice"}', '{}', false, now())`,
 ];
+
+/** The statements that give the issue the pairs are of a primary spec whose version 1 holds two
+ *  task items, one of them checked, and store `done` of `total` as the issue's count of that
+ *  version, with no stamp. */
+function taskCountStatements(done: number, total: number): string[] {
+  return [
+    `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+      values ('${pairsIssue}', 'RSET', 'spec', 'spec.md', 'doc', true, '{"kind":"system","id":"e2e-seed"}')`,
+    `insert into artifact_versions (artifact_id, number, markdown, authors)
+      select id, 1, ${sqlLiteral(fixture("tasks").markdown)}, '[]' from artifacts
+        where issue_key = '${pairsIssue}' and is_primary`,
+    `update issues set tasks_done = ${done}, tasks_total = ${total}, tasks_version = 1 where key = '${pairsIssue}'`,
+  ];
+}
+
+/** The issue's stored count and its stamp, as one line. */
+const issueCountAndStamp = `select i.tasks_done || '/' || i.tasks_total || ' at ' || i.tasks_version || ', stamped '
+    || coalesce(r.counted_version || ' ' || r.rule, 'nothing')
+  from issues i left join issue_task_progress_rules r on r.issue_key = i.key where i.key = '${pairsIssue}'`;
 
 /** The pairs `events` holds as the Legion facts read them (legion's `sessionWrote`): the first time
  *  of each (issue, session) pair a session event names. */
@@ -108,6 +141,16 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       await sql("select count(*) from issue_sessions where first_at > now() - interval '12 hours'"),
       "after dateIssueBack, the pairs whose first time is within the 12 hours it moved them out of"
     ).toBe("0");
+    // The issue's spec, a count of its version 1 and that count's stamp, as the server writes them.
+    await sql(
+      ...taskCountStatements(1, 2),
+      `insert into issue_task_progress_rules (issue_key, counted_version, rule)
+        values ('${pairsIssue}', 1, ${sqlLiteral(taskProgressRule)})
+        on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`
+    );
+    expect(await sql(issueCountAndStamp), "before the reset, the issue's count and its stamp").toBe(
+      `1/2 at 1, stamped 1 ${taskProgressRule}`
+    );
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
       .poll(
@@ -178,9 +221,23 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     ).toBe("0");
     await expectPairsOfTheLog("after the reset", "0");
     expect(
+      await sql("select count(*) from issue_task_progress_rules"),
+      "the reset took the task counts' stamps"
+    ).toBe("0");
+    expect(
       await tablesTheResetMisses(),
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"
     ).toEqual([]);
+    // The same issue key and spec version written again, with the count an earlier reading rule
+    // took of that version and no stamp, which the server's next reconciliation tick counts again:
+    // a stamp the reset left would vouch for that count, and the server would leave it standing.
+    await sql(...pairsStatements.slice(0, 2), ...taskCountStatements(2, 3));
+    await expect
+      .poll(() => sql(issueCountAndStamp), {
+        message:
+          "the server counted again, and stamped, the issue key and version the row wrote again after the reset",
+      })
+      .toBe(`1/2 at 1, stamped 1 ${taskProgressRule}`);
   } finally {
     abandoned.kill("SIGTERM");
     // A holder that already exited fired its `exit` before this line, and one that never started

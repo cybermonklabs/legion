@@ -665,7 +665,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 			parameters.stopWordsOnly = !lexemes
 			query.sent = nodes > 0
 		}
-		query.ranksFirst, query.arguments = parameters.ranksFirstAtACut(), searchQueryArguments(parameters)
+		query.ranksFirst, query.arguments = parameters.ranksFirstAtACut(), searchQueryArguments(t.Context(), parameters)
 		queries = append(queries, query)
 	}
 	return queries

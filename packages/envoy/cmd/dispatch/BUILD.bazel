@@ -325,6 +325,7 @@ go_test(
         "twobuild_priority_members_test.go",
         "twobuild_read_token_test.go",
         "twobuild_staged_test.go",
+        "twobuild_task_progress_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
         "typed_document_test.go",

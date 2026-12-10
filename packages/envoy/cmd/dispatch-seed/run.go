@@ -52,8 +52,13 @@ type seedRun struct {
 	// reference_excerpt_owed records them with the statement of the releases between the two
 	// migrations (writeDocument, recordExcerptsBeforeOwed), which writes the freshness and deletes
 	// no owed row, and counts its stale mentions by the rule of a schema with the freshness table
-	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
-	searchItems, excerptFreshness, excerptOwed bool
+	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row. taskProgressRules is whether
+	// it carries issue_task_progress_rules (20261209152803), read the same way: one with the table
+	// records each primary document's count with the server's own writer, which stamps it
+	// (docs.RecordTaskProgressMarkdown), and one without it with the statement of the releases
+	// before it, which writes the three count columns alone (writeDocument,
+	// recordTaskProgressBeforeRules).
+	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -99,6 +104,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
 		return err
 	}
 

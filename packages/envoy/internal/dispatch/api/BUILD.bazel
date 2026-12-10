@@ -37,6 +37,7 @@ go_library(
         "asks.go",
         "authorities_v2.go",
         "block_containers.go",
+        "block_cut_hook.go",
         "block_footnotes.go",
         "block_links.go",
         "body_drain.go",
@@ -93,6 +94,7 @@ go_library(
         "going_items.go",
         "going_routes.go",
         "going_run_header.go",
+        "graph_excerpt_comments.go",
         "graph_reader.go",
         "handler_errors.go",
         "handoff_bodies.go",
@@ -257,6 +259,7 @@ go_library(
         "route_api_v1_artifacts_{id}_versions_{number}+get.go",
         "route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
         "route_api_v1_artifacts_{id}_~test_ask-attributes+get.go",
+        "route_api_v1_artifacts_{id}_~test_block-cut+post.go",
         "route_api_v1_artifacts_{id}_~test_emptied-task+post.go",
         "route_api_v1_artifacts_{id}_~test_hold-persistence+post.go",
         "route_api_v1_artifacts_{id}_~test_live-write-pauses_{point}+delete.go",
@@ -265,6 +268,7 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_newer-content+post.go",
         "route_api_v1_artifacts_{id}_~test_outside-schema+post.go",
         "route_api_v1_artifacts_{id}_~test_room-counters+get.go",
+        "route_api_v1_artifacts_{id}_~test_stored-version+post.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
         "route_api_v1_asks_open+get.go",
@@ -375,6 +379,9 @@ go_library(
         "route_api_v1_issues_{key}_subscribers+get.go",
         "route_api_v1_issues_{key}_subscribers_{session_id}+delete.go",
         "route_api_v1_issues_{key}_summary+get.go",
+        "route_api_v1_issues_~test_task-progress-worker+get.go",
+        "route_api_v1_issues_~test_task-progress-worker_pause+delete.go",
+        "route_api_v1_issues_~test_task-progress-worker_pause+put.go",
         "route_api_v1_lenses+get.go",
         "route_api_v1_limits+get.go",
         "route_api_v1_live_~test_disconnect+post.go",
@@ -669,6 +676,7 @@ go_library(
         "search_coverage.go",
         "search_items.go",
         "search_opened_hits.go",
+        "search_origins.go",
         "search_pipeline.go",
         "search_record.go",
         "search_records_read.go",
@@ -705,6 +713,7 @@ go_library(
         "status_change_refusals.go",
         "steps.go",
         "storable_text.go",
+        "stored_version_hook.go",
         "subscribers.go",
         "suggestion_outcomes.go",
         "suggestions.go",
@@ -961,6 +970,7 @@ go_test(
         "backlink_counts_test.go",
         "base_attribute_cause_test.go",
         "block_containers_test.go",
+        "block_cut_hook_test.go",
         "block_edits_test.go",
         "block_id_bound_test.go",
         "block_id_write_test.go",
@@ -1160,6 +1170,7 @@ go_test(
         "going_withdrawn_test.go",
         "golden_delivery_test.go",
         "gone_subtree_test.go",
+        "graph_excerpt_comments_test.go",
         "graph_node_kinds_test.go",
         "growth_test.go",
         "handler_errors_test.go",
@@ -1623,6 +1634,8 @@ go_test(
         "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
+        "search_task_comments_test.go",
+        "search_task_origins_test.go",
         "search_test.go",
         "search_text_versions_oracle_test.go",
         "search_text_versions_r2_test.go",
@@ -1675,6 +1688,7 @@ go_test(
         "store_tuples_test.go",
         "store_writer_lock_steps_test.go",
         "stored_tree_reads_test.go",
+        "stored_version_hook_test.go",
         "subscribers_forms_test.go",
         "subscribers_subject_test.go",
         "subscribers_test.go",
@@ -1682,6 +1696,7 @@ go_test(
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
         "sweep_runners_test.go",
+        "task_progress_worker_hooks_test.go",
         "test_hooks_fanout_test.go",
         "test_model_test.go",
         "test_server_release_test.go",
@@ -2127,12 +2142,16 @@ go_test_part(
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
 # row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
-# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), and the text
-# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
+# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the text
+# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it,
+# and the search-origin cases the task-comment drawing rows read (e2e/task-drawing/fixtures.ts).
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = glob(["testdata/status-change/*.json"]) + [
+    srcs = glob([
+        "testdata/search_task_origins/**",
+        "testdata/status-change/*.json",
+    ]) + [
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],
@@ -2147,6 +2166,14 @@ filegroup(
     name = "reads_envoy_client",
     srcs = glob(["testdata/**"]),
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# Search's pinned PostgreSQL sources and records are shared by the pmdoc origin invariant.
+# keep
+filegroup(
+    name = "search_origin_baselines",
+    srcs = glob(["testdata/search_task_origins/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
 # The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,

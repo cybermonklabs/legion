@@ -12,7 +12,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import {
   agentMessagesQuery,
@@ -83,6 +82,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -196,6 +196,7 @@ function AgentExchangeReply({
         >
           <div className={textPrimaryOnCanvas}>
             <PostBody
+              taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
@@ -281,6 +282,7 @@ function AgentTargetedMessage({
           >
             <div className={textPrimaryOnCanvas}>
               <PostBody
+                taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read.message)}
                 markdown={read.message.body}
                 source={textSourceOf("message", read.message.id, read.message.issue_key)}

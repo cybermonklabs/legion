@@ -1,0 +1,2066 @@
+{
+  "schema": "pmdoc/task-form-paste/v1",
+  "fixtures": [
+    {
+      "name": "task-after-empty-blank-line",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-box-only",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-browser-code",
+      "differences": [
+        {
+          "transform": "withHardBreaks",
+          "path": "content.1.content.1.attrs.isInline",
+          "before": true,
+          "after": false
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.1.content.0.text",
+          "before": "[x]   ```",
+          "after": "[x] ```"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.2.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "task-after-empty-browser-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.1.content.0.text",
+          "before": "[x]   # Heading CHARLIE",
+          "after": "[x] # Heading CHARLIE"
+        }
+      ]
+    },
+    {
+      "name": "task-after-empty-browser-table",
+      "differences": [
+        {
+          "transform": "withHardBreaks",
+          "path": "content.1.content.1.attrs.isInline",
+          "before": true,
+          "after": false
+        },
+        {
+          "transform": "withHardBreaks",
+          "path": "content.1.content.3.attrs.isInline",
+          "before": true,
+          "after": false
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.1.content.0.text",
+          "before": "[ ]   | a       | b |",
+          "after": "[ ] | a | b |"
+        }
+      ]
+    },
+    {
+      "name": "task-after-empty-escaped",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-full-item",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-in-quote",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content",
+          "before": [
+            {
+              "type": "blockquote",
+              "attrs": {
+                "blockId": null
+              },
+              "content": [
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false,
+                    "blockId": null
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": null
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x] words"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "after": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "(the editor's own)"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "(the editor's own)"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "(the editor's own)"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "(the editor's own)"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "[x] words"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "task-after-empty-link",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-ordered",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-after-empty-paragraph",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-second-item",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-tab",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.1.content.0.text",
+          "before": "[x]\twords",
+          "after": "[x] words"
+        }
+      ]
+    },
+    {
+      "name": "task-after-empty-unchecked",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-upper",
+      "differences": []
+    },
+    {
+      "name": "task-after-empty-words",
+      "differences": []
+    },
+    {
+      "name": "task-before-ask-reconciliation-control",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.state",
+          "before": "open",
+          "after": null
+        }
+      ]
+    },
+    {
+      "name": "task-emptied-browser",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.1.content.0.text",
+          "before": "[x]   # Heading CHARLIE",
+          "after": "[x] # Heading CHARLIE"
+        }
+      ]
+    },
+    {
+      "name": "task-emptied-go",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-eof-both-nl",
+      "differences": []
+    },
+    {
+      "name": "task-eof-both",
+      "differences": []
+    },
+    {
+      "name": "task-eof-space-nl",
+      "differences": []
+    },
+    {
+      "name": "task-eof-space",
+      "differences": []
+    },
+    {
+      "name": "task-eof-tab-nl",
+      "differences": []
+    },
+    {
+      "name": "task-eof-tab",
+      "differences": []
+    },
+    {
+      "name": "task-escaped-box",
+      "differences": []
+    },
+    {
+      "name": "task-form-blank-empty-first-item-checked",
+      "differences": []
+    },
+    {
+      "name": "task-form-blank-empty-first-item-then-words-checked",
+      "differences": []
+    },
+    {
+      "name": "task-form-blank-empty-first-item-then-words-unchecked",
+      "differences": []
+    },
+    {
+      "name": "task-form-blank-empty-first-item-unchecked",
+      "differences": []
+    },
+    {
+      "name": "task-form-blank-empty-ordered-first-item-checked",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.1.attrs.label",
+          "before": "•",
+          "after": "2."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.1.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-blank-ordered-start-2-checked",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "2."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-blank-ordered-start-2-unchecked",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "2."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-checked-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "task-form-checked-callout",
+      "differences": []
+    },
+    {
+      "name": "task-form-checked-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "task-form-checked-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "task-form-checked-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-checked-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-checked-quote",
+      "differences": []
+    },
+    {
+      "name": "task-form-checked-rule",
+      "differences": []
+    },
+    {
+      "name": "task-form-checked-table",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.1.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.1.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        }
+      ]
+    },
+    {
+      "name": "task-form-in-callout",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-in-footnote-definition",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0",
+          "before": {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "n",
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": false,
+                  "blockId": null
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "label": "•",
+                      "listType": "bullet",
+                      "spread": false,
+                      "checked": true,
+                      "blockId": null
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<!-- -->",
+                              "blockId": null
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "heading",
+                        "attrs": {
+                          "id": "h",
+                          "level": 1,
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "after": {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "(the editor's own)"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": true,
+                  "blockId": "(the editor's own)"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "h",
+                      "level": 1,
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "h"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task-form-in-quote",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0",
+          "before": {
+            "type": "blockquote",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": false,
+                  "blockId": null
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "label": "•",
+                      "listType": "bullet",
+                      "spread": false,
+                      "checked": true,
+                      "blockId": null
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<!-- -->",
+                              "blockId": null
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "heading",
+                        "attrs": {
+                          "id": "h",
+                          "level": 1,
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "after": {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "(the editor's own)"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": true,
+                  "blockId": "(the editor's own)"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "h",
+                      "level": 1,
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "h"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task-form-nested-task-checked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-nested-task-unchecked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-nested",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-no-block",
+      "differences": []
+    },
+    {
+      "name": "task-form-noblank-empty-first-item-checked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[x]"
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-empty-first-item-then-words-checked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[x]"
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-empty-first-item-then-words-unchecked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[-]"
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-empty-first-item-unchecked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[-]"
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-empty-ordered-first-item-checked",
+      "differences": [
+        {
+          "transform": "withHardBreaks",
+          "path": "content.0.content.0.content.0.content.1.attrs.isInline",
+          "before": true,
+          "after": false
+        },
+        {
+          "transform": "withHardBreaks",
+          "path": "content.0.content.0.content.0.content.3.attrs.isInline",
+          "before": true,
+          "after": false
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-nested-task-checked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-nested-task-unchecked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-ordered-start-2-checked",
+      "differences": [
+        {
+          "transform": "withHardBreaks",
+          "path": "content.0.content.0.content.0.content.1.attrs.isInline",
+          "before": true,
+          "after": false
+        }
+      ]
+    },
+    {
+      "name": "task-form-noblank-ordered-start-2-unchecked",
+      "differences": [
+        {
+          "transform": "withHardBreaks",
+          "path": "content.0.content.0.content.0.content.1.attrs.isInline",
+          "before": true,
+          "after": false
+        }
+      ]
+    },
+    {
+      "name": "task-form-ordered-paren",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-second-item",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.1.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-spread",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-tab",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-two-blocks",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-typed-ask",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.state",
+          "before": "open",
+          "after": null
+        }
+      ]
+    },
+    {
+      "name": "task-form-typed-check",
+      "differences": []
+    },
+    {
+      "name": "task-form-typed-decision",
+      "differences": []
+    },
+    {
+      "name": "task-form-typed-plan_task",
+      "differences": []
+    },
+    {
+      "name": "task-form-typed-requirement",
+      "differences": []
+    },
+    {
+      "name": "task-form-unchecked-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "task-form-unchecked-callout",
+      "differences": []
+    },
+    {
+      "name": "task-form-unchecked-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "task-form-unchecked-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "task-form-unchecked-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-unchecked-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-unchecked-quote",
+      "differences": []
+    },
+    {
+      "name": "task-form-unchecked-rule",
+      "differences": []
+    },
+    {
+      "name": "task-form-unchecked-table",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.1.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.1.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        }
+      ]
+    },
+    {
+      "name": "task-form-upper-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "task-form-upper-callout",
+      "differences": []
+    },
+    {
+      "name": "task-form-upper-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "task-form-upper-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "task-form-upper-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-form-upper-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-form-upper-quote",
+      "differences": []
+    },
+    {
+      "name": "task-form-upper-rule",
+      "differences": []
+    },
+    {
+      "name": "task-form-upper-table",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.1.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.1.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        }
+      ]
+    },
+    {
+      "name": "task-heading-box-atx-comment",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[x]"
+        }
+      ]
+    },
+    {
+      "name": "task-heading-box-atx",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[x]-words"
+        }
+      ]
+    },
+    {
+      "name": "task-heading-box-setext-equals",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[x]-words"
+        }
+      ]
+    },
+    {
+      "name": "task-heading-box-setext",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "[x]-words"
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-browser",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-go",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-markers",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.11.content.0.content.0.content.0.text",
+          "before": "\tb",
+          "after": "b"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.13.content.0.content.0.content.0.text",
+          "before": " b",
+          "after": "b"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.27.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.27.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "container-callout",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "container-footnote-definition",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0",
+          "before": {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "n",
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": false,
+                  "blockId": null
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "label": "•",
+                      "listType": "bullet",
+                      "spread": false,
+                      "checked": null,
+                      "blockId": null
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "[x]"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<!-- -->",
+                              "blockId": null
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "heading",
+                        "attrs": {
+                          "id": "h",
+                          "level": 1,
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "after": {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "(the editor's own)"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "(the editor's own)"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "h",
+                      "level": 1,
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "h"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "container-nested",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "container-ordered-paren",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "container-ordered-wide",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.label",
+          "before": "•",
+          "after": "10."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "container-plus",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "container-quote",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0",
+          "before": {
+            "type": "blockquote",
+            "attrs": {
+              "blockId": null
+            },
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": false,
+                  "blockId": null
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "label": "•",
+                      "listType": "bullet",
+                      "spread": false,
+                      "checked": null,
+                      "blockId": null
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "[x]"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<!-- -->",
+                              "blockId": null
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "heading",
+                        "attrs": {
+                          "id": "h",
+                          "level": 1,
+                          "blockId": null
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "after": {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "(the editor's own)"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "(the editor's own)"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[x]"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "h",
+                      "level": 1,
+                      "blockId": "(the editor's own)"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "h"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "container-second-item",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.1.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "container-tab",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-later-checked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-later-unchecked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-plain-item",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-plain-paragraph",
+      "differences": []
+    },
+    {
+      "name": "inline-escaped-box",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "inline-two-spaces",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.0.content",
+          "before": [
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<!-- -->",
+                "blockId": null
+              }
+            }
+          ],
+          "after": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<!-- -->",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "near-blank-before-comment",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "near-box-with-words",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "near-comment-with-text",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "near-escaped-box",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "near-legion-marker",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "near-list-separator",
+      "differences": []
+    },
+    {
+      "name": "near-no-block",
+      "differences": []
+    },
+    {
+      "name": "near-paragraph-after",
+      "differences": []
+    },
+    {
+      "name": "next-line-checked-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "next-line-checked-callout",
+      "differences": []
+    },
+    {
+      "name": "next-line-checked-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "next-line-checked-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "next-line-checked-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "next-line-checked-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.2.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.2.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "next-line-checked-quote",
+      "differences": []
+    },
+    {
+      "name": "next-line-checked-rule",
+      "differences": []
+    },
+    {
+      "name": "next-line-checked-table",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.0.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.0.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.1.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.1.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        }
+      ]
+    },
+    {
+      "name": "next-line-unchecked-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "next-line-unchecked-callout",
+      "differences": []
+    },
+    {
+      "name": "next-line-unchecked-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "next-line-unchecked-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "next-line-unchecked-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "next-line-unchecked-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.2.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.2.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "next-line-unchecked-quote",
+      "differences": []
+    },
+    {
+      "name": "next-line-unchecked-rule",
+      "differences": []
+    },
+    {
+      "name": "next-line-unchecked-table",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.0.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.0.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.1.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.1.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        }
+      ]
+    },
+    {
+      "name": "next-line-upper-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "next-line-upper-callout",
+      "differences": []
+    },
+    {
+      "name": "next-line-upper-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "next-line-upper-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "next-line-upper-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "next-line-upper-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.2.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.2.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "next-line-upper-quote",
+      "differences": []
+    },
+    {
+      "name": "next-line-upper-rule",
+      "differences": []
+    },
+    {
+      "name": "next-line-upper-table",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.0.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.0.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.1.content.0.attrs.alignment",
+          "before": null,
+          "after": "left"
+        },
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.content.1.content.1.attrs.alignment",
+          "before": null,
+          "after": "left"
+        }
+      ]
+    },
+    {
+      "name": "plan-role-outside-task",
+      "refused": "Error: this editor cannot create typed block \"plan_role\" yet",
+      "unchanged": true
+    },
+    {
+      "name": "spread-after-comment",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "spread-two-blocks",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "h"
+        }
+      ]
+    },
+    {
+      "name": "task-form-typed-plan_role",
+      "refused": "Error: this editor cannot create typed block \"plan_role\" yet",
+      "unchanged": true
+    }
+  ]
+}

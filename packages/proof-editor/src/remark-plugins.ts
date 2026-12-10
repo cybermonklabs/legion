@@ -13,6 +13,9 @@
  * Where each plugin stands is load-bearing; the module of each says why:
  * - `remarkKeepAddressesWhole` right after remark-gfm, whose two readers of bare addresses may
  *   start an email or a URL inside a `dispatch://` address (./whole-addresses.ts);
+ * - `remarkTaskCheckOutsideItem` after remark-gfm, whose task box handlers of the compiler it
+ *   replaces, since a later extension's handlers stand over an earlier one's
+ *   (./task-check-outside-item.ts);
  * - `remarkStrictHtmlFlow` with the other syntax extensions, so a complete HTML tag opens no
  *   block while it interrupts a paragraph (./html-blocks.ts);
  * - the mark plugins before `remarkHtmlBlockParagraphs`, since a record mark covering whole
@@ -49,6 +52,7 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
+import { remarkTaskCheckOutsideItem } from "./task-check-outside-item.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
@@ -227,6 +231,7 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
+  { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   // The writer's escape of a paragraph's or a heading's line that a reader would refuse as a
   // directive. It reads nothing (./directive-like-lines.ts).

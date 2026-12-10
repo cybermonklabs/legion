@@ -2,6 +2,7 @@
 // at two checkouts, and each block whose writing changed between them, classified.
 //
 //   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
+//                                  [--report <file>]
 //
 // Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
 // dependencies installed (`bun install`); Go must be on PATH.
@@ -48,6 +49,21 @@
 // It prints one line per differing block, then a count per writer and class. When any block is
 // other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
 // block whose writing changed in the shape's class, and it exits 0.
+//
+// With --report <file>, it also writes to that file one JSON document of every writing it
+// compared: `base`, `head` and `fixtures`, the paths of the two checkouts and of the fixtures
+// file, then `entries`, for each entry, for each writer in the order above, its whole document
+// and then each of its blocks. An entry holds the entry's name (`fixture`), the `writer`, the
+// unit (`block`: the block's index, or "whole"), each side's writing (`base`, `head`: the
+// Markdown written, `markdown`, or the writer's refusal, `refused`, with that text's length in
+// UTF-8 bytes, `utf8_length`, and its SHA-256 in hex, `sha256`) and the `verdict`: `equal`,
+// `refused at both` (the same refusal at base and head), or `differs` with its `class`. An entry
+// that differs and holds the shape also holds the writings of its neutralized copy
+// (`neutralized`), which its class rests on. The report holds what the printed lines leave out:
+// the units written alike at both, and each whole document whose difference passes; the printed
+// count of refusals at both counts blocks alone. The printed lines, the counts and the exit status
+// are the same with --report as without it.
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -68,9 +84,14 @@ import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
 
 const usage =
-  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
+  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>] [--report <file>]";
 const { values } = parseScriptArgs(usage, {
-  options: { base: { type: "string" }, head: { type: "string" }, fixtures: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    head: { type: "string" },
+    fixtures: { type: "string" },
+    report: { type: "string" },
+  },
   allowPositionals: false,
 });
 if (values.base === undefined || values.head === undefined) {
@@ -513,6 +534,11 @@ const counts = Object.fromEntries(
 ) as Record<Writer, Record<Class, number>>;
 // Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
+/** What one writer's writings of one unit at base and head came to: the same Markdown, the same
+ *  refusal, or a difference and its class. The report holds it as it stands. */
+type Verdict = { verdict: "equal" | "refused at both" } | { verdict: "differs"; class: Class };
+// Each writer's verdict on each unit, by the unit's index in `units`.
+const verdicts: Record<Writer, Verdict[]> = { go: [], headless: [], live: [] };
 const failures: string[] = [];
 // Each block the shape's class edits, with the writers that edit it, in the order listed.
 const edits = new Map<string, Writer[]>();
@@ -524,7 +550,9 @@ for (const writer of writers) {
   const { base, head } = renderings[writer];
   for (const [index, unit] of blocksFirst) {
     if (show(base[index]) === show(head[index])) {
-      if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
+      const refused = "error" in base[index];
+      verdicts[writer][index] = { verdict: refused ? "refused at both" : "equal" };
+      if (refused && unit.block !== "whole") refusedByBoth[writer]++;
       continue;
     }
     const { neutral } = unit;
@@ -533,6 +561,7 @@ for (const writer of writers) {
       head[index],
       neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] }
     );
+    verdicts[writer][index] = { verdict: "differs", class: kind };
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer][kind]++;
@@ -550,6 +579,55 @@ for (const writer of writers) {
       edits.set(key, [...(edits.get(key) ?? []), writer]);
     }
   }
+}
+
+/** One side's writing as the report holds it: the Markdown written or the writer's refusal, with
+ *  that text's length in UTF-8 bytes and its SHA-256 in hex. */
+function reportedWriting(rendering: Rendering) {
+  const text = "error" in rendering ? rendering.error : rendering.markdown;
+  const bytes = Buffer.from(text);
+  return {
+    ...("error" in rendering ? { refused: text } : { markdown: text }),
+    utf8_length: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+}
+
+if (values.report !== undefined) {
+  const reportPath = resolve(values.report);
+  // Each entry's units, which stand together in `units`, its whole document first.
+  const entryUnits: number[][] = [];
+  for (const [index, unit] of units.entries()) {
+    if (unit.block === "whole") entryUnits.push([]);
+    entryUnits[entryUnits.length - 1].push(index);
+  }
+  const entries = entryUnits.flatMap((indexes) =>
+    writers.flatMap((writer) => {
+      const { base, head } = renderings[writer];
+      const writings = (index: number) => ({
+        base: reportedWriting(base[index]),
+        head: reportedWriting(head[index]),
+      });
+      return indexes.map((index) => {
+        const { entry, block, neutral } = units[index];
+        const verdict = verdicts[writer][index];
+        return {
+          fixture: entry,
+          writer,
+          block,
+          ...writings(index),
+          ...verdict,
+          // A unit that differs and holds the shape was classified by its neutralized copy.
+          ...(verdict.verdict === "differs" && neutral !== undefined
+            ? { neutralized: writings(neutral) }
+            : {}),
+        };
+      });
+    })
+  );
+  const report = { base: checkouts.base, head: checkouts.head, fixtures: fixturesPath, entries };
+  writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  console.error(`report: ${entries.length} writings in ${reportPath}`);
 }
 
 const blocks = units.length - fixtures.length;

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-
 import { apiErrorMessage } from "../../api/client";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -11,6 +10,7 @@ import {
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
@@ -40,7 +40,11 @@ export function PendingSendTurn({
         className={`max-w-[80%] rounded-xl px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
         <PendingSendLabel />
-        <MarkdownBody markdown={held.draft.draft.body} surface="agent-held-send" />
+        <MarkdownBody
+          markdown={held.draft.draft.body}
+          surface="agent-held-send"
+          taskComments={WHOLE_TEXT}
+        />
       </div>
       <PendingSendStatus held={held} sends={sends} />
     </div>

@@ -97,6 +97,9 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/artifacts/{id}/_test/outside-schema` writes the crafted malformed document e2e uses;
   `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
   `POST /api/v1/artifacts/{id}/_test/emptied-task` appends, with no editor, a task item whose first paragraph is empty and that holds a list, as a document already stored holds one;
+  `POST /api/v1/artifacts/{id}/_test/stored-version` `{markdown, yjs_update_v1_b64, task_progress}` appends, with no event, a version whose stored markdown is `markdown` byte for byte and records the issue's task count from it, or with `task_progress` `uncounted` clears that count and leaves its stamp, after seeding the tree of a browser's whole Yjs state, when given, into the document's empty live tree;
+  `POST /api/v1/artifacts/{id}/_test/block-cut` `{block_id, excerpt, text, text_gone}` sets, with no event, the cut a reference read shows for one block of the document to `excerpt` byte for byte, with `text` as the block's text and its sum, or with every text recorded of the block deleted;
+  `GET /api/v1/issues/_test/task-progress-worker` reads what this process's task progress worker has done, and `PUT` and `DELETE` of `/api/v1/issues/_test/task-progress-worker/pause` pause it once its round has ended and let it go again;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
@@ -2062,6 +2065,10 @@ a database holding `search_term_totals.snapshot` (migration `20261101182515_sear
 a database migrated from an older commit, which is what `--no-migrate` seeds for the "before" side of a two-commit measurement, is built by that release's four statements, which write `items` and `refreshed_at` alone.
 Either way the step fails the command when it built fewer projects than the seed wrote.
 
+The task counts are written the same way, by the statement the database's own schema carries, read once from the catalogue (`schemaCarriesTable`):
+a database holding `issue_task_progress_rules` (migration `20261209152803`) has each primary document's count recorded by the server's own writer (`docs.RecordTaskProgressMarkdown`), which stamps the count with the version it read and this build's rule, so the server's reconciliation counts no seeded issue again;
+a database migrated from an older commit has the count read by the same reader (`pmdoc.CountTasksMarkdown`) and written to `tasks_done`, `tasks_total` and `tasks_version` alone, at the document's latest version, as that release's writer wrote it (`recordTaskProgressBeforeRules` in `cmd/dispatch-seed`).
+
 The seed also delivers the words of a person to agent sessions, so the agents' answers read (`GET /api/v1/agents/{session_id}/answers`, `sessionanswers.List`) has items to list.
 A delivery is an event of one of the five types that this read lists: `ask.answered`, `comment.created`, `message.created`, `message.answered`, and `ask.resolved` for a decline.
 The seed's person writes each delivery, on the comment, message or ask that it carries, at the time of that item.
@@ -3126,12 +3133,8 @@ A process that finds it held tries again
   Only the process whose embedder has the active identity drops or re-admits anything;
   a process whose identity is not active sends no canary and looks again on the timer, since the identity it is configured with becomes active once no live process carries the one before it.
 
-- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts every issue whose stored task count is not its latest version's.
-  Every version write records its count in its own transaction, so nothing makes new drift while the process runs but a row another writer held during the pass:
-  those are retried up to six more passes, the first a second later and doubling to at most a minute, and drift left after them is logged at WARN and left to the next start.
-
 **Timers that stay**, because nothing announces what they would miss
-— a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes:
+— a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes, a task count an earlier build wrote with no event:
 
 - The delivery reconcile (`delivery.ReconcileInterval`) and the architecture import (`architecture.SyncInterval`) run every 5 minutes through `duty.RunJittered`, the first pass after a random delay within one interval.
   The webhook redelivery sweep (Webhook redelivery, above; `redeliver.Interval`) runs every 2 minutes, its first sweep at start.
@@ -3177,6 +3180,15 @@ A process that finds it held tries again
 - The deploy fan-out (`delivery.RunDeployFanOut`) appends the `deploy.recorded` events each recorded deploy owes (`deploys.fanned_out_at` null): every new deploy a route records (`delivery.RecordDeploy`), a config-only roll at a new generation included, and each deploy `delivery.RecordProductionDeploys` records whose commit is not its program's current deploy's, outside the repository's first such pass.
   It runs a pass at start, when `dispatch_deploy_fan_out` says a deploy write that owes events committed, and every minute (`delivery.DeployFanOutScan`), so a deploy whose notification reached no listening process still reaches its issues.
   It takes no lease: each transaction takes the oldest deploy that owes events `for no key update skip locked`, so two processes never announce one deploy, and announces it on the next 50 issues after its cursor (`delivery.DeployFanOutBatch`), which one statement reads and filters by repository, under those issues' owner locks, and moves the cursor in the same transaction.
+
+- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts again every issue whose stored task count is not this build's count of its spec's latest version (`docs.TaskProgressDrift`): one that names an older version, or none, and one that no row of `issue_task_progress_rules` (migration `20261209152803`) stamps with its `tasks_version` and the rule this build reads tasks by (`docs.TaskProgressRule`), whatever version it names.
+  Every version write of this build records its count and the stamp in one statement of its own transaction, so the counts it drifts on are those an earlier build wrote, which stamp nothing, and those read by an earlier rule.
+  It runs a round at start and every minute (`docs.taskProgressMaintenance`), and on no event: each round evaluates the drift predicate over every issue, so an event wake would repeat that read for each commit, and the minute still finds within a minute the counts no writer of this build stamps, an earlier build's late count during a rollout, its boot pass and the offline seed among them.
+  A round is a pass and, while drift it could not lock or record remains, up to six more passes, the first a second later and doubling to at most a minute; drift left after them is logged at WARN and left to the next tick.
+  Under `DISPATCH_TEST_HOOKS=1` a test process can tick it more often (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`), and pause it, resume it and read what it has done through `/api/v1/issues/_test/task-progress-worker` (Routes, below); a deployment does none of these, and its loop ticks every minute.
+  It takes no lease, since a process of an earlier build could hold a shared lease without doing this work: each batch of at most 50 issues reads them in a short transaction of its own, counts them with no transaction open, and writes the counts and stamps of the issues whose owner lock it takes without waiting (`store.TryLockOwners`) and whose version has not moved, in a second short transaction.
+  Each of those transactions sets, in the one query that begins it, a `transaction_timeout` of 4 s, a `statement_timeout` of 1 s, a `lock_timeout` of 200 ms and an `idle_in_transaction_session_timeout` of 500 ms, under a client deadline of 4 s; a batch one of them ends writes nothing, and the next tries half as many issues, down to one.
+  No bound ends a commit whose flush the storage holds, which holds any write transaction of the server.
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and takes up the open pull request heads an event moved since a pass last looked (`pull_request_heads.ci_read_sha`), the newest event first, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not: it stamps a head whose CI record the listener's webhooks made, and reads from GitHub a head with no record, recording every check run, finished or not, every completed check suite, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
   It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub for heads.
@@ -7509,7 +7521,7 @@ An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`.
 
-- `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
+- `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`, `/results/*/snippet_tree_task_comments`.
 
 The reasons, which `asof.AbsentFields` gives for each member:
 
@@ -7542,7 +7554,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
 
 - The restore of a decided ask's wording (`docs.Service.RestoreDecidedWordings`) writes its question, options, `multiple` and urgency with no event.
   So these four are left out at a cut where the wording of the ask's newest event at the cut is not the wording just after it by the record: the previous wording of its next edit, the wording of its next other event, or the row's (`asof.AsksWordingUnknownStatement`).
-  So is each member that an answer draws from that wording: the question's tree, which an answer carries for a request that sends `Dispatch-Trees: 1` (the trees of the options go out with the options), the question of the ask that an agent's answer is on, and the snippet of an ask hit of a search, with its tree.
+  So is each member that an answer draws from that wording: the question's tree, which an answer carries for a request that sends `Dispatch-Trees: 1` (the trees of the options go out with the options), the question of the ask that an agent's answer is on, and the snippet of an ask hit of a search, with its tree and the tree's task comments.
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
@@ -7612,7 +7624,7 @@ Every meaning leg but the document leg tests whether the reader may see a window
 Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
 A post deleted after the cut gives no hit and no snippet.
 An ask whose wording at the cut no record gives, because a restore of its decided wording changed it with no event (above), is found by the keyword leg by the wording of its newest event at the cut.
-Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
+Its hit leaves out its `snippet`, and its `snippet_tree` and `snippet_tree_task_comments` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
 A search at a cut does not broaden a query that matches nothing, because the term statistics count only the present text.
 Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
@@ -8103,6 +8115,21 @@ Each item below names a path with its method and identity, then its purpose.
 
   Append, with no editor, a task item whose first paragraph is empty and that holds a list, `B` under it, as a document already stored holds one (the emptied-task browser test); not mounted otherwise.
 
+- `/api/v1/artifacts/{id}/_test/stored-version` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Take `{"markdown": "<text>", "yjs_update_v1_b64": "<base64>", "task_progress": "counted" | "uncounted"}` and append, with no event, a version whose stored markdown is `markdown` byte for byte; with `yjs_update_v1_b64`, a browser's whole Yjs state of the document, first write its tree, read inside the schema, into the document's live tree, which must hold nothing.
+  With `task_progress` `counted`, the default where it is absent, it records the issue's task count from the markdown, and its stamp, in the same transaction; with `uncounted` it counts nothing, before or after the insert, and clears the issue's three count columns together, leaving its row of `issue_task_progress_rules` as it stood, so the version stands uncounted until a reconciliation, of this build or of an earlier one, counts it by its own rule (`docs.SeedUncounted`).
+  `200 {"version": {...}}`, `400 INVALID_BODY` for markdown whose task items the reader cannot count (nested past its bounds) where the hook counts them, for another `task_progress`, and for a tree that does not decode, depends on state it does not carry, or is outside the schema, and `409 PRECONDITION_FAILED` for a document whose live tree holds anything; a refusal stores nothing.
+  A fixture writer: what it stores says nothing of what a writer accepts.
+  Not mounted otherwise.
+
+- `/api/v1/artifacts/{id}/_test/block-cut` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Take `{"block_id": "<id>", "excerpt": "<cut>"}`, `{"block_id": "<id>", "excerpt": "<cut>", "text": "<text>"}` or `{"block_id": "<id>", "excerpt": "<cut>", "text_gone": true}` and set, with no event and no version, the cut a reference read shows for that block of the document's latest indexed version to `excerpt` byte for byte; with `text`, the block's text the cut was made from, write it in place of the block's latest recorded text and its SHA-256 as the block's `text_sha256`; with `text_gone`, delete every text recorded of the block.
+  `200 {"block_id": "<id>", "text_sha256": "<hex>"}`, `404 TARGET_NOT_FOUND` (`BLOCK_NOT_FOUND` at `/api/v2`) for a block the document's index holds no row of, and `400 INVALID_BODY` for a body with no `block_id` or no `excerpt`, or with `text` beside `text_gone`, and for a `text` where no text of the block is recorded, as after `text_gone`; a refusal stores nothing.
+  A fixture writer: a cut that is no prefix of its block's text, and a block with no text, are states no writer of the index stores, which the reference graph's read of a task-form comment answers all the same.
+  Not mounted otherwise.
+
 - `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   What this process did with the document since the process started, and what its room holds now:
@@ -8166,6 +8193,26 @@ Each item below names a path with its method and identity, then its purpose.
   `{"queued": [{subject, dedupe_key, event_id, source, payload_summary, payload, urgency}]}`.
   A process with `DISPATCH_NATS_DISABLED=1` keeps them in its own memory, where this route reads them.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
+  Not mounted otherwise.
+
+- `/api/v1/issues/_test/task-progress-worker` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  What this process's task progress worker (`docs.Service.RunTaskProgressReconciliation`) has done since the process started:
+  `{"boot_done": bool, "pause": "running" | "pausing" | "paused", "rounds": n, "last_round": {"number": n, "cause": "boot" | "maintenance", "drift_left": bool} | null, "maintenance": "<Go duration>"}` - whether its boot round has ended, where a pause of it stands (`pausing` while a pause is asked and its round has not ended), how many rounds it has ended, the last of them with what started it and whether it gave up with drift left, and the period of its maintenance tick (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`).
+  It reads the process the call reached, not every process, and `404 TEST_HOOKS_OFF` where the document service carries no test hooks.
+  Not mounted otherwise.
+
+- `/api/v1/issues/_test/task-progress-worker/pause` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Pause the task progress worker of the process the call reached, and answer its state, as the GET above answers it, once the worker holds at rest under the pause: after the round it ran as the pause was asked has ended, the boot round included, with no transaction and no owner lock of its own open.
+  A held worker runs no round, whatever ticks arrive, until the pause ends; the call waits for the worker as long as the request lasts, and a request that ends first withdraws the pause.
+  `409 PAUSE_ARMED` when a pause is asked or held already, `404 PAUSE_NOT_ARMED` when a resume withdrew this pause before the worker came to rest under it.
+  Not mounted otherwise.
+
+- `/api/v1/issues/_test/task-progress-worker/pause` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  End the pause of the task progress worker of the process the call reached, and answer its state: a held worker goes back to its wait for its tick, and the resume runs no round, so its next round is the one the next tick starts; a pause it had not come to rest under is withdrawn.
+  `404 PAUSE_NOT_ARMED` when no pause is asked or held.
   Not mounted otherwise.
 
 - `/ws/live` (GET; cookie, trusted header, or bearer)
@@ -11272,6 +11319,17 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+The task progress rollout rows (`cmd/dispatch/twobuild_task_progress_test.go`, tag `taskprogressroll`) run this checkout's own commit, built and stamped by `build-dispatch-build.sh`, beside the build of `main` at `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, whose reader counted a box that opens a heading as a task, and no other: each fails a `DISPATCH_PREVIOUS_BUILD` of another commit and a `DISPATCH_CURRENT_BUILD` that is not of the commit `git rev-parse HEAD` names.
+They share the two-build suite's harness, `twobuild_harness_test.go`, which carries no tag so that either tag builds it, and are left out of the two-build lane by their own tag; they drive the head's task progress worker through its test hooks (Routes, `/api/v1/issues/_test/task-progress-worker`).
+
+```sh
+bash scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/dispatch-pinned"
+bash scripts/build-dispatch-build.sh --commit "$(git rev-parse HEAD)" --out "$TMPDIR/dispatch-head"
+DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-pinned" DISPATCH_CURRENT_BUILD="$TMPDIR/dispatch-head" \
+  go test -tags 'twobuild taskprogressroll' -count=1 -timeout 30m -v \
+  -run '^TestTaskProgress(RuleUpgradeFromCapturedMain|LateOldReconciliationDuringRollout)$' ./cmd/dispatch
+```
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
 Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
