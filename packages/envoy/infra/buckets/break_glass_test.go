@@ -379,8 +379,8 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 		if code != 0 || stdout != "created "+bus.RoleClaimBucket+" (1 copies)\n" {
 			t.Fatalf("create --break-glass with URL user:pass and NATS_NKEY_SEED = %d\n%s%s", code, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "as URL user "+operatorUser) {
-			t.Fatalf("create --break-glass with URL user:pass and NATS_NKEY_SEED logged %q, want \"as URL user %s\"", stderr, operatorUser)
+		if !strings.Contains(stderr, fmt.Sprintf("as URL user %q", operatorUser)) {
+			t.Fatalf("create --break-glass with URL user:pass and NATS_NKEY_SEED logged %q, want %q", stderr, fmt.Sprintf("as URL user %q", operatorUser))
 		}
 		for _, secret := range []string{operatorSecret, envSeed, envPublic} {
 			if strings.Contains(stdout+stderr, secret) {
@@ -406,6 +406,31 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 		}
 		if strings.Contains(stdout+stderr, urlToken) {
 			t.Fatalf("create --break-glass with URL token@ printed the token\n%s%s", stdout, stderr)
+		}
+	})
+
+	t.Run("URL userinfo with percent-encoded newline keeps the audit output one line", func(t *testing.T) {
+		newlineUser := "operator\nforged-line"
+		newlineSecret := strings.Repeat("n", 24)
+		_, nlURI := testnats.StartConfig(t, fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: %q, password: %q }\n  ]\n}\n", newlineUser, newlineSecret), []string{"-js"}, true)
+		parsed, err := url.Parse(nlURI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.User = url.UserPassword(newlineUser, newlineSecret)
+		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", parsed.String())
+		if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" {
+			t.Fatalf("create --break-glass with newline URL user = %d\n%s%s", code, stdout, stderr)
+		}
+		lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("create --break-glass audit output split across %d lines:\n%q", len(lines), stderr)
+		}
+		if !strings.Contains(lines[0], fmt.Sprintf("as URL user %q", newlineUser)) {
+			t.Fatalf("create --break-glass logged %q, want %q", lines[0], fmt.Sprintf("as URL user %q", newlineUser))
+		}
+		if strings.Contains(stdout+stderr, newlineSecret) {
+			t.Fatalf("create --break-glass leaked password in output\n%s%s", stdout, stderr)
 		}
 	})
 }

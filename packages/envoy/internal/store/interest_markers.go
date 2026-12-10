@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -159,6 +160,9 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	}
 	pass.read1 = &read1
 	scan, err := kvwatch.ScanExistingKeys(context.Background(), kv, jetstream.AllKeys, "interest markers", c.scanIdle, c.log, func(entry kvwatch.Entry) error {
+		if entry.Key == kvrecords.HoldBarrierKey {
+			return nil
+		}
 		if pass.floor == 0 || entry.Revision < pass.floor {
 			pass.floor, pass.floorWritten = entry.Revision, entry.Created
 		}
@@ -184,7 +188,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	}
 	pass.read2 = &read2
 	switch {
-	case pass.scan.Puts == 0:
+	case pass.scan.Puts == 0 || pass.floor == 0:
 		// A bucket with no live key is never collected, on purpose: a fleet-wide outage leaves
 		// every marker where it is, which is safe, and a later reader must not "fix" it.
 		c.refuse(slog.LevelDebug, "the bucket holds no live key", &pass)
