@@ -467,7 +467,7 @@ exit "$status"
         DefaultInfo(
             executable = executable,
             files = depset([executable, log]),
-            runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files),
+            runfiles = ctx.runfiles(files = [log] + ctx.files._pins, transitive_files = runtime.files),
         ),
         OutputGroupInfo(pin_inputs = depset(
             [contract, self_binding, bun_lock, go_work, sdk, module_lock, bun_version, ctx.file.bindings] +
@@ -493,6 +493,7 @@ _tool_pins_test = rule(
         "patches": attr.label_list(default = ["//patches:tree"], allow_files = True),
         "policy": attr.label(default = "//rules/conftest/tool-pins:native_tool_pins.rego", allow_single_file = True),
         "platform": attr.string(mandatory = True),
+        "_pins": attr.label(default = "//:bazel_pins"),
         "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
         "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
     },
