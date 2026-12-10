@@ -1167,9 +1167,9 @@ export const PROJECT_KEY_RULE =
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
- *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one. A
- *  missing project is each schema's own refusal. */
+ *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
+ *  `dispatch_project_update` and `dispatch_plans`, which send it in the request path, and
+ *  `dispatch_search` past an empty one. A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -3304,6 +3304,45 @@ const buildDispatchToolSpecs = () =>
           .optional(),
       }),
       validation: projectKeyValidation,
+    },
+    {
+      name: "dispatch_delivery_rank",
+      example: {
+        project: "CORE",
+        body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
+      },
+      description:
+        "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
+        "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+        "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
+        "It answers a decision or unread with a reason, never a partial decision. " +
+        "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+      arguments: (z) => ({
+        project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+        body: z
+          .object(
+            {
+              returned: z
+                .array(z.string())
+                .describe("Issue keys of work that returned, in line order."),
+              starting: z.array(z.string()).describe("Issue keys of new starts."),
+              holding: z
+                .array(z.string())
+                .optional()
+                .describe("Issue keys that already hold a slot."),
+              waiting: z
+                .array(z.string())
+                .optional()
+                .describe("Keys in returned or starting that wait for a slot."),
+            },
+            { strict: true }
+          )
+          .describe(
+            "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
+          ),
+      }),
+      validation: projectKeyValidation,
+      strict: true,
     },
     {
       name: "dispatch_issues",
