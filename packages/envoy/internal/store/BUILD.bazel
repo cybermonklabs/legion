@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
+        "index_walk_work_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",
         "interest_copied_marker_retry_test.go",
