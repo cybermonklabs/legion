@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -47,6 +48,11 @@ func (w *renderWatch) Text(ctx context.Context, artifactID string) (string, erro
 func (w *renderWatch) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
 	w.record("TextWithToken", artifactID)
 	return w.API.TextWithToken(ctx, artifactID)
+}
+
+func (w *renderWatch) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
+	w.record("TextWithSchemaVersion", artifactID)
+	return w.API.TextWithSchemaVersion(ctx, artifactID)
 }
 
 func (w *renderWatch) Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {

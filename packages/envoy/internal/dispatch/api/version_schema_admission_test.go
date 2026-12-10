@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -168,8 +169,12 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 // (approvedVersion), the reopen's follow (changesAskAttributesAlone, followVersion), the text
 // routes over a history that does not load (storedAskedText) and the rebuilds (RebuildDocument);
 // and the answer for unknown content from the branches that read past it: a pinned tree drawn
-// without footnote labels (footnoteParseOf), a decision's version read past the block index that
-// stops at a version it cannot read (decisionread's walker.version), an approval not restored
+// without footnote labels (footnoteParseOf), the tree of a block that the batched reference read,
+// the reference graph's read with no pin and the proposed-node read draw from its document's
+// latest version, served as it is stored where a room of this process holds the state that
+// version was written from (documentVersionAt, TextWithSchemaVersion, storedText), drawn without
+// them too, a decision's version read past the block index that stops at a version it cannot read
+// (decisionread's walker.version), an approval not restored
 // (restoresApprovedText), a new version written from the live tree (SnapshotVersion,
 // settlement.commitVersion), the spec-form reads' unreadable finding and unread records
 // (specFormJudge.read, approvedSpecTexts, definitionJoins), a Define of a decision block's words
@@ -197,6 +202,7 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	}{
 		{"the reads of a stored version (readCutVersion, serveArtifactVersion, artifactBlocksAtTheCut, VersionAskedText, checkBlocksAtTheCut)", declaredStoredReads},
 		{"the tree of a pinned reference (footnoteParseOf)", declaredPinnedFootnotes},
+		{"the trees the reads with no pin draw from a latest version served as it is stored (documentVersionAt, TextWithSchemaVersion, storedText, footnoteParseOf)", declaredLatestFootnotes},
 		{"the decisions read's walk past the block index (decisionread's walker.version)", declaredDecisionWalk},
 		{"a version write that carries an approval (approvedVersion)", declaredApprovedCarry},
 		{"a named version restoring an approved text (restoresApprovedText)", declaredRestoredApproval},
@@ -323,6 +329,68 @@ func declaredPinnedFootnotes(t *testing.T) {
 			tree := treeAt(t, handler, target, "node.pin.text_tree")
 			if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
 				t.Errorf("GET %s (footnoteParseOf) over %s draws the pin's tree with footnote labels %t, want %t:\n\t%s", target, v.name, labelled, !v.newer, tree)
+			}
+		}
+	}
+}
+
+// declaredLatestFootnotes walks the trees the reads with no pin draw from a document's latest
+// version (documentVersionAt, TextWithSchemaVersion, footnoteParseOf): the batched reference read,
+// the reference graph's read of a block with no pin, and an issue's proposed nodes each draw a
+// block's tree with the footnote labels its document defines outside it, read from the parse of
+// that version, which is served as it is stored where a room of this process holds the state it
+// was written from (storedText). For each variant a spec whose requirement calls such a note, the
+// requirement proposed so that the proposed-node read answers its excerpt, a browser's editor
+// holding the spec's room open (connectBrowserPeer), so the room stays resident and holds the
+// state of version 1, its latest, and that version stored as the variant holds it. A version whose
+// declaration or parse is refused draws the tree without the labels, the call read as text. The
+// document service answers each latest version whole, its renderer version and its declaration
+// with it, which only the served path answers, and the walk holds it to that before any read; an
+// element this build does not know stands in the stored markdown alone and not in the live tree,
+// so a variant that holds one draws no label only where the read took that path.
+func declaredLatestFootnotes(t *testing.T) {
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	documents := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "SVL")
+	variants := declaredVariants()
+	issues := make([]model.Issue, len(variants))
+	for index := range variants {
+		issue := declaredIssue(t, handler, "SVL", ":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+footnoteDefinedOutside)
+		requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
+		if proposed := writeStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
+			t.Fatalf("propose %s: status=%d body=%s", requirement, proposed.Code, proposed.Body.String())
+		}
+		peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
+		testcleanup.Add(t, peer.close)
+		issues[index] = issue
+	}
+	stored := make([]string, len(variants))
+	for index, v := range variants {
+		stored[index] = storeDeclaredVersion(t, database, issues[index].PrimaryArtifactID, 1, v)
+	}
+	type drawnTree struct{ target, path string }
+	for index, v := range variants {
+		issue := issues[index]
+		latest, err := documents.TextWithSchemaVersion(context.Background(), issue.PrimaryArtifactID)
+		if served := err == nil && latest.RendererVersion != nil && latest.Text == stored[index] && latest.SchemaVersion == v.declares; !served {
+			t.Errorf("the document service reads the latest text of %s's spec over %s as %q declaring %d, with a renderer version %t (%v); want version 1 as it is stored (storedText), %q declaring %d with its renderer version, so the reads take the path this row walks",
+				issue.Key, v.name, latest.Text, latest.SchemaVersion, latest.RendererVersion != nil, err, stored[index], v.declares)
+			continue
+		}
+		requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
+		unpinned := url.Values{"to": {requirement}}.Encode()
+		reads := []drawnTree{
+			{"/api/v1/references?" + unpinned, "node.text_tree"},
+			{"/api/v2/references?" + unpinned, "node.text_tree"},
+			{"/api/v1/issues/" + issue.Key + "/proposed", "nodes.0.excerpt.text_tree"},
+		}
+		for _, route := range referenceTargetsRoutes {
+			reads = append(reads, drawnTree{route.target(requirement), route.members + ".0.text_tree"})
+		}
+		for _, read := range reads {
+			tree := treeAt(t, handler, read.target, read.path)
+			if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
+				t.Errorf("GET %s (documentVersionAt, footnoteParseOf) over %s draws the requirement's tree with footnote labels %t, want %t:\n\t%s", read.target, v.name, labelled, !v.newer, tree)
 			}
 		}
 	}

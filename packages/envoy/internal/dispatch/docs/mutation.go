@@ -1494,22 +1494,56 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 // including inline marks that canonical Markdown does not render. It answers the markdown and
 // the token the document's latest version stored, without reading the document, where that
 // version is still the document's state (storedText); otherwise it takes the document's
-// rendering or renders the tree readDocument returns.
+// rendering or renders the tree readDocument returns (latestText).
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
+	stored, token, err := s.latestText(ctx, artifactID, true)
+	return stored.Text, token, err
+}
+
+// TextWithSchemaVersion is the document's text as TextWithToken answers it (latestText), as the
+// versions.Stored that a caller that parses the text admits first (versions.Stored.Admit): where
+// the document's latest version is still its state (storedText), that version as the store holds
+// it, with its renderer version and the schema version it declares, which can be one this build
+// does not read; otherwise the document's rendering, or the rendering of the tree readDocument
+// returns, with schema version 0 and no renderer version. That rendering is made from the live
+// tree, whose read refuses an element this build does not know and names it
+// (NewerContentError), so it holds no element to admit.
+func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
+	stored, _, err := s.latestText(ctx, artifactID, false)
+	return stored, err
+}
+
+// latestText is the one read of TextWithToken and TextWithSchemaVersion, so the two answer the
+// same text: where the document's latest version is still its state, that version as the store
+// holds it and the document token it stored (storedText); otherwise the document's rendering and
+// its token (readDocument), or the rendering of the tree readDocument returns, as a
+// versions.Stored with schema version 0 and no renderer version. The token of that tree is taken
+// only where withToken is set, so a read that does not answer it renders no token.
+func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
 	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
-		return stored.Text, token, err
+		return stored, token, err
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", "", err
+		return versions.Stored{}, "", err
 	case read != nil:
-		return read.markdown, read.token, nil
+		return versions.Stored{Text: read.markdown}, read.token, nil
 	case tree == nil:
-		return "", "", nil
+		return versions.Stored{}, "", nil
+	case !withToken:
+		markdown, err := documentMarkdown(tree)
+		if err != nil {
+			return versions.Stored{}, "", err
+		}
+		return versions.Stored{Text: markdown}, "", nil
 	}
-	return renderTokenTree(tree)
+	markdown, token, err := renderTokenTree(tree)
+	if err != nil {
+		return versions.Stored{}, "", err
+	}
+	return versions.Stored{Text: markdown}, token, nil
 }
 
 // documentReadMode says what heldDocument returns for a resident room.

@@ -221,15 +221,18 @@ func (d *footnoteDocuments) warnUnread(route string) {
 // id it holds each block under, are the ones the text's entry holds (drawnText): the batched
 // reference read takes them from refs.BlockTexts, which reads them from the block index
 // (document_blocks) with the block's text, and the reference graph's read from the node it draws
-// the text for (graphDocumentBlock). Its latest markdown is read through TextWithToken: the block
-// index cut each stored text from the markdown the document's latest version stored, and
-// TextWithToken answers that markdown itself, without rendering the document, where that version
-// is still the document's state and a room of this process holds it, and from the read cache by
-// the document's stamp where no room holds it; Text renders a room's tree on every read. Any other
-// version's markdown is the one that version stored (documentVersionAt): the version a pin names,
-// which the reference graph's read reads here alone, in the pin's call, and so once in the
-// request, for the notes the pin's text calls and the containers of an ambiguous or an unplaced
-// pin. The markdown's parse as a rendering is kept by the markdown's sum (footnoteParses). The
+// the text for (graphDocumentBlock). Its latest markdown is read through TextWithSchemaVersion
+// (documentVersionAt): the block index cut each stored text from the markdown the document's
+// latest version stored, and TextWithSchemaVersion answers that markdown itself, with the schema
+// version that version declares, without rendering the document, where that version is still the
+// document's state and a room of this process holds it, and from the read cache by the document's
+// stamp where no room holds it, a rendering of the live tree that declares none; Text renders a
+// room's tree on every read. Any other version's markdown is the one that version stored
+// (documentVersionAt): the version a pin names, which the reference graph's read reads here
+// alone, in the pin's call, and so once in the request, for the notes the pin's text calls and the
+// containers of an ambiguous or an unplaced pin. Every markdown is admitted by the schema version
+// it declares before it is parsed (versions.Stored.Admit), the latest version's included. The
+// markdown's parse as a rendering is kept by the markdown's sum (footnoteParses). The
 // labels are read from it given the map of the document's texts that hold a call
 // (footnotesCalledIn), whose answer is merged into called, and the prefix of an ambiguous or an
 // unplaced text is that of the first nested block of the parse whose bytes are the text
@@ -310,15 +313,16 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 // documentVersionAt is the version of the document artifactID that calledFootnotes reads the
 // document's footnote definitions and nested blocks from, the nested blocks of a version a pin
 // names among them, which give the containers of a pin at a version older than the graph store's
-// parent tuples: the document as it stands for version 0 (TextWithToken), which declares no
-// schema version, and for any other that version as it is stored (versions.Text), its markdown,
-// which the block index cut that version's texts of its blocks from, and the schema version it
-// declares. A version the document does not hold, or that stores no document text
-// (versions.Stored.File), is an error naming the version.
+// parent tuples: for version 0 the document as it stands (TextWithSchemaVersion), which is its
+// latest version as it is stored, with the schema version that version declares, where that
+// version is still the document's state, and else the rendering of its live tree, which declares
+// none; and for any other that version as it is stored (versions.Text), its markdown, which the
+// block index cut that version's texts of its blocks from, and the schema version it declares. A
+// version the document does not hold, or that stores no document text (versions.Stored.File), is
+// an error naming the version.
 func (s *server) documentVersionAt(ctx context.Context, artifactID string, version int) (versions.Stored, error) {
 	if version == 0 {
-		markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifactID)
-		return versions.Stored{Text: markdown}, err
+		return s.deps.Docs.TextWithSchemaVersion(ctx, artifactID)
 	}
 	stored, err := versions.Text(ctx, s.deps.Store.Pool, artifactID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
