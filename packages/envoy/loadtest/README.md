@@ -5058,8 +5058,8 @@ them, above):
 | `load-listener-1` to `-4` | 500m | 512 MiB | The listeners the loop's sessions register on: the unit sessions round-robin over the first three and the driver takes the fourth | its environment file, mode 600, read by `docker` as root |
 
 NATS and the hub listener have no limit, as production's hub VM gives its two processes the whole
-machine. Dispatch's container names its own entrypoint because the Envoy image carries four
-binaries and its entrypoint is `envoy-listener`: without `--entrypoint envoy-dispatch` that
+machine. Dispatch's container names its own entrypoint because the Envoy image carries several
+programs and its entrypoint is `envoy-listener`: without `--entrypoint envoy-dispatch` that
 container runs a second listener, which on a machine with host networking binds the port the
 real listener already holds and exits "address already in use".
 

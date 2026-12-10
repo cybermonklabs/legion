@@ -1039,6 +1039,8 @@ Each counted program observes three sets apart, by API family, with no patched n
 
 - Repository operations: each inventoried operation of this repository, such as `namedRequests.AddConsumer`, counts its final returned outcome once in `envoy_jetstream_operation_outcomes_total`, with its caller: `success`, `coded_error` for a returned coded API error, or `returned_error` for another returned error, and its `kind`, `api` or `publish`.
   Its code describes the returned value, never an answer the server gave an individual request, and one operation is not one request.
+  The inventory is: each method of a legacy context that sends a request (`AddStream`, `UpdateStream`, `StreamInfo`, `PurgeStream`, `AccountInfo`, `GetMsg`, `GetLastMsg`, `AddConsumer`, `UpdateConsumer`, `ConsumerInfo`, `DeleteConsumer`, `KeyValue`, `CreateKeyValue` and `Subscribe`), counted by the outermost wrapper of the call, the refusal reads (`refusalReads`) of the client's own context and of a bucket call's, so a compound call such as `AddConsumer`, a lookup and a create, is one operation, and a refusal that answers a call before its send does is that call's outcome; each raw one-request sender, whose outcome counts once, a check before its send included; and each stored publish, forward and publish window send, of kind `publish`.
+  A typed context's calls, a bucket handle's reads and watches and the census's reads, are SDK requests and no operation.
 
 No set is added to or subtracted from another: an operation outcome enters no request count, and no request count stands for operations.
 An SDK request that gets no response callback, as at a timeout, a no-responders, a permission denial or a closed connection, gives no answer and no refusal, and stays in the unresolved balance B ("The counter bank", below).
@@ -1050,6 +1052,12 @@ Each page is a raw attempt of the caller `stream_subjects`, and a coded, denied 
 The counting is observation only.
 It adds no preflight refusal, request serialization, context substitution, early return, wait or retry, and keeps each request's options, context, timeouts, returned value and error, so a program's requests behave the same with the counts on and off.
 The SDK observer is the trace alone, on every context factory (`bus.JetStreamOn` for a legacy context, `bus.NewJetStreamOn` for a typed one, `wrapKeyValue`'s typed handle and each context the SDK derives from it), the raw observer is the one-request sender alone, and an operation counts at its one boundary of the inventory, so no delegate above or below it counts it again.
+
+A program counts in one bank by connecting each of its clients with `bus.WithJetStreamAPIBank`.
+Every JetStream context built on such a client's connection carries the bank's trace: the client's own (`Client.JS`, built again on a connection that replaces a closed one), its stream's ensure and subject reads, each context `bus.JetStreamOn` and `bus.NewJetStreamOn` build on the connection, which find the client that owns it, and each bucket handle opened on it, with the legacy push context nats.go derives from the handle for each watch.
+A context built with a `ClientTrace` of its caller's keeps it: the observer is the context's last trace and calls the caller's first, so `StreamInfoTime` and `ConsumerInfoWithTime` still read the time on their answer.
+Each raw sender counts in the bank of its client, `internal/bus/kvrecords` in that of the client that owns the connection it is given (`bus.JetStreamAPIBankOn`).
+A client without the option, and a connection no client owns, count nothing and send what they sent before.
 
 The counted programs are the listener, with its main and edge connections, Dispatch's server, Dispatch's `redeliver-webhooks` mode, envoy-mcp and natstail.
 Each keeps its counts in its own registry and serves them on its `/metrics`; natstail and the `redeliver-webhooks` sweep serve theirs on the address `ENVOY_METRICS_ADDR` names, when it is set (`internal/metrics.Serve`).
@@ -1063,14 +1071,31 @@ One table in code (`internal/bus/jsapi.go`) gives each request its family, and t
 
 `caller` is `none` for an SDK request.
 A raw request and an operation take one of the repository's fixed callers: `session_consumers`, `stored_publish`, `async_publish`, `kv`, `durable`, `stream_state`, `stored_read`, `kept_lane`, `census`, `spent_proofs`, `stream_subjects`, `mcp_bridge`, `tail`, or `other`.
-No request identity, goroutine id, mutable current-caller slot, stack walk or tracker of each request gives a caller.
+No request identity, goroutine id, mutable current-caller slot, stack walk or tracker of each request gives a caller: each raw sender and each operation of the inventory has one fixed caller, whichever call reaches it, so each caller counts the one fixed set below.
+
+| `caller` | What counts under it |
+| --- | --- |
+| `none` | Every SDK request, from a context's trace, and no raw request or operation. |
+| `durable` | The operations of a legacy context's consumer methods: `AddConsumer`, `UpdateConsumer`, `ConsumerInfo`, `DeleteConsumer` and `Subscribe`. The raw request of `Client.UpdateExistingConsumer`, with its operation. |
+| `kv` | The operations of a legacy context's bucket and message methods: `KeyValue`, `CreateKeyValue`, `AccountInfo` (the first request of a bucket's create), `GetMsg` and `GetLastMsg` (a key's read from the stream's leader). Each raw page of a bucket's key list (`KeyValue.StoredKeys`, which `HeldEntries` reads through) and each raw request of a records copy (`internal/bus/kvrecords`), each with its operation; no program of this module reaches either today, and library tests prove them. |
+| `stream_subjects` | The operations of a legacy context's stream methods, `AddStream`, `UpdateStream`, `StreamInfo` and `PurgeStream`, whichever stream they name: the notification stream's ensure, migration and subject reads, and a bucket stream's create, raise and reads. Each raw `CONSUMER.NAMES` page of the migration (above). |
+| `stream_state` | The raw `STREAM.INFO` of the notification stream's identity and sequences (`StreamID`, `StreamIDAndLastSequence`, `FirstStoredSequence`, and the stream read `SessionConsumers` shares), with its operation. |
+| `stored_read` | Each raw stored-message read of the notification stream, a `STREAM.MSG.GET` (`NextStoredMessage`, `LastStoredMessage`, `StoredMessageExists`, `FirstStoredMessageSince` and every read built on them), and the filtered `STREAM.INFO` of `LastStoredSequence`, each with its operation. |
+| `session_consumers` | Each raw consumer request of the session consumers (`SessionConsumers`): a consumer's create or update, info and delete, and each page of `ListSessionConsumers` and `ProbeConsumerCalls`, each with its operation. |
+| `census` | Each raw consumer request of the census: `MakeCensusConsumer`, `CensusInfo`, `ConsumerGone` and each page of `ListConsumers`, each with its operation. The census's typed reads (`OpenCensus`, `StoredSubjects`) are SDK requests. |
+| `stored_publish` | Operations of kind `publish`: each stored publish's send (`sendStored`, which every stored publish reaches), and each forward (`StartRequestStoredTo`, `StartRequestStoredWithin`), counted where its start fails or where its `Wait` returns. |
+| `async_publish` | Operations of kind `publish`: each send of a publish window (`PublishAsync`, `PublishStoredAsync`, `Request`), as its outcome is decided. |
+| `kept_lane`, `spent_proofs`, `mcp_bridge`, `tail` | Nothing counts them today: a kept lane's reads and writes count as `stream_state`, `stored_read` and `stored_publish`, the spent-proof bucket's calls as `kv`, envoy-mcp's publishes through JetStream as `stored_publish`, and natstail makes no operation. |
+| `other` | The list's catch-all, which no path counts today. |
 
 An ordinary API reply's `code` is its JSON `error.err_code`, one of the numeric codes of the pinned nats-server v2.15.1's schema (`server/errors.json`, 227 codes), and `none` for a reply with no coded error.
 A `DIRECT.GET` reply's code comes from its `Status` header alone, `404`, `408`, `412`, `413` or `500`, and `none` with no status; its body is the stored message, which is never parsed for an error, even when it is JSON that holds an `error` object.
+The pinned server also answers `204`, only at the end of a batched direct get or of a multi-last direct get (`MultiLastFor`, with or without `batch`), and `429`; no counted caller sends either form, so `204` and `429` count as `other`, and a later caller that sends either form adds `204` to the list in its own change.
 A code outside these lists is `other`.
 A returned SDK local error never counts a refusal, in a compound operation either.
 For a raw request alone, the send call's own no-publish result proves a refusal, by its `cause`: `draining` for a draining connection (`ErrConnectionDraining`), `max_payload` for a payload over the server's maximum (`ErrMaxPayload`), and `reconnect_buffer` for a full reconnect buffer (`ErrReconnectBufExceeded`).
 A later confirmation, permission, timeout or decoding error proves nothing about the publish, and counts no refusal.
+The cause `other` is the list's catch-all: no path counts it today, and a new refusal path either gets a cause of its own or counts `other`.
 
 ### The counter bank
 

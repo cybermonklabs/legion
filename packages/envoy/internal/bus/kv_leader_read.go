@@ -132,10 +132,12 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 // the read GetLatest's marker read (newestMarker) makes. It goes out on the legacy JetStream
 // context of the connection this handle reads the bucket's stream through; building one sends
 // nothing, so each read builds its own rather than keep one on the handle. Its read names a
-// refusal while nats.go reconnects (namedRequests). A subject that holds no message answers
-// nats.ErrMsgNotFound, and every other error is nats.go's own, which its caller names.
+// refusal while nats.go reconnects (namedRequests). Its context carries the trace of the bank of
+// the client that owns the handle's connection (KeyValue.owner), and counts its GetLastMsg as an
+// operation there. A subject that holds no message answers nats.ErrMsgNotFound, and every other
+// error is nats.go's own, which its caller names.
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, bool, error) {
-	js, err := JetStreamOn(kv.streams.Conn())
+	js, err := jetStreamObservedBy(kv.owner.apiBank(), kv.streams.Conn())
 	if err != nil {
 		return nil, false, err
 	}
@@ -432,8 +434,9 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	// The legacy JetStream context of the connection this handle reads the bucket's stream
 	// through: building one sends nothing, so each read this function sends builds its own here
 	// rather than keep one on the handle, as GetLatest's marker read builds its own
-	// (newestMessage). Its read names a refusal while nats.go reconnects (namedRequests).
-	js, err := JetStreamOn(kv.streams.Conn())
+	// (newestMessage), with the trace of the handle's owner's bank. Its read names a refusal while
+	// nats.go reconnects (namedRequests).
+	js, err := jetStreamObservedBy(kv.owner.apiBank(), kv.streams.Conn())
 	if err != nil {
 		return nil, named(err)
 	}

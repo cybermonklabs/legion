@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+    The listener counts what each delivery to a session came to, once by the session relay that owns
+    the frame, with receipts kept by stream identity and stored sequence:
+    `envoy_session_delivery_outcomes_total{outcome}` (`sent`, `received`, `done`, `nak`,
+    `redelivered`, `refused`, `expired`, `dead_letter`, `gap`), refusals and expiries by reason,
+    hand-over and open receipts, relay moves by kind, and the awaiting-receipt, oldest-owed and
+    presence-backlog gauges. It also counts each refused registration by cause
+    (`envoy_registrations_refused_total{cause}`), the sessions whose relay found no consumer
+    (`envoy_sessions_without_consumer`, `envoy_session_consumer_missing_total`), and each consumer
+    recreation by reason (`envoy_session_consumer_restarts_total{reason}`: `redeliver`, `lost`,
+    `repair`, `other`). Each new labelled series takes its values from a fixed list with `other`.
+    `envoy_messages_delivered_total` is renamed `envoy_listener_durable_outcomes_total`, with the same
+    `delivery_status` label: it counts the outcomes of the machine durable's deliveries and of role
+    sends, not receipts, so a dashboard or alert that reads the old name must read the new one.
+    The delivery probe `envoy-probe`, in the envoy image at `/usr/local/bin/envoy-probe`, registers
+    a test session of its own with its own role, sends it a direct and a role message every 15 s from
+    a second session, and serves for each path its last send, its oldest message with no receipt,
+    the messages with no receipt 60 s after their send, and a send-to-receipt histogram with its
+    2-minute maximum (`cmd/envoy-probe/README.md`). `alerts/` holds the alert rules over these series.
+    `ENVOY_PROFILE_PORT` starts a `net/http/pprof` profile server on a port and mux of its own; unset,
+    none starts, and neither the API port nor `ENVOY_PROXY_PORT` serves a profile route.
+    `ENVOY_RELAY_LOG=1` writes an INFO `session relay record` line at each relay start, run
+    replacement, consumer recreation, forget, relay end and bind; unset or `0`, the default, writes
+    none, and any other value refuses the start.
+    The registration answer's `delivery.gap` is also true when the resume point plus 1 is below the
+    stream's first sequence, and is told once for each resume point: a later registration with the
+    same resume point on the same stream, a heartbeat among them, is told no gap from it.
+time: 2026-12-10T15:16:35Z
+custom:
+    Issue: INFRA-8516

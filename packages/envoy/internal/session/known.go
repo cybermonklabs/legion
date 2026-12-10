@@ -450,7 +450,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 	} else if err != nil {
 		return bus.KeyValue{}, err
 	}
-	serving, err := conn.JetStream(nats.MaxWait(serveWait))
+	serving, err := bus.JetStreamOn(conn, nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}

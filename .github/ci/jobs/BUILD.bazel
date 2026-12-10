@@ -178,6 +178,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_promtool",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-promtool:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_pulumi",
     srcs = [
         ":ci_tools",
@@ -808,6 +816,7 @@ job_steps_test(
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_helm",
+        ":action_install_promtool",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-go-checks.yaml",
@@ -1265,6 +1274,7 @@ job_steps_test(
         ":action_install_gotestsum",
         ":action_install_helm",
         ":action_install_jj",
+        ":action_install_promtool",
         ":action_install_pulumi",
         ":action_install_uv",
         ":action_setup_bazel",

@@ -274,7 +274,7 @@ func (r *taskRelay) repair(reconnected bool) {
 // hook and starts the watch, whose first read delivers every key the bucket holds, and which
 // reads the bucket whole again readInterval after each read that completed.
 func (r *taskRelay) open(conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(r.openWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(r.openWait))
 	if err != nil {
 		return err
 	}

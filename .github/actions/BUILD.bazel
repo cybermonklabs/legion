@@ -38,6 +38,7 @@ filegroup(
         "//.github/actions/install-jj:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
+        "//.github/actions/install-promtool:all_files",
         "//.github/actions/install-pulumi:all_files",
         "//.github/actions/install-tmux:all_files",
         "//.github/actions/install-uv:all_files",

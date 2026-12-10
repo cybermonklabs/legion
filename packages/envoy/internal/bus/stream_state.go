@@ -142,9 +142,12 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	close(read.done)
 }
 
-// readStreamState reads the stream's identity and sequences with one stream info.
-func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
+// readStreamState reads the stream's identity and sequences with one stream info: a raw request of
+// the caller stream_state, and what it returns one operation of that caller, whichever call of the
+// client's or of SessionConsumers' reads the state through it.
+func (c *Client) readStreamState(ctx context.Context) (state sessionStreamState, err error) {
+	defer func() { c.apiBank().operationReturned(CallerStreamState, OperationAPI, err) }()
+	reply, err := c.requestConfirmed(ctx, CallerStreamState, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
 		return sessionStreamState{}, err
 	}

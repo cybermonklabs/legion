@@ -1094,7 +1094,7 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 // Dispatch and host users hold none of these calls (natsgrant.Dispatch, natsgrant.Host). A
 // grant refusal wraps ErrConsumerNotGranted and ErrPublishDenied, just as a consumer read does.
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
-	_, err := s.listConsumerPage(ctx, math.MaxInt32)
+	_, err := s.listConsumerPage(ctx, CallerSessionConsumers, math.MaxInt32)
 	return err
 }
 
@@ -1110,9 +1110,12 @@ type consumerListPage struct {
 	Error     *jetstream.APIError       `json:"error"`
 }
 
-func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
-	var page consumerListPage
-	if err := s.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+// listConsumerPage is one page of the consumer list from offset, a raw request of caller, the
+// fixed caller of the method that lists (session_consumers for the session consumers' list and
+// probe, census for ListConsumers), and what it returns one operation of that caller.
+func (s *SessionConsumers) listConsumerPage(ctx context.Context, caller JetStreamCaller, offset int) (page consumerListPage, err error) {
+	defer func() { s.client.apiBank().operationReturned(caller, OperationAPI, err) }()
+	if err := s.consumerRequest(ctx, caller, "$JS.API.CONSUMER.LIST."+Stream, struct {
 		Offset int `json:"offset"`
 	}{offset}, &page); err != nil {
 		return consumerListPage{}, err
@@ -1140,7 +1143,7 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstream.ConsumerInfo)) (missing []string, offline map[string]string, err error) {
 	seen := map[string]bool{}
 	for offset := 0; ; {
-		page, err := s.listConsumerPage(ctx, offset)
+		page, err := s.listConsumerPage(ctx, CallerCensus, offset)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1185,7 +1188,7 @@ func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstre
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	listed := map[string]*jetstream.ConsumerInfo{}
 	for offset := 0; ; {
-		page, err := s.listConsumerPage(ctx, offset)
+		page, err := s.listConsumerPage(ctx, CallerSessionConsumers, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -1736,15 +1739,17 @@ type consumerResponse struct {
 	Error *jetstream.APIError `json:"error"`
 }
 
-// upsert sends config to the server as consumer name's create or update (action).
-func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
+// upsert sends config to the server as consumer name's create or update (action): a raw request
+// of the caller session_consumers, and what it returns one operation of that caller.
+func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (info *jetstream.ConsumerInfo, err error) {
+	defer func() { s.client.apiBank().operationReturned(CallerSessionConsumers, OperationAPI, err) }()
 	request := struct {
 		Stream string                    `json:"stream_name"`
 		Config *jetstream.ConsumerConfig `json:"config"`
 		Action string                    `json:"action"`
 	}{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
-	if err := s.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
+	if err := s.consumerRequest(ctx, CallerSessionConsumers, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err
 	}
 	if response.Error != nil {
@@ -1759,8 +1764,10 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 	return &response.ConsumerInfo, nil
 }
 
-// info reads consumer name, or returns ErrSessionConsumerNotFound.
-func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+// info reads consumer name, or returns ErrSessionConsumerNotFound: a raw request of the caller
+// session_consumers, and what it returns one operation of that caller.
+func (s *SessionConsumers) info(ctx context.Context, name string) (consumer *jetstream.ConsumerInfo, err error) {
+	defer func() { s.client.apiBank().operationReturned(CallerSessionConsumers, OperationAPI, err) }()
 	s.pendingMu.Lock()
 	fault := s.infoFault
 	s.pendingMu.Unlock()
@@ -1770,7 +1777,7 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 		}
 	}
 	var response consumerResponse
-	if err := s.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
+	if err := s.consumerRequest(ctx, CallerSessionConsumers, consumerAPI("INFO", name), nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Error != nil {
@@ -1790,20 +1797,21 @@ var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brou
 
 // delete deletes consumer name and reports whether the server deleted it; one the stream does not
 // hold is no error, and reports false. An error with no answer from the server wraps
-// errDeleteUnanswered.
-func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error) {
+// errDeleteUnanswered. The delete is a raw request of the caller session_consumers, and what it
+// returns one operation of that caller.
+func (s *SessionConsumers) delete(ctx context.Context, name string) (deleted bool, err error) {
+	defer func() { s.client.apiBank().operationReturned(CallerSessionConsumers, OperationAPI, err) }()
 	var response struct {
 		Error *jetstream.APIError `json:"error"`
 	}
 	s.pendingMu.Lock()
 	sendFault := s.deleteSendFault
 	s.pendingMu.Unlock()
-	var err error
 	if sendFault != nil {
 		err = sendFault(name)
 	}
 	if err == nil {
-		err = s.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+		err = s.consumerRequest(ctx, CallerSessionConsumers, consumerAPI("DELETE", name), nil, &response)
 		if err == nil {
 			s.pendingMu.Lock()
 			fault := s.deleteAnswerFault
@@ -1829,9 +1837,10 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 }
 
 // consumerRequest sends request, JSON or nothing when nil, to a consumer API subject and decodes the
-// answer into response. A request the server refuses under the connection's grant is
-// ErrConsumerNotGranted.
-func (s *SessionConsumers) consumerRequest(ctx context.Context, subject string, request, response any) error {
+// answer into response: a raw request of caller, the fixed caller of the method that sends it
+// (requestConfirmed), whose operation that method counts. A request the server refuses under the
+// connection's grant is ErrConsumerNotGranted.
+func (s *SessionConsumers) consumerRequest(ctx context.Context, caller JetStreamCaller, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
 		var err error
@@ -1839,7 +1848,7 @@ func (s *SessionConsumers) consumerRequest(ctx context.Context, subject string, 
 			return err
 		}
 	}
-	reply, err := s.client.requestConfirmed(ctx, subject, data)
+	reply, err := s.client.requestConfirmed(ctx, caller, subject, data)
 	if errors.Is(err, ErrPublishDenied) {
 		return fmt.Errorf("%w: %w", ErrConsumerNotGranted, err)
 	}

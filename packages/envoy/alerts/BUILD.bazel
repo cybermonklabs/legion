@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+all_files()
+
+# The public renderer's freshness check reads the same source and committed render.
+# keep
+exports_files(
+    [
+        "delivery.rules.yaml",
+        "delivery.rules.rendered.yaml",
+        "delivery.rules.test.yaml",
+    ],
+    visibility = ["//packages/envoy/alertrules:__pkg__"],
+)
+
+harness_test(
+    name = "test_rules",
+    src = "test-rules.sh",
+    checkout = True,
+    data = [
+        "delivery.rules.rendered.yaml",
+        "delivery.rules.test.yaml",
+        "delivery.rules.yaml",
+        "//:.github/ci-tools.yaml",
+        "//:go_work",
+        "//packages/envoy/alertrules:all_files",
+        "//packages/envoy/alerts/check:srcs",
+        "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
+        "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "//packages/envoy/testparallel:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)

@@ -400,7 +400,7 @@ func (w *Watcher) Start() {
 // not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
 // installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}

@@ -73,6 +73,8 @@ type connectOpts struct {
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
+	// jetStreamAPIBank is WithJetStreamAPIBank's bank, nil for a client that counts nothing.
+	jetStreamAPIBank *JetStreamAPIBank
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -896,6 +898,10 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
+	// jetStreamAPIBank is the bank the client counts its JetStream API requests and operations in
+	// (WithJetStreamAPIBank), read through apiBank; nil for a client that counts nothing. It is set
+	// before the client connects and never changed.
+	jetStreamAPIBank *JetStreamAPIBank
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
 	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
 	// never changed.
@@ -1185,6 +1191,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
+		jetStreamAPIBank:            opts.jetStreamAPIBank,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
@@ -1276,13 +1283,15 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 // jetStreamOn keeps nats.go's acknowledgement timeout in production. With a custom clock the
 // bus ends the wait instead, so nats.go's wall timer must not race it. nats.go keeps unanswered
 // futures until a reply or disconnect and limits the number of pending publishes. Its requests wait
-// the client's request wait (jetStreamWait, WithRequestWait), RequestTimeout when it set none.
+// the client's request wait (jetStreamWait, WithRequestWait), RequestTimeout when it set none. It
+// carries the trace of the client's bank (WithJetStreamAPIBank), named here rather than found
+// through the connection: install builds it before the client owns its connection.
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	return JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
+	return jetStreamObservedBy(c.apiBank(), nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -1430,7 +1439,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // must be reconciled, an update that fails at once while the cluster has no quorum; a
 // create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
+	js, err := jetStreamObservedBy(c.apiBank(), conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, js), atReconnect)
 	}
@@ -1489,7 +1498,7 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 // user cannot read them later either, so the client keeps deciding by what it holds, and reads no
 // more (subjectsRefused).
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
+	js, err := jetStreamObservedBy(c.apiBank(), conn, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
 		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
@@ -3838,7 +3847,12 @@ func unacknowledged(err error, mayHold bool) error {
 // that of the reconnect before the resend, since the first send may have stored the message. A
 // denied publish never wraps it. The resend's acknowledgement is Resent, since its Duplicate may
 // name the copy the first send stored.
-func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.PubOpt) (StoredAck, error) {
+//
+// It is the one boundary of a stored publish's operation in the client's bank: what it returns,
+// whichever of its callers sent it, is one operation of the caller stored_publish, kind publish. A
+// stream publish is no JetStream API request, so it counts no attempt.
+func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.PubOpt) (stored StoredAck, err error) {
+	defer func() { c.apiBank().operationReturned(CallerStoredPublish, OperationPublish, err) }()
 	type answer struct {
 		ack *nats.PubAck
 		err error
@@ -4154,8 +4168,15 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 }
 
 // startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first.
-func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
+// msgID, with its reply inbox subscribed first. A forward is one operation of the caller
+// stored_publish, kind publish, in the client's bank: its outcome counts here when the start fails,
+// and in Wait otherwise, which every returned forward is waited for with.
+func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (forward *PendingForward, err error) {
+	defer func() {
+		if err != nil {
+			c.apiBank().operationReturned(CallerStoredPublish, OperationPublish, err)
+		}
+	}()
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
@@ -4181,18 +4202,18 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		headers = make(nats.Header, 1)
 	}
 	headers.Set(nats.MsgIdHdr, msgID)
-	forward := &nats.Msg{
+	published := &nats.Msg{
 		Subject: subject,
 		Reply:   inbox,
 		Data:    data,
 		Header:  headers,
 	}
-	err = c.publishConfirmed(ctx, conn, forward, conn.PublishMsg)
+	err = c.publishConfirmed(ctx, conn, published, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, life: life, unconfirmed: err, operations: c.apiBank()}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
@@ -4210,6 +4231,9 @@ type PendingForward struct {
 	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
+	// operations is the bank of the client that published the forward, which Wait counts the
+	// forward's outcome in; nil for a client that counts nothing.
+	operations *JetStreamAPIBank
 }
 
 // next reads the forward's next reply within its window. A window that ended is nats.ErrTimeout,
@@ -4248,7 +4272,8 @@ func (f *PendingForward) next() (*nats.Msg, error) {
 // still in the life replies was subscribed in. Once nats.go reports the connection lost, a
 // reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
 // reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
-func (f *PendingForward) Wait() (StoredAck, error) {
+func (f *PendingForward) Wait() (stored StoredAck, err error) {
+	defer func() { f.operations.operationReturned(CallerStoredPublish, OperationPublish, err) }()
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	for {
