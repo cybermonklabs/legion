@@ -263,6 +263,8 @@ const (
 //     refresh did not run is not lost, and neither is a wake no process heard. A refresh that
 //     fails is not tried again on its own. An approval it did not read has its reviews unread
 //     until a complete pass reads it; another read waits for the next wake or pass.
+//   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
+//     later, even without a wake. A complete pass due sooner takes precedence.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -330,8 +332,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	})
 }
 
-// Refresh reads, for each repository of the reconcile, what an event left due between complete
-// passes, and nothing else, in this order:
+// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
+// candidates, oldest dedicated read time first (readStaleMergeability). It then reads what events
+// and issue links left due between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -570,8 +573,10 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 	return err
 }
 
-// Pass reads every repository once, within windowPassTimeout on the reconcile's clock. A failed
-// read of one repository, a rate limit's included, ends that repository's read alone, and the pass
+// Pass first reads at most windowMergeableReads stale mergeability candidates, oldest dedicated
+// read time first (readStaleMergeability), then reads every repository once, within windowPassTimeout
+// on the reconcile's clock. A failed read of one repository, a rate limit's included, ends that
+// repository's read alone, and the pass
 // goes on to the next: GitHub budgets each installation of the App apart, its GraphQL points as
 // well as its REST calls (githubapp.GraphQLInstallationScope), so a limit met on one repository's
 // installation says nothing of another installation's, and the reads of a repository whose
