@@ -320,10 +320,12 @@ func unusedPausePod(project, issue string) string {
 		and not exists (` + pauseOwesLaunch(project, issue) + `)`
 }
 
-// pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a claim for
-// every owed launch. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL
-// boolean), it ignores only merge_forward rows for the reviewer and role_message rows to
-// the token of that issue's reviewer claim.
+// pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a row of the claim
+// each owed launch names (pod_resumes.claim). That column references no claims row, so a launch
+// owed to a claim the store holds no row of fails it, even where another claim of the launch's role
+// stands. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL boolean), it
+// ignores only merge_forward rows for the reviewer and role_message rows to the token of that
+// issue's reviewer claim.
 func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
@@ -335,7 +337,7 @@ func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 					and reviewer.token = o.payload->>'role'))
 			)) is not true)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
-			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
+			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.token = owed.claim))`
 }
 
 // pausePodNeededOnlyByRoles is the predicate, over project (the claim token's spelling) and issue
@@ -404,9 +406,10 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // stays open owes nothing, so it brings no hold into the read. project is the Dispatch key.
 //
 // A claim is one of a hold's claims (PausePodHold.ClaimsOnly) where it may run (claimMayRun) or
-// where a launch a pause still owes is its own: the resume names its token (pod_resumes.claim).
-// Two claims of one issue can hold one role (record.WorkerClaim), and a launch owed to one of them
-// is not the other's, so another claim of the role that may not run is not among them.
+// where a launch a pause still owes names it (pod_resumes.claim). Two claims of one issue can hold
+// one role (record.WorkerClaim), and a launch owed to one of them is not the other's: another claim
+// of the role is left out only where it may not run and no launch is owed to it. A launch owed to a
+// claim the store holds no row of leaves the hold with no claims (pausePodNeededOnlyByClaims).
 //
 // A hold's pauses (holdsPauses) are its own pause and, while it stands, each later pause of the
 // project that opened no hold of its own over the issue's pod: a later pause opens no second hold

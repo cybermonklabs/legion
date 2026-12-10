@@ -202,8 +202,8 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 // waiting launch keeps (internal/daemon's podHolds.awaited). Another claim of the owed launch's
 // role is none of them where it may not run and no launch is owed to it: two claims of one issue
 // can hold one role (record.WorkerClaim). Anything else that needs the pod leaves both unset: a row
-// a pause held, or a launch owed to a role with no claim. A pod nothing needs reads unused, with
-// neither set.
+// a pause held, or a launch owed to a claim with no row, whether its role has no claim or another
+// claim of its role stands. A pod nothing needs reads unused, with neither set.
 func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -276,6 +276,20 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 		t.Fatalf("the retired second implementer with no locator: claimMayRun = %t, %v; want false", may, err)
 	}
 	want("with a launch owed to the launching implementer beside a retired second implementer", false, []claim.Token{token})
+	// pod_resumes.claim references no claims row, so a launch a pause owes can name a claim the store
+	// holds no row of: a hand-run way back and roll-forward of the migration that added the column can
+	// leave one. Here it is the numbered agent `…-implementer-3`, while the implementer's own claim
+	// launches. Like a launch owed to a role with no claim, it needs a claim the issue lacks, so the
+	// read names no claims.
+	const third = claim.Token("legion-legion-legion-208-implementer-3")
+	if _, found, err := st.ReadClaim(ctx, third); err != nil || found {
+		t.Fatalf("read the claim %s: found %t, %v; want no claim row", third, found, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rootIssue, string(claim.RoleImplementer), pods.WakePause, ended, pause, string(third)); err != nil {
+		t.Fatalf("owe %s a launch: %v", third, err)
+	}
+	want("with a launch owed to a numbered implementer with no claim beside the launching implementer", false, nil)
 	owe(claim.RoleTester)
 	want("with a launch owed to a tester with no claim", false, nil)
 }
