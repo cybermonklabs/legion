@@ -1,0 +1,16 @@
+-- census: 20261210110221_merge_bot_pending_halves.census.sql
+alter table merge_bot_stagings add column consumed_halves integer[] not null default '{}';
+
+create index merge_bot_stagings_half_children on merge_bot_stagings(repo,half_of) where half_of is not null;
+
+-- Retain the consumption already proved by children written before this column.
+update merge_bot_stagings s set consumed_halves=array(
+    select h.ordinality::int
+    from jsonb_array_elements(case when jsonb_typeof(s.halves)='array' then s.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
+    where exists(select 1 from merge_bot_stagings child where child.repo=s.repo and child.half_of=s.id
+        and jsonb_path_query_array(child.members,'$[*].number') <@ h.members)
+) where s.verdict='splits';
+
+create index merge_bot_stagings_pending_halves on merge_bot_stagings(repo,ended_at,id)
+where ended_at is not null and verdict='splits'
+    and cardinality(consumed_halves)<case when jsonb_typeof(halves)='array' then jsonb_array_length(halves) else 0 end;
