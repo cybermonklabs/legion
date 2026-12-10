@@ -707,10 +707,13 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 	for start := 1; start <= 2; start++ {
 		client := setupPublishTestClient(t)
 		ctx, stop := context.WithCancel(t.Context())
-		startListenerReadyReports(ctx, client, logging.New("test"), time.Hour)
-		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to be stored", start), func() (int, bool) {
-			stored := len(storedWakeCopies(t, reader, wakeKindReady, "")[bus.LegionWakeTopic])
-			return stored, stored == start
+		logs := &lockedBuffer{}
+		startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
+		// A shared copy precedes the project copy. Wait for the completed report, not just
+		// the first stored copy, so cancellation cannot hide an erroneous project publish.
+		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
+			shown := logs.String()
+			return shown, strings.Contains(shown, "legion wake report published")
 		})
 		stop()
 	}
