@@ -782,9 +782,10 @@ job_steps_test(
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
 # reads the committed entries of the two documents from the checkout; its architecture-check and
 # spec-check steps judge the actions' default directories (.dispatch/architecture and
-# .dispatch/spec); and its spec-check guard step reads every regular file under .github/workflows,
-# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
-# reach those directories or OpenAPI entries, so they are named here.
+# .dispatch/spec); its spec-check guard step reads every regular file under .github/workflows,
+# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs); and its migration lint
+# reads .squawk.toml from the checkout. The walk does not reach those directories, OpenAPI entries
+# or configuration, so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -797,6 +798,7 @@ job_steps_test(
         ":action_spec_check",
         "//:.github/go-release-targets.json",
         "//:.github/workflows/ci-job-envoy-go-build.yaml",
+        "//:.squawk.toml",
         "//:dispatch_architecture",
         "//:dispatch_spec",
         "//.github/actions:tree",
