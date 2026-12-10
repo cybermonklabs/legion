@@ -48,11 +48,20 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
-	if err != nil {
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put checks the bucket, not the create, so it waits to the give-up on a JetStream context
+	// of its own rather than on the create's createdBucketSendWait.
+	putJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the put: %v", err)
+	}
+	putKV, err := putJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket for the put: %v", err)
+	}
+	if _, err := putKV.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
 	if copies := testnats.Copies(testnats.AwaitSettledStream(t, cluster.JetStream(t), "KV_"+bucket).Cluster); copies != 3 {
@@ -70,7 +79,7 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 func TestAStartThatCreatesTheStreamAtThreeCopiesServesItsFirstPublish(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, WithReplicas(3))
+	client := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-created", Source: "dispatch",
 		Topic: "notifications.agent.ses_created", DedupeKey: "dispatch.event.created",
@@ -93,8 +102,8 @@ func TestAStartThatCreatesTheStreamAtThreeCopiesServesItsFirstPublish(t *testing
 func TestAStartThatRaisesTheStreamToThreeCopiesServesItsFirstPublish(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	startOnCluster(t, cluster, WithReplicas(1)).Close()
-	client := startOnCluster(t, cluster, WithReplicas(3))
+	startOnCluster(t, cluster, answered(t, WithReplicas(1))...).Close()
+	client := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-raised", Source: "dispatch",
 		Topic: "notifications.agent.ses_raised", DedupeKey: "dispatch.event.raised",
@@ -196,14 +205,23 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
-	if err != nil {
+	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("a start that finds the raised bucket: %v", err)
 	}
 	if !hasLeader(t, wait, js, "KV_"+bucket) {
 		t.Fatal("the start answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put checks the start's answer, so it waits to the give-up on a JetStream context of its
+	// own rather than on the member context's RequestTimeout.
+	putJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the put: %v", err)
+	}
+	putKV, err := putJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket for the put: %v", err)
+	}
+	if _, err := putKV.Put("key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -224,14 +242,23 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
-	if err != nil {
+	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("a start at one copy that finds the raised bucket: %v", err)
 	}
 	if !hasLeader(t, wait, js, "KV_"+bucket) {
 		t.Fatal("the start at one copy answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put checks the start's answer, so it waits to the give-up on a JetStream context of its
+	// own rather than on the member context's RequestTimeout.
+	putJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the put: %v", err)
+	}
+	putKV, err := putJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket for the put: %v", err)
+	}
+	if _, err := putKV.Put("key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -343,8 +370,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		}
 		return listed, slices.Contains(listed, "KV_"+bucket)
 	})
-	kv, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: js}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
-	if err != nil {
+	if _, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: js}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("a start at one copy whose create met another start's: %v", err)
 	}
 	info := rowRead(t, wait, js, "KV_"+bucket)
@@ -354,7 +380,17 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	if info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatal("the start at one copy answered while the other start's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put checks the start's answer, so it waits to the give-up on a JetStream context of its
+	// own rather than on the member context's RequestTimeout.
+	putJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the put: %v", err)
+	}
+	putKV, err := putJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket for the put: %v", err)
+	}
+	if _, err := putKV.Put("key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -366,13 +402,13 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	wait := forgedWait(t)
-	startOnCluster(t, cluster, WithReplicas(1)).Close()
+	startOnCluster(t, cluster, answered(t, WithReplicas(1))...).Close()
 	// Another program's raise, made as a start makes one (raiseStream), so an update the server
 	// leaves unanswered is read again rather than taken for a refusal.
 	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
-	client := startOnCluster(t, cluster, WithReplicas(3))
+	client := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
 	if !hasLeader(t, wait, js, Stream) {
 		t.Fatal("the start answered while the raised stream had no leader")
 	}

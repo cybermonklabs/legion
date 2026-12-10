@@ -28,16 +28,7 @@ import (
 // test moves.
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	client := setupNATS(t)
-	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionClock(now))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
-	return known
+	return openKnownOn(t, setupNATS(t).Conn, now)
 }
 
 // matchedIDs is the session ids MatchEach visits for topic, sorted.
@@ -214,9 +205,7 @@ func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holding
 	t.Helper()
 	known := openKnown(t, now)
 	previous := known.watch()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	previous.End(ctx)
+	previous.End(testwait.Context(t))
 	held := &holdingCache{Cache: knownCache{known}}
 	replacement := kvwatch.New("known session store", previous.KV(), held,
 		append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
@@ -537,9 +526,11 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 // stallingFirstWatch is a bucket's jetstream handle whose first watch delivers `after` records of
 // its scan and then nothing more of it, neither the rest nor its end marker, as a scan that stalls;
 // what the bucket delivers after the scan is forwarded. Every later watch goes through the handle
-// itself.
+// itself. The first watch's forwarder gives up a send once the watch's ctx ends, and t's end stops
+// that watch's watcher and then joins the forwarder.
 type stallingFirstWatch struct {
 	jetstream.KeyValue
+	t       *testing.T
 	after   int
 	mu      sync.Mutex
 	watched int
@@ -554,8 +545,19 @@ func (k *stallingFirstWatch) Watch(ctx context.Context, keys string, opts ...jet
 	if err != nil || !first {
 		return watcher, err
 	}
-	updates := make(chan jetstream.KeyValueEntry)
+	updates, done := make(chan jetstream.KeyValueEntry), make(chan struct{})
+	k.t.Cleanup(func() {
+		_ = watcher.Stop()
+		wait := testwait.UntilGiveUp(k.t)
+		if k.t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			k.t.Error("the stalled first watch's forwarder did not return after its watcher stopped")
+		}
+	})
 	go func() {
+		defer close(done)
 		defer close(updates)
 		scanning, forwarded := true, 0
 		for entry := range watcher.Updates() {
@@ -565,7 +567,11 @@ func (k *stallingFirstWatch) Watch(ctx context.Context, keys string, opts ...jet
 			case scanning && forwarded == k.after:
 			default:
 				forwarded++
-				updates <- entry
+				select {
+				case updates <- entry:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
@@ -623,7 +629,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		},
 	})
 	t.Cleanup(known.StopWatch)
-	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
+	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), t: t, after: 1}, raw.Streams()))
 	watcher := known.watch()
 
 	testwait.Until(t, "the watcher to become ready after the scan times out (else this test says nothing about a scan the idle timer ended)", func() (bool, bool) {
@@ -665,19 +671,10 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	}
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
-	options := append([]KnownSessionsOption{
-		WithKnownSessionReplicas(1),
+	known := openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(first, longest),
-	}, extra...)
-	known, err := OpenKnownSessions(t.Context(), conn, options...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	}, extra...)...)
 	if !known.Opened() {
 		t.Fatal("the store does not report its bucket open before the grant is taken away")
 	}

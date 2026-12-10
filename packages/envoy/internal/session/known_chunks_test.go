@@ -186,15 +186,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
 	logs := &lockedLog{}
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
-		withKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	known := openKnownOn(t, conn, clock.Now, withKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	replaced := 0
 	for _, label := range []string{"first", "second"} {
 		if err := known.RecordWithin(t.Context(), KnownSession{SessionID: "ses_known_marked", Topics: kvchunktest.Topics(label, 400)}); err != nil {

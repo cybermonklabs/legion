@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -689,10 +691,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 		t.Fatalf("the publish whose ctx ended in its lock wait was called %d time(s), want none", n)
 	}
 
-	testwait.Until(t, "the connection to reconnect once the hold was released", func() (bool, bool) {
-		connected := conn.IsConnected()
-		return connected, connected
-	})
+	releaseUntilConnected(t, hold, conn)
 	confirmed(t, "once the hold was released")
 }
 
@@ -711,6 +710,9 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // deadline the request set, which the window's requestDeadlineSet seam reports, and within a
 // margin of 700 ms past it, during the attempt held when it read; nothing reaches the subject's
 // subscriber, and once the hold is released the inbox the request left is gone.
+// That nothing reached the subscriber is read from a marker the request's connection sends once
+// it has reconnected: the server relays one connection's messages in the order it sent them, so a
+// send of the request's would reach the subscriber ahead of the marker.
 //
 // The controls: before the hold, a request of the same window reaches the subscriber; the lock is
 // still held, and no later attempt has reached the hold, when the request answers. The negative
@@ -789,10 +791,14 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 
 	releaseUntilConnected(t, hold, conn)
 	inboxesGone("once the hold was released")
-	select {
-	case msg := <-arrived:
+	// The request sends only on conn, on this goroutine, before request returns, and nats.go writes
+	// its reconnect buffer before it lets its lock go, so a send of the request's would reach silent
+	// ahead of a marker conn sends now: the server relays one connection's messages in that order.
+	if err := conn.Publish(subject, []byte("marker")); err != nil {
+		t.Fatalf("send the marker on the request's connection: %v", err)
+	}
+	if msg := testwait.Receive(t, "the marker the request's connection sent once the hold was released", arrived); string(msg.Data) != "marker" {
 		t.Fatalf("the request whose read met a held handshake reached the subscriber: %s", msg.Data)
-	case <-time.After(500 * time.Millisecond):
 	}
 }
 
@@ -869,14 +875,17 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // The row forwards to a subject a responder answers with a duplicate that names no sequence, as
 // nats-server v2.10.29 answered an id it had staged at 0. Once that answer is in the forward's
 // inbox, the row holds nats.go's connection lock with a write (HoldWriteLock), on a connection that
-// stays connected, and calls Wait. The unsubscribe waits for that lock, so Wait gives no answer
-// while the write holds it. Once the write lets the lock go, Wait answers ErrForwardNotStored
-// wrapping ErrDuplicateWithoutSequence, and its inbox is gone.
+// stays connected, and calls Wait. The unsubscribe reads the connection's state under nats.go's
+// read lock (nats.Conn.IsClosed), so it waits for that lock, and the row reads that wait from the
+// goroutine dump: Wait's own goroutine blocked in sync.RWMutex.RLock inside
+// nats.Subscription.Unsubscribe, with no answer from Wait meanwhile. Once the write lets the lock
+// go, Wait answers ErrForwardNotStored wrapping ErrDuplicateWithoutSequence, and its inbox is gone.
 //
 // The controls: the lock is still held (RequireLockHeld), and the connection is still in the life
-// the inbox was subscribed in, when the row stops its wait for an answer. The negative control
-// returns for that answer with no replied: then Wait answers while the write holds the lock, and
-// its inbox is still subscribed.
+// the inbox was subscribed in, once the row has read Wait's goroutine waiting for that lock in the
+// unsubscribe. The negative control returns for that answer with no replied: then Wait unsubscribes
+// on a goroutine of its own and answers while the write holds the lock, its inbox still subscribed,
+// and the row fails naming that answer.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
@@ -904,6 +913,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 
 	thaw := hold.HoldWriteLock(t, conn)
 	answers := make(chan error, 1)
+	ids := make(chan uint64, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		thaw()
@@ -917,16 +927,29 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	})
 	go func() {
 		defer close(done)
+		ids <- goroutinetest.ID()
 		_, err := forward.Wait()
 		answers <- err
 	}()
-	select {
-	case err := <-answers:
-		subscribed := forward.replies.IsValid()
-		thaw()
-		t.Fatalf("Wait answered %v while a write held nats.go's lock (its inbox still subscribed: %t), want it to end its inbox first, on its own goroutine", err, subscribed)
-	case <-time.After(300 * time.Millisecond):
-	}
+	// The unsubscribe reads conn.IsClosed under nats.go's read lock, which the write holds, and
+	// sync.RWMutex.RLock is the runtime's wait reason for a goroutine blocked in RLock.
+	waiting := testwait.Receive(t, "Wait's goroutine to start", ids)
+	own, header := fmt.Sprintf("goroutine %d ", waiting), fmt.Sprintf("goroutine %d [sync.RWMutex.RLock", waiting)
+	testwait.Until(t, "Wait to wait for nats.go's lock as it ends its inbox (nats.Subscription.Unsubscribe; the last read is its goroutine)", func() (string, bool) {
+		select {
+		case err := <-answers:
+			subscribed := forward.replies.IsValid()
+			thaw()
+			t.Fatalf("Wait answered %v while a write held nats.go's lock (its inbox still subscribed: %t), want it to end its inbox first, on its own goroutine", err, subscribed)
+		default:
+		}
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, own) {
+				return trace, strings.HasPrefix(trace, header) && strings.Contains(trace, ".(*Subscription).Unsubscribe(")
+			}
+		}
+		return "Wait's goroutine is in no trace of the goroutine dump", false
+	})
 	testnats.RequireLockHeld(t, conn)
 	if !lifeCurrent(forward.life) {
 		t.Fatal("control: the connection left the life the forward's inbox was subscribed in while the write held the lock")

@@ -194,6 +194,9 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 						t.Fatal(err)
 					}
 					hold := testnats.StartHandshakeHold(t, uri)
+					// nats.go spends Timeout on the first connect's dial and again on its handshake, so
+					// half keeps that connect inside the give-up, and HoldReconnectUntilEnded sets the held
+					// reconnects' own timeout. testnats.ConnectSeed is not used because it adds NoReconnect.
 					conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.Timeout(testwait.UntilGiveUp(t)/2), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
 					if err != nil {
 						t.Fatal(err)
@@ -249,6 +252,9 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 
 	t.Run("the start WARN during a held handshake", func(t *testing.T) {
 		hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+		// nats.go spends Timeout on the first connect's dial and again on its handshake, so half keeps
+		// that connect inside the give-up, and HoldReconnectUntilEnded sets the held reconnects' own
+		// timeout. testnats.ConnectSeed is not used because it adds NoReconnect.
 		conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.Timeout(testwait.UntilGiveUp(t)/2), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
 		if err != nil {
 			t.Fatal(err)

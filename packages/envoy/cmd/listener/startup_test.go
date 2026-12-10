@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -47,11 +48,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		role      = "bind-window-role"
 	)
 	uri := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClientOn(t, uri)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
 	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
@@ -181,11 +178,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		role      = "two-tasks-role"
 		messages  = 64
 	)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
 	// replacement binds within that of the old task's exit at the end rather than on the next 2 s
 	// poll; the row waits for the bind it reads, never for a span.
@@ -415,11 +408,7 @@ func countRecords(p *listenerProcess, name string, match func(map[string]any) bo
 // keep every listener from starting.
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	bucket := func(name string, ttl time.Duration) natsgo.KeyValue {
 		t.Helper()
 		kv, err := client.JS().KeyValue(name)
@@ -630,10 +619,21 @@ func mustRequest(t *testing.T, method, url string) *http.Request {
 	return request
 }
 
-// do sends request and returns its status and body.
+// do sends request and returns its status and body. A request whose context names no deadline is
+// sent on callContext's, cancelled as do returns, so a listener that never answers ends it where
+// every wait gives up. It sends on a transport of its own: a test server's Close elsewhere in the
+// binary closes http.DefaultTransport's idle connections, and a request about to reuse one then
+// fails (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 func do(t *testing.T, request *http.Request) (int, string) {
 	t.Helper()
-	response, err := http.DefaultClient.Do(request)
+	if _, named := request.Context().Deadline(); !named {
+		ctx, cancel := callContext(t)
+		defer cancel()
+		request = request.WithContext(ctx)
+	}
+	transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
 	}
@@ -662,11 +662,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	const machineID = "logger-split"
 	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClientOn(t, uri)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
