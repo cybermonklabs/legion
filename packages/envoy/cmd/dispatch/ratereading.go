@@ -51,14 +51,14 @@ const rateReadingCaller = "rate_reading"
 // installation one core call, the workflows read; one more where the installation's repository
 // is listed again, at its first pass and after GitHub answered the remembered one 404.
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) *rateReading {
-	reading := processRateReading(client, log, nil, beforeReset)
+	reading := newHostRateReading(client, log, nil, beforeReset)
 	go reading.run(ctx)
 	return reading
 }
 
-// processRateReading is runRateReading's reading on clock, which says what time it is and waits
-// for the next pass, named by the process's host name.
-func processRateReading(client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) *rateReading {
+// newHostRateReading is newRateReading named by the process's host name: runRateReading's reading
+// on clock, which says what time it is and waits for the next pass.
+func newHostRateReading(client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) *rateReading {
 	process, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the GitHub rate reading names no process: the host name could not be read", "error", err)

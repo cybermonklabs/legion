@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -200,6 +201,15 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 // moment of its first pass.
 var ciBackfillStart = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
 
+// ciNumberedHeads is the n heads of repo whose commits are numbered first on (commitNumbered).
+func ciNumberedHeads(repo string, first, n int) []CIHead {
+	heads := make([]CIHead, n)
+	for i := range heads {
+		heads[i] = CIHeadOf(repo, commitNumbered(first+i))
+	}
+	return heads
+}
+
 // enrollCIHeads enrolls heads at enrolledAt, as a results read that found the copy holds no
 // revision of them does (RecordCIParity).
 func enrollCIHeads(t *testing.T, ctx context.Context, pool *store.Pool, enrolledAt time.Time, heads ...CIHead) {
@@ -258,19 +268,14 @@ const (
 // start on a fake clock, beside a pass that does nothing, and stops it when the test ends.
 func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks) *ciBackfillRun {
 	t.Helper()
-	return startCIBackfillBeside(t, pool, start, asks, func(context.Context) {})
+	return startCIBackfillWith(t, pool, start, asks, CIHeadBudget{}, func(context.Context) {})
 }
 
-// startCIBackfillBeside is startCIBackfill with beside the pass the loop runs every
-// ciBackfillBesideInterval under ciBackfillBesideLease, on its goroutine and lease connection.
-func startCIBackfillBeside(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks, beside func(context.Context)) *ciBackfillRun {
-	t.Helper()
-	return startCIBackfillLoop(t, pool, start, asks, CIHeadBudget{}, beside)
-}
-
-// startCIBackfillLoop is startCIBackfillBeside whose backfill holds back the heads of each
-// installation budget says is low on budget (CIHeadBackfill.HoldBackBy).
-func startCIBackfillLoop(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks, budget CIHeadBudget, beside func(context.Context)) *ciBackfillRun {
+// startCIBackfillWith is startCIBackfill whose backfill holds back the heads of each installation
+// budget says is low on budget (CIHeadBackfill.HoldBackBy), and whose loop runs it beside beside,
+// the pass it runs every ciBackfillBesideInterval under ciBackfillBesideLease, on its goroutine
+// and lease connection.
+func startCIBackfillWith(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks, budget CIHeadBudget, beside func(context.Context)) *ciBackfillRun {
 	t.Helper()
 	run := &ciBackfillRun{clock: clocktest.New(start), asks: asks, logs: &logtest.Buffer{}}
 	backfill := NewCIHeadBackfill(pool, unrenamed(), asks.ask, run.clock, slog.New(slog.NewJSONHandler(run.logs, nil))).
@@ -356,10 +361,7 @@ func wantCIBackfillLine(t *testing.T, pass ciBackfillPass, want map[string]int) 
 func TestTheBackfillAsksAtMost10HeadsAPass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	heads := make([]CIHead, 15)
-	for i := range heads {
-		heads[i] = ciKeyOf(ciTestHead(i + 1))
-	}
+	heads := ciNumberedHeads("acme/widgets", 1, 15)
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
 
@@ -404,25 +406,25 @@ func TestTheBackfillAsksAtMost10HeadsAPass(t *testing.T) {
 // 3 hours before the pass; a head B 2 minutes before it; a head A, enrolled 3 hours before the pass
 // and asked 61 minutes before it, so due a minute before it; and a head C 30 seconds before it.
 // The pass asks for the 8, B and A, in that order, and not for C.
+//
+// In "a head due an hour after its ask between two heads due with it", a head A is asked exactly
+// CIHeadAskAgainAfter before a moment half an hour before the pass, and heads B and C, whose SHAs
+// sort before and after A's, are enrolled at that moment. The listing orders by an hour of its own
+// (ciHeadsToAskStatement, the index ci_heads_unheld), which makes A due at that moment with B and
+// C, so the pass asks for B, A and C, by SHA; an hour a microsecond longer would ask for A last,
+// and one a microsecond shorter for A first.
 func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("an older head behind newer heads that sort before it", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
-		early := make([]CIHead, 15)
-		for i := range early {
-			early[i] = ciKeyOf(ciTestHead(i + 1))
-		}
+		early := ciNumberedHeads("acme/widgets", 1, 15)
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), early...)
-		older := CIHeadOf("zz-org/tools", fmt.Sprintf("%040x", 100))
+		older := CIHeadOf("zz-org/tools", commitNumbered(100))
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Hour), older)
 		// enrollNewer enrolls the 10 newer heads of the pass at at, a minute before it.
 		enrollNewer := func(pass int, at time.Time) {
-			newer := make([]CIHead, 10)
-			for i := range newer {
-				newer[i] = CIHeadOf("acme/gadgets", fmt.Sprintf("%040x", 1000+10*pass+i))
-			}
-			enrollCIHeads(t, ctx, pool, at.Add(-time.Minute), newer...)
+			enrollCIHeads(t, ctx, pool, at.Add(-time.Minute), ciNumberedHeads("acme/gadgets", 1000+10*pass, 10)...)
 		}
 		// The loop's first pass comes as it starts, so that pass's newer heads are enrolled before.
 		enrollNewer(1, ciBackfillStart)
@@ -445,10 +447,7 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 	t.Run("a head asked over an hour ago between heads due before and after it", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
-		first := make([]CIHead, 8)
-		for i := range first {
-			first[i] = ciKeyOf(ciTestHead(i + 1))
-		}
+		first := ciNumberedHeads("acme/widgets", 1, 8)
 		b, a, c := ciKeyOf(ciTestHead(21)), ciKeyOf(ciTestHead(22)), ciKeyOf(ciTestHead(23))
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), append(slices.Clone(first), a)...)
 		if err := MarkCIHeadsAsked(ctx, pool, []CIHead{a}, ciBackfillStart.Add(-61*time.Minute)); err != nil {
@@ -461,6 +460,24 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 		pass := run.passAt(t, ciBackfillStart)
 		if want := append(slices.Clone(first), b, a); !slices.Equal(pass.handed, want) {
 			t.Errorf("the pass asked intake for %v, want the 8 heads due first, B and A, in that order, %v: A became due a minute before the pass, after B and before C", pass.handed, want)
+		}
+	})
+	t.Run("a head due an hour after its ask between two heads due with it", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		b, a, c := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))
+		due := ciBackfillStart.Add(-30 * time.Minute)
+		enrollCIHeads(t, ctx, pool, due.Add(-3*time.Hour), a)
+		if err := MarkCIHeadsAsked(ctx, pool, []CIHead{a}, due.Add(-CIHeadAskAgainAfter)); err != nil {
+			t.Fatalf("record the ask of A, %s@%s: %v", a.Repo, a.HeadSHA, err)
+		}
+		enrollCIHeads(t, ctx, pool, due, b, c)
+		run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+
+		pass := run.passAt(t, ciBackfillStart)
+		if want := []CIHead{b, a, c}; !slices.Equal(pass.handed, want) {
+			t.Errorf("the pass asked intake for %v, want B, A and C, by SHA, %v: A, asked CIHeadAskAgainAfter (%s) before B and C were enrolled, is due with them where the listing's hour is CIHeadAskAgainAfter",
+				pass.handed, want, CIHeadAskAgainAfter)
 		}
 	})
 }
@@ -510,12 +527,12 @@ func (r *ciCoreReadings) budget() CIHeadBudget {
 	}
 }
 
-// TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget: R2. Each row enrolls, all at one
-// moment, heads of two installations that hold no revision, none of them asked before: more heads
-// of acme/widgets, on installation 1, than a page of the backfill's list (ciHeadsToAskAPage), which
-// come first in its order, as the heads became due at once and acme/widgets sorts first, and three
-// of example-org/gadgets, on installation 2, which has no reading. Installation 1's limit is
-// 15,000, and each row runs on a database of its own.
+// TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget: R2. Each row runs on a database of
+// its own. Each of the first four enrolls, all at one moment, heads of two installations that hold
+// no revision, none of them asked before: more heads of acme/widgets, on installation 1, than a
+// page of the backfill's list (ciHeadsToAskAPage), which come first in its order, as the heads
+// became due at once and acme/widgets sorts first, and three of example-org/gadgets, on
+// installation 2, which has no reading. Installation 1's limit is 15,000.
 //
 // In "a reading above 80% since the reset", installation 1's newest reading, of a counter that
 // resets after the pass, has used 81% of its limit: the pass asks for none of its heads, counts
@@ -533,16 +550,19 @@ func (r *ciCoreReadings) budget() CIHeadBudget {
 //
 // In "no reading", nothing has read installation 1's counter, which holds nothing back: the pass
 // asks for 10 of its heads.
+//
+// In "a lookup that runs out of time", four heads each of acme/widgets, example-org/gadgets and
+// example-user/tools, which sort in that order, are enrolled at one moment, and the newest reading
+// of every installation has used 81% of its limit since its counter's last reset. The lookup of
+// acme/widgets' installation runs out of time, as one does where GitHub does not answer. The pass
+// looks that installation up once, logs the repository once at WARN, and looks up no other
+// installation: it holds back no head of the three repositories and asks for the first 10, the
+// bound of a pass, so a GitHub that answers no lookup holds the goroutine the backfill shares for
+// one lookup's bound and not for one a repository.
 func TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget(t *testing.T) {
 	t.Parallel()
-	widgets := make([]CIHead, ciHeadsToAskAPage+5)
-	for i := range widgets {
-		widgets[i] = ciKeyOf(ciTestHead(i + 1))
-	}
-	gadgets := make([]CIHead, 3)
-	for i := range gadgets {
-		gadgets[i] = CIHeadOf("example-org/gadgets", fmt.Sprintf("%040x", i+1))
-	}
+	widgets := ciNumberedHeads("acme/widgets", 1, ciHeadsToAskAPage+5)
+	gadgets := ciNumberedHeads("example-org/gadgets", 1, 3)
 	sinceReset := ciBackfillStart.Add(30 * time.Minute)
 	low := &githubrate.Bucket{Used: 12150, Limit: 15000, Reset: sinceReset}
 	half := &githubrate.Bucket{Used: 7500, Limit: 15000, Reset: sinceReset}
@@ -575,7 +595,7 @@ func TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget(t *testing.T) {
 			readings := &ciCoreReadings{readings: map[int64]githubrate.Bucket{}}
 			// The loop's first pass comes as it starts, so the first step's reading is set before.
 			readings.set(1, row.steps[0].reading)
-			run := startCIBackfillLoop(t, pool, ciBackfillStart, &ciHeadAsks{}, readings.budget(), func(context.Context) {})
+			run := startCIBackfillWith(t, pool, ciBackfillStart, &ciHeadAsks{}, readings.budget(), func(context.Context) {})
 			for _, step := range row.steps {
 				readings.set(1, step.reading)
 				pass := run.passAt(t, ciBackfillStart.Add(step.after))
@@ -587,6 +607,54 @@ func TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a lookup that runs out of time", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		repos := []string{"acme/widgets", "example-org/gadgets", "example-user/tools"}
+		var heads []CIHead
+		for _, repo := range repos {
+			heads = append(heads, ciNumberedHeads(repo, 1, 4)...)
+		}
+		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
+		var mu sync.Mutex
+		lookups := map[string]int{}
+		budget := CIHeadBudget{
+			InstallationOf: func(_ context.Context, owner, name string) (int64, error) {
+				repo := owner + "/" + name
+				mu.Lock()
+				lookups[repo]++
+				mu.Unlock()
+				if repo == repos[0] {
+					return 0, fmt.Errorf("read the installation of %s: %w", repo, context.DeadlineExceeded)
+				}
+				return int64(slices.Index(repos, repo) + 1), nil
+			},
+			NewestCore: func(int64) (githubrate.Bucket, bool) { return *low, true },
+		}
+		run := startCIBackfillWith(t, pool, ciBackfillStart, &ciHeadAsks{}, budget, func(context.Context) {})
+
+		pass := run.passAt(t, ciBackfillStart)
+		if want := heads[:10]; !slices.Equal(pass.handed, want) {
+			t.Errorf("the pass asked intake for %d heads %v, want the first 10 %v: once a lookup ran out of time, the pass holds back no head of a repository it has not looked up",
+				len(pass.handed), pass.handed, want)
+		}
+		wantCIBackfillLine(t, pass, map[string]int{"held_back": 0, "asked": 10})
+		mu.Lock()
+		looked := maps.Clone(lookups)
+		mu.Unlock()
+		if want := map[string]int{repos[0]: 1}; !maps.Equal(looked, want) {
+			t.Errorf("the pass looked up the installations of %v, want %v: the lookup of %s ran out of time, which ends the pass's lookups", looked, want, repos[0])
+		}
+		warned := 0
+		for _, line := range logtest.JSONLines(t, run.logs.String()) {
+			if line["level"] == "WARN" && line["repo"] == repos[0] {
+				warned++
+			}
+		}
+		if warned != 1 {
+			t.Errorf("%d WARN lines name %s, whose lookup ran out of time, want one: %s", warned, repos[0], run.logs.String())
+		}
+	})
 }
 
 // TestAHeadAskedInTheLastHourIsNotAskedAgain: R2. An enrolled head that holds no revision is asked
@@ -750,7 +818,7 @@ func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 		// Only the first pass beside the backfill is slow: it begins at the first tick, which comes
 		// once the clock reaches the backfill's next due moment.
 		var slowOnce sync.Once
-		run := startCIBackfillBeside(t, pool, ciBackfillStart, &ciHeadAsks{}, func(ctx context.Context) {
+		run := startCIBackfillWith(t, pool, ciBackfillStart, &ciHeadAsks{}, CIHeadBudget{}, func(ctx context.Context) {
 			slow := false
 			slowOnce.Do(func() { slow = true })
 			if !slow {
@@ -925,7 +993,7 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 func TestAnAskThatRunsOutOfTimeEndsThePassesAsks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	heads := []CIHead{ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))}
+	heads := ciNumberedHeads("acme/widgets", 1, 3)
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
 	var timedOut sync.Once
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(context.Context, CIHead, time.Time) error {

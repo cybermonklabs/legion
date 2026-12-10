@@ -351,11 +351,7 @@ func (c *ciParityState) count(counts [ciParityOutcomes]int64) {
 // (delivery.CIHourCounts.Run).
 func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
 	c.hour = delivery.NewCIHourCounts(ciParityHourLine, ciParityOutcomeNames[:])
-	c.hours.Add(1)
-	go func() {
-		defer c.hours.Done()
-		c.hour.Run(lifetime, on, c.log)
-	}()
+	c.hours.Go(func() { c.hour.Run(lifetime, on, c.log) })
 }
 
 // wait waits for the loop of the hour's line, once the lifetime it runs on has ended.

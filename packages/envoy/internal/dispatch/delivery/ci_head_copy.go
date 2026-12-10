@@ -27,7 +27,9 @@ import (
 
 // CIHeadAskAgainAfter is how long the backfill waits after its ask of intake for a head before it
 // asks for it again: intake answers asynchronously, and the hour bounds the asks for one missing
-// head to 24 a day.
+// head to 24 a day. The listing's order writes it as the literal interval '1 hour'
+// (ciHeadsToAskDue), as does the index ci_heads_unheld that serves the order: the two must stay
+// equal.
 const CIHeadAskAgainAfter = time.Hour
 
 // CIHeadLateAfter is how long an enrolled head waits for its first revision before
@@ -598,28 +600,45 @@ func (r *ciCheckRow) copied() CopiedCheck {
 	return check
 }
 
+// ciHeadsToAskDue is the moment a head became due for an ask, in UTC: a head never asked is due
+// from its enrollment, and a head asked before is due CIHeadAskAgainAfter, the literal interval
+// '1 hour', after its last ask. It is the first column of the index ci_heads_unheld (migration
+// 20261209213309_ci_head_checks) word for word, as the planner reads an order from an index only
+// where the order's expression is the index's. An index holds only an immutable expression:
+// timezone('UTC', timestamptz) and a timestamp plus an interval are, where a timestamptz plus an
+// interval is not, as its days follow the session's time zone.
+const ciHeadsToAskDue = `coalesce((asked_at at time zone 'UTC') + interval '1 hour', enrolled_at at time zone 'UTC')`
+
 // ciHeadsToAskStatement lists up to $2 enrolled heads that hold no revision and that the backfill
-// has not asked for since $1, in the order each became due, the oldest first, and by repository
-// and head SHA where two became due at once: a head never asked is due from its enrollment, and a
-// head asked before is due $3, CIHeadAskAgainAfter, after its last ask. A head so waits only for
-// the heads that became due before it, and the backlog ahead of it divided by ciHeadAsksAPass
-// bounds the passes it waits, the passes that hold it back for budget aside. The heads never asked
-// first by repository and SHA would let newer heads that sort earlier pass over an older head at
-// every pass; the heads never asked first by enrollment would leave a head intake did not answer
-// behind every new head while new heads come faster than ciHeadAsksAPass a pass. Where $5 is not
-// null, it lists only the heads after the head of repository $5 and SHA $6, due at $4, in that
-// order (CIHeadAskCursor). No index holds the order, since a timestamptz plus an interval is no
-// immutable expression, which an index needs: each page sorts the heads that hold no revision,
-// which ci_heads_unheld, a partial index of them, finds.
+// has not asked for since $1, in the order each became due (ciHeadsToAskDue), the oldest first,
+// and by repository and head SHA where two became due at once. A head so waits only for the heads
+// that became due before it, and the backlog ahead of it divided by ciHeadAsksAPass bounds the
+// passes it waits, the passes that hold it back for budget aside. The heads never asked first by
+// repository and SHA would let newer heads that sort earlier pass over an older head at every
+// pass; the heads never asked first by enrollment would leave a head intake did not answer behind
+// every new head while new heads come faster than ciHeadAsksAPass a pass. The index
+// ci_heads_unheld, partial on the heads that hold no revision, holds them in that order, so a page
+// reads its heads off the index in order and sorts none.
 const ciHeadsToAskStatement = `
-	select repo, head_sha, coalesce(asked_at + $3::interval, enrolled_at) as due from ci_heads
+	select repo, head_sha, ` + ciHeadsToAskDue + ` from ci_heads
 	where revision is null and enrolled_at is not null and (asked_at is null or asked_at < $1)
-		and ($5::text is null or (coalesce(asked_at + $3::interval, enrolled_at), repo, head_sha) > ($4::timestamptz, $5, $6::text))
-	order by due, repo, head_sha
+	order by ` + ciHeadsToAskDue + `, repo, head_sha
+	limit $2`
+
+// ciHeadsToAskAfterStatement is ciHeadsToAskStatement after a page's end (CIHeadAskCursor): it
+// lists only the heads after the head of repository $4 and SHA $5, due at $3, in that order. The
+// cursor compares the row of the index's three columns, so the index scan starts at it rather than
+// reading every head before it.
+const ciHeadsToAskAfterStatement = `
+	select repo, head_sha, ` + ciHeadsToAskDue + ` from ci_heads
+	where revision is null and enrolled_at is not null and (asked_at is null or asked_at < $1)
+		and (` + ciHeadsToAskDue + `, repo, head_sha) > ($3::timestamp, $4::text, $5::text)
+	order by ` + ciHeadsToAskDue + `, repo, head_sha
 	limit $2`
 
 // CIHeadAskCursor is where a page of CIHeadsToAsk ended, for the page after it: the last head the
-// page listed and the time it became due. The zero value is the start of the list.
+// page listed and the time it became due, in UTC (ciHeadsToAskDue). The zero value is the start of
+// the list.
 type CIHeadAskCursor struct {
 	last *CIHead
 	due  time.Time
@@ -627,16 +646,16 @@ type CIHeadAskCursor struct {
 
 // CIHeadsToAsk lists up to limit heads the backfill asks intake for at now, after the page that
 // ended at after: each enrolled head that holds no revision, at any age, that it has not asked
-// for within CIHeadAskAgainAfter before now, the head due longest first (ciHeadsToAskStatement).
-// It answers the cursor of the page's end, which is after where the page is empty. A head that
-// becomes due after a page and comes before its end in the order is left to the next pass, and
-// none is listed twice.
+// for within CIHeadAskAgainAfter before now, the head due longest first (ciHeadsToAskStatement,
+// and ciHeadsToAskAfterStatement after a page). It answers the cursor of the page's end, which is
+// after where the page is empty. A head that becomes due after a page and comes before its end in
+// the order is left to the next pass, and none is listed twice.
 func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, after CIHeadAskCursor, limit int) ([]CIHead, CIHeadAskCursor, error) {
-	var due, repo, sha any
+	statement, args := ciHeadsToAskStatement, []any{now.Add(-CIHeadAskAgainAfter), limit}
 	if after.last != nil {
-		due, repo, sha = after.due, after.last.Repo, after.last.HeadSHA
+		statement, args = ciHeadsToAskAfterStatement, append(args, after.due, after.last.Repo, after.last.HeadSHA)
 	}
-	rows, err := q.Query(ctx, ciHeadsToAskStatement, now.Add(-CIHeadAskAgainAfter), limit, CIHeadAskAgainAfter, due, repo, sha)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, after, fmt.Errorf("list the CI heads to ask intake for: %w", err)
 	}

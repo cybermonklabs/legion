@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -205,23 +207,19 @@ func (r ciParityRig) revise(t *testing.T, rev delivery.CIHeadRevision) delivery.
 func applyCIRevision(t *testing.T, pool *store.Pool, rev delivery.CIHeadRevision) delivery.CIHeadApplied {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin revision %d of %s@%s: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	applied, err := delivery.ApplyCIHeadRevision(ctx, tx, rev,
-		func(stored, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) {
-			return incoming, incoming.Revision > stored.Revision
-		},
-		func(stored, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) {
-			return incoming, incoming.Revision > stored.Revision
-		})
-	if err != nil {
-		t.Fatalf("apply revision %d of %s@%s: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit revision %d of %s@%s: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
+	var applied delivery.CIHeadApplied
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		applied, err = delivery.ApplyCIHeadRevision(ctx, tx, rev,
+			func(stored, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) {
+				return incoming, incoming.Revision > stored.Revision
+			},
+			func(stored, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) {
+				return incoming, incoming.Revision > stored.Revision
+			})
+		return err
+	}); err != nil {
+		t.Fatalf("apply revision %d of %s@%s in a transaction of its own: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
 	}
 	return applied
 }
