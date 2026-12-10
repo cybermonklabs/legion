@@ -274,9 +274,10 @@ def xml_cases(folder, result):
 
 
 def evaluate_leg(folder, whole, planned):
-    """Judge one planned leg's artifact against its plan: a whole leg's patterns, or a non-whole
-    leg's target labels. Return the leg's provenance rows, its BEP events and each target's test
-    results."""
+    """Judge one planned leg's artifact. A non-whole leg's targets.txt must equal its planned
+    labels; a whole leg's targets.txt is its targets, not compared with its patterns. Either way the
+    targets must match the leg's own terminal BEP evidence. Return the leg's provenance rows, its
+    BEP events and each target's test results."""
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
     if not whole and targets != planned:
         raise Refused(f"{folder}: targets.txt differs from the selector's planned targets")
@@ -352,7 +353,7 @@ def component_assertions(legs):
     return assertions
 
 
-def verdict(name, unit, changes, reached, component, evidence=None, producer=""):
+def verdict(name, unit, changes, reached, component, evidence, producer):
     """Judge one selector unit: read its plan, which for the component proof must select both
     component targets, else the result is absent. Given evidence, judge every planned leg's
     artifact, after its producing job's result, and then the component proof's listed cases. With
