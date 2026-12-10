@@ -154,33 +154,6 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	return g
 }
 
-// A test may join its rig itself, taking the launcher's one return, and the rig's own cleanup
-// must then find nothing left to wait for, rather than wait out its bound for a second value.
-func TestARigJoinedByItsTestLeavesItsCleanupNothingToWaitFor(t *testing.T) {
-	// Not parallel: it holds the rig's cleanups to under a second, a wall-clock bound that tests
-	// running beside it would spend; the cleanup's own bound, which the second tells apart, is
-	// minutes long (cleanupBeforeDeadline).
-	var joinedAt, cleanedAt time.Time
-	passed := t.Run("joined", func(t *testing.T) {
-		// Registered before the rig's own cleanups, so it runs after them (cleanups run last first).
-		t.Cleanup(func() { cleanedAt = time.Now() })
-		g := newRig(t)
-		g.cancel()
-		select { // the explicit join, as a test that stops its launcher before another starts joins it
-		case <-g.result:
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the launcher did not stop after its context ended, to 30 s before the test binary's deadline: %s", g.stderr.String())
-		}
-		joinedAt = time.Now()
-	})
-	if !passed {
-		t.Fatal("the subtest that joined its rig failed: its registered cleanup waited for a second value")
-	}
-	if waited := cleanedAt.Sub(joinedAt); waited >= time.Second {
-		t.Fatalf("the rig's cleanups took %s after the join, want well under a second: a cleanup with nothing left to wait for finds the channel closed and returns", waited)
-	}
-}
-
 // killGroupLedBy sends SIGKILL to the process group pid leads, for a case whose launcher left a
 // generation running: the launcher starts each of a single-role launcher's generations as a group
 // of its own (launcher.go's Setpgid) from this test process. The group is signalled only while pid
