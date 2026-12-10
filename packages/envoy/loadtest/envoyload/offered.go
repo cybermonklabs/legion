@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -162,6 +163,16 @@ func (t *OfferedTracker) Stored() []StoredMessage {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.stored)
+}
+
+// StoredAfter returns the stored messages recorded after stream sequence seq, in stream order.
+// RecordStored records only a sequence above the last, so the sequences strictly increase and a
+// binary search finds the first one after seq.
+func (t *OfferedTracker) StoredAfter(seq uint64) []StoredMessage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	i := sort.Search(len(t.stored), func(i int) bool { return t.stored[i].StreamSeq > seq })
+	return slices.Clone(t.stored[i:])
 }
 
 // LastObservedSeq is the stream sequence of the last stored message recorded, 0 before the first.

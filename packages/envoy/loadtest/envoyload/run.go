@@ -24,7 +24,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -242,9 +241,6 @@ func decodeNamedEntry(node *yaml.Node, key string, name *string) (map[string]any
 	}
 	*name = s
 	delete(m, key)
-	if m == nil {
-		m = map[string]any{}
-	}
 	return m, nil
 }
 
@@ -719,8 +715,11 @@ func durationKnob(v any) error {
 	return nil
 }
 
+// knobCount reads a knob's value as a count, as eventCount reads an event's parameter.
+func knobCount(v any) (int, error) { return eventCount(map[string]any{"value": v}, "value", 0) }
+
 func countKnob(v any) error {
-	if n, err := eventCount(map[string]any{"value": v}, "value", 0); err != nil || n == 0 {
+	if n, err := knobCount(v); err != nil || n == 0 {
 		return fmt.Errorf("%v is not a count above 0", v)
 	}
 	return nil
@@ -878,7 +877,7 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 			switch {
 			case g.InstanceID == "":
 				c.add("%s: a generation needs its instance_id", gw)
-			case strings.ContainsFunc(g.InstanceID, unicode.IsSpace) || !instanceIDPattern.MatchString(g.InstanceID):
+			case !instanceIDPattern.MatchString(g.InstanceID):
 				c.add("%s: instance_id %q holds whitespace or is not a plain name", gw, g.InstanceID)
 			default:
 				c.ownIdentity(instances, "instance_id", g.InstanceID, gw)
@@ -1075,7 +1074,7 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		case server == rf.ObserverServer:
 			c.add("%s: a kill of %s, the observer_server, is refused", where, server)
 		}
-		if d, err := time.ParseDuration(eventString(params, "down_for")); err != nil || d <= 0 {
+		if durationKnob(params["down_for"]) != nil {
 			c.add("%s: down_for %v is not a positive duration", where, params["down_for"])
 		}
 	case "nojs_requests":
@@ -1101,10 +1100,8 @@ func (c *runCheck) fault(rf *RunFile, kinds map[string]string, phase, where stri
 	}) {
 		c.add("%s: count_at_send needs a listener build with tags: [%s]", where, faultBuildTag)
 	}
-	if _, ok := f.Params["every"]; ok {
-		if n, err := eventCount(f.Params, "every", 0); err != nil || n == 0 {
-			c.add("%s: every %v is not a count above 0", where, f.Params["every"])
-		}
+	if every, ok := f.Params["every"]; ok && countKnob(every) != nil {
+		c.add("%s: every %v is not a count above 0", where, every)
 	}
 	c.share(where, f.Params, "absent_share")
 	return &ScheduledEvent{Name: f.Fault, Phase: phase, Params: maps.Clone(f.Params)}
@@ -1252,7 +1249,7 @@ func SummarizeR3(rec EndRecord) (R3Summary, error) {
 	}
 	l := rec.LoadSections
 	decode := func(name string, raw json.RawMessage, v any) error {
-		if len(raw) == 0 || string(raw) == "null" {
+		if !presentJSON(raw) {
 			return nil
 		}
 		if err := json.Unmarshal(raw, v); err != nil {
@@ -1292,21 +1289,18 @@ func (s R3Summary) Missing() []string {
 			missing = append(missing, fmt.Sprintf(format, args...))
 		}
 	}
-	sampled := func(l LatencySummary) bool {
-		return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
-	}
 	need(len(s.Phases) > 0, "phases")
 	for _, p := range s.Phases {
 		at := "phases[" + p.Name + "]"
 		need(p.Offered != nil, "%s.offered", at)
-		need(p.Counts != nil && sampled(p.Counts.StorageToReceipt), "%s.counts.storage_to_receipt", at)
+		need(p.Counts != nil && p.Counts.StorageToReceipt.sampled(), "%s.counts.storage_to_receipt", at)
 		if p.Answers == nil {
 			need(false, "%s.answers", at)
 		} else {
-			need(sampled(p.Answers.SendDirect.LatencySummary), "%s.answers.send_direct", at)
-			need(sampled(p.Answers.SendRole.LatencySummary), "%s.answers.send_role", at)
-			need(sampled(p.Answers.Publish.LatencySummary), "%s.answers.publish", at)
-			need(sampled(p.Answers.Webhook.LatencySummary), "%s.answers.webhook", at)
+			need(p.Answers.SendDirect.sampled(), "%s.answers.send_direct", at)
+			need(p.Answers.SendRole.sampled(), "%s.answers.send_role", at)
+			need(p.Answers.Publish.sampled(), "%s.answers.publish", at)
+			need(p.Answers.Webhook.sampled(), "%s.answers.webhook", at)
 		}
 		need(len(p.KVWritesPerS) > 0, "%s.kv_writes_per_s", at)
 		need(p.StreamBytesRead != nil, "%s.stream_bytes_read", at)
@@ -1314,12 +1308,12 @@ func (s R3Summary) Missing() []string {
 	}
 	need(len(s.ReconnectAll) > 0, "events.reconnect_all")
 	for i, e := range s.ReconnectAll {
-		need(sampled(e.CurrentAgain), "events.reconnect_all[%d].current_again", i)
+		need(e.CurrentAgain.sampled(), "events.reconnect_all[%d].current_again", i)
 	}
 	need(len(s.KillDeliveringReplica) > 0, "events.kill_delivering_replica")
 	for i, e := range s.KillDeliveringReplica {
 		need(e.KilledAt != nil, "events.kill_delivering_replica[%d].killed_at", i)
-		need(sampled(e.NextDelivery), "events.kill_delivering_replica[%d].next_delivery", i)
+		need(e.NextDelivery.sampled(), "events.kill_delivering_replica[%d].next_delivery", i)
 	}
 	need(len(s.KillNATSServer) > 0, "events.kill_nats_server")
 	for i, e := range s.KillNATSServer {
@@ -1343,11 +1337,6 @@ func (s R3Summary) Missing() []string {
 	}
 	return missing
 }
-
-// newLoadWorkload makes the workload of a load run's phases on the attempt: the cluster, the
-// programs it measures, the sessions and the schedule. The work that assembles the workload sets
-// it; while it is nil, a load attempt ends failed with a workload failure and never complete.
-var newLoadWorkload func(ctx context.Context, oc *ObserverContext) (LoadWorkload, error)
 
 // runAttempt is one attempt of a validated run: its recorder, its working directory, its
 // finalization bound, and what fetches and builds its programs and makes its execution.
@@ -1622,11 +1611,11 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		eff:         eff,
 		rec:         rec,
 		workDir:     o.WorkDir,
-		controlsDir: filepath.Join(harnessDir, "loadtest", "envoyload"),
+		controlsDir: controlsRoot(harnessDir),
 		bound:       bound,
 		fetch:       CraneExport{}.Fetch,
 		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds")}.Build,
-		workload:    newLoadWorkload,
+		workload:    buildLoadWorkload,
 	}
 	a.external = func(ctx context.Context, builds []BuildResult) (ExternalTestConfig, error) {
 		dir, err := sourceDir(ctx, harnessDir, o.HarnessCommit, eff.ExternalTest.SourceCommit, o.WorkDir)
@@ -1659,6 +1648,10 @@ func sourceDir(ctx context.Context, harnessDir, harnessCommit, commit, workDir s
 	return filepath.Join(dir, "packages", "envoy"), nil
 }
 
+// controlsRoot is the directory that holds the harness controls in the checkout of packages/envoy
+// at repo; a control's path is relative to it.
+func controlsRoot(repo string) string { return filepath.Join(repo, "loadtest", "envoyload") }
+
 // harnessMeta is the harness's identity: its commit, each of its controls with its SHA-256, the
 // driver's SHA-256 and Go version. A control that the checkout does not hold applied is refused.
 func harnessMeta(ctx context.Context, harnessDir, commit string, controls []string) (HarnessMeta, error) {
@@ -1677,7 +1670,7 @@ func harnessMeta(ctx context.Context, harnessDir, commit string, controls []stri
 			return HarnessMeta{}, fmt.Errorf("the harness checkout: %w", err)
 		}
 		for _, c := range controls {
-			patch := filepath.Join(harnessDir, "loadtest", "envoyload", c)
+			patch := filepath.Join(controlsRoot(harnessDir), c)
 			if err := ExecRunner(ctx, strings.TrimSpace(string(top)), "git", "apply", "--check", "--reverse", patch); err != nil {
 				return HarnessMeta{}, fmt.Errorf("harness control %s is not applied to the harness checkout: %w", c, err)
 			}
@@ -1695,16 +1688,11 @@ func harnessMeta(ctx context.Context, harnessDir, commit string, controls []stri
 // clock ticks after /proc/stat's btime. The pod's deadline counts from the pod's start, which
 // precedes this by the image's pull.
 func containerStartedAt() (time.Time, error) {
-	stat, err := os.ReadFile("/proc/1/stat")
+	data, err := os.ReadFile("/proc/1/stat")
 	if err != nil {
 		return time.Time{}, err
 	}
-	i := bytes.LastIndexByte(stat, ')')
-	fields := strings.Fields(string(stat[i+1:]))
-	if i < 0 || len(fields) < 20 {
-		return time.Time{}, errors.New("/proc/1/stat has no start time")
-	}
-	ticks, err := strconv.ParseInt(fields[19], 10, 64)
+	stat, err := ParseProcStat(data)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("/proc/1/stat start time: %w", err)
 	}
@@ -1719,7 +1707,7 @@ func containerStartedAt() (time.Time, error) {
 				return time.Time{}, fmt.Errorf("/proc/stat btime: %w", err)
 			}
 			// /proc counts in USER_HZ, 100 a second on Linux.
-			return time.Unix(boot, 0).Add(time.Duration(ticks) * time.Second / 100).UTC(), nil
+			return time.Unix(boot, 0).Add(time.Duration(stat.StartTime) * time.Second / 100).UTC(), nil
 		}
 	}
 	return time.Time{}, errors.New("/proc/stat has no btime")

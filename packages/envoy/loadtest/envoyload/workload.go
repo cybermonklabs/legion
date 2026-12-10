@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -38,8 +37,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsgrant"
 )
-
-func init() { newLoadWorkload = buildLoadWorkload }
 
 //go:embed testdata/introspection-active.json
 var workloadIdentityTemplate []byte
@@ -153,6 +150,16 @@ type workloadAnswer struct {
 // only as an email address.
 const workloadPerson = "load-person@example.invalid"
 
+// setWorkloadIdentity sets in h who a workload request to path is made as: workloadPerson on
+// Dispatch's API (/api/), else the bearer of token.
+func setWorkloadIdentity(h http.Header, path, token string) {
+	if strings.HasPrefix(path, "/api/") {
+		h.Set("X-Dispatch-User", workloadPerson)
+	} else {
+		h.Set("Authorization", "Bearer "+token)
+	}
+}
+
 type workloadTransport struct {
 	base http.RoundTripper
 	work *loadWorkload
@@ -161,11 +168,7 @@ type workloadTransport struct {
 func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Header.Get("Authorization") == "" && req.Header.Get("X-Dispatch-User") == "" {
 		copy := req.Clone(req.Context())
-		if strings.HasPrefix(req.URL.Path, "/api/") {
-			copy.Header.Set("X-Dispatch-User", workloadPerson)
-		} else {
-			copy.Header.Set("Authorization", "Bearer "+t.work.apiToken)
-		}
+		setWorkloadIdentity(copy.Header, req.URL.Path, t.work.apiToken)
 		req = copy
 	}
 	kind := ""
@@ -177,7 +180,9 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if req.GetBody != nil {
 			body, err := req.GetBody()
 			if err == nil {
-				var message listenerwire.PublishRequest
+				var message struct {
+					Topic string `json:"topic"`
+				}
 				_ = json.NewDecoder(body).Decode(&message)
 				_ = body.Close()
 				if strings.Contains(message.Topic, ".role.") {
@@ -284,7 +289,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 			spec.Controls = slices.Clone(spec.Controls)
 			for i, control := range spec.Controls {
 				if !filepath.IsAbs(control) {
-					spec.Controls[i] = filepath.Join(opts.RepoDir, "loadtest", "envoyload", control)
+					spec.Controls[i] = filepath.Join(controlsRoot(opts.RepoDir), control)
 				}
 			}
 			result, err := BuildProgram(ctx, spec, filepath.Join(oc.WorkDir, "builds", spec.Program), opts.Fetch, opts.Build)
@@ -331,8 +336,11 @@ func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
 	return err
 }
 
+// readNameReplacer makes a read's path a part of its object's name.
+var readNameReplacer = strings.NewReplacer("/", "_", "?", "_", "&", "_")
+
 func (w *loadWorkload) storeRead(ctx context.Context, server, path string, raw []byte) (ObjectRef, error) {
-	name := fmt.Sprintf("reads/%06d-%s-%s", w.readID.Add(1), server, strings.NewReplacer("/", "_", "?", "_", "&", "_").Replace(path))
+	name := fmt.Sprintf("reads/%06d-%s-%s", w.readID.Add(1), server, readNameReplacer.Replace(path))
 	return w.oc.Recorder.Store.InsertOnce(ctx, name, octetStream, raw)
 }
 
@@ -349,17 +357,14 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	includeNOJS := w.oc.Run.Run.Audit != nil && w.oc.Run.Run.Audit.NoJS
 	w.auth = AuthClusterSpec{Users: NewHarnessUsers(w.secret, includeNOJS), IncludeNOJS: includeNOJS}
 	for _, program := range w.oc.Run.Run.Programs {
-		machine := program.MachineID
-		if machine == "" {
-			machine = "dispatch"
-		}
+		machine := cmp.Or(program.MachineID, "dispatch")
 		for i, generation := range program.Generations {
 			var user AuthUserSpec
 			var err error
 			switch {
 			case program.Edge:
 				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{"load"}, w.secret)
-			case program.Program == "dispatch":
+			case program.Program == programDispatch:
 				user, err = NewDispatchGenerationUser(generation.InstanceID, machine, w.secret)
 			default:
 				user, err = NewWebhookListenerGenerationUser(generation.InstanceID, machine, w.secret)
@@ -388,21 +393,20 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 		}
 	}
-	for _, population := range []struct {
-		prefix string
-		count  int
-	}{{"load-session-", maxSessions}, {"load-event-", eventSessions}} {
-		for i := range population.count {
-			number := i
-			if population.prefix == "load-event-" {
-				number++
-			}
-			user, err := NewSessionUser(fmt.Sprintf("%s%08d", population.prefix, number), w.secret)
-			if err != nil {
-				return nil, err
-			}
-			w.auth.Users = append(w.auth.Users, user)
+	// The schedule's sessions number from 0 (scheduleSessionID), and the events' from 1.
+	sessionIDs := make([]string, 0, maxSessions+eventSessions)
+	for i := range maxSessions {
+		sessionIDs = append(sessionIDs, scheduleSessionID(i))
+	}
+	for i := range eventSessions {
+		sessionIDs = append(sessionIDs, fmt.Sprintf("load-event-%08d", i+1))
+	}
+	for _, id := range sessionIDs {
+		user, err := NewSessionUser(id, w.secret)
+		if err != nil {
+			return nil, err
 		}
+		w.auth.Users = append(w.auth.Users, user)
 	}
 	authDir := filepath.Join(w.oc.WorkDir, "nats", "auth")
 	if err := WriteAuthDir(authDir, w.auth); err != nil {
@@ -617,12 +621,7 @@ func workloadEnv(base []string, values map[string]string) []string {
 			result = append(result, entry)
 		}
 	}
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(values)) {
 		result = append(result, key+"="+values[key])
 	}
 	return result
@@ -657,15 +656,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		if target.Program != program.Program {
 			continue
 		}
-		for key, value := range target.Settings {
-			env[key] = value
-		}
-		if program.Program == "listener" && !target.BeforeCounters {
-			setting := target.RelayLogSetting
-			if setting == "" {
-				setting = "ENVOY_RELAY_LOG"
-			}
-			env[setting] = "1"
+		maps.Copy(env, target.Settings)
+		if program.Program == programListener && !target.BeforeCounters {
+			env[cmp.Or(target.RelayLogSetting, "ENVOY_RELAY_LOG")] = "1"
 		}
 	}
 	if program.Edge {
@@ -676,7 +669,7 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		env["ENVOY_EDGE_PROJECTS"] = "load"
 	}
 	for _, existing := range w.oc.Run.Run.Programs {
-		if existing.Program == "listener" && !existing.Edge && len(existing.Generations) > 0 {
+		if existing.Program == programListener && !existing.Edge && len(existing.Generations) > 0 {
 			env["ENVOY_URL"] = "http://" + existing.Generations[0].Address
 			break
 		}
@@ -704,10 +697,10 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
 	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
 	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
-	if program.Program == "dispatch" {
+	if program.Program == programDispatch {
 		w.questionURL = "http://" + generation.Address
 	}
-	if err := w.waitProgram(ctx, replica, program.Program == "dispatch"); err != nil {
+	if err := w.waitProgram(ctx, replica, program.Program == programDispatch); err != nil {
 		return replica, err
 	}
 	return replica, w.emit(ctx, "process_start", w.programs[len(w.programs)-1])
@@ -997,7 +990,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+		if err := resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 			return err
 		}
 	}
@@ -1020,7 +1013,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 		return err
 	}
 	for _, server := range w.opts.Servers {
@@ -1056,18 +1049,28 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			if answer.Cgroup == nil || answer.Proc == nil {
 				return errors.New("load cluster: node returned incomplete resource reads")
 			}
-			stat := answer.Proc.Stat
-			if err := w.resources[server.Name].Observe(answer.At, answer.Cgroup.MemoryCurrent, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+			if err := w.resources[server.Name].Observe(answer.At, answer.Cgroup.MemoryCurrent, w.cpuTime(answer.Proc.Stat)); err != nil {
 				return err
 			}
 		}
 	}
-	values := make([]R3Process, 0, len(w.resources))
-	for _, value := range w.resources {
-		values = append(values, *value)
+	return w.emit(ctx, "process_sample", w.processSnapshot())
+}
+
+// cpuTime is the CPU time, user and system, of the process stat reads, whose clock ticks w.hz
+// times a second.
+func (w *loadWorkload) cpuTime(stat ProcStat) time.Duration {
+	return time.Duration(stat.UTime+stat.STime) * time.Second / time.Duration(w.hz)
+}
+
+// processSnapshot is a copy of each process's resource record, by name.
+func (w *loadWorkload) processSnapshot() []R3Process {
+	processes := make([]R3Process, 0, len(w.resources))
+	for _, resource := range w.resources {
+		processes = append(processes, *resource)
 	}
-	slices.SortFunc(values, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
-	return w.emit(ctx, "process_sample", values)
+	slices.SortFunc(processes, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
+	return processes
 }
 
 func (w *loadWorkload) sampleConsumers(ctx context.Context) error {
@@ -1112,7 +1115,7 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 			{Method: http.MethodPost, Path: "/v1/messages/publish"},
 			{Method: http.MethodPost, Path: "/v1/roles/set"},
 		}
-		if program.Program == "dispatch" {
+		if program.Program == programDispatch {
 			routes = []RouteProbeSpec{{Method: http.MethodGet, Path: "/api/v1/references/questions"}, {Method: http.MethodGet, Path: "/api/v2/references/questions"}}
 		}
 		results, err := ProbeRoutes(ctx, w.opts.HTTP, "http://"+generation.Address, routes)
@@ -1127,7 +1130,7 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 					"route": route.Path, "before_counters": w.beforeCounters[program.Program]})
 			}
 		}
-		if program.Program == "dispatch" {
+		if program.Program == programDispatch {
 			path, err := ResolveQuestionMapRoute(results)
 			if err != nil {
 				if !w.beforeCounters[program.Program] {
@@ -1143,14 +1146,10 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 }
 
 func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
-	processes := make([]R3Process, 0, len(w.resources))
-	for _, resource := range w.resources {
-		processes = append(processes, *resource)
-	}
-	slices.SortFunc(processes, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
+	processes := w.processSnapshot()
 	sections := LoadSections{
 		Cluster: workloadRaw(cluster), Programs: workloadRaw(w.programs),
-		ProgramsNotRun: workloadRaw([]any{map[string]any{"program": "dispatch", "mode": "redeliver-webhooks",
+		ProgramsNotRun: workloadRaw([]any{map[string]any{"program": programDispatch, "mode": "redeliver-webhooks",
 			"reason": "the workload does not start a GitHub hook-deliveries API stand-in"}}),
 		Routes: workloadRaw(w.routes), NotRun: workloadRaw(w.notRun),
 		Phases: workloadRaw(w.phases), Steps: workloadRaw(w.steps),
@@ -1225,7 +1224,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		}
 	}
 	for _, program := range w.oc.Run.Run.Programs {
-		if program.Program == "dispatch" && !w.oc.Run.Dispatch {
+		if program.Program == programDispatch && !w.oc.Run.Dispatch {
 			continue
 		}
 		if len(program.Generations) == 0 {
@@ -1247,7 +1246,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.sampleProcesses(workCtx); err != nil {
 		return out, err
 	}
-	profiles, err := CommittedProfiles()
+	profiles, err := committedProfiles()
 	if err != nil {
 		return out, err
 	}
@@ -1325,7 +1324,7 @@ func dropConcurrency(knobs map[string]any) (int, error) {
 	if !ok {
 		return workloadSessionConcurrency, nil
 	}
-	n, err := eventCount(map[string]any{"value": value}, "value", 0)
+	n, err := knobCount(value)
 	if err != nil || n < 1 || n > maxDropConcurrency {
 		return 0, fmt.Errorf("%v is not an integer from 1 to %d", value, maxDropConcurrency)
 	}
@@ -1379,8 +1378,8 @@ func keepAliveInterval(interval time.Duration) time.Duration {
 // interval of its schedule's interval. A session that runs from an earlier step is not started
 // again but reconciled with spec (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
-	if strings.HasPrefix(spec.ID, "load-session-") {
-		number, err := strconv.Atoi(strings.TrimPrefix(spec.ID, "load-session-"))
+	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
+		number, err := strconv.Atoi(digits)
 		if err != nil {
 			return err
 		}
@@ -1411,18 +1410,8 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
-	var startErr error
-	for attempt := range 6 {
-		startErr = s.ListenerSessions.StartSession(ctx, start)
-		if startErr == nil || !isTransientListener503(startErr) {
-			break
-		}
-		if err := workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
-			return startErr
-		}
-	}
-	if startErr != nil {
-		return startErr
+	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
@@ -1511,19 +1500,14 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	}
 	ids := make(map[string]bool, len(schedule.Sessions))
 	for _, session := range schedule.Sessions {
-		ids[fmt.Sprintf("load-session-%08d", session.ID)] = true
+		ids[scheduleSessionID(session.ID)] = true
 	}
 	roles := make(map[string]bool, len(schedule.Roles))
 	for _, role := range schedule.Roles {
-		roles[fmt.Sprintf("load-role-%d", role.ID)] = true
+		roles[scheduleRoleID(role.ID)] = true
 	}
 	s.mu.Lock()
-	held := make([]string, 0, len(s.roles))
-	for role := range s.roles {
-		held = append(held, role)
-	}
-	slices.Sort(held)
-	for _, role := range held {
+	for _, role := range slices.Sorted(maps.Keys(s.roles)) {
 		holder := s.roles[role]
 		_, running := s.specs[holder]
 		switch {
@@ -1591,19 +1575,26 @@ func isTransientListener503(err error) bool {
 	return strings.Contains(msg, ": 503 ") || strings.Contains(msg, "consumer_error") || strings.Contains(msg, "the message bus did not answer")
 }
 
-func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
-	var followErr error
+// retryTransientListener calls fn up to 6 times while it fails as a contended listener does
+// (isTransientListener503), waiting 300 ms longer after each such failure than after the one
+// before; a wait that ctx cuts short answers fn's last error.
+func retryTransientListener(ctx context.Context, fn func() error) error {
+	var err error
 	for attempt := range 6 {
-		followErr = s.ListenerSessions.FollowTopics(ctx, id, topics)
-		if followErr == nil || !isTransientListener503(followErr) {
+		err = fn()
+		if err == nil || !isTransientListener503(err) {
 			break
 		}
-		if err := workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
-			return followErr
+		if workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond) != nil {
+			return err
 		}
 	}
-	if followErr != nil {
-		return followErr
+	return err
+}
+
+func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
+	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.FollowTopics(ctx, id, topics) }); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	spec := s.specs[id]
@@ -1661,10 +1652,24 @@ func (s *workloadSessions) spec(id string) (SessionSpec, bool) {
 	return spec, ok
 }
 
+// absentSessions is the set of running sessions whose answer policy reads no frame
+// (AnswerPolicy.Absent).
+func (s *workloadSessions) absentSessions() map[string]bool {
+	absent := map[string]bool{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, spec := range s.specs {
+		if spec.Policy.Absent {
+			absent[id] = true
+		}
+	}
+	return absent
+}
+
 func (w *loadWorkload) liveReplicas() []ReplicaProcess {
 	var replicas []ReplicaProcess
 	for _, program := range w.oc.Run.Run.Programs {
-		if program.Program != "listener" || program.Edge {
+		if program.Program != programListener || program.Edge {
 			continue
 		}
 		for _, generation := range program.Generations {
@@ -1777,11 +1782,7 @@ func (w *loadWorkload) call(ctx context.Context, method, address string, body an
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if strings.HasPrefix(req.URL.Path, "/api/") {
-		req.Header.Set("X-Dispatch-User", workloadPerson)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+w.apiToken)
-	}
+	setWorkloadIdentity(req.Header, req.URL.Path, w.apiToken)
 	response, err := w.opts.HTTP.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -1798,11 +1799,10 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 	if w.questionURL == "" {
 		return nil
 	}
-	u, err := url.Parse(w.questionURL)
+	base, err := w.dispatchBase()
 	if err != nil {
 		return err
 	}
-	base := u.Scheme + "://" + u.Host
 	if _, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/projects", map[string]any{"key": "LOAD", "name": "Load workload"}); err != nil {
 		return err
 	}
@@ -1824,6 +1824,16 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 	}
 	w.questionURL += "?kind=artifact&id=" + url.QueryEscape(issue.PrimaryArtifactID)
 	return w.emit(ctx, "dispatch_seed", map[string]string{"project": "LOAD", "artifact_id": issue.PrimaryArtifactID})
+}
+
+// dispatchBase is the scheme and host of Dispatch's question-map route (questionURL), which serve
+// its API.
+func (w *loadWorkload) dispatchBase() (string, error) {
+	u, err := url.Parse(w.questionURL)
+	if err != nil {
+		return "", err
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook) error {
@@ -1875,19 +1885,15 @@ func webhookPayload(hook ProfileWebhook, id string, seq uint64, at time.Time) ([
 func (w *loadWorkload) webhookHeader(hook ProfileWebhook, id string, raw []byte, at time.Time) http.Header {
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
-	mac := hmac.New(sha256.New, []byte(w.webhookSecret))
 	if hook.Route == "slack" {
-		timestamp := strconv.FormatInt(at.Unix(), 10)
-		_, _ = mac.Write([]byte("v0:" + timestamp + ":"))
-		_, _ = mac.Write(raw)
+		timestamp, signature := SignSlackDelivery(w.webhookSecret, at, raw)
 		header.Set("X-Slack-Request-Timestamp", timestamp)
-		header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		header.Set("X-Slack-Signature", signature)
 		return header
 	}
-	_, _ = mac.Write(raw)
 	header.Set("X-GitHub-Delivery", id)
 	header.Set("X-GitHub-Event", hook.Event)
-	header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	header.Set("X-Hub-Signature-256", SignGitHubDelivery(w.webhookSecret, raw))
 	return header
 }
 
@@ -2094,22 +2100,25 @@ func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, erro
 }
 
 func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
-	answers := map[string]*AnswerSummary{}
 	result := R3Answers{}
-	answers["send_direct"], answers["send_role"], answers["publish"], answers["webhook"] = &result.SendDirect, &result.SendRole, &result.Publish, &result.Webhook
+	answers := map[string]*AnswerSummary{"send_direct": &result.SendDirect, "send_role": &result.SendRole, "publish": &result.Publish, "webhook": &result.Webhook}
+	samples := make(map[string][]float64, len(answers))
+	for kind, answer := range answers {
+		answer.ByStatus = map[string]int{}
+		samples[kind] = []float64{}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for kind, answer := range answers {
-		samples := []float64{}
-		answer.ByStatus = map[string]int{}
-		for _, observed := range w.answers {
-			if observed.kind != kind || observed.at.Before(start) || !observed.at.Before(end) {
-				continue
-			}
-			samples = append(samples, observed.ms)
-			answer.ByStatus[observed.status]++
+	for _, observed := range w.answers {
+		answer := answers[observed.kind]
+		if answer == nil || observed.at.Before(start) || !observed.at.Before(end) {
+			continue
 		}
-		answer.LatencySummary = latencySummary(samples)
+		samples[observed.kind] = append(samples[observed.kind], observed.ms)
+		answer.ByStatus[observed.status]++
+	}
+	for kind, answer := range answers {
+		answer.LatencySummary = latencySummary(samples[kind])
 	}
 	return result
 }
@@ -2135,7 +2144,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				if !ok {
 					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
 				}
-				return nats.Connect(w.natsURLs(user.Name), nats.Name("session "+id), nats.Timeout(5*time.Second))
+				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 			}, Listeners: listeners, Seed: schedule.Seed,
 		})
 		if err != nil {
@@ -2196,8 +2205,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				return result, err
 			}
 			found := false
-			for _, message := range w.tracker.Stored() {
-				if message.StreamSeq > before && strings.HasSuffix(message.Subject, ".agent."+id) {
+			for _, message := range w.tracker.StoredAfter(before) {
+				if strings.HasSuffix(message.Subject, ".agent."+id) {
 					result = append(result, MovedMessage{SessionID: id, Stored: message})
 					found = true
 					break
@@ -2291,22 +2300,15 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		stored := []StoredMessage{}
 		var bytesRead uint64
-		for _, message := range w.tracker.Stored() {
-			if message.StreamSeq <= firstSeq || message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
+		for _, message := range w.tracker.StoredAfter(firstSeq) {
+			if message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
 				continue
 			}
 			stored = append(stored, message)
 			bytesRead += uint64(message.Bytes)
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
-		absent := map[string]bool{}
-		sessions.mu.Lock()
-		for id, spec := range sessions.specs {
-			if spec.Policy.Absent {
-				absent[id] = true
-			}
-		}
-		sessions.mu.Unlock()
+		absent := sessions.absentSessions()
 		counts := (DeliveryAccounting{Registrations: sessions.Registrations()}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -2330,9 +2332,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			if source.Name != phase.Name {
 				continue
 			}
-			for name, multiplier := range source.Axes {
-				profileAxes[name] = multiplier
-			}
+			maps.Copy(profileAxes, source.Axes)
 			if len(source.Steps) > 0 {
 				profileSteps = source.Steps
 			}
@@ -2411,7 +2411,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	options.QuestionMap = func(ctx context.Context) error {
 		if w.questionURL == "" {
-			if w.beforeCounters["dispatch"] {
+			if w.beforeCounters[programDispatch] {
 				return nil
 			}
 			return errors.New("load workload: no served question-map route")
@@ -2477,10 +2477,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			for _, recipient := range group.IDs {
 				switch group.Kind {
 				case "session", "direct", "agent":
-					err = client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: fmt.Sprintf("load-session-%08d", recipient)})
+					err = client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: scheduleSessionID(recipient)})
 				case "role", "role_holder":
 					w.tracker.RecordRoleSend(time.Now().UTC())
-					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: "notifications.role.load-role-" + strconv.Itoa(recipient)})
+					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: "notifications.role." + scheduleRoleID(recipient)})
 				case "topic":
 					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: fmt.Sprintf("notifications.load.topic.%d", recipient)})
 				case "service_durable":
@@ -2629,21 +2629,13 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 		return nil
 	}
 	until := time.Now().Add(bound)
-	absent := map[string]bool{}
-	sessions.mu.Lock()
-	for id, spec := range sessions.specs {
-		if spec.Policy.Absent {
-			absent[id] = true
-		}
-	}
-	sessions.mu.Unlock()
+	absent := sessions.absentSessions()
 	for {
-		stored := w.tracker.Stored()
-		first := slices.IndexFunc(stored, func(message StoredMessage) bool { return message.StreamSeq > firstSeq })
-		if first < 0 {
+		stored := w.tracker.StoredAfter(firstSeq)
+		if len(stored) == 0 {
 			return nil
 		}
-		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored[first:], w.ledger, sessions.Transcripts(), absent)
+		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
 		if counts.Lost == 0 || !time.Now().Before(until) {
 			return nil
 		}
@@ -2657,6 +2649,16 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 // connection_names, and the client the audit tally files that program's calls under.
 func programConnectionName(program RunProgram, generation RunGeneration) string {
 	return "envoy-" + program.Program + " " + generation.InstanceID
+}
+
+// auditConnectionName is the NATS connection name of the audit run's connection pinned to server.
+func auditConnectionName(server string) string {
+	return HarnessAuditUser + "-" + server
+}
+
+// sessionConnectionName is the NATS connection name of session id's own connection.
+func sessionConnectionName(id string) string {
+	return "session " + id
 }
 
 // workloadAudit is the audit run of a run with audit (RunFile.Audit): its tally, the reads it
@@ -2708,12 +2710,12 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 	}
 	known := map[string]string{HarnessAdminUser: ProgramHarness, HarnessSysUser: ProgramHarness, HarnessNOJSUser: ProgramHarness}
 	for _, name := range names {
-		known[HarnessAuditUser+"-"+name] = ProgramHarness
+		known[auditConnectionName(name)] = ProgramHarness
 	}
 	for _, program := range w.oc.Run.Run.Programs {
 		kind := ProgramListener
 		switch {
-		case program.Program == "dispatch":
+		case program.Program == programDispatch:
 			kind = ProgramDispatch
 		case program.Edge:
 			kind = ProgramEdge
@@ -2724,7 +2726,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 	}
 	for _, user := range w.auth.Users {
 		if user.Program == ProgramSession {
-			known["session "+user.InstanceID] = ProgramSession
+			known[sessionConnectionName(user.InstanceID)] = ProgramSession
 		}
 	}
 	pending := AuditConnectionConfig{User: HarnessAuditUser, Password: w.secret}
@@ -2732,7 +2734,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		pending.PendingMsgs, pending.PendingBytes = spec.PendingLimits.Msgs, spec.PendingLimits.Bytes
 	}
 	if value, ok := knobs["audit_pending_limit"]; ok {
-		limit, err := eventCount(map[string]any{"value": value}, "value", 0)
+		limit, err := knobCount(value)
 		if err != nil || limit == 0 {
 			return fmt.Errorf("load audit: knob audit_pending_limit %v is not a count above 0", value)
 		}
@@ -2942,7 +2944,7 @@ func stepHasDrive(events []ScheduledEvent) bool {
 func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, schedule Schedule, bindRole func(context.Context, string, string) error) *DriveHooks {
 	hooks := &DriveHooks{Knobs: w.oc.Run.Run.Knobs, Interest: w.interestHooks(), Handback: w.handbackHooks(e), RoleLane: w.roleLaneHooks()}
 	for _, build := range w.oc.Run.Builds {
-		if build.Program == "listener" {
+		if build.Program == programListener {
 			hooks.Build = cmp.Or(build.Digest, build.Commit)
 			break
 		}
@@ -2966,10 +2968,10 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, s
 	}
 	if len(schedule.Roles) > 0 {
 		role := schedule.Roles[0]
-		hooks.Role.Key = fmt.Sprintf("load-role-%d", role.ID)
+		hooks.Role.Key = scheduleRoleID(role.ID)
 		for _, session := range schedule.Sessions {
 			if session.ID != role.Session {
-				hooks.Role.OtherSessionSubject = contracts.LegacyAgentSubject(fmt.Sprintf("load-session-%08d", session.ID))
+				hooks.Role.OtherSessionSubject = contracts.LegacyAgentSubject(scheduleSessionID(session.ID))
 				break
 			}
 		}
@@ -2996,7 +2998,7 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, s
 // driveLogChild is the process whose log a drive of program reads: the first listener the
 // sessions can be assigned to, or the first generation of Dispatch.
 func (w *loadWorkload) driveLogChild(program string) *ProcessSpool {
-	if program == "listener" {
+	if program == programListener {
 		if replicas := w.liveReplicas(); len(replicas) > 0 {
 			return w.children[replicas[0].InstanceID]
 		}
@@ -3164,9 +3166,8 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	if _, err := w.drainStream(ctx); err != nil {
 		return reads, err
 	}
-	own := contracts.LegacyAgentSubject(holder)
-	for _, message := range w.tracker.Stored() {
-		if message.StreamSeq > before && message.EventID != "" && (message.Subject == own || strings.HasPrefix(message.Subject, "notifications.agent.") && strings.HasSuffix(message.Subject, "."+holder)) {
+	for _, message := range w.tracker.StoredAfter(before) {
+		if message.EventID != "" && onAgentSubject(message.Subject, holder) {
 			reads.Owed = append(reads.Owed, message.EventID)
 		}
 	}
@@ -3188,7 +3189,7 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 		if _, err := w.drainStream(ctx); err != nil {
 			return reads, err
 		}
-		reads.Received = w.receivedCopies(sessions, next, func(message StoredMessage) bool { return owed[message.EventID] })
+		reads.Received = w.receivedCopies(sessions, next, before, func(message StoredMessage) bool { return owed[message.EventID] })
 		got := map[string]bool{}
 		for _, received := range reads.Received {
 			got[received.EventID] = true
@@ -3202,11 +3203,12 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	}
 }
 
-// receivedCopies are the frames receiver read of the stored messages match takes, each under its
-// stored message's event id, with kept_lane as the path of a copy from a role's kept lane.
-func (w *loadWorkload) receivedCopies(sessions *workloadSessions, receiver string, match func(StoredMessage) bool) []DriveMessage {
+// receivedCopies are the frames receiver read of the stored messages after sequence after that
+// match takes, each under its stored message's event id, with kept_lane as the path of a copy from
+// a role's kept lane.
+func (w *loadWorkload) receivedCopies(sessions *workloadSessions, receiver string, after uint64, match func(StoredMessage) bool) []DriveMessage {
 	stored := map[uint64]StoredMessage{}
-	for _, message := range w.tracker.Stored() {
+	for _, message := range w.tracker.StoredAfter(after) {
 		if match(message) {
 			stored[message.StreamSeq] = message
 		}
@@ -3235,13 +3237,17 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 	other := strings.TrimPrefix(role.OtherSessionSubject, "notifications.agent.")
 	kept := bus.KeptRoleSubject(role.Key)
 	names := map[uint64]bool{}
+	// scanned is the last stored message a scan has read: the next scan reads only those after it,
+	// since the tracker records each message once, in stream order.
+	var scanned uint64
 	deadline := time.Now().Add(e.bound())
 	for {
 		if _, err := w.drainStream(ctx); err != nil {
 			return copies, err
 		}
-		for _, message := range w.tracker.Stored() {
-			if _, read := names[message.StreamSeq]; read || (message.Subject != role.OtherSessionSubject && message.Subject != kept) {
+		for _, message := range w.tracker.StoredAfter(scanned) {
+			scanned = message.StreamSeq
+			if message.Subject != role.OtherSessionSubject && message.Subject != kept {
 				continue
 			}
 			raw, err := w.legacy.GetMsg(bus.Stream, message.StreamSeq, nats.Context(ctx))
@@ -3257,9 +3263,9 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 			}
 			return copies
 		}
-		copies.Session = named(w.receivedCopies(sessions, other, match))
+		copies.Session = named(w.receivedCopies(sessions, other, 0, match))
 		_, holder := sessions.drivenRole()
-		copies.KeptLane = slices.DeleteFunc(named(w.receivedCopies(sessions, holder, match)), func(m DriveMessage) bool { return m.Path != "kept_lane" })
+		copies.KeptLane = slices.DeleteFunc(named(w.receivedCopies(sessions, holder, 0, match)), func(m DriveMessage) bool { return m.Path != "kept_lane" })
 		if len(copies.KeptLane) > 0 || !time.Now().Before(deadline) {
 			return copies, nil
 		}
@@ -3273,14 +3279,10 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 func (s *workloadSessions) drivenRole() (string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names := make([]string, 0, len(s.roles))
-	for name := range s.roles {
-		names = append(names, name)
-	}
+	names := slices.Sorted(maps.Keys(s.roles))
 	if len(names) == 0 {
 		return "", ""
 	}
-	slices.Sort(names)
 	return names[0], s.roles[names[0]]
 }
 
@@ -3610,11 +3612,10 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if target == "" {
 		return reads, errors.New("no running session reads its frames")
 	}
-	u, err := url.Parse(w.questionURL)
+	base, err := w.dispatchBase()
 	if err != nil {
 		return reads, err
 	}
-	base := u.Scheme + "://" + u.Host
 	raw, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/issues", map[string]any{
 		"project": "LOAD", "title": "held_first_delivery_mention " + target, "force": true,
 		"spec": "# held_first_delivery_mention\n\nThe first delivery of this issue's event to " + target + " is held.\n",
@@ -3661,22 +3662,26 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if err := sessions.SetAnswerPolicy(target, policy); err != nil {
 		return reads, err
 	}
-	since := func(message StoredMessage) bool {
-		return message.StreamSeq > before && message.EventID != "" && onAgentSubject(message.Subject, target)
+	// toTarget is whether a message with an event id is on target's agent subject; the reads take
+	// those stored since the drive began, after before.
+	toTarget := func(message StoredMessage) bool {
+		return message.EventID != "" && onAgentSubject(message.Subject, target)
 	}
 	deadline := time.Now().Add(e.bound())
 	for {
 		if _, err := w.drainStream(ctx); err != nil {
 			return reads, err
 		}
-		first, firstSeq := "", uint64(0)
-		for _, message := range w.tracker.Stored() {
-			if since(message) && (first == "" || message.StreamSeq < firstSeq) {
-				first, firstSeq = message.EventID, message.StreamSeq
+		// The held delivery is the first such message: the tracker records them in stream order.
+		first := ""
+		for _, message := range w.tracker.StoredAfter(before) {
+			if toTarget(message) {
+				first = message.EventID
+				break
 			}
 		}
 		reads.HeldDelivery, reads.StoredMention = []DriveMessage{}, []DriveMessage{}
-		for _, received := range w.receivedCopies(sessions, target, since) {
+		for _, received := range w.receivedCopies(sessions, target, before, toTarget) {
 			if received.EventID == first {
 				reads.HeldDelivery = append(reads.HeldDelivery, received)
 			} else {
@@ -3985,14 +3990,12 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context) (answers []DriveAn
 	errs := make([]error, len(requests))
 	var wg sync.WaitGroup
 	for i, r := range requests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			requestCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
 			defer cancel()
 			answers[i] = DriveAnswer{Request: r.request, Subject: r.subject, At: time.Now().UTC()}
 			_, errs[i] = conn.RequestWithContext(requestCtx, r.subject, r.data)
-		}()
+		})
 	}
 	wg.Wait()
 	mu.Lock()

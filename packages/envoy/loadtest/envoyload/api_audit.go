@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -36,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -486,7 +488,7 @@ func ConnectPinnedAuditServer(cfg AuditConnectionConfig, sink AuditSink) (*Pinne
 	p := &PinnedAuditConn{cfg: cfg, sink: sink}
 	nc, err := nats.Connect(cfg.URL,
 		nats.UserInfo(cfg.User, cfg.Password),
-		nats.Name(HarnessAuditUser+"-"+cfg.Server),
+		nats.Name(auditConnectionName(cfg.Server)),
 		nats.DontRandomize(),
 		nats.IgnoreDiscoveredServers(),
 		nats.NoReconnect(),
@@ -664,23 +666,7 @@ func (r AuditMonitorReads) get(ctx context.Context, server, path string) ([]byte
 	if !ok {
 		return nil, fmt.Errorf("no monitor for server %s", server)
 	}
-	client := r.Client
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%s answered HTTP %d", path, response.StatusCode)
-	}
-	return io.ReadAll(response.Body)
+	return monitorGet(ctx, r.Client, base, path)
 }
 
 // AuditClock is the engine's clock: its time and its waits.
@@ -767,8 +753,8 @@ type auditQueued struct {
 	held      bool
 }
 
-// auditServerState is one server's part of the tally. qmu guards the receive pipeline; the
-// engine's mu guards the rest.
+// auditServerState is one server's part of the tally. qmu guards the receive pipeline and foreign
+// is atomic; the engine's mu guards the rest.
 type auditServerState struct {
 	name string
 
@@ -777,9 +763,12 @@ type auditServerState struct {
 	queue       []auditQueued
 	dispatching bool
 
-	conn                                                  AuditConn
-	taken, foreign, late, leftOut, unparsed, otherMarkers int64
-	unparsedDetail                                        string
+	// foreign counts the advisories that name another server; Receive adds to it without a lock.
+	foreign atomic.Int64
+
+	conn                                         AuditConn
+	taken, late, leftOut, unparsed, otherMarkers int64
+	unparsedDetail                               string
 	// bounds are the server's reads by now: the quiet point, each step's read, the system
 	// answer; tallies[k-1] holds the advisories with a timestamp in (bounds[k-1], bounds[k]].
 	bounds         []time.Time
@@ -908,9 +897,7 @@ func (e *AuditEngine) Receive(server, subject string, data []byte) {
 		return
 	}
 	if adv.Server != server {
-		e.mu.Lock()
-		s.foreign++
-		e.mu.Unlock()
+		s.foreign.Add(1)
 		return
 	}
 	s.qmu.Lock()
@@ -1052,14 +1039,7 @@ func (e *AuditEngine) timedRead(ctx context.Context, server, name string, fetch 
 	if err == nil {
 		err = parse(raw)
 	}
-	r.FinishedAt = e.clock.Now()
-	if err != nil {
-		text := err.Error()
-		r.Error, r.Object = &text, nil
-	} else {
-		at := r.FinishedAt
-		r.CompletedAt = &at
-	}
+	r.finish(e.clock.Now(), err)
 	return r
 }
 
@@ -1504,6 +1484,22 @@ type AuditVarzPoint struct {
 	Read        *TimedRead `json:"read,omitempty"`
 }
 
+// startedAt is when the point's read began, or the server's now where it keeps no read.
+func (p AuditVarzPoint) startedAt() time.Time {
+	if p.Read != nil {
+		return p.Read.StartedAt
+	}
+	return p.Now
+}
+
+// readAt is when the point's read completed, or the server's now where it keeps no read.
+func (p AuditVarzPoint) readAt() time.Time {
+	if p.Read != nil && p.Read.CompletedAt != nil {
+		return *p.Read.CompletedAt
+	}
+	return p.Now
+}
+
 // AuditPendingLimitsRecord is a subscription's pending limits.
 type AuditPendingLimitsRecord struct {
 	Msgs  int `json:"msgs"`
@@ -1631,13 +1627,9 @@ func (e *AuditEngine) Record() AuditRecord {
 		s := e.servers[name]
 		if s.conn != nil {
 			st := s.conn.State()
-			subscriptions := st.Subscriptions
-			if subscriptions == nil {
-				subscriptions = []string{}
-			}
 			rec.Connections = append(rec.Connections, AuditConnectionRecord{
 				Server: name, ServerID: st.ServerID, ConnectedAt: st.ConnectedAt, DisconnectedAt: st.DisconnectedAt,
-				Subscriptions: subscriptions, PendingLimits: AuditPendingLimitsRecord{Msgs: st.PendingMsgs, Bytes: st.PendingBytes},
+				Subscriptions: nonNilSlice(st.Subscriptions), PendingLimits: AuditPendingLimitsRecord{Msgs: st.PendingMsgs, Bytes: st.PendingBytes},
 				Dropped: st.Dropped, SlowConsumerEvents: st.SlowConsumerEvents,
 			})
 		}
@@ -1647,9 +1639,7 @@ func (e *AuditEngine) Record() AuditRecord {
 		if e.drainStarted {
 			d := s.drain
 			d.Server = name
-			if d.EqualReads == nil {
-				d.EqualReads = []AuditVarzPoint{}
-			}
+			d.EqualReads = nonNilSlice(d.EqualReads)
 			d.Marker.ReceivedAt = s.markerAt
 			rec.Drain = append(rec.Drain, d)
 		}
@@ -1712,17 +1702,9 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 		byServer[r.name] = r.counts.advisories
 	}
 	rec.Tally = merged.tally(byServer, e.cfg.KnownClients)
-	rec.DifferenceRatio = auditRatio(rec.Advisories, rec.APITotalDelta)
-	rec.MinimumMet = rec.Advisories >= auditMinimumAdvisories
-	rec.WithinTolerance = rec.DifferenceRatio != nil && *rec.DifferenceRatio <= auditStepTolerance
+	rec.checkTotals()
 	fail := func(kind, format string, args ...any) {
 		rec.Failures = append(rec.Failures, FailureRecord{Kind: kind, Detail: fmt.Sprintf(format, args...)})
-	}
-	if !rec.MinimumMet {
-		fail(auditFailVolume, "%d advisories, fewer than %d", rec.Advisories, auditMinimumAdvisories)
-	}
-	if !rec.WithinTolerance {
-		fail(auditFailTotal, "%d advisories against %d calls of api.total, beyond 5%%", rec.Advisories, rec.APITotalDelta)
 	}
 	if rec.Tally.NextPulls > 0 {
 		fail(auditFailNextPull, "%d $JS.API.CONSUMER.MSG.NEXT. pulls in the tally", rec.Tally.NextPulls)
@@ -1731,7 +1713,7 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 		fail(auditFailUnknownClient, "client names no program uses: %v", rec.Tally.UnknownClients)
 	}
 	if len(rec.Tally.UnknownSubjects) > 0 {
-		fail(auditFailUnknownSubject, "subjects no committed form matches: %v", auditSortedKeys(rec.Tally.UnknownSubjects))
+		fail(auditFailUnknownSubject, "subjects no committed form matches: %v", slices.Sorted(maps.Keys(rec.Tally.UnknownSubjects)))
 	}
 	for _, name := range e.order {
 		s := e.servers[name]
@@ -1749,6 +1731,21 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 		}
 	}
 	return rec
+}
+
+// checkTotals sets the step's difference ratio, whether it holds the minimum of advisories and
+// whether its advisories equal its change of api.total within the step's tolerance, and records
+// a failure for the minimum and for the tolerance where the step misses either.
+func (r *AuditStepRecord) checkTotals() {
+	r.DifferenceRatio = auditRatio(r.Advisories, r.APITotalDelta)
+	r.MinimumMet = r.Advisories >= auditMinimumAdvisories
+	r.WithinTolerance = r.DifferenceRatio != nil && *r.DifferenceRatio <= auditStepTolerance
+	if !r.MinimumMet {
+		r.Failures = append(r.Failures, FailureRecord{Kind: auditFailVolume, Detail: fmt.Sprintf("%d advisories, fewer than %d", r.Advisories, auditMinimumAdvisories)})
+	}
+	if !r.WithinTolerance {
+		r.Failures = append(r.Failures, FailureRecord{Kind: auditFailTotal, Detail: fmt.Sprintf("%d advisories against %d calls of api.total, beyond 5%%", r.Advisories, r.APITotalDelta)})
+	}
 }
 
 // wholeLocked is the whole run's tally, from each server's quiet point to its system-account
@@ -1847,7 +1844,7 @@ func (e *AuditEngine) connectionCounts(server string) auditConnCounts {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.servers[server]
-	return auditConnCounts{Taken: s.taken, Foreign: s.foreign, Late: s.late, LeftOut: s.leftOut, Unparsed: s.unparsed, OtherMarkers: s.otherMarkers, Before: s.before, After: s.after}
+	return auditConnCounts{Taken: s.taken, Foreign: s.foreign.Load(), Late: s.late, LeftOut: s.leftOut, Unparsed: s.unparsed, OtherMarkers: s.otherMarkers, Before: s.before, After: s.after}
 }
 
 // auditEntry is one advisory the tally took, as it counts it.
@@ -1966,17 +1963,10 @@ func auditUnnamedClient(kind string) string {
 }
 
 func (c *auditCounts) tally(byServer map[string]int64, known map[string]string) AuditTally {
-	clone := func(m map[string]int64) map[string]int64 {
-		out := make(map[string]int64, len(m))
-		for k, v := range m {
-			out[k] = v
-		}
-		return out
-	}
 	t := AuditTally{
-		ByOperation: clone(c.byOperation), ByClient: clone(c.byClient), ByServer: clone(byServer), ByAccount: clone(c.byAccount),
-		NoClient: c.noClient, NoJetStreamAccounts: clone(c.noJS), NextPulls: c.nextPulls, UnknownClients: []string{},
-		UnnamedOtherKinds: clone(c.unnamed), UnknownSubjects: clone(c.unknownSubjects),
+		ByOperation: maps.Clone(c.byOperation), ByClient: maps.Clone(c.byClient), ByServer: maps.Clone(byServer), ByAccount: maps.Clone(c.byAccount),
+		NoClient: c.noClient, NoJetStreamAccounts: maps.Clone(c.noJS), NextPulls: c.nextPulls, UnknownClients: []string{},
+		UnnamedOtherKinds: maps.Clone(c.unnamed), UnknownSubjects: maps.Clone(c.unknownSubjects),
 	}
 	for name := range c.byClient {
 		if _, ok := known[name]; !ok {
@@ -1988,16 +1978,6 @@ func (c *auditCounts) tally(byServer map[string]int64, known map[string]string) 
 	}
 	slices.Sort(t.UnknownClients)
 	return t
-}
-
-// auditSortedKeys is m's keys, sorted.
-func auditSortedKeys(m map[string]int64) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // auditOverlaps is whether (from, to] meets (start, end]; a zero end is a step still running.

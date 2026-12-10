@@ -403,9 +403,6 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 	for _, failBuild := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed_build=%t", failBuild), func(t *testing.T) {
 			t.Parallel()
-			if newLoadWorkload == nil {
-				t.Fatal("the load workload hook is not registered")
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			rig := &workloadTestRig{registrations: map[string]listenerwire.SubscribeRequest{}, roles: map[string]string{}}

@@ -902,34 +902,18 @@ func printJudgeReport(out io.Writer, report JudgeReport, asJSON bool) error {
 
 // The record's load sections as side A's judges read them, by testdata/results-v1.schema.json.
 
-type jvLatency struct {
-	Count int      `json:"count"`
-	P50   *float64 `json:"p50_ms"`
-	P99   *float64 `json:"p99_ms"`
-	Max   *float64 `json:"max_ms"`
-}
-
-func (l jvLatency) sampled() bool { return l.Count > 0 && l.P50 != nil && l.P99 != nil && l.Max != nil }
-
-type jvAnswerSummary struct {
-	jvLatency
-	ByStatus map[string]int `json:"by_status"`
+// sampled is whether the summary holds a sample: a count, and its p50, p99 and max.
+func (l LatencySummary) sampled() bool {
+	return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
 }
 
 type jvCounts struct {
-	Stored           int       `json:"stored"`
-	Eligible         int       `json:"eligible"`
-	Delivered        int       `json:"delivered"`
-	Lost             int       `json:"lost"`
-	Absent           int       `json:"absent"`
-	StorageToReceipt jvLatency `json:"storage_to_receipt"`
-}
-
-type jvAnswers struct {
-	SendDirect jvAnswerSummary `json:"send_direct"`
-	SendRole   jvAnswerSummary `json:"send_role"`
-	Publish    jvAnswerSummary `json:"publish"`
-	Webhook    jvAnswerSummary `json:"webhook"`
+	Stored           int            `json:"stored"`
+	Eligible         int            `json:"eligible"`
+	Delivered        int            `json:"delivered"`
+	Lost             int            `json:"lost"`
+	Absent           int            `json:"absent"`
+	StorageToReceipt LatencySummary `json:"storage_to_receipt"`
 }
 
 type jvProfile struct {
@@ -946,7 +930,7 @@ type jvPhase struct {
 	Profile                 jvProfile          `json:"profile"`
 	Offered                 json.RawMessage    `json:"offered"`
 	Counts                  *jvCounts          `json:"counts"`
-	Answers                 *jvAnswers         `json:"answers"`
+	Answers                 *R3Answers         `json:"answers"`
 	KVWritesPerS            map[string]float64 `json:"kv_writes_per_s"`
 	StreamBytesRead         *uint64            `json:"stream_bytes_read"`
 	StreamBytesPerDelivered *float64           `json:"stream_bytes_per_delivered"`
@@ -992,20 +976,12 @@ type jvProcess struct {
 	EndCPUCores     *float64 `json:"end_cpu_cores"`
 }
 
-type jvConsumerReads struct {
-	IntervalS float64    `json:"interval_s"`
-	Reads     int        `json:"reads"`
-	Missed    int        `json:"missed"`
-	FirstAt   *time.Time `json:"first_at"`
-	LastAt    *time.Time `json:"last_at"`
-}
-
 type jvEvent struct {
 	Outcome              string          `json:"outcome"`
 	Error                *string         `json:"error"`
-	CurrentAgain         *jvLatency      `json:"current_again"`
+	CurrentAgain         *LatencySummary `json:"current_again"`
 	KilledAt             *time.Time      `json:"killed_at"`
-	NextDelivery         *jvLatency      `json:"next_delivery"`
+	NextDelivery         *LatencySummary `json:"next_delivery"`
 	RestartedAt          *time.Time      `json:"restarted_at"`
 	StreamAcceptsAgainMS *float64        `json:"stream_accepts_again_ms"`
 	Sessions             json.RawMessage `json:"sessions"`
@@ -1053,10 +1029,10 @@ type jvReplay struct {
 		Deliveries               int             `json:"deliveries"`
 		FilesVerified            bool            `json:"files_verified"`
 	} `json:"corpus"`
-	RatePerS      float64         `json:"rate_per_s"`
-	OfferedPerS   *float64        `json:"offered_per_s"`
-	Sent          int             `json:"sent"`
-	Answers       jvAnswerSummary `json:"answers"`
+	RatePerS      float64       `json:"rate_per_s"`
+	OfferedPerS   *float64      `json:"offered_per_s"`
+	Sent          int           `json:"sent"`
+	Answers       AnswerSummary `json:"answers"`
 	ForeignSecret struct {
 		Sent    int `json:"sent"`
 		Refused int `json:"refused"`
@@ -1079,29 +1055,6 @@ type jvNotRun struct {
 	BeforeCounters bool   `json:"before_counters"`
 }
 
-type jvVarzPoint struct {
-	Now         time.Time  `json:"now"`
-	APITotal    int64      `json:"api_total"`
-	APIInflight *int64     `json:"api_inflight"`
-	Read        *TimedRead `json:"read"`
-}
-
-// startedAt is when the point's read began, or the server's now where it keeps no read.
-func (p jvVarzPoint) startedAt() time.Time {
-	if p.Read != nil {
-		return p.Read.StartedAt
-	}
-	return p.Now
-}
-
-// readAt is when the point's read completed, or the server's now where it keeps no read.
-func (p jvVarzPoint) readAt() time.Time {
-	if p.Read != nil && p.Read.CompletedAt != nil {
-		return *p.Read.CompletedAt
-	}
-	return p.Now
-}
-
 type jvAuditTally struct {
 	ByOperation         map[string]int64 `json:"by_operation"`
 	ByClient            map[string]int64 `json:"by_client"`
@@ -1114,11 +1067,11 @@ type jvAuditTally struct {
 }
 
 type jvAuditStepServer struct {
-	Server        string      `json:"server"`
-	First         jvVarzPoint `json:"first"`
-	Second        jvVarzPoint `json:"second"`
-	APITotalDelta int64       `json:"api_total_delta"`
-	Advisories    int64       `json:"advisories"`
+	Server        string         `json:"server"`
+	First         AuditVarzPoint `json:"first"`
+	Second        AuditVarzPoint `json:"second"`
+	APITotalDelta int64          `json:"api_total_delta"`
+	Advisories    int64          `json:"advisories"`
 }
 
 type jvAuditStep struct {
@@ -1134,12 +1087,12 @@ type jvAuditStep struct {
 
 type jvAuditQuiet struct {
 	Server string `json:"server"`
-	jvVarzPoint
+	AuditVarzPoint
 }
 
 type jvAuditDrain struct {
-	Server     string        `json:"server"`
-	EqualReads []jvVarzPoint `json:"equal_reads"`
+	Server     string           `json:"server"`
+	EqualReads []AuditVarzPoint `json:"equal_reads"`
 	SystemVarz struct {
 		AnsweredAt *time.Time `json:"answered_at"`
 		APITotal   *int64     `json:"api_total"`
@@ -1151,13 +1104,6 @@ type jvAuditDrain struct {
 	TimedOut bool `json:"timed_out"`
 }
 
-type jvAuditReadiness struct {
-	Server  string    `json:"server"`
-	Account string    `json:"account"`
-	Listed  bool      `json:"listed"`
-	Read    TimedRead `json:"read"`
-}
-
 type jvAudit struct {
 	Connections []struct {
 		Server             string     `json:"server"`
@@ -1167,10 +1113,10 @@ type jvAudit struct {
 		Dropped            int64      `json:"dropped"`
 		SlowConsumerEvents int64      `json:"slow_consumer_events"`
 	} `json:"connections"`
-	Readiness  []jvAuditReadiness `json:"readiness"`
-	QuietPoint []jvAuditQuiet     `json:"quiet_point"`
-	Steps      []jvAuditStep      `json:"steps"`
-	Drain      []jvAuditDrain     `json:"drain"`
+	Readiness  []AuditReadinessRecord `json:"readiness"`
+	QuietPoint []jvAuditQuiet         `json:"quiet_point"`
+	Steps      []jvAuditStep          `json:"steps"`
+	Drain      []jvAuditDrain         `json:"drain"`
 	WholeRun   struct {
 		Advisories      int64 `json:"advisories"`
 		APITotalDelta   int64 `json:"api_total_delta"`
@@ -1186,7 +1132,7 @@ type judgeView struct {
 	programs  []jvProgram
 	phases    []jvPhase
 	steps     []StepRecord
-	consumer  *jvConsumerReads
+	consumer  *R3ConsumerReads
 	processes []jvProcess
 	events    map[string][]jvEvent
 	faults    map[string][]jvFault
@@ -1205,7 +1151,7 @@ func readJudgeView(rec *EndRecord) *judgeView {
 		s = &LoadSections{}
 	}
 	section := func(name string, raw json.RawMessage, out any) {
-		if len(raw) == 0 || string(raw) == "null" {
+		if !presentJSON(raw) {
 			v.absent[name] = "the record holds no " + name
 			return
 		}
@@ -1278,10 +1224,6 @@ func joinIssues(issues []string) string {
 
 func readDone(r TimedRead) bool { return r.Object != nil && r.Error == nil && r.CompletedAt != nil }
 
-func sampledLatency(l LatencySummary) bool {
-	return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
-}
-
 // relDiff is |a-b| relative to b; +Inf where b is 0 and a is not.
 func relDiff(a, b float64) float64 {
 	if b == 0 {
@@ -1347,7 +1289,7 @@ func invalidBuildVerdict(v *judgeView) ClauseVerdict {
 	rec := v.rec
 	var failed []string
 	for _, b := range rec.Builds {
-		if b.Error != nil && *b.Error != "" && b.BinarySHA256 == nil {
+		if deref(b.Error) != "" && b.BinarySHA256 == nil {
 			failed = append(failed, b.Program+": "+*b.Error)
 		}
 	}
@@ -1442,7 +1384,7 @@ func targetIdentityIssues(rec *EndRecord) []string {
 		default:
 			issues.addf("build %s states no request (%q)", b.Program, b.Requested.Kind)
 		}
-		if b.Error != nil && *b.Error != "" {
+		if deref(b.Error) != "" {
 			issues.addf("build %s failed: %s", b.Program, *b.Error)
 		}
 		switch {
@@ -1597,7 +1539,7 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 		if b.BinarySHA256 == nil || !sha256Pattern.MatchString(*b.BinarySHA256) {
 			merge.addf("build %s has no binary SHA-256", b.Program)
 		}
-		if b.Error != nil && *b.Error != "" {
+		if deref(b.Error) != "" {
 			merge.addf("build %s failed: %s", b.Program, *b.Error)
 		}
 	}
@@ -1617,12 +1559,6 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 }
 
 // h-v-event-faults, and side A's clauses of the sibling issue's h-v-events
-
-// sideAEventNames are the events of side A's catalogue, each recorded under events.<name>.
-var sideAEventNames = []string{
-	"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients",
-	"kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "nojs_requests", "run_end_stop",
-}
 
 // storeFaultNames are F-envoy-64's four store faults.
 var storeFaultNames = []string{"lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
@@ -1736,7 +1672,7 @@ func timingIssues(v *judgeView) ([]string, string) {
 		} else {
 			for _, s := range []struct {
 				name string
-				a    jvAnswerSummary
+				a    AnswerSummary
 			}{{"send_direct", a.SendDirect}, {"send_role", a.SendRole}, {"publish", a.Publish}, {"webhook", a.Webhook}} {
 				if !s.a.sampled() {
 					issues.addf("phase %s has no %s answer times", p.Name, s.name)
@@ -2073,7 +2009,7 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	out.from(v, "memory.latencies", steps, func() ([]string, string) {
 		var issues issueList
 		for _, s := range v.steps {
-			if !sampledLatency(s.PublishAck) || !sampledLatency(s.Fetch) {
+			if !s.PublishAck.sampled() || !s.Fetch.sampled() {
 				issues.addf("%s holds no publish-acknowledgement or fetch latency", stepName(s))
 			}
 		}
@@ -2146,7 +2082,7 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		var issues issueList
 		for _, s := range v.cluster.Servers {
 			for _, acc := range v.cluster.Accounts {
-				i := slices.IndexFunc(v.audit.Readiness, func(r jvAuditReadiness) bool { return r.Server == s.Name && r.Account == acc.Name })
+				i := slices.IndexFunc(v.audit.Readiness, func(r AuditReadinessRecord) bool { return r.Server == s.Name && r.Account == acc.Name })
 				if i < 0 {
 					issues.addf("no /subsz readiness read of server %s in account %s", s.Name, acc.Name)
 					continue
@@ -2285,15 +2221,29 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		}
 		return issues, "each server's tally closes at its marker, after its system-account answer"
 	})
+	// Each step's tally, decoded once for every clause that reads it, with its error where it does
+	// not read.
+	type stepTally struct {
+		t    jvAuditTally
+		keys map[string]json.RawMessage
+		err  error
+	}
+	var tallies []stepTally
+	if v.audit != nil {
+		tallies = make([]stepTally, len(v.audit.Steps))
+		for i, s := range v.audit.Steps {
+			tallies[i].t, tallies[i].keys, tallies[i].err = auditTally(s)
+		}
+	}
 	eachStep := func(f func(s jvAuditStep, t jvAuditTally, keys map[string]json.RawMessage, issues *issueList)) []string {
 		var issues issueList
-		for _, s := range v.audit.Steps {
-			t, keys, err := auditTally(s)
-			if err != nil {
-				issues.addf("step %s/%d: its tally does not read: %v", s.Phase, s.Index, err)
+		for i, s := range v.audit.Steps {
+			st := tallies[i]
+			if st.err != nil {
+				issues.addf("step %s/%d: its tally does not read: %v", s.Phase, s.Index, st.err)
 				continue
 			}
-			f(s, t, keys, &issues)
+			f(s, st.t, st.keys, &issues)
 		}
 		return issues
 	}
@@ -2614,15 +2564,7 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 			reads = append(reads, map[string]any{"server": name})
 		}
 		step.Tally = merged.tally(byServer, known)
-		step.DifferenceRatio = auditRatio(step.Advisories, step.APITotalDelta)
-		step.MinimumMet = step.Advisories >= auditMinimumAdvisories
-		step.WithinTolerance = step.DifferenceRatio != nil && *step.DifferenceRatio <= auditStepTolerance
-		if !step.MinimumMet {
-			step.Failures = append(step.Failures, FailureRecord{Kind: auditFailVolume, Detail: fmt.Sprintf("%d advisories, fewer than %d", step.Advisories, auditMinimumAdvisories)})
-		}
-		if !step.WithinTolerance {
-			step.Failures = append(step.Failures, FailureRecord{Kind: auditFailTotal, Detail: fmt.Sprintf("%d advisories against %d calls of api.total, beyond 5%%", step.Advisories, step.APITotalDelta)})
-		}
+		step.checkTotals()
 		audit.Steps = append(audit.Steps, step)
 		from := 3*time.Minute + time.Duration(i)*10*time.Minute
 		steps = append(steps, map[string]any{"phase": "stepped", "index": i, "load_factor": float64(factor), "started_at": at(from),
@@ -2675,7 +2617,7 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 		Attempt: AttemptRecord{PodUID: runID, StartedAt: at(0), EndedAt: at(70 * time.Minute), DeadlineAt: at(4 * time.Hour)},
 		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + runID, UID: runID, PodName: "envoy-harness-" + runID + "-0"},
 		Run: RunMeta{File: "runs/h-v-api-audit.yaml", FileSHA256: strings.Repeat("0", 64), Checks: []string{"h-v-api-audit"},
-			Variant: VariantNormal, Effective: map[string]any{}, Observers: []string{"core"}, ExpectFail: []string{}, MustPass: true, Knobs: map[string]any{}},
+			Variant: VariantNormal, Effective: map[string]any{}, Observers: []string{ObserverCore}, ExpectFail: []string{}, MustPass: true, Knobs: map[string]any{}},
 		Harness:     HarnessMeta{Commit: strings.Repeat("0", 40), Controls: []PatchRef{}, LoadgenSHA256: strings.Repeat("0", 64)},
 		Builds:      []BuildResult{},
 		Execution:   ExecutionRecord{Executor: ExecutorLoad},
@@ -2990,9 +2932,7 @@ func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 		"burst":                           {"": a.Burst.Value},
 		"question_map_per_s":              {"": a.QuestionMapPerS.Value},
 	}
-	for family, rate := range a.StoredPerSByFamily.Value {
-		out["stored_per_s_by_family"][family] = rate
-	}
+	maps.Copy(out["stored_per_s_by_family"], a.StoredPerSByFamily.Value)
 	for kind, buckets := range a.RecipientsPerMessageByKind.Value {
 		for _, b := range buckets {
 			out["recipients_per_message_by_kind"][kind] += b.Recipients * b.Share
@@ -3024,12 +2964,8 @@ func offeredComponents(m OfferedMeasures) map[string]map[string]float64 {
 		"burst":                           {"": m.Burst},
 		"question_map_per_s":              {"": m.QuestionMapPerS},
 	}
-	for family, rate := range m.StoredPerSByFamily {
-		out["stored_per_s_by_family"][family] = rate
-	}
-	for kind, mean := range m.RecipientsPerMessageByKind {
-		out["recipients_per_message_by_kind"][kind] = mean
-	}
+	maps.Copy(out["stored_per_s_by_family"], m.StoredPerSByFamily)
+	maps.Copy(out["recipients_per_message_by_kind"], m.RecipientsPerMessageByKind)
 	for route, events := range m.WebhookDeliveriesPerS {
 		for event, rate := range events {
 			out["webhook_deliveries_per_s"][route+" "+event] = rate
@@ -3058,13 +2994,6 @@ func axisDiffers(a, b map[string]map[string]float64, axis string, scale, toleran
 		}
 	}
 	return out
-}
-
-func phaseScale(p jvPhase) string {
-	if p.Profile.Scale != nil && *p.Profile.Scale != "" {
-		return *p.Profile.Scale
-	}
-	return "1"
 }
 
 // doubledAxis is the one axis a phase multiplies, with its multiplier.
@@ -3113,15 +3042,19 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		return out, nil
 	}
 
+	// Each phase's offered load, decoded once for every clause that reads it.
+	offered := make([]phaseOffered, len(v.phases))
+	for i, p := range v.phases {
+		offered[i] = offeredOf(p)
+	}
 	var axes issueList
-	for _, p := range v.phases {
-		var keys map[string]json.RawMessage
-		if err := json.Unmarshal(p.Offered, &keys); err != nil {
+	for i, p := range v.phases {
+		if err := offered[i].keysErr; err != nil {
 			axes.addf("phase %s holds no offered load: %v", p.Name, err)
 			continue
 		}
 		for _, axis := range profileAxisNames {
-			if !presentJSON(keys[axis]) {
+			if !presentJSON(offered[i].keys[axis]) {
 				axes.addf("phase %s's offered load holds no %s", p.Name, axis)
 			}
 		}
@@ -3208,15 +3141,15 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			}
 		}
 	}
-	for _, p := range v.phases {
-		offered, keys, err := offeredOf(p)
-		if err != nil {
+	for i, p := range v.phases {
+		o := offered[i]
+		if o.err != nil {
 			continue
 		}
-		if presentJSON(keys["burst"]) && offered.Burst <= 0 {
+		if presentJSON(o.keys["burst"]) && o.measures.Burst <= 0 {
 			burst.addf("phase %s offered no burst", p.Name)
 		}
-		if presentJSON(keys["question_map_per_s"]) && offered.QuestionMapPerS <= 0 {
+		if presentJSON(o.keys["question_map_per_s"]) && o.measures.QuestionMapPerS <= 0 {
 			question.addf("phase %s offered no question-map requests", p.Name)
 		}
 	}
@@ -3231,25 +3164,25 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	out.rule("profiles.stress-topics", topicStress, "the topics stress profile changes the topic axis alone")
 
 	var independent issueList
-	for _, p := range v.phases {
+	for i, p := range v.phases {
 		axis, mult, one := doubledAxis(p)
 		if !one {
 			independent.addf("phase %s multiplies %d axes, not one", p.Name, len(p.Profile.Axes))
 			continue
 		}
-		base, _, err := resolve(p.Profile.Version, phaseScale(p), nil)
+		base, _, err := resolve(p.Profile.Version, cmp.Or(deref(p.Profile.Scale), "1"), nil)
 		if err != nil {
 			independent.addf("phase %s: %v", p.Name, err)
 			continue
 		}
-		offered, keys, err := offeredOf(p)
-		if err != nil {
-			independent.addf("phase %s holds no offered load: %v", p.Name, err)
+		o := offered[i]
+		if o.err != nil {
+			independent.addf("phase %s holds no offered load: %v", p.Name, o.err)
 			continue
 		}
-		measured := offeredComponents(offered)
+		measured := offeredComponents(o.measures)
 		for _, other := range profileAxisNames {
-			if !presentJSON(keys[other]) {
+			if !presentJSON(o.keys[other]) {
 				continue // profiles.axes names an axis the offered load lacks.
 			}
 			scale := 1.0
@@ -3269,15 +3202,22 @@ func recipientsEqual(a, b map[string][]RecipientBucket) bool {
 	return maps.EqualFunc(a, b, func(x, y []RecipientBucket) bool { return slices.Equal(x, y) })
 }
 
-// offeredOf is a phase's offered load and the axes its record holds.
-func offeredOf(p jvPhase) (OfferedMeasures, map[string]json.RawMessage, error) {
-	var offered OfferedMeasures
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(p.Offered, &keys); err != nil {
-		return offered, nil, err
+// phaseOffered is a phase's offered load, decoded once: the axes its record holds, with keysErr
+// where it does not read as an object, and its measures, with err where either decode fails.
+type phaseOffered struct {
+	keys     map[string]json.RawMessage
+	keysErr  error
+	measures OfferedMeasures
+	err      error
+}
+
+// offeredOf decodes a phase's offered load: the axes its record holds, then its measures.
+func offeredOf(p jvPhase) phaseOffered {
+	var o phaseOffered
+	if o.keysErr = json.Unmarshal(p.Offered, &o.keys); o.keysErr != nil {
+		o.err = o.keysErr
+		return o
 	}
-	if err := json.Unmarshal(p.Offered, &offered); err != nil {
-		return offered, nil, err
-	}
-	return offered, keys, nil
+	o.err = json.Unmarshal(p.Offered, &o.measures)
+	return o
 }

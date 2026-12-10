@@ -313,11 +313,21 @@ type NoJSRequests struct {
 	Evidence []EventEvidence
 }
 
+// sideAEventNames are the events of side A's catalogue, each recorded under events.<name>, in the
+// order the judge reads them.
+var sideAEventNames = []string{
+	"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients",
+	"kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "nojs_requests", "run_end_stop",
+}
+
 func init() {
-	for _, name := range []string{"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients", "kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "run_end_stop"} {
-		RegisterEventMaker(name, "event", makeSideAEvent)
+	for _, name := range sideAEventNames {
+		maker := EventMaker(makeSideAEvent)
+		if name == "nojs_requests" {
+			maker = makeNoJSRequests
+		}
+		RegisterEventMaker(name, "event", maker)
 	}
-	RegisterEventMaker("nojs_requests", "event", makeNoJSRequests)
 }
 
 // makeNoJSRequests is the maker of nojs_requests (H17): JetStream API requests from NOJS, an
@@ -879,7 +889,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	specs := make([]SessionSpec, len(sched.Sessions))
 	replicas := e.liveReplicas()
 	for i, session := range sched.Sessions {
-		id := fmt.Sprintf("load-session-%08d", session.ID)
+		id := scheduleSessionID(session.ID)
 		ids[session.ID] = id
 		policy := AnswerPolicy{ReceivedShare: 1}
 		switch session.AnswerPolicy {
@@ -960,7 +970,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	e.SessionSpecs = append(e.SessionSpecs, specs...)
 	if err := runBounded(len(sched.Roles), func(i int) error {
 		role := sched.Roles[i]
-		return opts.BindRole(ctx, fmt.Sprintf("load-role-%d", role.ID), ids[role.Session])
+		return opts.BindRole(ctx, scheduleRoleID(role.ID), ids[role.Session])
 	}); err != nil {
 		return nil, err
 	}
@@ -1015,7 +1025,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 					case "session", "direct", "agent":
 						err = sessions.SendDirect(ctx, sender(), ids[recipient], text)
 					case "role", "role_holder":
-						err = sessions.SendRole(ctx, sender(), fmt.Sprintf("load-role-%d", recipient), text)
+						err = sessions.SendRole(ctx, sender(), scheduleRoleID(recipient), text)
 					case "topic":
 						err = sessions.PublishTopic(ctx, sender(), fmt.Sprintf("notifications.load.topic.%d", recipient), text)
 					default:
@@ -1034,7 +1044,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	}
 	for _, send := range sched.RoleSends {
 		actions = append(actions, action{send.At, func() error {
-			return sessions.SendRole(ctx, sender(), fmt.Sprintf("load-role-%d", send.Role), "scheduled role send")
+			return sessions.SendRole(ctx, sender(), scheduleRoleID(send.Role), "scheduled role send")
 		}})
 	}
 	for _, webhook := range sched.Webhooks {
@@ -1089,4 +1099,17 @@ func scheduleTopics(count int) []string {
 		topics[i] = fmt.Sprintf("notifications.load.topic.%d", i)
 	}
 	return topics
+}
+
+// scheduleSessionPrefix begins the id of each session a schedule names (scheduleSessionID).
+const scheduleSessionPrefix = "load-session-"
+
+// scheduleSessionID is the id of the schedule's session n.
+func scheduleSessionID(n int) string {
+	return fmt.Sprintf(scheduleSessionPrefix+"%08d", n)
+}
+
+// scheduleRoleID is the name of the schedule's role n.
+func scheduleRoleID(n int) string {
+	return fmt.Sprintf("load-role-%d", n)
 }
