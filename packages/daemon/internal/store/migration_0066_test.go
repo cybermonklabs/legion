@@ -16,9 +16,13 @@ import (
 // names, since the migration rewrites the list whole and a kind left out would stop its own
 // effect. A kind that is none is still refused.
 //
-// Store.Migrate applies every remaining migration. Later migrations rewrite the kind list and
-// then store it in outbox_kinds, so the loop checks these representative kinds against the final
-// schema, not 0066 in isolation. The refusal before the upgrade holds the schema through 0065.
+// The reading after the migration is of the schema whole, because store.Migrate applies every
+// migration there is rather than this one: the three kinds the daemon's own merge wrote
+// (`ready_merge`, `auto_merge_disable`, `merge_queue_publish`) have their rows deleted by
+// 20261029120800 and leave the check at 20261105081500, the one place this branch sets the list,
+// which also takes `role_message` and the idle release's `issue_bundle` and `issue_release`. So
+// the list below is the end of the schema's own, not 0066's, and what holds 0066 itself is the
+// refusal above and `phase_ended` being taken here.
 func TestTheOutboxTakesThePhaseEndedKindWith0066(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -47,7 +51,7 @@ func TestTheOutboxTakesThePhaseEndedKindWith0066(t *testing.T) {
 			t.Fatalf("queue a %s row after 0066: %v", kind, err)
 		}
 	}
-	t.Logf("after the migrations the outbox takes the eighteen listed kinds, phase_ended among them")
+	t.Logf("after the migrations the outbox takes all eighteen kinds the schema ends with, phase_ended among them")
 	if err := queue("quiesce"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
