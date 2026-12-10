@@ -1055,20 +1055,55 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// The pass's moves: a parent in accepting, where no worker runs, moves at the next pass and is
 	// written in_progress over the needs_review it showed; nobody is sent a phase-ended message.
 	t.Run("a parent in accepting moves at the next admission pass", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		spSeedParent(t, pool, spParent, phase.Accepting, false, nil)
-		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		seedMirrorChild(t, pool, spChild, "todo", spParent)
+		for _, tc := range []struct {
+			name       string
+			deployment bool
+		}{
+			{name: "the default steps"},
+			{name: "a deployment step before acceptance", deployment: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := pwAdmission(t, 2)
+				spSeedParent(t, pool, spParent, phase.Accepting, false, nil)
+				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+				const checkerSummary = "Checker verified the rollback path."
+				if tc.deployment {
+					version, tasks, steps := ownersPlanRows(t, spParent, spParent, 1, record.PlanTask{
+						State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3},
+					})
+					steps[1].Role, steps[1].Type = string(checker), "testing"
+					steps = append(steps, record.PlanStep{Issue: spParent, Generation: 1, Task: "a", Position: 3,
+						Role: "acceptance", AgentKey: "owner", Type: "review"})
+					inTx(t, pool, func(tx pgx.Tx) {
+						if err := record.NewStore().PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+							t.Fatalf("seed the plan with a checker before acceptance: %v", err)
+						}
+					})
+					spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: checker, Claim: pwRoleToken(t, spParent, checker),
+						StepTask: "a", StepPlace: 2, HandoffCommit: "head-42", Verdict: "pass", Summary: checkerSummary,
+						CompletedAt: fixedNow.Add(-time.Hour)})
+				}
+				seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		spPass(t, pool, admission)
+				spPass(t, pool, admission)
 
-		const cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
-		pwHeld(t, pool, spParent, phase.Accepting, cause, spChild+" (todo)")
-		pwNotice(t, pool, phase.Accepting, phase.Accepting, cause, spChild+" (todo)")
-		pwStatuses(t, pool, spParent, pwInProgressOver("needs_review"))
-		if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
-			t.Fatalf("phase-ended messages = %+v, want none: no worker runs in accepting", ended)
+				const cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
+				wait := pwHeld(t, pool, spParent, phase.Accepting, cause, spChild+" (todo)")
+				pwNotice(t, pool, phase.Accepting, phase.Accepting, cause, spChild+" (todo)")
+				pwStatuses(t, pool, spParent, pwInProgressOver("needs_review"))
+				if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
+					t.Fatalf("phase-ended messages = %+v, want none: no worker runs in accepting", ended)
+				}
+				if tc.deployment {
+					if count := strings.Count(wait.Task, " Step 2 (checker) reported: pass."); count != 1 {
+						t.Fatalf("the saved acceptance task carries the checker's verdict %d times, want exactly once: %q", count, wait.Task)
+					}
+					if count := strings.Count(wait.Task, checkerSummary); count != 1 {
+						t.Fatalf("the saved acceptance task carries the checker's summary %d times, want exactly once: %q", count, wait.Task)
+					}
+				}
+			})
 		}
 	})
 

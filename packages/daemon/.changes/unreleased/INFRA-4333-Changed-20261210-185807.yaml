@@ -5,4 +5,4 @@ body: |-
     Builtin order, types, phases and existing observed step-role filtering stay unchanged.
 time: 2026-12-10T18:58:07Z
 custom:
-    Issue: canonical-step-roles
+    Issue: INFRA-4333
