@@ -40,6 +40,12 @@ type claudeOutput struct {
 	readBuf     []byte
 	readN       int
 	readErr     error
+	// probeFunc is probe bound to r once, so that an unread allocates no callback. probe passes
+	// queued's answer back to unread through probeN and probeErr. mu guards them: only unread
+	// uses them, with mu held while Control runs probe on its goroutine.
+	probeFunc func(fd uintptr)
+	probeN    int
+	probeErr  error
 }
 
 func newClaudeOutput(file *os.File) (*claudeOutput, error) {
@@ -49,6 +55,7 @@ func newClaudeOutput(file *os.File) (*claudeOutput, error) {
 	}
 	r := &claudeOutput{raw: raw, settled: make(chan struct{}, 1), queued: pipeBytes}
 	r.tryReadFunc = r.tryRead
+	r.probeFunc = r.probe
 	return r, nil
 }
 
@@ -120,7 +127,7 @@ func (r *claudeOutput) read(line func([]byte) bool, end func()) {
 	reader := bufio.NewReaderSize(r, 64<<10)
 	for {
 		raw, err := reader.ReadBytes('\n')
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !line(bytes.Clone(trimmed)) {
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !line(trimmed) {
 			return
 		}
 		r.held -= len(raw)
@@ -145,12 +152,13 @@ func (r *claudeOutput) unread() (bool, error) {
 	if !r.parked {
 		return true, nil
 	}
-	var count int
-	var countErr error
-	if err := r.raw.Control(func(fd uintptr) {
-		count, countErr = r.queued(int(fd))
-	}); err != nil {
+	if err := r.raw.Control(r.probeFunc); err != nil {
 		return true, err
 	}
-	return count != 0 || countErr != nil, countErr
+	return r.probeN != 0 || r.probeErr != nil, r.probeErr
+}
+
+// probe is unread's RawConn callback. It stores queued's answer for fd in probeN and probeErr.
+func (r *claudeOutput) probe(fd uintptr) {
+	r.probeN, r.probeErr = r.queued(int(fd))
 }

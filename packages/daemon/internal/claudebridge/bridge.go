@@ -457,7 +457,7 @@ func readLines(r io.Reader, line func([]byte) bool, end func()) {
 	reader := bufio.NewReaderSize(r, 64<<10)
 	for {
 		raw, err := reader.ReadBytes('\n')
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !line(bytes.Clone(trimmed)) {
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !line(trimmed) {
 			return
 		}
 		if err != nil {
