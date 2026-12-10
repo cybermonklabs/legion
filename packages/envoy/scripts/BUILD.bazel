@@ -385,11 +385,17 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# scripts/e2e/lib/live-daemon-proof.sh sources it, and the tests of //scripts/e2e/lib read it as a
-# library of the scripts that source it (script-functions.ts, sourcedLibraries).
+# The libraries //scripts/e2e/lib:bun_test reads. scripts/e2e/lib/live-daemon-proof.sh sources
+# nats-host.sh, and the tests read it as a library of the scripts that source it
+# (script-functions.ts, sourcedLibraries). scripts/e2e/lib/rig.sh sources exec-env.sh at the first
+# start that gives a service its settings through the environment, and the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads it through rig.sh.
 filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = ["lib/nats-host.sh"],
+    srcs = [
+        "lib/exec-env.sh",
+        "lib/nats-host.sh",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
@@ -701,8 +707,9 @@ all_files()
 
 # Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
 # backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# .github/scripts/check-ci-images.sh reads image references out of), the historical web builder
+# //packages/dispatch:e2e_data reads, and the database URL helper the browser legs of
+# //packages/dispatch and the docs site's build (//docs/site:build) run.
 # keep
 exports_files(
     [
