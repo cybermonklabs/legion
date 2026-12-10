@@ -472,11 +472,12 @@ jobs:
       # hold, so the host go of the lane reads two parts of this build:
       # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
       # race standard library, the packages it shares and their vet facts, for the `go test -tags
-      # odatrace -race` that forced-order.sh runs on hooktest and cmd/listener against a hooked
-      # copy of nats-server in a directory of its own (nats-server, and what imports it, compile
-      # there). A fill of only what that `go test` shares leaves no vet facts (the reader then
-      # vetted 896 packages, 39.1 s of CPU, in the pod), and the download it saves is not
-      # measured, so the fill is the lane's race build.
+      # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
+      # cmd/listener and internal/dispatch/legion against a hooked copy of nats-server in a
+      # directory of its own (nats-server, and what imports it, compile there). A trial fill for
+      # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
+      # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
+      # is not measured, so the fill stays the lane's race build.
       - name: Build what the envoy race lane builds
         run: |
           go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
