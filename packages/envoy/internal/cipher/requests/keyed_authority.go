@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// actorLogin is the login of a person's audit actor (record.HumanLogin), and any other actor as
-// it is.
-func actorLogin(actor string) string {
-	if login, ok := record.HumanLogin(actor); ok {
-		return login
-	}
-	return actor
-}
-
 // grantAuthority verifies the actual aggregate and installs content-addressed
 // per-name authority on the caller's already sorted rows. No SQL summary actor,
 // allowed_approver, or mutable source projection authorizes an aggregate.
@@ -72,7 +63,7 @@ func (m *Machine) grantAuthority(ctx context.Context, grantID string, set *polic
 				if b.Decision == policy.Approval {
 					k := verified.Keys[approved]
 					approved++
-					a, actor = k.Scoped.Authority, actorLogin(k.Event.Actor)
+					a, actor = k.Scoped.Authority, record.ActorLogin(k.Event.Actor)
 				} else {
 					a = verified.Record.Automatic[automatic].Authority
 					automatic++

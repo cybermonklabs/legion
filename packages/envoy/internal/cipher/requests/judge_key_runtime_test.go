@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -718,6 +717,7 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 		{"cap-lowered", "the decision on DEEL_API_KEY no longer stands: DEEL_API_KEY now allows grants of at most 5m, shorter than this request asks, so no one may approve it now; its session asks again within that bound"},
 	} {
 		t.Run("judged-"+change.name, func(t *testing.T) {
+			t.Parallel()
 			m, enr, key := newScopedFixture(t)
 			r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
 			keyResult(t, m, keyClaim(t, m, r, "DEEL_API_KEY"), "grant")
@@ -801,7 +801,7 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || !strings.Contains(d.Detail, "AUTO_TOKEN") || d.Detail != want {
+			if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || d.Detail != want {
 				t.Fatalf("deterministically refused companion = %+v,%v; want the request denied with %q", d, err, want)
 			}
 			var state, decidedBy, detail string

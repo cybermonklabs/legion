@@ -131,6 +131,14 @@ func HumanLogin(actor string) (login string, ok bool) {
 	return login, ok && login != ""
 }
 
+// ActorLogin is the login of a person's actor (HumanLogin), and any other actor as it is.
+func ActorLogin(actor string) string {
+	if login, ok := HumanLogin(actor); ok {
+		return login
+	}
+	return actor
+}
+
 // AnyoneApprover is the approver of a record anyone signed in to Dispatch may decide: a request
 // for a shared human-tier secret. It is never a person's login, and no login is it.
 const AnyoneApprover = "anyone"

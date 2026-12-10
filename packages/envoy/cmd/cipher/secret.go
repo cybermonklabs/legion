@@ -129,15 +129,17 @@ func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stder
 	// variables to use instead, and those that outrank them (profileRefusal).
 	for _, a := range args[1:] {
 		flagName, _, _ := strings.Cut(a, "=")
-		if strings.HasPrefix(flagName, "-") && strings.TrimLeft(flagName, "-") == policy.LegacyTypeTag {
-			fmt.Fprintf(stderr, "agent-secrets secret: flag provided but not defined: -%s; use --type on secret create or retag\n", policy.LegacyTypeTag)
-			return exitUsageError
-		}
-		// A form given the removed judge flag (removedJudgeFlag) is a usage error naming what
-		// holds its place, as the legacy type tag's is.
-		if strings.HasPrefix(flagName, "-") && strings.TrimLeft(flagName, "-") == removedJudgeFlag {
-			fmt.Fprintf(stderr, "agent-secrets secret: --%s is gone; use --tier judge with --guidance and --max-grant on secret create or retag\n", removedJudgeFlag)
-			return exitUsageError
+		if strings.HasPrefix(flagName, "-") {
+			switch strings.TrimLeft(flagName, "-") {
+			case policy.LegacyTypeTag:
+				fmt.Fprintf(stderr, "agent-secrets secret: flag provided but not defined: -%s; use --type on secret create or retag\n", policy.LegacyTypeTag)
+				return exitUsageError
+			case removedJudgeFlag:
+				// A form given the removed judge flag (removedJudgeFlag) is a usage error naming what
+				// holds its place, as the legacy type tag's is.
+				fmt.Fprintf(stderr, "agent-secrets secret: --%s is gone; use --tier judge with --guidance and --max-grant on secret create or retag\n", removedJudgeFlag)
+				return exitUsageError
+			}
 		}
 		if a == "--profile" || strings.HasPrefix(a, "--profile=") {
 			var hints []secretstore.ProfileHint

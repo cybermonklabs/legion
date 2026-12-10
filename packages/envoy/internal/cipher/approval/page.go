@@ -497,10 +497,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		if d.DecisionMode == "per-key" && d.Decided.Actor == record.AggregateActor {
 			copy := *d.Decided
 			copy.Actor = requests.CommonKeyActor(d.Keys)
-			copy.Login = copy.Actor
-			if login, ok := record.HumanLogin(copy.Actor); ok {
-				copy.Login = login
-			}
+			copy.Login = record.ActorLogin(copy.Actor)
 			if copy.Actor == record.AggregateActor {
 				copy.Login = "the recorded key decisions"
 			}

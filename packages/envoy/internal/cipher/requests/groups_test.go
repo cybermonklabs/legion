@@ -161,19 +161,74 @@ func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 	}
 }
 
-// TestMaySettleAdmitsAGroupMember: a person settles a name the policy routes to a group while the
-// set's group reader lists them, and not when it does not, nor once the group is stale.
-func TestMaySettleAdmitsAGroupMember(t *testing.T) {
+// groupSecretsSet is the policy over groupSecrets whose group reader is groups.
+func groupSecretsSet(t *testing.T, groups record.Directory) *policy.Set {
+	t.Helper()
+	loader := policytest.Loader(memory.New(groupSecrets()...))
+	loader.Groups = groups
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatalf("NewCurrent: %v", err)
+	}
+	return current.Get()
+}
+
+// approvesTeamKey is currentPolicyAdmits under set of login's approval, on the broker's page, of
+// the asker's request for TEAM_KEY, which waits on the group.
+func approvesTeamKey(set *policy.Set, login string) error {
+	return currentPolicyAdmits([]requestedSecret{{name: "TEAM_KEY"}}, set, policy.Requester{Operator: groupAsker}, bySession(store.BrowserSessionRef{Login: login}), approversForm, nil)
+}
+
+// TestCurrentPolicyAdmitsAGroupMember: a person settles a name the policy routes to a group while
+// the set's group reader lists them, and not when it does not, nor once the group is stale: an
+// outsider is refused with no lapse, and a member of a stale group with the group's lapse
+// (record.ErrApproverNotAdmittedNow).
+func TestCurrentPolicyAdmitsAGroupMember(t *testing.T) {
 	t.Parallel()
 	directory := groupstest.New()
 	directory.Set(approversGroup, groupMember)
-	member, outsider := bySession(store.BrowserSessionRef{Login: groupMember}), bySession(store.BrowserSessionRef{Login: groupOutsider})
-	if !member.maySettle(approversForm, approversForm, directory) || outsider.maySettle(approversForm, approversForm, directory) {
-		t.Fatalf("maySettle: member %v, outsider %v; want true, false", member.maySettle(approversForm, approversForm, directory), outsider.maySettle(approversForm, approversForm, directory))
+	set := groupSecretsSet(t, directory)
+	if err := approvesTeamKey(set, groupMember); err != nil {
+		t.Fatalf("currentPolicyAdmits(a listed member) = %v; want nil", err)
+	}
+	if err := approvesTeamKey(set, groupOutsider); !errors.Is(err, record.ErrNotApprover) || errors.Is(err, record.ErrApproverNotAdmittedNow) {
+		t.Fatalf("currentPolicyAdmits(an outsider) = %v; want record.ErrNotApprover with no lapse", err)
 	}
 	directory.MarkStale(approversGroup)
-	if member.maySettle(approversForm, approversForm, directory) {
-		t.Fatal("a member of a stale group settles its name")
+	if err := approvesTeamKey(set, groupMember); !errors.Is(err, record.ErrNotApprover) || !errors.Is(err, record.ErrApproverNotAdmittedNow) {
+		t.Fatalf("currentPolicyAdmits(a member of a stale group) = %v; want record.ErrNotApprover carrying record.ErrApproverNotAdmittedNow", err)
+	}
+}
+
+// readBetweenLooks is a group reader whose groups are read again after its first look: that look
+// answers that the group's last read, more than two hours old, does not list the login, and every
+// later look that a fresh read lists it. It counts its looks.
+type readBetweenLooks struct {
+	*groupstest.Directory
+	looks int
+}
+
+func (g *readBetweenLooks) Membership(group, login string) (listed, fresh bool) {
+	g.looks++
+	return g.looks > 1, g.looks > 1
+}
+
+// TestAPersonRefusedByAStaleGroupIsPausedOnOneLook: a person the current policy has a group
+// approve a name for, while that group cannot say whether they are a member now, is refused with
+// that lapse (record.ErrApproverNotAdmittedNow), which pauses the final grant of a per-key request
+// (perKeyRefusalEnds) rather than deny it. The refusal and its lapse come from one look at the
+// group reader, so a read landing after that look, here one that lists the person, cannot turn
+// the pause into a plain refusal, which would deny the request.
+func TestAPersonRefusedByAStaleGroupIsPausedOnOneLook(t *testing.T) {
+	t.Parallel()
+	directory := &readBetweenLooks{Directory: groupstest.New()}
+	set := groupSecretsSet(t, directory)
+	err := approvesTeamKey(set, groupMember)
+	if !errors.Is(err, record.ErrNotApprover) || !errors.Is(err, record.ErrApproverNotAdmittedNow) || perKeyRefusalEnds(set, "TEAM_KEY", err) {
+		t.Errorf("currentPolicyAdmits(a member, the group stale at the first look) = %v; want record.ErrNotApprover carrying record.ErrApproverNotAdmittedNow, a pause", err)
+	}
+	if directory.looks != 1 {
+		t.Errorf("the group reader was looked at %d times; want once", directory.looks)
 	}
 }
 

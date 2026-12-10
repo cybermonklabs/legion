@@ -2518,25 +2518,20 @@ func (d decider) grantApprover(recordApprover string) string {
 	return d.login
 }
 
-// maySettle reports whether this decider may settle a name the current policy routes to
-// policyApprover, on a record whose own approver is recordApprover (currentPolicyAdmits), with
-// groups the set's group reader.
+// maySettle reports whether the model judge may settle a name the current policy routes to
+// policyApprover, on a record whose own approver is recordApprover (currentPolicyAdmits, which
+// holds a person instead to the policy's own approver for the name, record.CheckDecider).
 //
-// A person is held to the rule they are held to everywhere: the policy's own approver for the
-// name must admit them (record.MayDecide). The judge is no login and MayDecide admits none of
-// them, by design; it decides in the record's approver's stead, so what is asked of it is that
-// the current policy still routes the name to that same approver. Equal approvers and no others
-// is the conservative reading of "pass the record's own approver" — and it has to be, since
-// record.AnyoneApprover is no login either and MayDecide refuses it outright, so a shared
-// secret's record could be judged no other way. Where the two disagree — an owner change, a
-// secret that went shared or stopped being shared — the judge settles nothing and the request
-// waits for the person who decides it today. The judge is never admitted where the record's own
-// approver would not be.
-func (d decider) maySettle(policyApprover, recordApprover string, groups record.Groups) bool {
-	if d.isJudge() {
-		return record.CanonicalLogin(policyApprover) == record.CanonicalLogin(recordApprover)
-	}
-	return record.MayDecide(record.KindAgentSecret, policyApprover, "", d.login, groups)
+// The judge is no login and record.MayDecide admits none of them, by design; it decides in the
+// record's approver's stead, so what is asked of it is that the current policy still routes the
+// name to that same approver. Equal approvers and no others is the conservative reading of "pass
+// the record's own approver" — and it has to be, since record.AnyoneApprover is no login either
+// and MayDecide refuses it outright, so a shared secret's record could be judged no other way.
+// Where the two disagree — an owner change, a secret that went shared or stopped being shared —
+// the judge settles nothing and the request waits for the person who decides it today. The judge
+// is never admitted where the record's own approver would not be.
+func maySettle(policyApprover, recordApprover string) bool {
+	return record.CanonicalLogin(policyApprover) == record.CanonicalLogin(recordApprover)
 }
 
 // enrollmentHoldsForItsSession is "enrollment e still holds something for its session": a live
@@ -3019,9 +3014,9 @@ func noLongerAllows(name string) string {
 const PolicyDeniedActor = "broker:policy"
 
 // currentPolicyAdmits refuses who — the person or the model judge deciding — an approval of a
-// request when the current policy wants one of its names approved by someone else
-// (decider.maySettle, which holds a person to record.MayDecide and the judge to recordApprover,
-// the record's own approver), since a change of owner since the request was made moves who may
+// request when the current policy wants one of its names approved by someone else (a person is
+// held to record.CheckDecider, MayDecide's rule, and the judge to recordApprover, the record's own
+// approver, by maySettle), since a change of owner since the request was made moves who may
 // approve it: a request waiting on anyone for a secret that is now
 // a person's is that person's alone to approve, and one waiting on a person for a secret another
 // person must now approve is no one's to approve (its record's approver may still deny it;
@@ -3143,16 +3138,28 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 		if d.Outcome == policy.Deny && set.Withholds(requester, g.name) {
 			return fmt.Errorf("%w: %s is withheld from this session and the current policy denies it, so no one may approve it now", record.ErrNotApprover, g.name)
 		}
-		if d.Outcome == policy.Approval && !who.maySettle(d.Approver, recordApprover, set.Groups()) {
+		if d.Outcome != policy.Approval {
+			continue
+		}
+		// A person is held to the policy's approver for the name by one look at the set's group
+		// reader (record.CheckDecider), whose refusal says why: a group whose members were not read
+		// in the last two hours cannot say whether the person is one, so the refusal carries that
+		// lapse (record.ErrApproverNotAdmittedNow), and the final grant of a per-key request then
+		// waits for a fresh read (perKeyRefusalEnds), as a release of such a grant does
+		// (stillAllowed), rather than deny the request. A second look could meet a read that landed
+		// after the first and answer a plain refusal, which ends the request.
+		var refused error
+		if who.isJudge() {
+			if !maySettle(d.Approver, recordApprover) {
+				refused = record.ErrNotApprover
+			}
+		} else {
+			refused = record.CheckDecider(record.KindAgentSecret, d.Approver, "", who.login, set.Groups())
+		}
+		if refused != nil {
 			refusal := fmt.Errorf("%w: the current policy has %s approve %s", record.ErrNotApprover, d.Approver, g.name)
-			// A group whose members were not read in the last two hours cannot say whether the person
-			// is one, so the refusal carries that lapse (record.ErrApproverNotAdmittedNow): the final
-			// grant of a per-key request then waits for a fresh read (perKeyRefusalEnds), as a release
-			// of such a grant does (stillAllowed), rather than deny the request.
-			if !who.isJudge() {
-				if lapse := record.CheckDecider(record.KindAgentSecret, d.Approver, "", who.login, set.Groups()); errors.Is(lapse, record.ErrApproverNotAdmittedNow) {
-					return fmt.Errorf("%w: %w", refusal, lapse)
-				}
+			if errors.Is(refused, record.ErrApproverNotAdmittedNow) {
+				return fmt.Errorf("%w: %w", refusal, refused)
 			}
 			return refusal
 		}

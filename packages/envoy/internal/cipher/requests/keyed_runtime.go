@@ -304,6 +304,16 @@ type keyActorFacts struct {
 	err   error
 }
 
+// recordedDecider is the decider of a key decision recorded under actor: the model judge
+// (byJudge) for a judge's actor (record.JudgeLogin), and otherwise the person whose login the
+// actor names (record.ActorLogin).
+func recordedDecider(actor string) decider {
+	if model, judge := record.JudgeLogin(actor); judge {
+		return byJudge(model)
+	}
+	return decider{login: record.ActorLogin(actor)}
+}
+
 // All calls that can reach Dispatch precede BeginTx. Each scoped actor is
 // checked on its own name, while requester facts cover automatic companions too.
 func (m *Machine) keyedFacts(ctx context.Context, s KeyRequestState, next map[string]decider, approve bool) (keyedFacts, error) {
@@ -335,11 +345,7 @@ func (m *Machine) keyedFacts(ctx context.Context, s KeyRequestState, next map[st
 			if !approve || k.Result != "granted" {
 				continue
 			}
-			if model, judge := record.JudgeLogin(k.Actor); judge {
-				who = byJudge(model)
-			} else {
-				who = decider{login: actorLogin(k.Actor)}
-			}
+			who = recordedDecider(k.Actor)
 		}
 		pre := f.pre
 		pre.names = []string{k.Name}
@@ -1009,12 +1015,8 @@ func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts
 			return err
 		}
 	} else {
-		actor = actorLogin(k.Actor)
-		who := decider{login: actor}
-		if model, judge := record.JudgeLogin(k.Actor); judge {
-			who = byJudge(model)
-		}
-		if err := m.admitScopedKey(k, who, f, requester); err != nil {
+		actor = record.ActorLogin(k.Actor)
+		if err := m.admitScopedKey(k, recordedDecider(k.Actor), f, requester); err != nil {
 			return err
 		}
 	}

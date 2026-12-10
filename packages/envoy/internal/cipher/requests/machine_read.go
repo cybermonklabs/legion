@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -365,10 +366,10 @@ type releaseReads struct {
 // reads the rows again and takes Dispatch's answers from answered, which the preflight read for
 // the same session and names (the audit refuses the release when the names differ) and whose check
 // found no restricted member (checkRelease ends such a person's grant), while those answers are
-// younger than projectaccess.CacheTTL (factsHeld), so a Dispatch that answered the preflight and
-// hangs after cannot hold the audit past the release's deadline. Answers that aged past it while
-// the values were read or minted are asked afresh (projectFacts), within the release's own
-// deadline, rather than refuse the release on an age the session did not cause.
+// younger than projectaccess.CacheTTL (projectaccess.Stale), so a Dispatch that answered the
+// preflight and hangs after cannot hold the audit past the release's deadline. Answers that aged
+// past it while the values were read or minted are asked afresh (projectFacts), within the
+// release's own deadline, rather than refuse the release on an age the session did not cause.
 func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, owner string, answered *grantRelease) (releaseReads, error) {
 	var r releaseReads
 	var live bool
@@ -423,7 +424,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		if err != nil {
 			return releaseReads{}, err
 		}
-		if answered != nil && m.factsHeld(answered.facts) == nil {
+		if answered != nil && !projectaccess.Stale(m.Projects, answered.facts.asked) {
 			r.facts = answered.facts
 		} else if r.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
 			return releaseReads{}, err
