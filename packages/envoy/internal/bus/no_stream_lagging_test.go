@@ -108,14 +108,24 @@ func (r *routingStreams) reads() []streamInfoRead {
 	return slices.Clone(r.recorded)
 }
 
-// TestANoStreamWriteOnAnAssignedButLaggingMemberShowsItsStreamRead tests an already usable bucket
-// handle on a real three-member cluster when its bucket stream is deleted and recreated while a
-// preferred member lags behind the applied assignment. When armPreferredMemberHold is set, the
-// recreated stream's preferred member is held before creating its local copy and the first
-// STREAM.INFO read is routed to that member while routes are frozen so its natural 10059 answer
-// is observed before thawing and releasing the hold; on a stock server with no hold, recreation
-// runs unheld. In both cases the put after the delete and recreate lands and reads back.
-func TestANoStreamWriteOnAnAssignedButLaggingMemberShowsItsStreamRead(t *testing.T) {
+// A put through a usable bucket handle on a stock three-member cluster, made after the bucket's
+// stream is deleted, draws "no response from stream", and once the stream is recreated inside that
+// first send it is sent again, stored and read back. The delete is waited for until no member
+// routes the bucket's subjects and the meta leader answers "stream not found", so the first send
+// draws no-stream; the recreate's one create is answered before that send returns, so the bus's
+// read of the stream after it lets the put be sent again. A stock server holds no member, so this
+// run shows no member lagging behind the recreated stream's assignment:
+// TestABucketWriteRecoversWhenNotFoundInfoStillListsItsStream holds the bucket path to a read that
+// answers "stream not found" while STREAM.NAMES still lists the stream.
+//
+// A forced control can set armPreferredMemberHold from outside the repository to hold the
+// recreated stream's preferred member before that member builds its local copy. The test then
+// routes the first STREAM.INFO read after the no-stream send to the held member while the
+// cluster's routes are frozen, requires that member's own answer to be "stream not found" (10059)
+// before it thaws the routes and releases the hold, and requires the put still to be sent again,
+// stored and read back, which the meta leader's STREAM.NAMES listing of the recreated stream
+// allows.
+func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreated(t *testing.T) {
 	// Not parallel: armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 	c := testnats.StartCluster(t, 3)
 
@@ -149,7 +159,7 @@ func TestANoStreamWriteOnAnAssignedButLaggingMemberShowsItsStreamRead(t *testing
 
 	recreateConn := testnats.Connect(t, c.URL())
 	t.Cleanup(recreateConn.Close)
-	recreateJS, err := recreateConn.JetStream(nats.MaxWait(10 * time.Second))
+	recreateJS, err := recreateConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open recreate JetStream: %v", err)
 	}
@@ -192,7 +202,6 @@ func TestANoStreamWriteOnAnAssignedButLaggingMemberShowsItsStreamRead(t *testing
 		return errors.Is(err, nats.ErrStreamNotFound)
 	})
 
-	recreateCtx, cancelRecreate := context.WithCancel(testwait.Context(t))
 	var gateMu sync.Mutex
 	releaseHold := func() {}
 	thawRoutes := func() {}
@@ -207,7 +216,6 @@ func TestANoStreamWriteOnAnAssignedButLaggingMemberShowsItsStreamRead(t *testing
 
 	var recreateWG sync.WaitGroup
 	t.Cleanup(func() {
-		cancelRecreate()
 		unblockAll()
 		recreateConn.Close()
 		recreateWG.Wait()
@@ -235,26 +243,20 @@ func TestANoStreamWriteOnAnAssignedButLaggingMemberShowsItsStreamRead(t *testing
 		heldIdx         = -1
 	)
 
+	// startRecreate sends the bucket's create once, on a goroutine of its own, since under a hold its
+	// answer waits for the held member. No refusal is expected: each member applies the delete before
+	// the create's assignment, the two being entries of the meta group's log in that order, and a
+	// memory bucket makes no store directory, so the delete's own cleanup goroutine cannot take one
+	// from under it (the store failure testnats.RecreateKeyValue sends again for). recreateJS waits
+	// for the answer as long as testnats.MaxWait lets it, so a slow answer is waited for rather than
+	// sent for again, and any refusal fails the setup with the cluster's own answer.
 	startRecreate := func() {
 		recreateStarted = true
 		recreateWG.Add(1)
 		go func() {
 			defer recreateWG.Done()
-			for {
-				_, err := recreateJS.CreateKeyValue(config)
-				if err == nil {
-					recreateDone <- nil
-					return
-				}
-				var apiErr *nats.APIError
-				retryable := errors.Is(err, nats.ErrTimeout) ||
-					errors.Is(err, context.DeadlineExceeded) ||
-					(errors.As(err, &apiErr) && apiErr.ErrorCode == nats.ErrorCode(10049))
-				if !retryable || recreateCtx.Err() != nil {
-					recreateDone <- err
-					return
-				}
-			}
+			_, err := recreateJS.CreateKeyValue(config)
+			recreateDone <- err
 		}()
 	}
 

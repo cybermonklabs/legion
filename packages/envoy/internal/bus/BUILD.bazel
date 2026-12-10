@@ -148,6 +148,7 @@ go_test(
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "nkey_refusal_test.go",
+        "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
