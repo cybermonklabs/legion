@@ -8,6 +8,7 @@ import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { sessionDirectory } from "../dispatch-session-directory";
 import {
+  hasFinalCommandOutcome,
   NO_ANSWERS_ROUTE_REASON,
   type RenderSessionAnswersOptions,
   readSessionAnswers,
@@ -15,8 +16,10 @@ import {
   renderSessionAnswerItem,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
+  sessionAnswerHeld,
   sessionAnswersAfterTakes,
   sessionAnswersFailureLine,
+  sessionAnswersReadLineFailure,
   sessionAnswersWindow,
   sessionAnswersWords,
   sessionAnswerTaken,
@@ -128,12 +131,22 @@ describe("sessionAnswersAfterTakes", () => {
       command_outcome: outcome,
     });
     for (const outcome of ["ran", "refused", "not_sent"] as const) {
+      expect(hasFinalCommandOutcome(command(outcome, outcome))).toBe(true);
       expect(sessionAnswerTaken(command(outcome, outcome), NONE)).toBe(true);
     }
     const unknown = command("unknown", "not_known");
+    expect(hasFinalCommandOutcome(unknown)).toBe(false);
+    expect(hasFinalCommandOutcome(waiting)).toBe(false);
     expect(sessionAnswerTaken(unknown, NONE)).toBe(false);
     expect(sessionAnswerTaken(unknown, new Set([unknown.id]))).toBe(true);
     expect(sessionAnswerTaken(waiting, NONE)).toBe(false);
+    // The list holds a message back while it is untaken, or while the request carries it as its
+    // new input, whatever shows its take.
+    expect(sessionAnswerHeld(unknown, { taken: NONE })).toBe(true);
+    expect(sessionAnswerHeld(unknown, { taken: new Set([unknown.id]) })).toBe(false);
+    const ended = command("ended", "ran");
+    expect(sessionAnswerHeld(ended, { taken: NONE })).toBe(false);
+    expect(sessionAnswerHeld(ended, { taken: NONE, newInput: new Set([ended.id]) })).toBe(true);
 
     const ran = command("ran", "ran");
     const read = readOf([ran, unknown]);
@@ -271,6 +284,15 @@ describe("recoverSessionAnswersSnapshot", () => {
     expect(
       recoverSessionAnswersSnapshot(legacy, { ...options, reason: undefined })
     ).toBeUndefined();
+    // The read line names the failure as the renderer wrote it, which renders the same line again:
+    // a record that kept no reason recovers its list by that sentence.
+    const written = sessionAnswersReadLineFailure(legacy);
+    expect(written).toBe(`${reason}.`);
+    expect(recoverSessionAnswersSnapshot(legacy, { ...options, reason: written })?.items).toEqual(
+      items
+    );
+    expect(sessionAnswersReadLineFailure(listText(items, { now: NOW }))).toBeUndefined();
+    expect(sessionAnswersReadLineFailure(sessionAnswersFailureLine(reason))).toBeUndefined();
   });
 
   test("a fixed old cut recovers using that cut, not the wall clock; a mismatched or absent cache proves nothing", () => {

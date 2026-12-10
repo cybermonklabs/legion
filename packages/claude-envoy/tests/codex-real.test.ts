@@ -38,7 +38,9 @@ import {
   expectReference,
   fileContaining,
   fileTimes,
+  HELD_ROLE,
   heldRelay,
+  ISSUE,
   messageItem,
   newestReference,
   pathPresent,
@@ -50,6 +52,7 @@ import {
   referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
+import { recordedTakes } from "./recorded-takes"
 
 const codex = process.env["LEGION_TEST_CODEX"]
 const packageRoot = resolve(import.meta.dir, "..")
@@ -686,6 +689,108 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       )
     })
 
+    // A person's Send to a role the session holds, on an issue: Dispatch lists it from its
+    // delivery to the session on, and the session takes it only as a card, since a message on an
+    // issue is no turn of the user's own, so Dispatch is asked to accept nothing for it. The
+    // SessionStart list of a resume while its frame is held leaves it out; the card reaches the
+    // model through the real PostToolUse hook, whose take marker brings it into the SessionStart
+    // list of a later resume. With a recording, the recorded Send to the session's role on the
+    // issue.
+    test("real references: a NATS Send to the session's role, taken as a PostToolUse card, stays out of a resume's SessionStart list until its take and reaches a later one", async () => {
+      const began = performance.now()
+      const setup = await realSetUp()
+      const first = setup.start("Establish the real Codex role holder.")
+      await first.record()
+      await first.end()
+      const recorded = recordedReferenceScenario(setup.session)
+      const role = recorded?.roleSend ?? personMessage("CODEX-ROLE-SEND")
+      const keep = preservedItems(setup.session)
+      const items = recorded?.items ?? [
+        messageItem(setup.session, role, { targeted: true, issue: true }),
+        ...keep,
+      ]
+      setup.routes.items = items
+      setup.routes.total = recorded?.total
+      setup.routes.since = recorded?.since
+      const beforeExcluded = recorded?.pending ?? new Set([role.id])
+      const afterExcluded = new Set(beforeExcluded)
+      afterExcluded.delete(role.id)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const roleFrame = relay.hold(
+        role,
+        "steer",
+        recorded?.roleIssue ?? ISSUE.key,
+        `role:${HELD_ROLE}`,
+      )
+      const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
+      cleanup.push(async () => {
+        firstReply.resolve(answer([]))
+      })
+      let step = 0
+      respond = () => (++step === 1 ? firstReply.promise : answer([]))
+      const resumed = setup.start("Resume with the role's Send held.", true)
+      const record = await resumed.record()
+      expect(record.source).toBe("resume")
+      const reference = await until(
+        "Codex's first resumed provider payload",
+        () => requests[resumed.from],
+      )
+      expect(relay.released).toEqual([])
+      await roleFrame.release()
+      const roleName = await waitingItem(setup.session, role.id)
+      firstReply.resolve(tool("echo role-card-tool", "role-card"))
+      const cardRequest = await until(
+        "PostToolUse role card in the next real provider payload",
+        () =>
+          requests
+            .slice(resumed.from + 1)
+            .find((request) =>
+              providerTexts(request).some(
+                (text) =>
+                  text.includes(role.body) &&
+                  text.includes("Messages delivered to this session while it worked"),
+              ),
+            ),
+      )
+      await resumed.end()
+      const inbox = codexInboxDirectory(pluginData, setup.session)
+      expect(await takenBy(inbox, roleName)).toBe("hook")
+      await fileContaining(record.transcript_path as string, role.body)
+      expect((await recordedTakes(pluginData, setup.session)).has(role.id)).toBe(true)
+      // The card is the take: nothing asked Dispatch to accept the role's Send as a turn.
+      expect(
+        setup.routes.requests.filter((request) =>
+          request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+        ),
+        "an accept of the role's Send as the user's own turn",
+      ).toEqual([])
+      respond = undefined
+      const later = setup.start("Later SessionStart after the role's card.", true)
+      await later.record()
+      await later.end()
+      const after = requests[later.from]
+      if (after === undefined)
+        throw new Error("the later SessionStart produced no provider request")
+      expectReference(
+        after,
+        items,
+        afterExcluded,
+        `Codex SessionStart after the role card's PostToolUse take, provider request ${later.from + 1}`,
+        { total: setup.routes.total ?? items.length },
+      )
+      console.log(
+        `Codex role Send ${role.id} to role:${HELD_ROLE}: first SessionStart request ${resumed.from + 1}; PostToolUse card request ${requests.indexOf(cardRequest) + 1}, taken/${roleName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+      // Deliberately last: a leak before the take must not stop the real take being exercised.
+      expectReference(
+        reference,
+        items,
+        beforeExcluded,
+        `Codex SessionStart provider request ${resumed.from + 1}, the role's NATS frame held`,
+        { total: setup.routes.total ?? items.length },
+      )
+    })
+
     test("real references: Codex Aside, slash-command refusal and BTW side reply survive a later SessionStart list", async () => {
       const setup = await realSetUp()
       const first = setup.start("Establish the command/Aside/BTW session.")
@@ -1062,7 +1167,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       )
       const markers = takenMessagesDirectory(pluginData, setup.session)
       await until("the actual PostToolUse hook's durable take", async () =>
-        (await readTakenMessages(pluginData, setup.session)).has(hookMessage.id) ? true : undefined,
+        (await recordedTakes(pluginData, setup.session)).has(hookMessage.id) ? true : undefined,
       )
       expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inboxName)).toBe("hook")
       await fileContaining(record.transcript_path as string, hookMessage.body)
@@ -1079,9 +1184,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         ),
       )
       await until("the MCP writer's durable take after its turns snapshot rewrite", async () =>
-        (await readTakenMessages(pluginData, setup.session)).has(serverMessage.id)
-          ? true
-          : undefined,
+        (await recordedTakes(pluginData, setup.session)).has(serverMessage.id) ? true : undefined,
       )
       const rewrite = fileTimes(turns)
       const serverEnd = fileTimes(join(markers, takenMarkerName(serverMessage.id)))
@@ -1183,7 +1286,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       await running.end()
       expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inbox)).toBe("hook")
       await fileContaining(record.transcript_path as string, send.body)
-      expect((await readTakenMessages(pluginData, setup.session)).has(send.id)).toBe(true)
+      expect((await recordedTakes(pluginData, setup.session)).has(send.id)).toBe(true)
       respond = undefined
       await exerciseRealTakeRetention({
         host: "codex",
@@ -1278,8 +1381,8 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           `released Codex metadata-absent request ${absent.from + 1}`,
           { total: setup.routes.total ?? items.length },
         )
-        // Step (2) of c-targeted-field: the released reader renders the head route's response as
-        // it renders the response at main for the same rows.
+        // A reader released before the field renders the head route's response as it renders
+        // the response at main for the same rows.
         expect(
           newestReference(requests[absent.from] as ModelRequest),
           "released Codex: the response at main's list",

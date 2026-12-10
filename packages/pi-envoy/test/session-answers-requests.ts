@@ -4,6 +4,7 @@
 import type { SessionAnswer } from "@legion/contracts";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import type { CarriedAnswers, SessionAnswersRequest } from "../src/session-answers-context";
+import { NO_TAKES } from "../src/untaken-messages";
 
 // Message shapes as Oh My Pi hands them to a `context` handler.
 export const LIST = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it.`;
@@ -96,7 +97,8 @@ export function answersSentEntry(data: unknown, id: string): unknown {
  *  followed by one `custom` entry (`envoy-answers-sent`) per entry recorded for them, in the order
  *  recorded, so the next request of the same `session` object reads what the one before it wrote,
  *  as a session does. A fresh `session` object over the same entries, as a resumed process sees
- *  them, is a `branch` that lists them itself. It drops what `readFailed` is told. */
+ *  them, is a `branch` that lists them itself. Its session's record proves no take, and no local
+ *  cache matches a list an older copy placed. It drops what `readFailed` is told. */
 export function requestOf(
   read: () => Promise<CarriedAnswers | undefined>,
   branch: () => readonly unknown[],
@@ -113,6 +115,8 @@ export function requestOf(
     session,
     id,
     compacting: () => compacting,
+    takes: () => NO_TAKES,
+    legacySnapshot: async () => undefined,
     record: (entry) => {
       const sessions = recorded.get(session) ?? new Map<string, unknown[]>();
       recorded.set(session, sessions);

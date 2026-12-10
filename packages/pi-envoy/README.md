@@ -447,11 +447,11 @@ If neither source exists, the request omits only that unsafe list and still carr
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
 A person's targeted Dispatch message is in a request's lists only once the session's file proves the session took it.
-Dispatch marks such a message `targeted` in the list: a direct message, a Send, an Aside, a BTW, a person's command, a message on an issue aimed at the session, and a broadcast delivered to it.
+Dispatch marks such a message `targeted` in the list: a direct message, a Send, an Aside, a BTW, a person's command, a message on an issue aimed at the session or at a role it holds, and a broadcast delivered to it.
 The rule goes by the message's Dispatch id, never by its words, and reads only the session's own file; outside mixed-version recovery below it adds no wait or network call.
 The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
 A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
-The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, or a command whose final reply Dispatch took without an outcome.
+The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
 The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
 A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
 A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
@@ -463,7 +463,7 @@ An item Dispatch marks no target for, every item of an older Dispatch among them
 When the session's file cannot be read, targeted messages need a posted final command outcome; every other item stays and the log says why once.
 With differently released extension copies loaded together, this copy recovers a trailing legacy list from the same session and Dispatch URL's raw memory or disk cache only if its complete re-render matches.
 A matching cache without targeted metadata keeps the legacy bytes.
-If no cache matches, this copy uses its ordinary ordered read and its existing deadline, then applies the take rule.
+If no cache matches, this copy uses its ordinary ordered read under the read's deadline, then applies the take rule.
 That mixed-version recovery is the only extra network-read path; the log says whether cache recovery or the ordered read ran.
 Already interleaved host lists are identified at their recorded anchors and rebuilt once from their structured records; ordinary quoted lists remain conversation.
 Take-aware extension copies share a separate decision marker and publish safe decisions to older copies too, so neither handler order can restore an unfiltered list.

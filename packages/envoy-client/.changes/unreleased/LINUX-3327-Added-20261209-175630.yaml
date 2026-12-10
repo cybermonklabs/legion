@@ -1,19 +1,24 @@
 kind: Added
 body: |-
   `sessionAnswersAfterTakes` in `@legion/envoy-client/session-answers` takes out of a read's list
-  each printed message Dispatch marks `targeted` (a direct, a session-targeted or a broadcast
-  message) that the session has not taken into its conversation, or that the request carries as
-  its new input, by Dispatch id from the read's structured snapshot. `sessionAnswerTaken` is its
-  rule for one item: a message is taken when the host's durable record of the take names its id,
-  or when its command outcome is `ran`, `refused` or `not_sent`, which Dispatch records only from
-  the session's final reply; `not_known` needs the id. The list keeps its cut: the items left in
-  print with the same bytes under the same header, and the left-out line counts the same items, so
-  no item the character cap left out takes a removed item's place. An item without
-  `targeted: true`, every item an older Dispatch sends among them, is never taken out. Every host
-  filters its list through it, so the rule is one rule.
+  each printed message Dispatch marks `targeted` (a message the session's own delivery reached: a
+  direct message, one sent to the session or to a role it holds, or a broadcast copy) that the
+  list holds back, by Dispatch id from the read's structured snapshot. `sessionAnswerHeld` is the
+  one rule every host's list follows: a message is held back while the request carries it as its
+  new input, or while the session has not taken it (`sessionAnswerTaken`). A message is taken
+  when the host's durable record of the take names its id, or when its item shows that its
+  command ended (`hasFinalCommandOutcome`: `ran`, `refused` or `not_sent`, which Dispatch records
+  only from the session's final reply); `not_known` needs the id. The list keeps its cut: the
+  items left in print with the same bytes under the same header, and the left-out line counts the
+  same items, so no item the character cap left out takes a removed item's place. A list left
+  with no item to print carries what `sessionAnswersTextOrFailure` gives: the failure line of a
+  read that failed, and nothing otherwise or against a Dispatch with no answers route. An item
+  without `targeted: true`, every item an older Dispatch sends among them, is never taken out.
   `recoverSessionAnswersSnapshot` also recovers a legacy list's structured source from the same
   session and Dispatch URL's raw process or disk cache, only after an exact whole-list re-render
-  match. It makes no request and changes no cache.
+  match. It makes no request and changes no cache. `sessionAnswersReadLineFailure` gives the
+  failure a cached list's read line names, as the renderer wrote it, for a record that kept no
+  reason of its own.
 time: 2026-12-09T17:56:30Z
 custom:
     Issue: LINUX-3327

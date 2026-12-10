@@ -2,11 +2,12 @@ kind: Fixed
 body: |-
   The list of what people wrote to the session in the last 72 hours, which every model request
   carries, holds a person's targeted Dispatch message (a Send, an Aside, a BTW, a direct message, a
-  command, a message aimed at the session or a broadcast, which Dispatch marks `targeted`) only
-  once the session's file proves the session took it: a typed turn whose tag names it, a card whose
-  details name it, or the take entry the plugin now writes for a `pi.sendUserMessage` turn, a BTW
-  whose answer Dispatch took and a command whose final reply named no outcome. A command whose
-  outcome reads `ran`, `refused` or `not_sent` is taken without one. A message the host still
+  command, a message aimed at the session or at a role it holds, or a broadcast, which Dispatch
+  marks `targeted`) only once the session's file proves the session took it: a typed turn whose
+  tag names it, a card whose details name it, or the take entry the plugin now writes for a
+  `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply named
+  no outcome, and a `/` command the host ran that printed nothing, which posts no reply. A command
+  whose outcome reads `ran`, `refused` or `not_sent` is taken without one. A message the host still
   holds, one whose frame has not reached the plugin at a start or a resume, and one the request
   carries as its new input are left out by their Dispatch id, so the model no longer reads a
   person's message before, or beside, the turn that takes it; the request after the session's

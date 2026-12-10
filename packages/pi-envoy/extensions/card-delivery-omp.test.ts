@@ -69,6 +69,8 @@ import {
   replyItem,
   routeResponse,
   type Served,
+  SILENT_COMMAND,
+  silentCommandExtension,
   takeRecordNaming,
   targetedIds,
   untypedHostExtension,
@@ -147,11 +149,13 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
 }
 
 /**
- * A person's message targeted at session `sid`, as the listener hands the session its delivery
+ * A person's message delivered to session `sid`, as the listener hands the session its delivery
  * frame (envoy.test.ts's `directDispatchEnvelope`): the person as the event's actor, attempt 1 in
- * `mode`. With no `issueKey` it is a direct Send from Dispatch's Agents page, which the session
- * takes as the user's own turn; with one it is a message on that issue, which no session takes
- * as a turn (`acceptUserTurn` takes a direct message alone), so the session shows it as a card.
+ * `mode`, targeted at the session unless `place.target` names another party, such as a role the
+ * session holds (`role:<name>`). With no `place.issueKey` it is a direct Send from Dispatch's
+ * Agents page, which the session takes as the user's own turn; with one it is a message on that
+ * issue, which no session takes as a turn (`acceptUserTurn` takes a direct message alone), so the
+ * session shows it as a card.
  */
 function dispatchMessageEnvelope(
   sid: string,
@@ -159,9 +163,10 @@ function dispatchMessageEnvelope(
   body: string,
   label: string,
   mode: "aside" | "btw" | "steer",
-  issueKey: string | null = null
+  place: { readonly issueKey?: string; readonly target?: string } = {}
 ): string {
   const actor = { id: "alice", kind: "user" };
+  const issueKey = place.issueKey ?? null;
   const kind = issueKey === null ? "send" : "message";
   return JSON.stringify({
     dedupe_key: `${kind}-${label}`,
@@ -179,7 +184,7 @@ function dispatchMessageEnvelope(
           id: messageID,
           in_reply_to: null,
           issue_key: issueKey,
-          target: `session:${sid}`,
+          target: place.target ?? `session:${sid}`,
         },
         type: "message.created",
       },
@@ -230,6 +235,12 @@ type Plugin = "envoy" | "untyped" | "none";
 const PLUGIN_ENTRY =
   process.env.LEGION_TEST_PI_ENVOY_ENTRY ?? path.join(import.meta.dir, "envoy.ts");
 
+/** The file a session's `/silent` (`silentCommandExtension`) appends its line to each time the host
+ *  runs it, in the session's root. */
+function silentRanFile(root: string): string {
+  return path.join(root, "silent-ran");
+}
+
 /** A running session with pi-envoy, a real NATS connection to it, and what it sent the stand-in. */
 interface CardSession {
   readonly root: string;
@@ -257,12 +268,17 @@ interface CardSession {
     options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
   ): Promise<string>;
   /** Publishes `message` as a person's message on issue `issueKey` (ISSUE by default) targeted at
-   *  the session, in `steer`, stored by the listener at `storedAt` (now by default), and resolves
-   *  once the session's subscription has taken its frame: the session shows it as a card. */
+   *  the session, or at `target` where given (a role the session holds, `role:<name>`), in
+   *  `steer`, stored by the listener at `storedAt` (now by default), and resolves once the
+   *  session's subscription has taken its frame: the session shows it as a card. */
   issueMessage(
     label: string,
     message: PersonMessage,
-    options?: { readonly storedAt?: string; readonly issueKey?: string }
+    options?: {
+      readonly storedAt?: string;
+      readonly issueKey?: string;
+      readonly target?: string;
+    }
   ): Promise<void>;
   /** Publishes `message` as a person's BTW to the session, its first delivery, and resolves once
    *  the session's subscription has taken its frame: the session answers it in a side turn. */
@@ -340,7 +356,9 @@ async function until<T>(
  * until the row's release or about 10.25 s, whichever comes first, or less where the host's 30 s
  * session_start cap comes first (`startupEnded` names which). The pass's own deadline is set to the
  * row's time left, so it is never the bound. With `holdSetup` it holds the first open-asks read,
- * which the host's prompt setup awaits (`before_agent_start`), until `releaseSetup`.
+ * which the host's prompt setup awaits (`before_agent_start`), until `releaseSetup`. With
+ * `silentCommand` every life also loads `silentCommandExtension`, whose `/silent` writes its line
+ * to `silentRanFile(root)` each time the host runs it.
  */
 async function startSession(
   options: {
@@ -349,6 +367,7 @@ async function startSession(
     readonly holdSetup?: boolean;
     readonly plugin?: Plugin;
     readonly mainRecords?: boolean;
+    readonly silentCommand?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -357,6 +376,7 @@ async function startSession(
     holdSetup = false,
     plugin = "envoy",
     mainRecords = false,
+    silentCommand = false,
   } = options;
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
@@ -491,7 +511,7 @@ async function startSession(
   await writeStandinProfile(home, base, config);
 
   /** The files a life with `which` loads: the plugin as `which` names it, and the records of main
-   *  where the case asked for them. */
+   *  and the `/silent` command where the case asked for them. */
   const extensionsFor = async (which: Plugin): Promise<string[]> => {
     const loaded: string[] = [];
     if (which === "envoy") loaded.push(PLUGIN_ENTRY);
@@ -504,6 +524,11 @@ async function startSession(
       const records = path.join(root, "main-records.ts");
       await writeFile(records, mainRecordsExtension());
       loaded.push(records);
+    }
+    if (silentCommand) {
+      const command = path.join(root, "silent-command.ts");
+      await writeFile(command, silentCommandExtension(silentRanFile(root)));
+      loaded.push(command);
     }
     return loaded;
   };
@@ -665,10 +690,13 @@ async function startSession(
       return message.body;
     },
     async issueMessage(label, message, issueOptions = {}) {
-      const { storedAt, issueKey = ISSUE.key } = issueOptions;
+      const { storedAt, issueKey = ISSUE.key, target } = issueOptions;
       await relayFrame(
         `the session to take the message ${label} on ${issueKey}`,
-        dispatchMessageEnvelope(currentSid(), message.id, message.body, label, "steer", issueKey),
+        dispatchMessageEnvelope(currentSid(), message.id, message.body, label, "steer", {
+          issueKey,
+          ...(target === undefined ? {} : { target }),
+        }),
         storedAt
       );
     },
@@ -1223,17 +1251,17 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
 
 // What people wrote to the session (src/session-answers-context.ts) is a list every model request
 // carries, and a person's Dispatch message to the session that its own delivery reached (a Send,
-// an Aside, a BTW, a command Send, a message on an issue targeted at it: an item the answers route
-// marks `targeted`) is in it only once the session has taken that message: into its conversation,
-// or, for a BTW, once its side turn's answer is posted, and for a command Send once the command
-// ended, which its item's outcome shows where it reads `ran`, `refused` or `not_sent`, and the
-// session's own take record shows where it reads `not_known`. A list that held such a message
-// sooner would tell the model of a message the host still holds, or show it beside the turn that
-// brings it. Nothing else of the list changes: each case's list is main's list of the same
-// response, block for block, with only those messages' blocks left out (`expectedListBlock`). The
-// stand-in Dispatch serves each response as the route gives it and filters nothing; the cases read
-// only what the host sends the model, each list being a user message whose first text starts with
-// SESSION_ANSWERS_MARKER, and what the host wrote to the session file.
+// an Aside, a BTW, a command Send, a message on an issue targeted at it or at a role it holds: an
+// item the answers route marks `targeted`) is in it only once the session has taken that message:
+// into its conversation, or, for a BTW, once its side turn's answer is posted, and for a command
+// Send once the command ended, which its item's outcome shows where it reads `ran`, `refused` or
+// `not_sent`, and the session's own take record shows where it reads `not_known`. A list that held
+// such a message sooner would tell the model of a message the host still holds, or show it beside
+// the turn that brings it. Nothing else of the list changes: each case's list is main's list of the
+// same response, block for block, with only those messages' blocks left out (`expectedListBlock`).
+// The stand-in Dispatch serves each response as the route gives it and filters nothing; the cases
+// read only what the host sends the model, each list being a user message whose first text starts
+// with SESSION_ANSWERS_MARKER, and what the host wrote to the session file.
 
 /** The response a request's list was read from: the answers response the stand-in served last
  *  before the request reached it. */
@@ -1294,11 +1322,11 @@ class ListChecks {
 }
 
 /**
- * The items of a list that R1 gates none of, each a kind the list must keep as main keeps it: a
- * person's message on ISSUE that reached the session through the issue, so it has no `targeted`
- * field; a comment; an answer to the session's ask; a reply in a comment thread; and a command
- * Send whose final outcome Dispatch recorded (`ran`), which counts as taken from its item alone.
- * Newest first, from 5 to 40 minutes before `now`.
+ * The items of a list the take rule holds back none of, each a kind the list must keep as main
+ * keeps it: a person's message on ISSUE that reached the session through the issue, so it has no
+ * `targeted` field; a comment; an answer to the session's ask; a reply in a comment thread; and a
+ * command Send whose final outcome Dispatch recorded (`ran`), which counts as taken from its item
+ * alone. Newest first, from 5 to 40 minutes before `now`.
  */
 function preservedItems(sid: string, now: number): RouteItem[] {
   return [
@@ -1374,7 +1402,7 @@ async function queuedInOrder(session: CardSession, texts: readonly string[]): Pr
   });
 }
 
-// Case (1) of c-waiting-send, and case (2) of c-list-unchanged on it. Oh My Pi's default steering
+// A Send in the host's queue, against main's list of the same rows. Oh My Pi's default steering
 // mode is one at a time: the host takes one queued message per step. So an RPC steer queued ahead
 // of a person's Send holds the Send back one step: the step after the held request takes the
 // steer, the next one the Send, and only the one after that follows the session's reply to it. A
@@ -1459,11 +1487,13 @@ test.skipIf(skip)(
     const newest = lists
       .record(fourth, gatedAt(fourth, rest.untaken), "the request after both takes")
       .at(-1);
-    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
-    expect(newest, "the newest list after both takes").toContain(aside.body);
     fourth.reply([text("Read the Send and the Aside.")]);
     await session.settled();
+    // Every stage's list against main's first, the requests before each take among them, so a
+    // list that is wrong while the Send waits fails there before any check of a later one.
     lists.settle();
+    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
+    expect(newest, "the newest list after both takes").toContain(aside.body);
 
     // The host's own record: each take is the typed turn it wrote with the message's tag, and no
     // list the session recorded sending (`envoy-answers-sent`) before that turn names the message,
@@ -1491,16 +1521,16 @@ test.skipIf(skip)(
   }
 );
 
-// Case (2) of c-waiting-send, and case (2) of c-list-unchanged on it. Dispatch lists a person's
-// message from the moment the listener stored it for the session, which is before the session
-// holds its frame: a session that is not running has its frames stored and relayed once it runs
-// again (source S2 of the route, a `queued` delivery). Here the session stops, Dispatch lists a
-// Send and a message on an issue, both targeted at it, and the session is resumed under the same
-// id while the stand-in listener holds both frames, so the resumed process's first request reads
-// the list before either frame has reached it. Then both frames come, as stored while it was
-// stopped: the Send, the user's own turn, which starts a turn of its own, and, while that turn's
-// request is held, the message on the issue, a card the host takes at a step of that run. Each
-// take is read off the file the host wrote, and a request after both takes holds both.
+// Messages whose frames have not reached a resumed session, against main's list of the same rows.
+// Dispatch lists a person's message from the moment the listener stored it for the session, which
+// is before the session holds its frame: a session that is not running has its frames stored and
+// relayed once it runs again (the route lists the `queued` delivery). Here the session stops,
+// Dispatch lists a Send and a message on an issue, both targeted at it, and the session is resumed
+// under the same id while the stand-in listener holds both frames, so the resumed process's first
+// request reads the list before either frame has reached it. Then both frames come, as stored while
+// it was stopped: the Send, the user's own turn, which starts a turn of its own, and, while that
+// turn's request is held, the message on the issue, a card the host takes at a step of that run.
+// Each take is read off the file the host wrote, and a request after both takes holds both.
 test.skipIf(skip)(
   "a Send and a message on an issue whose frames have not reached the session when it resumes are in no list until it takes each",
   async () => {
@@ -1594,11 +1624,11 @@ test.skipIf(skip)(
     const newest = lists
       .record(after, gatedAt(after, rest.untaken), "the request after both takes")
       .at(-1);
-    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
-    expect(newest, "the newest list after both takes").toContain(`/message/${onIssue.id}`);
     after.reply([text("Read the Send and the message on the issue.")]);
     await session.settled();
     lists.settle();
+    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
+    expect(newest, "the newest list after both takes").toContain(`/message/${onIssue.id}`);
 
     // The takes as the host wrote them, in the file of the resumed session, which is named by the
     // session's id: the Send's typed turn, tagged with its id, and the card whose details name the
@@ -1616,20 +1646,19 @@ test.skipIf(skip)(
   }
 );
 
-// Case (5) of c-waiting-send, and case (3) of c-list-unchanged. A session the plugin of the
-// release before this one ran: its file holds what that plugin leaves, written here through the
-// host's own API as that plugin writes it (`mainRecordsExtension`), with this plugin loaded in no
-// life before the resume. A Send it handled and never took: its handled attempt
-// (`HANDLED_ATTEMPT_ENTRY`, written before Dispatch is asked to accept it) and no message, as when
-// the process stopped while the Send waited in the queue. A Send it took as a typed turn, tagged
-// with its id, and a message on an issue it took as a card whose details name it. Command Sends
-// whose items read `ran`, `refused` and `not_sent`, which show the command ended, and one that
-// reads `not_known`, from which nothing is inferred, each with its handled attempt. The session
-// is resumed under this plugin with the handled Send's redelivered frame held. Its first list
-// leaves out the handled Send and the `not_known` command, and holds every other message as
-// main's list holds it. Then the same rows read at a cut (`Dispatch-As-Of`), whose 72 hours count
-// back from the cut and so hold an item the present's window no longer does: the same messages
-// are left out, and nothing else changes.
+// The rollout, against main's list of the same rows. A session the plugin of the release before
+// this one ran: its file holds what that plugin leaves, written here through the host's own API as
+// that plugin writes it (`mainRecordsExtension`), with this plugin loaded in no life before the
+// resume. A Send it handled and never took: its handled attempt (`HANDLED_ATTEMPT_ENTRY`, written
+// before Dispatch is asked to accept it) and no message, as when the process stopped while the Send
+// waited in the queue. A Send it took as a typed turn, tagged with its id, and a message on an
+// issue it took as a card whose details name it. Command Sends whose items read `ran`, `refused`
+// and `not_sent`, which show the command ended, and one that reads `not_known`, from which nothing
+// is inferred, each with its handled attempt. The session is resumed under this plugin with the
+// handled Send's redelivered frame held. Its first list leaves out the handled Send and the
+// `not_known` command, and holds every other message as main's list holds it. Then the same rows
+// read at a cut (`Dispatch-As-Of`), whose 72 hours count back from the cut and so hold an item the
+// present's window no longer does: the same messages are left out, and nothing else changes.
 test.skipIf(skip)(
   "a session the release before left keeps a handled-but-untaken Send and a command with no known outcome out of its first list, and its taken messages and ended commands in it",
   async () => {
@@ -1740,17 +1769,6 @@ test.skipIf(skip)(
     const firstList =
       lists.record(first, gatedAt(first, untaken), "the first list under this release").at(-1) ??
       "";
-    for (const kept of [typed, carded, ran, refused, notSent]) {
-      expect(
-        firstList,
-        "the first list keeps what the session took under the release before"
-      ).toContain(kept.id);
-    }
-    for (const out of [handledOnly, notKnown]) {
-      expect(firstList, "the first list holds a message no record shows taken").not.toContain(
-        out.id
-      );
-    }
     first.reply([text("Answered the first prompt.")]);
     await session.settled();
 
@@ -1768,14 +1786,25 @@ test.skipIf(skip)(
     const atCut = await session.nextTurn("the request whose list is read at the cut");
     const cutList =
       lists.record(atCut, gatedAt(atCut, untaken), "the list read at a cut").at(-1) ?? "";
-    expect(cutList, "the list at the cut holds the item its window holds").toContain(older.text);
     atCut.reply([text("Answered at the cut.")]);
     await session.settled();
     lists.settle();
+    for (const kept of [typed, carded, ran, refused, notSent]) {
+      expect(
+        firstList,
+        "the first list keeps what the session took under the release before"
+      ).toContain(kept.id);
+    }
+    for (const out of [handledOnly, notKnown]) {
+      expect(firstList, "the first list holds a message no record shows taken").not.toContain(
+        out.id
+      );
+    }
+    expect(cutList, "the list at the cut holds the item its window holds").toContain(older.text);
   }
 );
 
-// The other half of case (3) of c-list-unchanged: a Dispatch released before the `targeted` field
+// A Dispatch released before the `targeted` field, against main's list of the same rows: it
 // serves its message items without it, and the plugin applies the rule to no item without it, so
 // the list a request carries is the one served, as main carries it: a Send whose frame never
 // reached the session and a command with no known outcome among it. With a recording, the
@@ -1816,19 +1845,20 @@ test.skipIf(skip)(
     await session.command({ type: "prompt", message: "Start case o." });
     const first = await session.nextTurn("the first model request");
     const carried = lists.record(first, new Set(), "a list served with no targeted field").at(-1);
-    expect(carried).toContain(`Direct message ${sendItem.id}`);
-    expect(carried).toContain(`Command history ${runningItem.id}`);
     first.reply([text("Answered case o.")]);
     await session.settled();
     lists.settle();
+    expect(carried).toContain(`Direct message ${sendItem.id}`);
+    expect(carried).toContain(`Command history ${runningItem.id}`);
   }
 );
 
-// c-list-unchanged case (4), the plain-text path. On an Oh My Pi without typed input, the plugin
-// takes an accepted Send through `pi.sendUserMessage`, whose user message carries no tag, so no
-// record the host writes names the message: the plugin writes a take record of its own once the
-// host has written that message. The host here is the real Oh My Pi, its extension API handed to
-// the plugin without `sendUserInput` (`untypedHostExtension`), as such a host's API has none.
+// The plain-text take path, against main's list of the same rows. On an Oh My Pi without typed
+// input, the plugin takes an accepted Send through `pi.sendUserMessage`, whose user message
+// carries no tag, so no record the host writes names the message: the plugin writes a take record
+// of its own once the host has written that message. The host here is the real Oh My Pi, its
+// extension API handed to the plugin without `sendUserInput` (`untypedHostExtension`), as such a
+// host's API has none.
 test.skipIf(skip)(
   "a Send a host without typed input takes as plain text is in no list until its turn, and in the lists after it",
   async () => {
@@ -1874,12 +1904,12 @@ test.skipIf(skip)(
     const newest = lists
       .record(after, gatedAt(after, rest.untaken), "the request after the take")
       .at(-1);
-    expect(newest, "the newest list after the plain-text take").toContain(
-      `Direct message ${send.id}`
-    );
     after.reply([text("Read it.")]);
     await session.settled();
     lists.settle();
+    expect(newest, "the newest list after the plain-text take").toContain(
+      `Direct message ${send.id}`
+    );
 
     const journal = await session.journal();
     expect(
@@ -1896,15 +1926,15 @@ test.skipIf(skip)(
   }
 );
 
-// c-list-unchanged case (4), the command paths. A command Send enters no conversation: the plugin
-// runs a `!` line in its own shell and hands a `/` line to the host's typed input, and posts what
-// it printed as its reply. While the command runs, Dispatch has recorded no outcome and its item
-// reads `not_known`, which shows nothing ended, so every list leaves it out. Once its final reply
-// is posted with an outcome, Dispatch records it, and the item reading `ran` or `refused` is
-// taken from the item alone. A command that ended with no outcome posted still reads `not_known`,
-// and only the plugin's take record, written once its final reply is posted, brings it in: here
-// `/effort` with a level, which the stand-in model, having no thinking levels, answers with a line
-// the plugin reports with no outcome (`typedInputAnswer`).
+// The command take paths, against main's list of the same rows. A command Send enters no
+// conversation: the plugin runs a `!` line in its own shell and hands a `/` line to the host's
+// typed input, and posts what it printed as its reply. While the command runs, Dispatch has
+// recorded no outcome and its item reads `not_known`, which shows nothing ended, so every list
+// leaves it out. Once its final reply is posted with an outcome, Dispatch records it, and the item
+// reading `ran` or `refused` is taken from the item alone. A command that ended with no outcome
+// posted still reads `not_known`, and only the plugin's take record, written once its final reply
+// is posted, brings it in: here `/effort` with a level, which the stand-in model, having no
+// thinking levels, answers with a line the plugin reports with no outcome (`typedInputAnswer`).
 test.skipIf(skip)(
   "a command Send is in no list while it runs, and in the lists after its final reply: `!` and `/` by the outcome Dispatch stored, and one that ended with no outcome by its take record",
   async () => {
@@ -2004,12 +2034,12 @@ test.skipIf(skip)(
     const later = await session.nextTurn("a later request");
     const newest =
       lists.record(later, gatedAt(later, rest.untaken), "a later request").at(-1) ?? "";
-    for (const { id } of [shell, refused, ended]) {
-      expect(newest, "the newest list after the commands ended").toContain(`Command history ${id}`);
-    }
     later.reply([text("Read them.")]);
     await session.settled();
     lists.settle();
+    for (const { id } of [shell, refused, ended]) {
+      expect(newest, "the newest list after the commands ended").toContain(`Command history ${id}`);
+    }
 
     const journal = await session.journal();
     expect(
@@ -2019,9 +2049,10 @@ test.skipIf(skip)(
   }
 );
 
-// c-list-unchanged case (4), the BTW path. A BTW is answered in a side turn that adds nothing to
-// the conversation, and its answer is posted on Dispatch: its take record is written once that
-// answer is posted. A request of the run made while the side turn is still held leaves it out.
+// The BTW take path, against main's list of the same rows. A BTW is answered in a side turn that
+// adds nothing to the conversation, and its answer is posted on Dispatch: its take record is
+// written once that answer is posted. A request of the run made while the side turn is still held
+// leaves it out.
 test.skipIf(skip)(
   "a BTW is in no list while its side turn runs, and in the lists after its answer is posted",
   async () => {
@@ -2068,10 +2099,10 @@ test.skipIf(skip)(
     const newest = lists
       .record(after, gatedAt(after, rest.untaken), "the request after the BTW's answer was posted")
       .at(-1);
-    expect(newest, "the newest list after the BTW's answer").toContain(`Direct message ${btw.id}`);
     after.reply([text("Read it.")]);
     await session.settled();
     lists.settle();
+    expect(newest, "the newest list after the BTW's answer").toContain(`Direct message ${btw.id}`);
 
     const journal = await session.journal();
     expect(
@@ -2084,6 +2115,158 @@ test.skipIf(skip)(
         (entry) => userMessageTagged(btw.id)(entry) || cardNaming(btw.id)(entry)
       ),
       "a conversation message of the BTW, which enters none"
+    ).toEqual([]);
+  }
+);
+
+// A `/` command that prints nothing, against main's list of the same rows: the host runs it and
+// answers that it handled a command with no output, so the plugin posts no reply, and the item
+// reads `not_known`, as a command not answered yet does. The host's answer is the command's end,
+// and the plugin's take record of it, written then, brings it into the lists after it. The
+// command is the stand-in host extension's `/silent` (`silentCommandExtension`), whose handler
+// writes a line of its own when it runs, the proof that the host ran it, apart from the take.
+// With a recording, the recorded case of a command accepted with no reply, whose words are that
+// command.
+test.skipIf(skip)(
+  "a `/` command that prints nothing posts no reply, and is in the lists after the host ran it, by its take record",
+  async () => {
+    const session = await startSession({ silentCommand: true });
+    const sid = session.sid;
+    const now = Date.now();
+    const recorded = await recordedAnswers();
+    const silentItem = drivenItem(sid, recorded, "a command accepted with no reply", () =>
+      commandItem(sid, { id: randomUUID(), body: SILENT_COMMAND }, 1, "not_known", now)
+    );
+    const silent = messageOf(silentItem);
+    expect(silent.body, "the words of the recorded command accepted with no reply").toBe(
+      SILENT_COMMAND
+    );
+    expect(silentItem.command_outcome).toBe("not_known");
+    const rest = background(sid, now, recorded, [silent.id]);
+    const delivered = routeResponse(sid, newestFirst([silentItem, ...rest.items]), { now });
+    const lists = new ListChecks();
+    session.answers(withoutItems(delivered, [silent.id]));
+    await session.command({ type: "prompt", message: "Start case s." });
+    const first = await session.nextTurn("the first model request");
+    lists.record(first, gatedAt(first, rest.untaken), "the request before the `/silent` command");
+    first.reply([text("Answered case s.")]);
+    await session.settled();
+
+    const ran = silentRanFile(session.root);
+    await session.send("silent", silent);
+    session.answers(delivered);
+    await session.until("the host to run the `/silent` command", async () =>
+      (await Bun.file(ran).exists()) ? true : undefined
+    );
+    // The plugin reads the host's answer in the run that answers the input, before the host takes
+    // the next RPC command, so a settled session has the command's take behind it.
+    await session.settled();
+    await session.command({ type: "prompt", message: "After the `/silent` command." });
+    const after = await session.nextTurn("the request after the `/silent` command ran");
+    const newest =
+      lists.record(after, gatedAt(after, rest.untaken), "the request after it ran").at(-1) ?? "";
+    after.reply([text("Read it.")]);
+    await session.settled();
+    lists.settle();
+    expect(newest, "the newest list after the command ran").toContain(
+      `Command history ${silent.id}`
+    );
+    expect((await Bun.file(ran).text()).split("\n").filter((line) => line !== "")).toEqual(["ran"]);
+    expect(session.replied(silent.id), "a reply to the command, which printed nothing").toBe(false);
+
+    const journal = await session.journal();
+    expect(
+      entriesWhere(journal, takeRecordNaming(silent.id)).length,
+      `the take record of the command that printed nothing: ${journalEvidence(journal, [silent.id])}`
+    ).toBeGreaterThan(0);
+    expect(
+      entriesWhere(
+        journal,
+        (entry) => userMessageTagged(silent.id)(entry) || cardNaming(silent.id)(entry)
+      ),
+      "a conversation message of the command, which enters none"
+    ).toEqual([]);
+  }
+);
+
+/** The role the session holds that a person's Send to a role names (`role:<name>`): the one the
+ *  route's database-backed check makes the session the holder of. */
+const HELD_ROLE = "reviewer";
+
+// A person's Send to a role the session holds, on an issue, against main's list of the same rows.
+// Dispatch lists it from its delivery to the session on, and the session takes it only as a card:
+// a message on an issue is no turn of the user's own, so the plugin asks Dispatch to accept
+// nothing for it, and the card whose details name it is its take. A request while its frame is
+// held leaves it out, and so does the request that carries the card as its new input; a request
+// after the card holds it. With a recording, the recorded Send to the session's role on the issue.
+test.skipIf(skip)(
+  "a person's Send to a role the session holds is in no list before the session takes its card, and in the lists after it",
+  async () => {
+    const session = await startSession();
+    const sid = session.sid;
+    const now = Date.now();
+    const recorded = await recordedAnswers();
+    const roleItem = drivenItem(sid, recorded, "a Send to the session's role on the issue", () =>
+      messageItem(sid, personMessage("ROLE", "card"), 1, { onIssue: true, targeted: true, now })
+    );
+    const roleSend = messageOf(roleItem);
+    const issueKey = roleItem.owner?.issue?.key ?? ISSUE.key;
+    const rest = background(sid, now, recorded, [roleSend.id]);
+    const delivered = routeResponse(sid, newestFirst([roleItem, ...rest.items]), { now });
+    const lists = new ListChecks();
+    session.answers(withoutItems(delivered, [roleSend.id]));
+    await session.command({ type: "prompt", message: "Start case r." });
+    const first = await session.nextTurn("the first model request");
+    lists.record(first, gatedAt(first, rest.untaken), "the request before the role's Send exists");
+    first.reply([text("Answered case r.")]);
+    await session.settled();
+
+    // Dispatch has delivered the Send to the role's holder; its frame is still held.
+    session.answers(delivered);
+    await session.command({ type: "prompt", message: "While the role's Send waits." });
+    const waiting = await session.nextTurn("a request while the role's Send's frame is held");
+    expect(carriesAsNewInput(waiting.request, roleSend.body)).toBe(false);
+    lists.record(
+      waiting,
+      gatedAt(waiting, [...rest.untaken, roleSend.id]),
+      "a request while the role's Send's frame is held"
+    );
+    waiting.reply([text("Answered while it waits.")]);
+    await session.settled();
+
+    await session.issueMessage("role-card", roleSend, { issueKey, target: `role:${HELD_ROLE}` });
+    const card = await session.nextTurn("the turn the role's card started");
+    expect(carriesAsNewInput(card.request, roleSend.body)).toBe(true);
+    lists.record(
+      card,
+      gatedAt(card, rest.untaken),
+      "the request that carries the card as its new input"
+    );
+    card.reply([text("Read the role's Send.")]);
+    await session.settled();
+
+    await session.command({ type: "prompt", message: "After the role's card." });
+    const after = await session.nextTurn("the request after the role's card");
+    const newest =
+      lists.record(after, gatedAt(after, rest.untaken), "the request after the card").at(-1) ?? "";
+    after.reply([text("Read it.")]);
+    await session.settled();
+    lists.settle();
+    expect(newest, "the newest list after the card").toContain(`/message/${roleSend.id}`);
+
+    // The take as the host wrote it: the card whose details name the Send, and no turn of the
+    // user's own, for which Dispatch was never asked to accept it.
+    const journal = await session.journal();
+    expect(
+      entriesWhere(journal, cardNaming(roleSend.id)),
+      `the card of the role's Send: ${journalEvidence(journal, [roleSend.id])}`
+    ).toHaveLength(1);
+    expect(entriesWhere(journal, userMessageTagged(roleSend.id)), "a typed turn of it").toEqual([]);
+    expect(
+      session.requests.filter((request) =>
+        request.path.startsWith(`/api/v1/messages/${roleSend.id}/deliveries/`)
+      ),
+      "an accept of the role's Send as a turn of the user's own"
     ).toEqual([]);
   }
 );
@@ -2128,9 +2311,9 @@ async function targetedPair(
   return { head, main: withoutTargeted(head) };
 }
 
-// Step (2) of c-targeted-field, through a real host, and the field's half of c-list-unchanged
-// case (3): one session reads the head route's response, the other the same rows without the
-// field (`targetedPair`). Run with LEGION_TEST_PI_ENVOY_ENTRY naming the entry of a plugin released
+// A plugin released before the field, through a real host, and the field against main's list:
+// one session reads the head route's response, the other the same rows without the field
+// (`targetedPair`). Run with LEGION_TEST_PI_ENVOY_ENTRY naming the entry of a plugin released
 // before the field (its `dist/envoy.js`), and the recording the route's database-backed check
 // made (`recordedAnswers`), it shows that the released plugin reads the head route's response,
 // field and all, as it reads main's. With this checkout's plugin, the list of the response with the

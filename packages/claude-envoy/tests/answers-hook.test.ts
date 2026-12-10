@@ -51,19 +51,12 @@ const COMMAND_TOKEN = fixtureSecret("dsp")
 /** The Dispatch token the command envoy.json names first prints, before it names another. */
 const BEFORE_TOKEN = fixtureSecret("dsp")
 
-// Each row's `60_000` is its hang guard, and the afterEach's own `60_000` is the afterEach's: Bun
-// times an afterEach by the `--timeout` the run names, 5 s when it names none, and not by its
-// row's. It is 60 s, the guard these rows were sized to (the package's `"//"` note names them),
-// given here so a run of this file alone has it too. It is a number at each row,
-// not a named constant, because Biome formats a `test(…)` call whose last argument is a number as
-// a test call and any other as a plain call. Each row waits for the event it needs (a
-// refresher's outcome written and its lock gone, a process ended, a file another process writes)
-// and decides on what that event shows. A row's body waits for at most one refresher's start-up,
-// and its afterEach for at most one more (the refreshers its last hooks started, which run side
-// by side), so the guard decides a row only when one refresher's start-up alone takes most of
-// that minute: with the start of each refresher held 30 s, every row passes. Fixed bounds of 15 s
-// and 20 s decided rows before: on a box at a load of 766, one row's first refresher wrote no
-// outcome within the 15 s that row waited for it.
+// A row's guard is the `60_000` it passes, or the command's `--timeout` where it passes none. The
+// guard a row passes is a number, not a named constant, because Biome formats a `test(…)` call
+// whose last argument is a number as a test call and any other as a plain call. The afterEach
+// passes its own `60_000` because Bun times an afterEach by the command's `--timeout` (5 s where
+// the command names none), not by its row's guard. Each row waits for an observable refresher
+// outcome, process exit or file write, and its cleanup waits for the refreshers that row started.
 
 /** One row: whether it ended (its afterEach began), the end of its body, each hook it started
  *  with the end of its run, each hook's timing file, and its cleanup steps. Each belongs to its
@@ -96,8 +89,9 @@ const cleanup = {
 /** Each row of this file: `bun:test`'s `test`, keeping the row's body for its afterEach. A body
  *  whose row timed out goes on until what it awaits settles, and then stops at its next hook or
  *  wait (`rowGoesOn`); its failure there is no verdict, Bun having given the row's, and the
- *  afterEach waits for it before the cleanup, so no body runs or fails beside the rows after it. */
-function test(name: string, body: () => Promise<void>, timeout: number): void {
+ *  afterEach waits for it before the cleanup, so no body runs or fails beside the rows after it.
+ *  An omitted timeout inherits the command's guard, as it does for `bun:test`'s test. */
+function test(name: string, body: () => Promise<void>, timeout?: number): void {
   bunTest(
     name,
     () => {
@@ -647,20 +641,21 @@ function contextOf(run: HookRun, event: string): string {
   return context
 }
 
-/** Writes `answers.json` as a read of `dispatchUrl` that answered `items` leaves it, in the read's
- *  own type (`SessionAnswersCache`), for a case about what a hook does with a list read before: a
- *  hook's own read writes it only when it lands within the wait the hook gives it, which a loaded
- *  host does not always allow. */
+/** Writes `answers.json` as a read of `dispatchUrl` that answered `items` at `readAt`, else now,
+ *  leaves it, in the read's own type (`SessionAnswersCache`), for a case about what a hook does
+ *  with a list read before: a hook's own read writes it only when it lands within the wait the
+ *  hook gives it, which a loaded host does not always allow. */
 async function answersRead(
   state: string,
   dispatchUrl: string,
   items: readonly SessionAnswer[],
+  readAt?: string,
 ): Promise<void> {
   const directory = join(state, "sessions", SESSION)
   await mkdir(directory, { recursive: true })
   const cache: SessionAnswersCache = {
     dispatch_url: dispatchUrl,
-    read_at: new Date().toISOString(),
+    read_at: readAt ?? new Date().toISOString(),
     total: items.length,
     items,
   }
@@ -1304,6 +1299,21 @@ async function refresherOutcome(state: string, dispatchUrl: string | null, text:
   )
 }
 
+/** Writes into the session's `directory`, which the caller made, what an earlier release's
+ *  refresher wrote for `dispatchUrl`: the list's words with no `snapshot` and no `reason`,
+ *  finished a minute from now so a hook started now takes it as its own refresher's. */
+async function legacyRefresherOutcome(directory: string, dispatchUrl: string, text: string) {
+  await writeFile(
+    join(directory, "answers-refresh.json"),
+    JSON.stringify({
+      finished_at: Date.now() + 60_000,
+      dispatch_url: dispatchUrl,
+      text,
+      notice: null,
+    }),
+  )
+}
+
 test("with envoy.json unreadable, a list read from another Dispatch never stands in: the failure line names why", async () => {
   const other = standinDispatch()
   const items = [answer("ask-o", "Read from a Dispatch envoy.json no longer names.", 1)]
@@ -1563,7 +1573,7 @@ for (const host of ["claude", "codex"] as const) {
       ),
     ).not.toBe("failure")
     expectWithinDeadline(after)
-  }, 60_000)
+  })
 }
 
 test("unreadable or unset take state excludes only targeted items, and old servers keep their entire list", async () => {
@@ -1622,7 +1632,7 @@ test("unreadable or unset take state excludes only targeted items, and old serve
     "failure",
   )
   expect(oldServer.stderr).not.toContain("could not read message takes")
-}, 60_000)
+})
 
 for (const host of ["claude", "codex"] as const) {
   test(`${host} answers read only the markers of targeted messages the list prints: a corrupt marker of a capped or expired one hides nothing`, async () => {
@@ -1670,7 +1680,7 @@ for (const host of ["claude", "codex"] as const) {
     expect(allowedOutcome(contextOf(run, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
     expect(run.stderr).not.toContain("could not read message takes")
     expectWithinDeadline(run)
-  }, 60_000)
+  })
 }
 
 test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
@@ -1722,7 +1732,7 @@ test("the detached answers refresher retains the snapshot and the receiving hook
     "failure",
   )
   expectWithinDeadline(run)
-}, 60_000)
+})
 
 for (const cache of ["matching", "absent"] as const) {
   test(`an earlier release's refresher list is carried only through a verified snapshot (${cache} cache)`, async () => {
@@ -1755,16 +1765,7 @@ for (const cache of ["matching", "absent"] as const) {
     if (cache === "matching") await answersRead(state, dispatch.base, items)
     const directory = join(state, "sessions", SESSION)
     await mkdir(directory, { recursive: true })
-    // An earlier release's refresher wrote no `snapshot` and no `reason`.
-    await writeFile(
-      join(directory, "answers-refresh.json"),
-      JSON.stringify({
-        finished_at: Date.now() + 60_000,
-        dispatch_url: dispatch.base,
-        text,
-        notice: null,
-      }),
-    )
+    await legacyRefresherOutcome(directory, dispatch.base, text)
     const run = await runHook(env, sessionStart("resume", home))
     const context = contextOf(run, "SessionStart")
     expect(context).not.toContain("LEGACY-UNTAKEN-WORDS")
@@ -1778,5 +1779,51 @@ for (const cache of ["matching", "absent"] as const) {
       )
     }
     expectWithinDeadline(run)
-  }, 60_000)
+  })
 }
+
+// A refresher that kept the list's words alone wrote neither `snapshot` nor `reason`, and the list
+// it printed is the cached one, whose read line names the failure of the read it stands in for.
+// The hook recovers the structured source from this session's whole cache with that failure, as
+// the read line says it, so the takes gate the list and its read line is carried as it was.
+test("an earlier release's cached refresher list is recovered with the failure its read line names", async () => {
+  const dispatch = standinDispatch()
+  const kept = answer("ask-legacy-cached", "LEGACY-CACHED-KEPT-ANSWER", 1)
+  const items = [targetedMessage("legacy-cached-untaken", { text: "LEGACY-CACHED-UNTAKEN" }), kept]
+  dispatch.route = { kind: "list", items }
+  const { home, state, config, tmp } = await scratch()
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    CLAUDE_CONFIG_DIR: config,
+    TMPDIR: tmp,
+    CLAUDE_PLUGIN_DATA: join(home, "plugin-data"),
+  }
+  // The hook's own refresher waits on a gate, so only the earlier outcome below can answer it.
+  const gate = join(home, "gate")
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({
+      dispatch: {
+        serverUrl: dispatch.base,
+        token: `!while [ ! -e '${gate}' ]; do sleep 0.02; done; printf ${COMMAND_TOKEN}`,
+      },
+    }),
+  )
+  cleanup.push(() => writeFile(gate, ""))
+  const readAt = new Date(Date.now() - 60_000).toISOString()
+  const reason = "Dispatch did not answer within 800 ms"
+  const cached = { readAt, reason }
+  const text = renderSessionAnswers(items, { now: Date.now(), total: items.length, cached }).text
+  if (text === undefined) throw new Error("the fixture must render a list")
+  expect(text).toContain(`As read at ${readAt}; this read failed: ${reason}.`)
+  await answersRead(state, dispatch.base, items, readAt)
+  await legacyRefresherOutcome(join(state, "sessions", SESSION), dispatch.base, text)
+  const run = await runHook(env, sessionStart("resume", home))
+  const context = contextOf(run, "SessionStart")
+  expect(context).not.toContain("LEGACY-CACHED-UNTAKEN")
+  expect(context).toBe(
+    renderSessionAnswers([kept], { now: Date.now(), total: 1, cached }).text as string,
+  )
+  expectWithinDeadline(run)
+})

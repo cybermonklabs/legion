@@ -1,7 +1,7 @@
 // A take is independent of the turns JSON snapshot: the server and short-lived hooks may write
 // different ids at the same time. Each empty, immutable file is one take, published by O_EXCL.
 import { mkdirSync, writeFileSync } from "node:fs"
-import { lstat, readdir, readFile } from "node:fs/promises"
+import { lstat, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 
@@ -66,43 +66,25 @@ async function validMarker(directory: string, name: string): Promise<void> {
   }
 }
 
-/** Missing means empty. Any malformed or unreadable marker read rejects, so its caller can
- *  exclude targeted items without changing unrelated reference-list items. With `candidates`,
- *  only those messages' markers are read: a session's older takes cost a lookup nothing. */
+/** The take markers of `candidates`, the messages a reader asks about, in `sessionId`'s take
+ *  directory: missing means not taken, so a session's older takes cost a lookup nothing. Any
+ *  malformed or unreadable marker of a candidate rejects, so its caller can exclude targeted items
+ *  without changing unrelated reference-list items. */
 export async function readTakenMessages(
   stateDirectory: string,
   sessionId: string,
-  candidates?: ReadonlySet<string>,
+  candidates: ReadonlySet<string>,
 ): Promise<Set<string>> {
   const directory = takenMessagesDirectory(stateDirectory, sessionId)
   const taken = new Set<string>()
-  if (candidates !== undefined) {
-    for (const id of candidates) {
-      if (id === "") continue
-      try {
-        await validMarker(directory, takenMarkerName(id))
-      } catch (error) {
-        if (hasErrnoCode(error, "ENOENT")) continue
-        throw error
-      }
-      taken.add(id)
+  for (const id of candidates) {
+    if (id === "") continue
+    try {
+      await validMarker(directory, takenMarkerName(id))
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) continue
+      throw error
     }
-    return taken
-  }
-  let names: string[]
-  try {
-    names = await readdir(directory)
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) return taken
-    throw error
-  }
-  for (const name of names) {
-    if (!name.endsWith(TAKEN_SUFFIX)) throw new Error(`${directory} holds an invalid take marker`)
-    const id = decodeURIComponent(name.slice(0, -TAKEN_SUFFIX.length))
-    if (id === "" || takenMarkerName(id) !== name) {
-      throw new Error(`${directory} holds an invalid take marker`)
-    }
-    await validMarker(directory, name)
     taken.add(id)
   }
   return taken

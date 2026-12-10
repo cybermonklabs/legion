@@ -123,6 +123,7 @@ import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
+  hasFinalCommandOutcome,
   isSessionAnswersSnapshot,
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
@@ -132,8 +133,8 @@ import {
   type SessionAnswersSnapshot,
   sessionAnswersAfterTakes,
   sessionAnswersPrintedTargeted,
+  sessionAnswersReadLineFailure,
   sessionAnswersSettled,
-  sessionAnswerTaken,
 } from "@legion/envoy-client/session-answers"
 import {
   sessionConfigFile,
@@ -153,7 +154,7 @@ import {
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
+import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { readTakenMessages } from "../src/taken-messages"
@@ -219,7 +220,8 @@ const RefreshOutcome = z.object({
   dispatch_url: z.string().nullable(),
   text: z.string().nullable(),
   // Owner-only output of this bundle. Keep the structured source, never filter rendered words.
-  // Both keys are absent from an outcome an earlier release's refresher wrote (`refreshedAnswers`).
+  // Both keys are absent from an outcome a refresher that kept the list's words alone wrote
+  // (`refreshedAnswers`).
   snapshot: z.custom<SessionAnswersSnapshot>(isSessionAnswersSnapshot).nullable().optional(),
   reason: z.string().nullable().optional(),
   /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
@@ -627,14 +629,17 @@ async function refreshedAnswers(
       if (outcome.dispatch_url === dispatchUrl) {
         const text = outcome.text ?? undefined
         const notice = outcome.notice ?? undefined
-        const reason = outcome.reason ?? undefined
-        // A failure line or no text holds no item; a new refresher always keeps the source of a
-        // list it printed (null only beside a failure line).
+        // A refresher that kept no reason of its own wrote a cached list's failure on its read
+        // line, which renders that line again.
+        const reason =
+          outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
+        // A failure line or no text holds no item; a refresher that keeps the source of a list it
+        // printed writes it beside every list (null only beside a failure line).
         if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
           return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
         }
-        // An earlier release's refresher kept the list's words alone. Carry them only where this
-        // session's local cache re-renders that whole list exactly, so its takes can gate it.
+        // A refresher that kept the list's words alone. Carry them only where this session's
+        // local cache re-renders that whole list exactly, so its takes can gate it.
         const snapshot = recoverSessionAnswersSnapshot(text, {
           session,
           url: dispatchUrl,
@@ -668,17 +673,13 @@ async function refreshedAnswers(
   }
 }
 
-/** No take a marker records: what `sessionAnswerTaken` is asked with for an item's explicit final
- *  command outcome alone. */
-const NO_TAKES: ReadonlySet<string> = new Set()
-
 /** Read takes after the answers read: a take written while Dispatch answered already counts.
  *  Only the markers of targeted messages the list prints (`sessionAnswersPrintedTargeted`)
- *  without an explicit final command outcome are read: such an outcome counts as taken under
- *  either release (`sessionAnswerTaken`), and older servers and lists without such messages do
- *  no additional filesystem work. An item the cap or the window left out is never left out by
- *  `sessionAnswersAfterTakes` either, so its marker, even an unreadable one, decides nothing and
- *  is not read. */
+ *  whose item shows no command ended (`hasFinalCommandOutcome`) are read: such an outcome counts
+ *  as taken under either release (`sessionAnswerTaken`), and older servers and lists without
+ *  such messages do no additional filesystem work. An item the cap or the window left out is
+ *  never left out by `sessionAnswersAfterTakes` either, so its marker, even an unreadable one,
+ *  decides nothing and is not read. */
 async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   session: string,
@@ -686,16 +687,12 @@ async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   if (read.snapshot === undefined) return read
   const candidates = new Set<string>()
   for (const item of sessionAnswersPrintedTargeted(read.snapshot)) {
-    if (!sessionAnswerTaken(item, NO_TAKES)) candidates.add(item.id)
+    if (!hasFinalCommandOutcome(item)) candidates.add(item.id)
   }
   if (candidates.size === 0) return read
   let taken = new Set<string>()
   try {
-    const directory =
-      HOST === "codex"
-        ? (configuredValue(process.env["PLUGIN_DATA"]) ??
-          configuredValue(process.env["CLAUDE_PLUGIN_DATA"]))
-        : configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+    const directory = pluginDataDirectory(process.env, HOST)
     if (directory === undefined) throw new Error("the plugin's state directory is unset")
     const [markers, legacy] = await Promise.all([
       readTakenMessages(directory, session, candidates),

@@ -1,10 +1,11 @@
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
   answerBtw,
+  postThenRecordTake,
   replyWarning,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -96,17 +97,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           handoff: () => {
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
-              void options
-                .reply(delivery, { body: said, command_outcome: "refused" }, acceptingSessionId)
-                .then(() =>
-                  options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
-                )
-                .catch((error: unknown) => {
-                  warn(replyWarning(delivery.id, error))
-                  if (error instanceof DispatchWriteLandedError) {
-                    options.taken({ sessionId: acceptingSessionId, messageId: delivery.id })
-                  }
-                })
+              void postThenRecordTake(
+                () =>
+                  options.reply(
+                    delivery,
+                    { body: said, command_outcome: "refused" },
+                    acceptingSessionId,
+                  ),
+                () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+              ).catch((error: unknown) => {
+                warn(replyWarning(delivery.id, error))
+              })
             }
           },
         }

@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { appendFile, link, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { appendFile, link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
@@ -28,6 +27,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 
 // What people wrote to a session, on every request of the real Oh My Pi's main loop
@@ -1648,12 +1648,12 @@ test.skipIf(skipped)(
   }
 );
 
-// Step (6) of c-waiting-send: two builds of this plugin in one Oh My Pi, each run as the real
-// module entry of a checkout of its own with its own installed modules, neither importing the
-// other's: first `extensions/envoy.ts` of a checkout of main, which LEGION_TEST_MAIN_PI_ENVOY_ENTRY
-// names, then this checkout's. The build of main runs its `context` handler first and places its
-// list, which holds a person's Send targeted at the session that the session never takes (its
-// frame never comes), whose words are a fifth marker, beside items that must stay. That list's
+// Two builds of this plugin in one Oh My Pi, each run as the real module entry of a checkout of
+// its own with its own installed modules, neither importing the other's: first
+// `extensions/envoy.ts` of a checkout of main, which LEGION_TEST_MAIN_PI_ENVOY_ENTRY names, then
+// this checkout's. The build of main runs its `context` handler first and places its list, which
+// holds a person's Send targeted at the session that the session never takes (its frame never
+// comes), whose words are a marker of their own, beside items that must stay. That list's
 // record in the session file (`envoy-answers-sent`, which the build of main writes as it places
 // it) shows it held the marker before this checkout's handler ran; what reached the model is the
 // provider payload after both. This checkout's build rebuilds the older build's list from the
@@ -1765,6 +1765,9 @@ function commentOn(text: string, minutesAgo: number): SessionAnswer {
   };
 }
 
+/** The directory of a two-build row's cache fault and its record, one per row. */
+const faultDirectory = temporaryDirectories("session-answers-fault");
+
 /**
  * The extension entries of a session of two builds: main's, then `CACHE_FAULT` where `fault`
  * names one (`none`, or a stale cache's items), then this checkout's; and the environment and the
@@ -1781,8 +1784,7 @@ async function twoBuilds(
 }> {
   if (mainEntry === undefined) throw new Error("LEGION_TEST_MAIN_PI_ENVOY_ENTRY is unset");
   const head = path.join(import.meta.dir, "envoy.ts");
-  const directory = await mkdtemp(path.join(os.tmpdir(), "session-answers-fault-"));
-  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const directory = faultDirectory();
   const record = path.join(directory, "fault.jsonl");
   if (fault === undefined) return { entries: [mainEntry, head], env: {}, record };
   const extension = path.join(directory, "cache-fault.ts");

@@ -1,6 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
@@ -17,6 +16,7 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   answersSentEntry,
   ask,
@@ -33,7 +33,12 @@ import {
   skill,
 } from "../test/session-answers-requests";
 import { messageKey } from "./context-message";
-import { type CarriedAnswers, withSessionAnswers } from "./session-answers-context";
+import {
+  type CarriedAnswers,
+  type LegacyOmission,
+  type SessionAnswersRequest,
+  withSessionAnswers,
+} from "./session-answers-context";
 import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "./stop-withdrawn";
 import {
   MESSAGE_TAKEN_ENTRY,
@@ -1186,26 +1191,105 @@ test("an entry whose data does not read as an answers message sent is passed ove
   ]);
 });
 
+// What an older copy of the extension placed, and the local raw cache this copy recovers its
+// structured source from: items with no `targeted` field, as a Dispatch released before the field
+// serves them, rendered by the renderer both copies share at one instant, `OLDER_NOW`.
+const OLDER_NOW = Date.parse("2026-10-27T12:00:00.000Z");
+const OLDER_READ_AT = "2026-10-27T11:00:00.000Z";
+const olderAnswer: SessionAnswer = {
+  ...ITEM,
+  id: "older-answer",
+  at: "2026-10-27T10:00:00.000Z",
+  text: "Ship it.",
+};
+const olderMessage: SessionAnswer = {
+  ...ITEM,
+  id: "older-message",
+  at: "2026-10-27T11:00:00.000Z",
+  text: "Also check the docs.",
+};
+
+/** One raw cache an older copy wrote (its `answers.json`): `items`, read at `readAt`, of which
+ *  Dispatch counted `total`. */
+interface OlderCache {
+  readonly items: readonly SessionAnswer[];
+  readonly readAt: string;
+  readonly total?: number;
+}
+
+/** The cache options `cache` renders under: the reason a read line names, where it names one,
+ *  as `recoverSessionAnswersSnapshot` takes it. */
+function olderOptions(cache: OlderCache, reason: string | undefined) {
+  return {
+    now: OLDER_NOW,
+    total: cache.total ?? cache.items.length,
+    ...(reason === undefined ? {} : { cached: { readAt: cache.readAt, reason } }),
+  };
+}
+
+/** The list an older copy renders from `cache`, with the read line naming `reason` where given. */
+function olderText(cache: OlderCache, reason?: string): string {
+  const { text } = renderSessionAnswers(cache.items, olderOptions(cache, reason));
+  if (text === undefined) throw new Error("the older copy's cache renders no list");
+  return text;
+}
+
+/** `requestOf`'s request, whose session's local cache held each of `caches` in turn: a list an
+ *  older copy placed is recovered only where one of them renders that whole list again, its read
+ *  line included, as `recoverSessionAnswersSnapshot` recovers it. */
+function olderCopyRequest(
+  read: () => Promise<CarriedAnswers | undefined>,
+  branch: () => readonly unknown[],
+  session: object,
+  caches: readonly OlderCache[]
+): SessionAnswersRequest {
+  return {
+    ...requestOf(read, branch, session),
+    legacySnapshot: async (text, reason) => {
+      for (const cache of caches) {
+        const options = olderOptions(cache, reason);
+        const rendered = renderSessionAnswers(cache.items, options);
+        if (rendered.text === text) return { items: cache.items, options, shown: rendered.shown };
+      }
+      return undefined;
+    },
+  };
+}
+
+const answerCache: OlderCache = { items: [olderAnswer], readAt: OLDER_READ_AT };
+/** The list `answerCache` renders for a read Dispatch answered, for one that missed its
+ *  deadline, and for one that waited on an earlier read, as an older copy placed each. */
+const OLDER = olderText(answerCache);
+const OLDER_CACHED = olderText(answerCache, "Dispatch did not answer within 800 ms");
+const OLDER_WAITING = olderText(answerCache, "an earlier read is still waiting on Dispatch");
+const olderPlaced = sent(OLDER);
+const olderAppended = listOf(OLDER);
+
 // An older copy of the extension put the list after the last message of every request. This copy
 // reads nothing for that request and adds no second list: the request without it goes through
 // this copy's rule with the older copy's list as its read, so that list is appended, and recorded
 // as this copy's with the sentence, only when it shows something the newest message sent did not.
+// The older copy's list here is one its local cache renders whole, with no item marked targeted,
+// which this copy reads by its text as main reads it.
 test("a request an older copy already gave the list gets no second one and no read; its list is recorded as this copy's", async () => {
   const { read, calls } = reading(LIST);
   const session = {};
   expect(
-    await withSessionAnswers([skill, ask, olderList], requestOf(read, noBranch, session))
-  ).toEqual([skill, ask, list]);
+    await withSessionAnswers(
+      [skill, ask, olderPlaced],
+      olderCopyRequest(read, noBranch, session, [answerCache])
+    )
+  ).toEqual([skill, ask, olderAppended]);
   // The next request, with the same list after its last message, carries the list sent where it
   // went and appends nothing.
   expect(
     await withSessionAnswers(
-      [skill, ask, readCall, readResult, olderList],
-      requestOf(read, noBranch, session)
+      [skill, ask, readCall, readResult, olderPlaced],
+      olderCopyRequest(read, noBranch, session, [answerCache])
     )
-  ).toEqual([skill, ask, list, readCall, readResult]);
+  ).toEqual([skill, ask, olderAppended, readCall, readResult]);
   expect(recordedFor(session)).toStrictEqual([
-    { after: "user@1", blocks: [LIST, REPLACES], taken_rule: true },
+    { after: "user@1", blocks: [OLDER, REPLACES], taken_rule: true },
   ]);
   const failure = sent(sessionAnswersFailureLine("database is down"));
   expect(await withSessionAnswers([ask, failure], requestOf(read, noBranch))).toEqual([
@@ -1220,29 +1304,27 @@ test("a request an older copy already gave the list gets no second one and no re
 // own length pushed an item past the reader's character cap, so a list is appended after the last
 // message: a prompt-cache miss, and never a person's words held back. Reading that text more
 // closely to spare the miss swallowed an item twice (see `showsNew`).
-const CAPPED = `${SESSION_ANSWERS_MARKER}\nAs read at 2026-10-27T11:00:00.000Z; this read failed: Dispatch did not answer within 800 ms.\n\n2026-10-27T11:00:00.000Z · bob sent you a message\nAlso check the docs.\n\n1 older item left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`;
-const cappedList = sent(CAPPED);
-
-// The list `LIST` as a copy renders it from its cache when a read fails, and the same list for a
-// read that failed for another reason.
-const CACHED = `${SESSION_ANSWERS_MARKER}\nAs read at 2026-10-27T11:00:00.000Z; this read failed: Dispatch did not answer within 800 ms.\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it.`;
-const cachedList = sent(CACHED);
-const WAITING = CACHED.replace(
-  "Dispatch did not answer within 800 ms.",
-  "an earlier read is still waiting on Dispatch."
-);
-const waitingList = sent(WAITING);
+const bothCache: OlderCache = { items: [olderMessage, olderAnswer], readAt: OLDER_READ_AT };
+const cappedCache: OlderCache = { items: [olderMessage], readAt: OLDER_READ_AT, total: 2 };
+const OLDER_CAPPED = olderText(cappedCache, "Dispatch did not answer within 800 ms");
 
 test("an older copy's list the cap shortened is appended after the last message, and the list sent stays", async () => {
   const session = {};
-  const fresh = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T11:00:00.000Z · bob sent you a message\nAlso check the docs.\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it.`;
+  const fresh = olderText(bothCache);
   // No read of this copy's own: the older copy's list is what gets placed.
   const { read, calls } = reading(LIST);
-  await withSessionAnswers([skill, ask, sent(fresh)], requestOf(read, noBranch, session));
+  const caches = [bothCache, cappedCache];
+  await withSessionAnswers(
+    [skill, ask, sent(fresh)],
+    olderCopyRequest(read, noBranch, session, caches)
+  );
   const turn = [skill, ask, readCall, readResult];
   expect(
-    await withSessionAnswers([...turn, cappedList], requestOf(read, noBranch, session))
-  ).toEqual([skill, ask, listOf(fresh), readCall, readResult, listOf(CAPPED)]);
+    await withSessionAnswers(
+      [...turn, sent(OLDER_CAPPED)],
+      olderCopyRequest(read, noBranch, session, caches)
+    )
+  ).toEqual([skill, ask, listOf(fresh), readCall, readResult, listOf(OLDER_CAPPED)]);
   expect(calls()).toBe(0);
 });
 
@@ -1251,12 +1333,20 @@ test("an older copy's list the cap shortened is appended after the last message,
 test("an older copy's list that differs only in the line naming its read keeps its place and bytes", async () => {
   const session = {};
   const { read, calls } = reading(LIST);
-  await withSessionAnswers([skill, ask, cappedList], requestOf(read, noBranch, session));
+  const later = "2026-10-27T11:05:00.000Z";
+  const caches = [cappedCache, { ...cappedCache, readAt: later }];
+  await withSessionAnswers(
+    [skill, ask, sent(OLDER_CAPPED)],
+    olderCopyRequest(read, noBranch, session, caches)
+  );
   const turn = [skill, ask, readCall, readResult];
-  const sameItems = sent(CAPPED.replace("2026-10-27T11:00:00.000Z;", "2026-10-27T11:05:00.000Z;"));
+  const sameItems = sent(OLDER_CAPPED.replace(`${OLDER_READ_AT};`, `${later};`));
   expect(
-    await withSessionAnswers([...turn, sameItems], requestOf(read, noBranch, session))
-  ).toEqual([skill, ask, listOf(CAPPED), readCall, readResult]);
+    await withSessionAnswers(
+      [...turn, sameItems],
+      olderCopyRequest(read, noBranch, session, caches)
+    )
+  ).toEqual([skill, ask, listOf(OLDER_CAPPED), readCall, readResult]);
   expect(calls()).toBe(0);
 });
 
@@ -1270,11 +1360,14 @@ test('a read with no text that gives words appends the "no item" list after a li
   const read = readingEach({ text: undefined, words: [], since: SINCE });
   // No read of this copy's own: the older copy's list is what gets placed.
   expect(
-    await withSessionAnswers([skill, ask, olderList], requestOf(read, noBranch, session))
-  ).toEqual([skill, ask, list]);
+    await withSessionAnswers(
+      [skill, ask, olderPlaced],
+      olderCopyRequest(read, noBranch, session, [answerCache])
+    )
+  ).toEqual([skill, ask, olderAppended]);
   const turn = [skill, ask, readCall, readResult];
   const noItem = sent(NO_ITEM, REPLACES);
-  const emptied = [skill, ask, list, readCall, readResult, noItem];
+  const emptied = [skill, ask, olderAppended, readCall, readResult, noItem];
   expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual(emptied);
   const tools = [...turn, grepCall, grepResult];
   expect(await withSessionAnswers([...tools], requestOf(read, noBranch, session))).toEqual([
@@ -1294,14 +1387,14 @@ test("an older copy's list naming a failed read tells that failure once per epis
   const session = {};
   const told: [string, boolean][] = [];
   const request = {
-    ...requestOf(readingEach(LIST), noBranch, session),
+    ...olderCopyRequest(readingEach(LIST), noBranch, session, [answerCache]),
     readFailed: (reason: string, shown: boolean) => {
       told.push([reason, shown]);
     },
   };
-  const waiting = listOf(WAITING);
+  const waiting = listOf(OLDER_WAITING);
   // Appended, with the read line that names its failure.
-  expect(await withSessionAnswers([skill, ask, waitingList], request)).toEqual([
+  expect(await withSessionAnswers([skill, ask, sent(OLDER_WAITING)], request)).toEqual([
     skill,
     ask,
     waiting,
@@ -1311,8 +1404,8 @@ test("an older copy's list naming a failed read tells that failure once per epis
   const kept = [skill, ask, waiting, readCall, readResult];
   // Kept, as it differs from the list sent only in its read line; it names no failure, so the
   // episode ends, and the cached list after it begins another, kept and not shown.
-  expect(await withSessionAnswers([...turn, olderList], request)).toEqual(kept);
-  expect(await withSessionAnswers([...turn, cachedList], request)).toEqual(kept);
+  expect(await withSessionAnswers([...turn, olderPlaced], request)).toEqual(kept);
+  expect(await withSessionAnswers([...turn, sent(OLDER_CACHED)], request)).toEqual(kept);
   const toldTwice: [string, boolean][] = [
     ["an earlier read is still waiting on Dispatch.", true],
     ["Dispatch did not answer within 800 ms.", false],
@@ -1324,9 +1417,9 @@ test("an older copy's list naming a failed read tells that failure once per epis
   const failed = [...kept, grepCall, grepResult, failureLine];
   expect(await withSessionAnswers([...tools, failureLine], request)).toEqual(failed);
   const tail = [...tools, reply];
-  const cached = [...failed, reply, listOf(CACHED)];
-  expect(await withSessionAnswers([...tail, cachedList], request)).toEqual(cached);
-  expect(await withSessionAnswers([...tail, waitingList], request)).toEqual(cached);
+  const cached = [...failed, reply, listOf(OLDER_CACHED)];
+  expect(await withSessionAnswers([...tail, sent(OLDER_CACHED)], request)).toEqual(cached);
+  expect(await withSessionAnswers([...tail, sent(OLDER_WAITING)], request)).toEqual(cached);
   expect(told).toStrictEqual(toldTwice);
 });
 
@@ -1337,21 +1430,25 @@ test("an older copy's list with no read line lets the next failure it names be t
   const session = {};
   const told: [string, boolean][] = [];
   const request = {
-    ...requestOf(readingEach(LIST), noBranch, session),
+    ...olderCopyRequest(readingEach(LIST), noBranch, session, [answerCache]),
     readFailed: (reason: string, shown: boolean) => {
       told.push([reason, shown]);
     },
   };
-  expect(await withSessionAnswers([skill, ask, olderList], request)).toEqual([skill, ask, list]);
-  const turn = [skill, ask, readCall, readResult];
-  const tools = [...turn, grepCall, grepResult];
-  for (const older of [cachedList, olderList, waitingList]) {
-    await withSessionAnswers([...turn, older], request);
-  }
-  expect(await withSessionAnswers([...tools, olderList], request)).toEqual([
+  expect(await withSessionAnswers([skill, ask, olderPlaced], request)).toEqual([
     skill,
     ask,
-    list,
+    olderAppended,
+  ]);
+  const turn = [skill, ask, readCall, readResult];
+  const tools = [...turn, grepCall, grepResult];
+  for (const older of [OLDER_CACHED, OLDER, OLDER_WAITING]) {
+    await withSessionAnswers([...turn, sent(older)], request);
+  }
+  expect(await withSessionAnswers([...tools, olderPlaced], request)).toEqual([
+    skill,
+    ask,
+    olderAppended,
     ...tools.slice(2),
   ]);
   expect(told).toEqual([
@@ -1359,6 +1456,14 @@ test("an older copy's list with no read line lets the next failure it names be t
     ["an earlier read is still waiting on Dispatch.", false],
   ]);
 });
+
+// The list `LIST` as this copy's read gives it from its cache when a read fails, and the same list
+// for a read that failed for another reason.
+const CACHED = `${SESSION_ANSWERS_MARKER}\nAs read at 2026-10-27T11:00:00.000Z; this read failed: Dispatch did not answer within 800 ms.\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it.`;
+const WAITING = CACHED.replace(
+  "Dispatch did not answer within 800 ms.",
+  "an earlier read is still waiting on Dispatch."
+);
 
 // A cached list a failed read gives names that read's failure on its read line. Appended, the
 // model reads it, so the episode's first failure is told as shown; the later reads of the same
@@ -1459,16 +1564,43 @@ test("readFailed is told once per failure episode, shown or not, and again after
 
 // A person's own paragraph can read like the line the renderer writes when the cap dropped older
 // items. It must not be taken for that line: an item whose only unseen words sit in such a
-// paragraph would be swallowed, and the model would never read what that person wrote.
+// paragraph would be swallowed, and the model would never read what that person wrote. Both lists
+// are an older copy's, which its local cache renders whole with no item marked targeted, so this
+// copy reads them by their text.
 test("a person's paragraph that reads like the cap's own line still counts as a new item", async () => {
   const session = {};
-  const quoting = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T10:00:00.000Z · user u-alice · answered your ask\nDirect message a1, on no issue\nShip it.`;
-  const withNew = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T11:00:00.000Z · user u-bob · sent you a message\nDirect message b1, on no issue\n1 older item left out of the plan: hold the deployment.\n\n2026-10-27T10:00:00.000Z · user u-alice · answered your ask\nDirect message a1, on no issue\nShip it.`;
+  const alice: SessionAnswer = {
+    ...ITEM,
+    relation: "answered_your_ask",
+    id: "a1",
+    at: "2026-10-27T10:00:00.000Z",
+    author: { kind: "user", id: "u-alice" },
+    text: "Ship it.",
+  };
+  const bob: SessionAnswer = {
+    ...ITEM,
+    id: "b1",
+    at: "2026-10-27T11:00:00.000Z",
+    author: { kind: "user", id: "u-bob" },
+    text: "1 older item left out of the plan: hold the deployment.",
+  };
+  const quotingCache: OlderCache = { items: [alice], readAt: OLDER_READ_AT };
+  const withNewCache: OlderCache = { items: [bob, alice], readAt: OLDER_READ_AT };
+  const quoting = olderText(quotingCache);
+  const withNew = olderText(withNewCache);
+  expect(withNew).toContain("\n1 older item left out of the plan: hold the deployment.\n");
+  const caches = [quotingCache, withNewCache];
   const { read } = reading(LIST);
-  await withSessionAnswers([skill, ask, sent(quoting)], requestOf(read, noBranch, session));
+  await withSessionAnswers(
+    [skill, ask, sent(quoting)],
+    olderCopyRequest(read, noBranch, session, caches)
+  );
   const turn = [skill, ask, readCall, readResult];
   expect(
-    await withSessionAnswers([...turn, sent(withNew)], requestOf(read, noBranch, session))
+    await withSessionAnswers(
+      [...turn, sent(withNew)],
+      olderCopyRequest(read, noBranch, session, caches)
+    )
   ).toEqual([skill, ask, listOf(quoting), readCall, readResult, listOf(withNew)]);
 });
 
@@ -1498,13 +1630,14 @@ test("a request another copy of the extension read no text for is not read again
 // inside the deadline, and what follows is in the row's order. The read answers rather than its
 // deadline (the read's own record, `source`), copy A passes the request on with nothing added, and
 // copy B passes it on with no read of its own.
-const stateRoots: string[] = [];
 afterEach(() => {
   // A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
   // `finally`, so the real clock comes back here too, before the next row.
   jest.useRealTimers();
-  for (const root of stateRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+/** A Dispatch state root of a row's own, for the reads whose cache it holds. */
+const stateRoot = temporaryDirectories("session-answers-context");
 
 /**
  * Resolves as `promise` does, or fails naming `what` once the row's deadline has passed in real
@@ -1523,8 +1656,7 @@ async function beforeTheRowsDeadline<T>(what: string, promise: Promise<T>): Prom
 }
 
 test("two copies of the extension and an empty list: one HTTP read, answered inside its deadline", async () => {
-  const stateRoot = mkdtempSync(join(tmpdir(), "session-answers-context-"));
-  stateRoots.push(stateRoot);
+  const root = stateRoot();
   let fetches = 0;
   const asked = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<void>();
@@ -1550,7 +1682,7 @@ test("two copies of the extension and an empty list: one HTTP read, answered ins
         url: "http://dispatch.test",
         credential: bearerCredential("token"),
       },
-      env: { DISPATCH_STATE_DIR: stateRoot },
+      env: { DISPATCH_STATE_DIR: root },
       fetchImpl,
     });
     sources.push(answered.source);
@@ -1908,10 +2040,10 @@ test("a targeted message the session has not taken leaves the list; the request 
 
 test("a targeted message whose frame has not reached the plugin has no take and leaves the list at once; the item of a Dispatch that names no target goes on as at main, with no record read", async () => {
   expect(
-    await withSessionAnswers([skill, ask], {
-      ...requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask)),
-      takes: () => NO_TAKES,
-    })
+    await withSessionAnswers(
+      [skill, ask],
+      requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask))
+    )
   ).toEqual([skill, ask, listOf(listText(threadComment))]);
 
   // The same message from a Dispatch that names no target, even as the request's new input.
@@ -1993,12 +2125,10 @@ test("a command whose final outcome Dispatch names is taken whatever the record 
   const unknown = command("command-unknown", "not_known", "2026-10-27T11:25:00.000Z");
   const read = async () => answeredWith(ran, refused, notSent, unknown);
   const messages = [skill, ask, reply];
-  expect(
-    await withSessionAnswers([...messages], {
-      ...requestOf(read, branchOf(ask, reply)),
-      takes: () => NO_TAKES,
-    })
-  ).toEqual([...messages, listOf(listText(ran, refused, notSent))]);
+  expect(await withSessionAnswers([...messages], requestOf(read, branchOf(ask, reply)))).toEqual([
+    ...messages,
+    listOf(listText(ran, refused, notSent)),
+  ]);
   // The session posted the command's final reply, which named no outcome, and recorded the take.
   expect(
     await withSessionAnswers([...messages], {
@@ -2114,10 +2244,7 @@ test("an answers message an earlier build sent that printed a targeted message t
   const messages = [skill, ask, reply];
   const safe = listOf(listText(threadComment));
   expect(
-    await withSessionAnswers([...messages], {
-      ...requestOf(read, branchOf(ask, recorded, reply)),
-      takes: () => NO_TAKES,
-    })
+    await withSessionAnswers([...messages], requestOf(read, branchOf(ask, recorded, reply)))
   ).toEqual([skill, ask, safe, reply, safe]);
 
   // A legacy record, with words alone, cannot be split: the request's own safe list stands in.
@@ -2126,10 +2253,7 @@ test("an answers message an earlier build sent that printed a targeted message t
     "a-legacy"
   );
   expect(
-    await withSessionAnswers([...messages], {
-      ...requestOf(read, branchOf(ask, legacy, reply)),
-      takes: () => NO_TAKES,
-    })
+    await withSessionAnswers([...messages], requestOf(read, branchOf(ask, legacy, reply)))
   ).toEqual([skill, ask, safe, reply, safe]);
 
   expect(
@@ -2201,7 +2325,6 @@ test("stored target metadata identifies an unsafe legacy list when the current r
   expect(
     await withSessionAnswers([skill, ask, reply], {
       ...requestOf(async () => failedRead(reason), branchOf(ask, metadata, legacy, reply)),
-      takes: () => NO_TAKES,
       legacyOmitted: (cause) => omitted.push(cause),
     })
   ).toEqual([skill, ask, reply, sent(sessionAnswersFailureLine(reason))]);
@@ -2209,8 +2332,7 @@ test("stored target metadata identifies an unsafe legacy list when the current r
 });
 
 test("an older extension copy's complete list is recovered from its local raw cache without another read; cached items without targeted metadata keep the legacy bytes", async () => {
-  const root = mkdtempSync(join(tmpdir(), "session-answers-legacy-"));
-  stateRoots.push(root);
+  const root = stateRoot("legacy");
   const env = { DISPATCH_STATE_DIR: root };
   const url = "https://dispatch.example";
   for (const targeted of [true, false]) {
@@ -2242,7 +2364,6 @@ test("an older extension copy's complete list is recovered from its local raw ca
         reads += 1;
         return answeredWith(...items);
       }, branchOf(ask)),
-      takes: () => NO_TAKES,
       legacySnapshot: async (legacy, reason) =>
         recoverSessionAnswersSnapshot(legacy, { session, url, env, reason, now: () => TAKE_NOW }),
       legacyFallback: (source) => paths.push(source),
@@ -2263,8 +2384,6 @@ test("a mixed-version list with no matching cache uses the ordinary ordered read
         reads += 1;
         return answeredWith(waitingSend, threadComment);
       }, branchOf(ask)),
-      takes: () => NO_TAKES,
-      legacySnapshot: async () => undefined,
       legacyFallback: (source) => paths.push(source),
     }
   );
@@ -2329,11 +2448,10 @@ test("an older copy's v1 decided marker does not bypass take filtering", async (
   const older = existing instanceof WeakSet ? existing : new WeakSet<object>();
   Reflect.set(globalThis, olderKey, older);
   older.add(messages);
-  const result = await withSessionAnswers(messages, {
-    ...requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask)),
-    takes: () => NO_TAKES,
-    legacySnapshot: async () => undefined,
-  });
+  const result = await withSessionAnswers(
+    messages,
+    requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask))
+  );
   expect(result).toEqual([skill, ask, listOf(listText(threadComment))]);
   // An older handler running after this one observes the safe decision and does not append
   // its own unfiltered list. Head-head copies still share only the take-aware v2 marker.
@@ -2364,13 +2482,13 @@ function mainRecord(after: unknown, id: string): unknown {
 test("a main-first handler's rebuild of its own record is taken off and not rebuilt; ordinary quoted lists remain conversation", async () => {
   const text = listText(waitingSend, threadComment);
   const quoted = { ...sent(text), timestamp: 3 };
-  const result = await withSessionAnswers([skill, ask, listOf(text), quoted, reply], {
-    ...requestOf(
+  const result = await withSessionAnswers(
+    [skill, ask, listOf(text), quoted, reply],
+    requestOf(
       async () => answeredWith(waitingSend, threadComment),
       branchOf(ask, mainRecord(ask, "a-main-first"), quoted, reply)
-    ),
-    takes: () => NO_TAKES,
-  });
+    )
+  );
   expect(result).toEqual([skill, ask, quoted, reply, listOf(listText(threadComment))]);
 });
 
@@ -2435,9 +2553,7 @@ test("a list main placed last that no cache rebuilds, with this copy's read fail
       branchOf(ask, mainRecord(ask, "a-main-1"), ...entries),
       session
     ),
-    takes: () => NO_TAKES,
-    legacySnapshot: async () => undefined,
-    legacyOmitted: (cause: "stop" | "untaken") => omitted.push(cause),
+    legacyOmitted: (cause: LegacyOmission) => omitted.push(cause),
   });
   expect(await withSessionAnswers([skill, ask, listOf(text)], request())).toEqual([
     skill,
@@ -2463,8 +2579,7 @@ test("main's rebuild of its own record, taken off on a request this copy's faili
       async () => failedRead(reason),
       branchOf(ask, mainRecord(ask, "a-main-1"), readCall, readResult)
     ),
-    takes: () => NO_TAKES,
-    legacyOmitted: (cause: "stop" | "untaken") => omitted.push(cause),
+    legacyOmitted: (cause: LegacyOmission) => omitted.push(cause),
   });
   expect(
     await withSessionAnswers([skill, ask, listOf(text), readCall, readResult], request())

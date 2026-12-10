@@ -57,9 +57,9 @@ Cards carry a separate take id, not the id that describes a person's own user tu
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
 A `!` line is plain input, not a shell command.
-Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`, with
-`CLAUDE_PLUGIN_DATA` as the hook fallback.
-The server also derives the installed plugin's data directory when neither variable is set.
+Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`.
+Every reader and writer falls back to `CLAUDE_PLUGIN_DATA` when `PLUGIN_DATA` is unset or blank.
+The server also derives the installed plugin's data directory when both values are unset or blank.
 The hook reads no handled attempt or old inbox rename as proof.
 Unset or unreadable state excludes targeted items and logs why; lists from servers without the
 flag and unrelated items are unchanged.

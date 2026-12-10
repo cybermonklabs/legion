@@ -93,10 +93,6 @@
       "types": "./src/phase-stall.ts",
       "bun": "./src/phase-stall.ts"
     },
-    "./envoy-notice": {
-      "types": "./src/envoy-notice.ts",
-      "bun": "./src/envoy-notice.ts"
-    },
     "./phase-reminder": {
       "types": "./src/phase-reminder.ts",
       "bun": "./src/phase-reminder.ts"

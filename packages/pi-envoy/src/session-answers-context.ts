@@ -1,24 +1,29 @@
 import type { SessionAnswer } from "@legion/contracts";
 import {
   decodeSessionAnswerWord,
+  hasFinalCommandOutcome,
   isSessionAnswersSnapshot,
   isSessionAnswersText,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
+  SESSION_ANSWERS_READ_LINE_PREFIX,
   type SessionAnswersRead,
   type SessionAnswersSnapshot,
+  type SessionAnswersTakes,
+  sessionAnswerHeld,
   sessionAnswersAfterTakes,
   sessionAnswersChanged,
   sessionAnswersFailureLine,
   sessionAnswersPrintedTargeted,
+  sessionAnswersReadLineFailure,
+  sessionAnswersTextOrFailure,
   sessionAnswersWindow,
   sessionAnswersWithinWindow,
-  sessionAnswerTaken,
 } from "@legion/envoy-client/session-answers";
 import { leadingText, messageKey, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
 import { withdrawnMessages } from "./stop-withdrawn";
-import { NO_TAKES, newInputMessages, type SessionTakes } from "./untaken-messages";
+import { newInputMessages, type SessionTakes } from "./untaken-messages";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
@@ -382,29 +387,14 @@ const legacyNoticesGlobal = globalThis as typeof globalThis & {
 const legacyNotices = legacyNoticesGlobal[LEGACY_NOTICES_KEY] ?? new WeakMap<object, Set<string>>();
 legacyNoticesGlobal[LEGACY_NOTICES_KEY] = legacyNotices;
 
-/** How the line naming the read that produced a list begins (`As read at <time>; this read failed:
- *  <reason>`), which `renderSessionAnswers` writes on the list's second line, under the marker,
- *  when it answers from the cache, and only then. */
-const READ_LINE_PREFIX = "As read at ";
-
-/** `text` without the line naming the read that produced it (`READ_LINE_PREFIX`). Two texts whose
- *  rest is the same show the same items. */
+/** `text` without the line naming the read that produced it (`SESSION_ANSWERS_READ_LINE_PREFIX`),
+ *  which `renderSessionAnswers` writes on the list's second line, under the marker, when it
+ *  answers from the cache, and only then. Two texts whose rest is the same show the same items. */
 function withoutReadLine(text: string): string {
   const lines = text.split("\n");
-  return lines[1]?.startsWith(READ_LINE_PREFIX) === true
+  return lines[1]?.startsWith(SESSION_ANSWERS_READ_LINE_PREFIX) === true
     ? [lines[0], ...lines.slice(2)].join("\n")
     : text;
-}
-
-/** Why the read that produced `text` failed, as the line naming that read (`READ_LINE_PREFIX`)
- *  says it: the sentence after `this read failed: `, as the renderer wrote it. Undefined when
- *  `text` has no such line: a list rendered from a read Dispatch answered, or the failure line. */
-function readLineFailure(text: string): string | undefined {
-  const line = text.split("\n")[1];
-  if (line?.startsWith(READ_LINE_PREFIX) !== true) return undefined;
-  const failed = "; this read failed: ";
-  const at = line.indexOf(failed);
-  return at < 0 ? undefined : line.slice(at + failed.length);
 }
 
 /** Whether `text` is a list of what people wrote, rather than the failure line, which says the
@@ -545,11 +535,7 @@ function withoutWithdrawn(
   const rendered = renderSessionAnswers(items, options);
   return {
     ...carried,
-    text:
-      rendered.text ??
-      (carried?.reason === undefined || options.withoutCommand === true
-        ? undefined
-        : sessionAnswersFailureLine(carried.reason)),
+    text: sessionAnswersTextOrFailure(rendered.text, carried?.reason, options),
     ...sessionAnswersWindow(items, options.now),
     snapshot: { items, options, shown: rendered.shown },
   };
@@ -593,6 +579,18 @@ function standIn(sent: AnswersSent, carried: CarriedAnswers | undefined): Answer
   };
 }
 
+/** `sent` rebuilt from `filtered`, its own list read again without some of its message items:
+ *  the list `filtered` renders as its first block, or the "no item" list where it renders none,
+ *  its other blocks as they were, and `filtered`'s words and snapshot. */
+function resent(sent: AnswersSent, filtered: CarriedAnswers | undefined): AnswersSent {
+  return {
+    after: sent.after,
+    blocks: [filtered?.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
+    words: filtered?.words,
+    snapshot: filtered?.snapshot,
+  };
+}
+
 /** A recorded list safe to rebuild. Structured records retain every unrelated item. Legacy
  *  records cannot be split safely, so an affected one uses this request's safe structured list
  *  (`standIn`). */
@@ -611,31 +609,22 @@ function safeSent(
     { text: sent.blocks[0], words: sent.words, snapshot: sent.snapshot },
     withdrawn
   );
-  return {
-    after: sent.after,
-    blocks: [filtered?.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
-    words: filtered?.words,
-    snapshot: filtered?.snapshot,
-  };
+  return resent(sent, filtered);
 }
 
-const NO_MESSAGES: ReadonlySet<string> = new Set();
-
-/** The messages the session took, including commands with a posted final outcome, and the
- *  messages this request carries as new input. */
-interface RequestTakes {
-  readonly taken: ReadonlySet<string>;
-  readonly newInput: ReadonlySet<string>;
-}
-
-/** One take decision shared by every list in the request. Target identities and final outcomes
- *  come from the current read or stored structured lists, never from rendered text. */
+/** One take decision shared by every list in the request: `targeted`, each message item the
+ *  request's read or a list sent before it marks targeted, by its Dispatch id, and `takes`, what
+ *  the session's record proves, read at most once, and only for a list that prints such an item.
+ *  Target identities and final outcomes come from those structured lists, never from rendered
+ *  text. */
 interface TakeGate {
-  readonly targeted: ReadonlySet<string>;
-  readonly takes: () => RequestTakes;
+  readonly targeted: ReadonlyMap<string, SessionAnswer>;
+  readonly takes: () => SessionAnswersTakes;
 }
 
-/** The take gate of a request carrying `messages`, with its read and recorded lists. */
+/** The take gate of a request carrying `messages`, with its read and recorded lists. A command
+ *  any of those lists shows ended (`hasFinalCommandOutcome`) counts as taken in every list of the
+ *  request. */
 function takeGate(
   messages: readonly unknown[],
   carried: CarriedAnswers | undefined,
@@ -651,15 +640,15 @@ function takeGate(
       if (item.kind === "message" && item.targeted === true) known.push(item);
     }
   }
-  let takes: RequestTakes | undefined;
+  let takes: SessionAnswersTakes | undefined;
   return {
-    targeted: new Set(known.map((item) => item.id)),
+    targeted: new Map(known.map((item) => [item.id, item])),
     takes: () => {
       if (takes !== undefined) return takes;
-      const recorded = request.takes?.() ?? NO_TAKES;
-      const final = known.filter((item) => sessionAnswerTaken(item, NO_MESSAGES));
+      const recorded = request.takes();
+      const ended = known.filter(hasFinalCommandOutcome);
       takes = {
-        taken: new Set([...recorded.taken, ...final.map((item) => item.id)]),
+        taken: new Set([...recorded.taken, ...ended.map((item) => item.id)]),
         newInput: newInputMessages(messages, recorded),
       };
       return takes;
@@ -667,16 +656,16 @@ function takeGate(
   };
 }
 
-/** The request's read without each targeted message the session has not taken or the request
- *  carries as new input (`sessionAnswersAfterTakes`); the read itself when it prints no message
- *  marked targeted, by its own item or by the request's read (`gate.targeted`). */
+/** The request's read without each targeted message the list holds back
+ *  (`sessionAnswersAfterTakes`); the read itself when it prints no message it marks targeted, and
+ *  then no record of the session is read. */
 function takenOnly(
   carried: CarriedAnswers | undefined,
   gate: TakeGate
 ): CarriedAnswers | undefined {
   if (
     carried?.snapshot === undefined ||
-    sessionAnswersPrintedTargeted(carried.snapshot, gate.targeted).length === 0
+    sessionAnswersPrintedTargeted(carried.snapshot).length === 0
   ) {
     return carried;
   }
@@ -684,16 +673,34 @@ function takenOnly(
   return sessionAnswersAfterTakes(carried, taken, newInput);
 }
 
+/** `snapshot` with each message item the request's lists mark targeted (`TakeGate.targeted`)
+ *  marked so: a list an earlier build read from a Dispatch that named no target holds such an
+ *  item unmarked. `snapshot` itself when it holds none. */
+function markedTargeted(
+  snapshot: SessionAnswersSnapshot,
+  targeted: TakeGate["targeted"]
+): SessionAnswersSnapshot {
+  const unmarked = (item: SessionAnswer): boolean =>
+    item.kind === "message" && item.targeted !== true && targeted.has(item.id);
+  if (!snapshot.items.some(unmarked)) return snapshot;
+  return {
+    ...snapshot,
+    items: snapshot.items.map(
+      (item): SessionAnswer => (unmarked(item) ? { ...item, targeted: true } : item)
+    ),
+  };
+}
+
 /**
  * A recorded list safe to rebuild for the people's targeted messages: one an earlier build sent
  * can print a message the session had not taken, and one sent before can print a message this
  * request carries as new input, which the model would read beside the turn or card that takes it.
- * A structured record is rendered again from its snapshot without each such message, under its
- * own cut (`sessionAnswersAfterTakes`), a message its items name no target for counting as
- * targeted where the request's read marks it so; it keeps its bytes when it prints none. A legacy
- * record cannot be split: one whose words name such a message, or one with no words while the
- * request's read holds any, uses this request's safe structured list (`standIn`), else is left
- * out.
+ * A structured record is rendered again from its snapshot, its items marked targeted where the
+ * request's lists mark them so (`markedTargeted`), without each message the list holds back,
+ * under its own cut (`sessionAnswersAfterTakes`); it keeps its bytes when it prints none. A
+ * legacy record cannot be split: one whose words name such a message, or one with no words while
+ * the request's lists hold any, uses this request's safe structured list (`standIn`), else is
+ * left out.
  */
 function takenSent(
   sent: AnswersSent,
@@ -703,43 +710,49 @@ function takenSent(
   if (!isList(sent.blocks[0])) return sent;
   const snapshot = sent.snapshot;
   if (snapshot !== undefined) {
-    if (sessionAnswersPrintedTargeted(snapshot, gate.targeted).length === 0) return sent;
+    const marked = markedTargeted(snapshot, gate.targeted);
+    if (sessionAnswersPrintedTargeted(marked).length === 0) return sent;
     const { taken, newInput } = gate.takes();
-    const read: CarriedAnswers = {
-      text: sent.blocks[0],
-      words: sent.words,
-      snapshot: {
-        ...snapshot,
-        items: snapshot.items.map(
-          (item): SessionAnswer =>
-            item.kind === "message" && item.targeted !== true && gate.targeted.has(item.id)
-              ? { ...item, targeted: true }
-              : item
-        ),
-      },
-    };
+    const read: CarriedAnswers = { text: sent.blocks[0], words: sent.words, snapshot: marked };
     const filtered = sessionAnswersAfterTakes(read, taken, newInput);
-    if (filtered === read) return sent;
-    return {
-      after: sent.after,
-      blocks: [filtered.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
-      words: filtered.words,
-      snapshot: filtered.snapshot,
-    };
+    return filtered === read ? sent : resent(sent, filtered);
   }
   if (gate.targeted.size === 0) return sent;
-  const { taken, newInput } = gate.takes();
-  const held = (id: string): boolean =>
-    gate.targeted.has(id) && (newInput.has(id) || !taken.has(id));
+  const takes = gate.takes();
+  const held = (id: string): boolean => {
+    const item = gate.targeted.get(id);
+    return item !== undefined && sessionAnswerHeld(item, takes);
+  };
   const shows =
     sent.words === undefined
-      ? [...gate.targeted].some(held)
+      ? [...gate.targeted.keys()].some(held)
       : sent.words.some((word) => {
           const item = decodeSessionAnswerWord(word);
           return item?.kind === "message" && item.id !== undefined && held(item.id);
         });
   return shows ? standIn(sent, carried) : sent;
 }
+
+/** Why this copy left out an older copy's list with no list of its own in its place: it shows a
+ *  message Stop withdrew (`stop`), or a person's targeted message the list holds back
+ *  (`untaken`). Where both hold, Stop's. */
+export type LegacyOmission = "stop" | "untaken";
+
+/** What a list left out for each cause could not be rebuilt without: `reason`, as the failure line
+ *  in its place names it, and `log`, as the extension's log line names it. */
+export const LEGACY_OMISSIONS: Readonly<
+  Record<LegacyOmission, { readonly reason: string; readonly log: string }>
+> = {
+  stop: {
+    reason: "an older reference list could not be rebuilt after Stop withdrew a message",
+    log: "an older answers list could not be rebuilt after Stop",
+  },
+  untaken: {
+    reason:
+      "an older reference list could not be rebuilt without a person's message this session has not taken",
+    log: "an older answers list could not be rebuilt without a person's targeted Dispatch message this session has not taken",
+  },
+};
 
 /**
  * `messages` with every answers message the branch `entries` record (`ANSWERS_SENT_ENTRY`)
@@ -750,8 +763,8 @@ function takenSent(
  * entry whose data does not read as one (`isAnswersSent`) is passed over, with no error and no log:
  * that costs a byte change only after a change of the entry's shape, which takes a new custom type.
  * Each is rebuilt without a message Stop withdrew (`safeSent`), and then without a targeted
- * message the session has not taken or the request carries as new input (`takenSent`); a legacy
- * record neither can rebuild is left out (`omittedLegacy`, `omittedUntaken`).
+ * message the list holds back (`takenSent`); a legacy record neither can rebuild is left out, and
+ * `omitted` says why (`LegacyOmission`).
  */
 function rebuilt(
   messages: readonly unknown[],
@@ -763,8 +776,7 @@ function rebuilt(
   | {
       readonly messages: unknown[];
       readonly present: readonly AnswersSent[];
-      readonly omittedLegacy: boolean;
-      readonly omittedUntaken: boolean;
+      readonly omitted: LegacyOmission | undefined;
     }
   | undefined {
   const recorded = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
@@ -773,8 +785,7 @@ function rebuilt(
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
   const after = new Map<number, AnswersSent[]>();
   const present: AnswersSent[] = [];
-  let omittedLegacy = false;
-  let omittedUntaken = false;
+  let omitted: LegacyOmission | undefined;
   for (const recordedSent of recorded) {
     const index = lastAt.get(recordedSent.after);
     if (index === undefined) continue;
@@ -783,12 +794,13 @@ function rebuilt(
     present.push(recordedSent);
     const withoutStop = safeSent(recordedSent, withdrawn, carried);
     if (withoutStop === undefined) {
-      omittedLegacy = true;
+      omitted = "stop";
       continue;
     }
     const sent = takenSent(withoutStop, gate, carried);
     if (sent === undefined) {
-      omittedUntaken = true;
+      // Stop's cause, once set, stays the cause (`LegacyOmission`).
+      omitted ??= "untaken";
       continue;
     }
     const there = after.get(index);
@@ -801,7 +813,7 @@ function rebuilt(
     withSent.push(message);
     for (const sent of after.get(index) ?? []) withSent.push(userTextMessage(...sent.blocks));
   }
-  return { messages: withSent, present, omittedLegacy, omittedUntaken };
+  return { messages: withSent, present, omitted };
 }
 
 /**
@@ -902,9 +914,9 @@ function addedBlocks(
  * episode is told whether a message is appended (`tellFailure`). Undefined when the request
  * carries no answers message at all. A legacy answers message that cannot be rebuilt safely is
  * left out (`rebuilt`), and so is an older copy's list this request dropped with no structured
- * read to stand in for it (`omittedLegacy`, its cause: a Stop withdrawal, or else a targeted
- * message the list may show untaken): each is told once per session (`request.legacyOmitted`),
- * and a read with no text then appends the failure line naming why.
+ * read to stand in for it (`omittedLegacy`): either is told once per session, with its cause
+ * (`LegacyOmission`, Stop's where both hold), to `request.legacyOmitted`, and a read with no text
+ * then appends the failure line naming why (`LEGACY_OMISSIONS`).
  */
 function withAnswersSent(
   messages: readonly unknown[],
@@ -913,28 +925,26 @@ function withAnswersSent(
   request: SessionAnswersRequest,
   withdrawn: ReadonlySet<string>,
   gate: TakeGate,
-  omittedLegacy?: "stop" | "untaken"
+  omittedLegacy: LegacyOmission | undefined
 ): unknown[] | undefined {
   const sent = rebuilt(messages, entries, withdrawn, carried, gate);
-  const omitted = omittedLegacy === "stop" || sent?.omittedLegacy === true;
-  const omittedUntaken = omittedLegacy === "untaken" || sent?.omittedUntaken === true;
-  if (omitted || omittedUntaken) {
+  const omitted =
+    omittedLegacy === "stop" || sent?.omitted === "stop"
+      ? "stop"
+      : (omittedLegacy ?? sent?.omitted);
+  if (omitted !== undefined) {
     const warned = legacyNotices.get(request.session) ?? new Set<string>();
     legacyNotices.set(request.session, warned);
     if (!warned.has(request.id)) {
       warned.add(request.id);
-      request.legacyOmitted?.(omitted ? "stop" : "untaken");
+      request.legacyOmitted?.(omitted);
     }
   }
   const current =
-    (omitted || omittedUntaken) && carried?.text === undefined
+    omitted !== undefined && carried?.text === undefined
       ? {
           ...carried,
-          text: sessionAnswersFailureLine(
-            omitted
-              ? "an older reference list could not be rebuilt after Stop withdrew a message"
-              : "an older reference list could not be rebuilt without a person's message this session has not taken"
-          ),
+          text: sessionAnswersFailureLine(LEGACY_OMISSIONS[omitted].reason),
         }
       : carried;
   const added = addedBlocks(sent?.present ?? [], current);
@@ -951,34 +961,48 @@ function withAnswersSent(
   return [...(sent?.messages ?? messages), userTextMessage(...added)];
 }
 
+/** How older copies of this extension took part in a request: `alongOlder`, one placed answers
+ *  messages in it, which are taken off (`decide`); `unsafeLegacy`, this copy took off a list an
+ *  older copy placed and no structured source stands in for it, so the request leaves it out
+ *  unless its own read is such a source (`hasStructuredSource`), and tells the session why
+ *  (`SessionAnswersRequest.legacyOmitted`). */
+interface OlderCopies {
+  readonly unsafeLegacy: boolean;
+  readonly alongOlder: boolean;
+}
+
+/** A request no older copy of this extension took part in. */
+const ALONE: OlderCopies = { unsafeLegacy: false, alongOlder: false };
+
 /** `messages` decided with `carried`: through the compaction path (`whileCompacting`) when
  *  `compacting`, else through the rule over the answers messages the branch `entries` record
  *  (`withAnswersSent`), the only path that calls `entries`. `withSessionAnswers` hands it the
  *  branch read again after the read, once every earlier request of the session has decided
  *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. The read, and
  *  each answers message sent before, goes on without the message items Stop withdrew, and
- *  without the people's targeted messages the session has not taken or the request carries as
- *  new input (`takenOnly`, `takenSent`); an answers message sent before that shows neither keeps
- *  its bytes. A result is added to `decided`, so no other copy of this extension decides the
- *  request again. With `alongOlder`, or where the request holds answers messages an earlier
- *  handler placed at their records' anchors (`withoutPlacedLists`), an older copy runs beside this
- *  one: every answers message it placed is taken off, and the request rebuilds and compares with
- *  only the records this copy wrote (`ownRecords`), so it sends what this copy alone would send.
- *  The older copy's own records hold the people's targeted messages its reads gave, and its list
- *  after one of this copy's differs only by them, so neither is rebuilt. */
+ *  without the people's targeted messages the list holds back (`takenOnly`, `takenSent`); an
+ *  answers message sent before that shows neither keeps its bytes. A result is added to
+ *  `decided`, so no other copy of this extension decides the request again. With
+ *  `older.alongOlder`, or where the request holds answers messages an earlier handler placed at
+ *  their records' anchors (`withoutPlacedLists`), an older copy runs beside this one: every
+ *  answers message it placed is taken off, and the request rebuilds and compares with only the
+ *  records this copy wrote (`ownRecords`), so it sends what this copy alone would send. The older
+ *  copy's own records hold the people's targeted messages its reads gave, and its list after one
+ *  of this copy's differs only by them, so neither is rebuilt. A list `older.unsafeLegacy` says
+ *  was taken off with nothing in its place is left out for Stop where a Stop withdrew a message,
+ *  and for a message the list holds back otherwise (`LegacyOmission`). */
 function decide(
   messages: readonly unknown[],
   entries: () => readonly unknown[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   compacting: boolean,
-  omittedLegacy = false,
-  alongOlder = false
+  older: OlderCopies
 ): unknown[] | undefined {
   const all = entries();
   const stripped = withoutPlacedLists(messages, all);
   const conversation = stripped ?? messages;
-  const branch = alongOlder || stripped !== undefined ? ownRecords(all) : all;
+  const branch = older.alongOlder || stripped !== undefined ? ownRecords(all) : all;
   const withdrawn = withdrawnMessages(request.withdrawals?.() ?? all);
   let current = carried;
   if (
@@ -994,19 +1018,15 @@ function decide(
       ...sessionAnswersWindow(carried.snapshot.items, carried.snapshot.options.now),
     };
   }
+  let omittedLegacy: LegacyOmission | undefined;
+  if (older.unsafeLegacy && !hasStructuredSource(carried)) {
+    omittedLegacy = withdrawn.size > 0 ? "stop" : "untaken";
+  }
   const gate = takeGate(conversation, carried, branch, request);
   const safe = takenOnly(withoutWithdrawn(current, withdrawn), gate);
   const result = compacting
     ? whileCompacting(conversation, safe, request)
-    : withAnswersSent(
-        conversation,
-        branch,
-        safe,
-        request,
-        withdrawn,
-        gate,
-        omittedLegacy ? (withdrawn.size > 0 ? "stop" : "untaken") : undefined
-      );
+    : withAnswersSent(conversation, branch, safe, request, withdrawn, gate, omittedLegacy);
   const output = result ?? stripped;
   if (output !== undefined) markDecided(output);
   return output;
@@ -1045,9 +1065,9 @@ export interface SessionAnswersRequest {
    *  `pi.sendUserMessage` turn each recorded take names. Every list the request carries holds a
    *  message Dispatch marks targeted only once the session took it, and never while the request
    *  carries it as new input (`sessionAnswersAfterTakes`). Read when the request decides, only
-   *  when a list it carries prints a targeted message, and when an older copy's list ends the
-   *  request (`placedLegacy`). Unset, or a record that cannot be read: no take. */
-  readonly takes?: () => SessionTakes;
+   *  when a list it carries prints a targeted message, and when an older copy's failure line ends
+   *  the request (`placedLegacy`). A record that cannot be read proves no take. */
+  readonly takes: () => SessionTakes;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one
    *  that resumed the session, rebuilds it where it went with the bytes it carried. Called at
@@ -1068,15 +1088,14 @@ export interface SessionAnswersRequest {
    *  answers route, is told once, shown or not. The extension logs it. */
   readonly readFailed: (reason: string, shown: boolean) => void;
   /** Told once per session when an unsafe legacy list has no structured source and is omitted
-   *  from this request, with why it is unsafe: it shows a message Stop withdrew (`stop`), or a
-   *  targeted message the session has not taken or the request carries as new input (`untaken`).
-   *  The current list, the omission notice or the failure line still goes through the normal
-   *  rule. */
-  readonly legacyOmitted?: (cause: "stop" | "untaken") => void;
+   *  from this request, with why it is unsafe (`LegacyOmission`). The current list, the omission
+   *  notice or the failure line still goes through the normal rule. */
+  readonly legacyOmitted?: (cause: LegacyOmission) => void;
   /** Recover the entire list an older extension copy appended from the same session/URL's local
-   *  raw cache. Only an exact full re-render supplies a snapshot. No cache read starts a network
-   *  request. With no match, placedLegacy uses this copy's ordinary bounded ordered read. */
-  readonly legacySnapshot?: (
+   *  raw cache, given the list's text and the failure its read line names. Only an exact full
+   *  re-render supplies a snapshot. No cache read starts a network request. With no match,
+   *  `placedLegacy` uses this copy's ordinary bounded ordered read. */
+  readonly legacySnapshot: (
     text: string,
     reason: string | undefined
   ) => Promise<SessionAnswersSnapshot | undefined>;
@@ -1109,15 +1128,16 @@ export interface SessionAnswersRequest {
  * after the last message. The first failed read of a failure episode is told to
  * `request.readFailed`, which the extension logs, and not again until a read answers.
  *
- * Every list the request carries holds a message Dispatch marks targeted (a direct, a
- * session-targeted or a broadcast message, a person's command) only once the session's durable
- * record proves it took it (`request.takes`, `sessionAnswerTaken`), and never while the request
- * carries it as new input, after its last reply (`newInputMessages`): such a message is left out
- * by its Dispatch id, under the list's own cut (`sessionAnswersAfterTakes`), so the first request
- * after the session's reply to it, whose read shows it, appends a list that holds it. An answers
- * message sent before that prints such a message is rebuilt without it, and every other one
- * keeps its bytes (`takenSent`). An item Dispatch marks no target for, which every item of an
- * older Dispatch is, goes on as read.
+ * Every list the request carries holds a message Dispatch marks targeted (one the session's own
+ * delivery reached: a direct message, one sent to the session or to a role it holds, a broadcast
+ * copy, a person's command) only once the session's durable record proves it took it
+ * (`request.takes`), and never while the request carries it as new input, after its last reply
+ * (`newInputMessages`): the list holds such a message back (`sessionAnswerHeld`), by its Dispatch
+ * id, under the list's own cut (`sessionAnswersAfterTakes`), so the first request after the
+ * session's reply to it, whose read shows it, appends a list that holds it. An answers message sent
+ * before that prints such a message is rebuilt without it, and every other one keeps its bytes
+ * (`takenSent`). An item Dispatch marks no target for, which every item of an older Dispatch is,
+ * goes on as read.
  *
  * The branch is read before the read, for where the request ends (`branchPosition`), and again
  * after it, for the answers messages sent, once every earlier request of the session has decided
@@ -1171,7 +1191,7 @@ export function withSessionAnswers(
   messages: readonly unknown[],
   request: SessionAnswersRequest
 ): Promise<unknown[] | undefined> {
-  return withAnswersContext(messages, request, false);
+  return withAnswersContext(messages, request, ALONE);
 }
 
 /** Whether `entries` record an answers message an older copy sent (no `taken_rule`) right after a
@@ -1184,18 +1204,16 @@ function holdsOlderRecord(messages: readonly unknown[], entries: readonly unknow
   );
 }
 
-/** The common request path, including an unsafe rendered list removed from an older copy. With
- *  `alongOlder`, an older copy placed answers messages in this request, which are taken off
- *  (`decide`). */
+/** The common request path, including an unsafe rendered list removed from an older copy, with
+ *  what older copies of this extension did to it (`older`). */
 async function withAnswersContext(
   messages: readonly unknown[],
   request: SessionAnswersRequest,
-  unsafeLegacy: boolean,
-  alongOlder = false
+  older: OlderCopies
 ): Promise<unknown[] | undefined> {
   if (decided.has(messages)) return undefined;
   markDecided(messages);
-  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, unsafeLegacy);
+  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, older.unsafeLegacy);
   if (
     isSideTurn(messages) ||
     hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
@@ -1208,7 +1226,8 @@ async function withAnswersContext(
     // A list the older copy rebuilt from a record of its own goes with no list of this copy's in
     // its place, so a read with no structured source tells the session (`legacyOmitted`).
     const theirs = holdsOlderRecord(stripped, entries);
-    return (await withAnswersContext(stripped, request, unsafeLegacy || theirs, true)) ?? stripped;
+    const along = { unsafeLegacy: older.unsafeLegacy || theirs, alongOlder: true };
+    return (await withAnswersContext(stripped, request, along)) ?? stripped;
   }
   const position = branchPosition(messages, entries);
   const previous = conversions.get(request.session);
@@ -1231,15 +1250,7 @@ async function withAnswersContext(
     return undefined;
   }
   const earlier = deciding.get(request.session);
-  const decision = decidedInTurn(
-    messages,
-    entries,
-    earlier,
-    previous,
-    request,
-    unsafeLegacy,
-    alongOlder
-  );
+  const decision = decidedInTurn(messages, entries, earlier, previous, request, older);
   deciding.set(
     request.session,
     decision.then(
@@ -1266,36 +1277,33 @@ async function decidedInTurn(
   earlier: Promise<void> | undefined,
   previous: Conversion | undefined,
   request: SessionAnswersRequest,
-  unsafeLegacy: boolean,
-  alongOlder: boolean
+  older: OlderCopies
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
   const compacting = previous === "cut" || request.compacting();
-  return decide(
-    messages,
-    () => request.branch() ?? entries,
-    read.value,
-    request,
-    compacting,
-    unsafeLegacy && !hasStructuredSource(read.value),
-    alongOlder
-  );
+  const branch = () => request.branch() ?? entries;
+  return decide(messages, branch, read.value, request, compacting, older);
 }
 
 /**
- * Recover a trailing list appended by an older extension copy. A matching raw local cache must
- * reproduce the entire rendered list before its identities can be filtered. A cache without any
- * targeted metadata retains main's legacy text/comparison behavior. With no matching cache, use
- * the ordinary ordered read and its existing deadline; this mixed-version case is the only
- * extra network-read path. The host logs which recovery ran. On every path the request is then
- * decided as one an older copy placed answers messages in (`decide`'s `alongOlder`): the older
- * copy's list, and every list it rebuilt from its own records, is taken off, and the request
- * carries this copy's records and its read as this copy alone would send them.
+ * `messages` for a request that ends with an answers message an older copy of this extension
+ * placed (`endsWithSessionAnswers`): that message is taken off, and the request is decided as one
+ * an older copy placed answers messages in (`decide`'s `older.alongOlder`), so every answers
+ * message that copy placed is taken off and the request carries this copy's records and its read
+ * as this copy alone would send them.
  *
- * Older callers without a cache reader keep the existing Stop re-read path. A failure line
- * names no message and needs no recovery. Its reason and failure-episode behavior remain the
- * legacy rule: a cached list's read line supplies its reason, a fresh list ends an episode.
+ * A list's structured source is taken only from a local raw cache of the same session and
+ * Dispatch URL whose re-render equals the whole list (`request.legacySnapshot`), and the host is
+ * told which path ran (`legacyFallback`). With that source, the list is the request's read: as
+ * its text alone where none of its items carries `targeted` and no Stop withdrew a message, and
+ * by its items otherwise. With none, this copy's own ordered read, under its deadline, decides
+ * the request, and the list is left out unless that read stands in for it (`unsafeLegacy`). A
+ * failure line names no message: it is the request's read, unless a Stop withdrew a message or
+ * the request carries a person's message as its new input, when this copy's own read decides the
+ * request. The failure a list's read line names is its read's reason
+ * (`sessionAnswersReadLineFailure`), and a list with no read line ends the session's failure
+ * episode.
  */
 async function placedLegacy(
   messages: readonly unknown[],
@@ -1309,10 +1317,10 @@ async function placedLegacy(
     typeof last === "object" && last !== null && "timestamp" in last && last.timestamp === 0;
   if (text === undefined || !added) return undefined;
   const clean = messages.slice(0, -1);
-  const reason = readLineFailure(text);
+  const reason = sessionAnswersReadLineFailure(text);
   const withdrawn = withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []);
   let snapshot: SessionAnswersSnapshot | undefined;
-  if (isList(text) && request.legacySnapshot !== undefined) {
+  if (isList(text)) {
     try {
       snapshot = await request.legacySnapshot(text, reason);
     } catch {
@@ -1320,13 +1328,11 @@ async function placedLegacy(
     }
     request.legacyFallback?.(snapshot === undefined ? "read" : "cache");
     if (snapshot === undefined) {
-      return (await withAnswersContext(clean, request, true, true)) ?? clean;
+      const unsafe = { unsafeLegacy: true, alongOlder: true };
+      return (await withAnswersContext(clean, request, unsafe)) ?? clean;
     }
-  } else if (
-    withdrawn.size > 0 ||
-    newInputMessages(clean, request.takes?.() ?? NO_TAKES).size > 0
-  ) {
-    return (await withAnswersContext(clean, request, unsafeLegacy || isList(text), true)) ?? clean;
+  } else if (withdrawn.size > 0 || newInputMessages(clean, request.takes()).size > 0) {
+    return (await withAnswersContext(clean, request, { unsafeLegacy, alongOlder: true })) ?? clean;
   }
   const recorded = conversions.get(request.session);
   const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
@@ -1342,5 +1348,6 @@ async function placedLegacy(
       ? { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }
       : {}),
   };
-  return decide(clean, () => request.branch() ?? [], carried, request, compacting, false, true);
+  const along = { unsafeLegacy: false, alongOlder: true };
+  return decide(clean, () => request.branch() ?? [], carried, request, compacting, along);
 }

@@ -8,6 +8,7 @@ import {
   renderSessionAnswers,
   sessionAnswersAfterTakes,
 } from "@legion/envoy-client/session-answers"
+import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -22,9 +23,21 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
+import { recordedTakes } from "./recorded-takes"
+
+// The cleanup reads each session's Dispatch state directory where the process's environment
+// names it, so the rows that run it name one of their own.
+restoreEnvironment(["DISPATCH_STATE_DIR"])
 
 const scratch = temporaryDirectories("taken-messages")
 const SESSION = "session-1"
+
+/** The environment that names `directory`'s Dispatch state, set for this process too. */
+function dispatchStateIn(directory: string): { readonly DISPATCH_STATE_DIR: string } {
+  const env = { DISPATCH_STATE_DIR: join(directory, "dispatch") }
+  process.env["DISPATCH_STATE_DIR"] = env.DISPATCH_STATE_DIR
+  return env
+}
 
 function message(id: string, at: string): SessionAnswer {
   return {
@@ -49,7 +62,7 @@ function read(items: readonly SessionAnswer[], now: number, asOf?: string) {
 
 test("takes use private, immutable files and encode both ids without path traversal", async () => {
   const directory = scratch()
-  expect(await readTakenMessages(directory, "missing")).toEqual(new Set())
+  expect(await readTakenMessages(directory, "missing", new Set(["absent"]))).toEqual(new Set())
   const take = { sessionId: "../a", messageId: "../m" }
   const recorded = recordTakenMessage(directory, take)
   // Published before the call returns, so a delivery settled right after it has its marker.
@@ -63,7 +76,7 @@ test("takes use private, immutable files and encode both ids without path traver
   expect(await readdir(markers)).toEqual(["..%2Fm.taken"])
   expect((await stat(markers)).mode & 0o777).toBe(0o700)
   expect((await stat(join(markers, "..%2Fm.taken"))).mode & 0o777).toBe(0o600)
-  expect(await readTakenMessages(directory, take.sessionId)).toEqual(new Set([take.messageId]))
+  expect(await recordedTakes(directory, take.sessionId)).toEqual(new Set([take.messageId]))
   await writeFile(join(markers, "broken.taken"), "not an empty marker")
   // A lookup by candidates reads only the listed markers: the broken one belongs to nobody listed.
   expect(
@@ -72,7 +85,6 @@ test("takes use private, immutable files and encode both ids without path traver
   await expect(readTakenMessages(directory, take.sessionId, new Set(["broken"]))).rejects.toThrow(
     "invalid take marker",
   )
-  await expect(readTakenMessages(directory, take.sessionId)).rejects.toThrow("invalid take marker")
 })
 
 test("two processes writing different ids overlap an old turns JSON rewrite without losing any take", async () => {
@@ -95,22 +107,22 @@ test("two processes writing different ids overlap an old turns JSON rewrite with
     await legacy.handle("handled-only#1")
     await legacy.delivered("legacy-row", "legacy")
     expect(await Promise.all(children.map((child) => child.exited))).toEqual([0, 0])
-    expect(await readTakenMessages(directory, SESSION)).toEqual(new Set(["one", "two"]))
+    expect(await recordedTakes(directory, SESSION)).toEqual(new Set(["one", "two"]))
     expect((await readUserTurnState(stateFile)).rows).toEqual([
       { row: "legacy-row", message_id: "legacy" },
     ])
-    const taken = await readTakenMessages(directory, SESSION)
+    const taken = await recordedTakes(directory, SESSION)
     const source = ["one", "two"].map((id) => message(id, new Date().toISOString()))
     expect(sessionAnswersAfterTakes(read(source, Date.now()), taken).snapshot.items).toEqual(source)
   } finally {
     for (const child of children) child.kill()
     await Promise.all(children.map((child) => child.exited))
   }
-}, 60_000)
+})
 
 test("old takes remain valid for fresh and cached cut lists until the entire session is untouched for 30 days", async () => {
   const directory = scratch()
-  const env = { DISPATCH_STATE_DIR: join(directory, "dispatch") }
+  const env = dispatchStateIn(directory)
   const dispatchState = sessionDirectory(env, SESSION)
   await mkdir(dispatchState, { recursive: true })
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -132,8 +144,8 @@ test("old takes remain valid for fresh and cached cut lists until the entire ses
     join(dispatchState, "answers-refresh.json"),
     JSON.stringify({ snapshot: { items } }),
   )
-  await pruneStaleSessionTurns(directory, env)
-  const taken = await readTakenMessages(directory, SESSION)
+  await pruneStaleSessionTurns(directory)
+  const taken = await recordedTakes(directory, SESSION)
   const fresh = read(items, cut, new Date(cut).toISOString())
   expect(sessionAnswersAfterTakes(fresh, taken).snapshot.items).toEqual(items)
   const cached = {
@@ -155,8 +167,8 @@ test("old takes remain valid for fresh and cached cut lists until the entire ses
   ]) {
     await utimes(file, expired, expired)
   }
-  await pruneStaleSessionTurns(directory, env)
-  expect(await readTakenMessages(directory, SESSION)).toEqual(new Set())
+  await pruneStaleSessionTurns(directory)
+  expect(await recordedTakes(directory, SESSION)).toEqual(new Set())
   expect((await readdir(dispatchState)).sort()).toEqual(["answers-refresh.json", "answers.json"])
   // A fresh response at an old cut is still possible after cleanup. Only the targeted item goes.
   expect(sessionAnswersAfterTakes(fresh, new Set()).snapshot.items).toEqual([unrelated])
@@ -174,7 +186,7 @@ for (const fresh of [
 ] as const) {
   test(`30-day cleanup keeps a session whose ${fresh} is current`, async () => {
     const directory = scratch()
-    const env = { DISPATCH_STATE_DIR: join(directory, "dispatch") }
+    const env = dispatchStateIn(directory)
     const dispatchState = sessionDirectory(env, SESSION)
     const turns = userTurnStateFile(directory, SESSION)
     await userTurnState(turns, await readUserTurnState(turns)).handle("handled#1")
@@ -206,7 +218,7 @@ for (const fresh of [
               : cache
     const now = new Date()
     await utimes(activity, now, fresh === "cached-read" ? old : now)
-    await pruneStaleSessionTurns(directory, env)
-    expect(await readTakenMessages(directory, SESSION)).toEqual(new Set(["taken"]))
+    await pruneStaleSessionTurns(directory)
+    expect(await recordedTakes(directory, SESSION)).toEqual(new Set(["taken"]))
   })
 }

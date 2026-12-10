@@ -1,15 +1,15 @@
-import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/envoy-notice";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import { messageKey } from "./context-message";
 import { customEntries } from "./custom-entries";
 
 /**
- * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct, a
- * session-targeted or a broadcast message, a person's command) a session took, as its own durable
- * record proves it, for the list of what people wrote that every model request carries
- * (`withSessionAnswers`, through `sessionAnswersAfterTakes`): the list holds such a message only
- * once the session took it, and never in a request that carries it as new input. The rule goes by
- * the message's Dispatch id, never by its words.
+ * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
+ * one sent to the session or to a role it holds, a broadcast copy, a person's command) a session
+ * took, as its own durable record proves it, for the list of what people wrote that every model
+ * request carries (`withSessionAnswers`, through `sessionAnswersAfterTakes`): the list holds such
+ * a message only once the session took it, and never in a request that carries it as new input.
+ * The rule goes by the message's Dispatch id, never by its words.
  *
  * The record is the session's entries (`sessionManager.getEntries`), on every branch of its tree:
  *
@@ -19,12 +19,13 @@ import { customEntries } from "./custom-entries";
  *   local command-report copies can be written before the final reply posts, so they prove no take;
  * - a take entry (`MESSAGE_TAKEN_ENTRY`) for a take whose conversation message names no Dispatch
  *   message: a `pi.sendUserMessage` turn, found by its text as the host wrote it, with that
- *   message's key; a BTW the session answered; a command whose final reply names no outcome.
+ *   message's key; a BTW the session answered; a command whose final reply names no outcome; and
+ *   a `/` command the host ran that printed nothing, so posted no reply.
  *
- * Only a message the host wrote, or a reply Dispatch took, counts: a handled attempt
- * (`HANDLED_ATTEMPT_ENTRY`), a claim, or a frame received is no take, since the host can drop what
- * it was handed. So a message an older build delivered is listed when its card or its typed turn
- * is in the session file, and left out when only its handled attempt is.
+ * Only a message the host wrote, a reply Dispatch took, or a command the host ran counts: a
+ * handled attempt (`HANDLED_ATTEMPT_ENTRY`), a claim, or a frame received is no take, since the
+ * host can drop what it was handed. So a message an older build delivered is listed when its card
+ * or its typed turn is in the session file, and left out when only its handled attempt is.
  */
 
 /** The custom type of the session entry (`pi.appendEntry`) that records a take whose conversation

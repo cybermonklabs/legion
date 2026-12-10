@@ -55,7 +55,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { readTakenMessages, recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -73,6 +73,7 @@ import {
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { recordedTakes } from "./recorded-takes"
 import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -2656,12 +2657,12 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
     const settled = written.catch(() => undefined)
     try {
       await reached.promise
-      expect(await readTakenMessages(stateDirectory, recipient)).toEqual(new Set())
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set())
       release.resolve()
       if (outcome === "failed") await expect(written).rejects.toThrow("host never took the card")
       else await written
       await Promise.all(writes)
-      expect(await readTakenMessages(stateDirectory, recipient)).toEqual(
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(
         new Set(outcome === "taken" ? [FIRST_SEND] : []),
       )
     } finally {

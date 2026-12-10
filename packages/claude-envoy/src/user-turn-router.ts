@@ -216,14 +216,34 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
   return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`
 }
 
+/** Posts the session's reply to a person's message with `post`, then records the take of that
+ *  message with `recordTake`: once the reply posted, or where Dispatch made it and gave no copy of
+ *  its answer (`DispatchWriteLandedError`), since that reply landed. A reply still running on
+ *  Dispatch (`writeStillRunning`), or one that may or may not have been posted, proves no take.
+ *  The post's error is rethrown for the caller to report. A command's final reply, a BTW's answer
+ *  and Codex's refusal of a command all record their take here. */
+export async function postThenRecordTake(
+  post: () => Promise<void>,
+  recordTake: () => void,
+): Promise<void> {
+  try {
+    await post()
+  } catch (error) {
+    if (error instanceof DispatchWriteLandedError) recordTake()
+    throw error
+  }
+  recordTake()
+}
+
 /** Answers a BTW on Dispatch with what `ask` makes of its body, and returns without waiting for
  *  it, so the frame is answered at once. A question `ask` could not answer, and an answer whose
  *  post Dispatch refused or that never reached it, is answered with the error that stopped it,
  *  and that error reply is all that is said of it. A reply Dispatch made and gave no copy of its
  *  answer for (`DispatchWriteLandedError`) answered the attempt. A reply still running on
- *  Dispatch may settle it later, so neither gets another error reply under a new key.
- *  Stderr gets a line (`btwAnswerWarning`) only where the last post made for the BTW ended in an
- *  error: that landed reply, or an error reply that failed too. Every host of this package
+ *  Dispatch may settle it later, so neither gets another error reply under a new key. The answer
+ *  records the take of the BTW (`taken`, through `postThenRecordTake`), and an error reply does
+ *  not. Stderr gets a line (`btwAnswerWarning`) only where the last post made for the BTW ended
+ *  in an error: that landed reply, or an error reply that failed too. Every host of this package
  *  answers a BTW through it (`./codex/codex-user-turns`). */
 export function answerBtw(
   delivery: DispatchDelivery,
@@ -243,19 +263,21 @@ export function answerBtw(
       await reply(delivery, { error: messageFor(error) })
       return
     }
+    // Only the answer's own post failing gets an error reply: a take record that throws after
+    // the answer posted or landed is said on stderr alone.
+    let answerPosted = false
     try {
-      await reply(delivery, { body })
+      await postThenRecordTake(
+        () => reply(delivery, { body }),
+        () => {
+          answerPosted = true
+          taken()
+        },
+      )
     } catch (error) {
-      if (error instanceof DispatchWriteLandedError) {
-        taken()
-        throw error
-      }
-      // A reply still running on Dispatch has not been posted yet: no take is recorded for it.
-      if (writeStillRunning(error)) throw error
+      if (answerPosted || writeStillRunning(error)) throw error
       await reply(delivery, { error: messageFor(error) })
-      return
     }
-    taken()
   })().catch((error: unknown) => {
     warn(btwAnswerWarning(delivery.id, error))
   })
@@ -558,24 +580,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  where Dispatch made it and gave no copy of its answer (`DispatchWriteLandedError`), and the
    *  error's message says what was made; may or may not have been posted, where
    *  `mayHaveBeenPosted` says an attempt may have reached Dispatch; and not posted otherwise,
-   *  which Dispatch refused or never received. */
+   *  which Dispatch refused or never received. A reply that ends the command, with `final`, records
+   *  the command's take as `postThenRecordTake` does. */
   const answer = async (
     delivery: DispatchDelivery,
     body: string | undefined,
-    acceptingSessionId?: string,
-    outcome?: DeliveryReplyArgs["command_outcome"],
-  ): Promise<boolean> => {
-    if (body === undefined) return false
-    try {
-      await post(
+    final?: {
+      readonly acceptingSessionId: string
+      readonly outcome?: DeliveryReplyArgs["command_outcome"] | undefined
+    },
+  ): Promise<void> => {
+    if (body === undefined) return
+    const outcome = final?.outcome
+    const posting = () =>
+      post(
         delivery,
         { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
-        acceptingSessionId,
+        final?.acceptingSessionId,
       )
-      return true
+    try {
+      await (final === undefined
+        ? posting()
+        : postThenRecordTake(posting, () =>
+            options.taken({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
+          ))
     } catch (error) {
       warn(replyWarning(delivery.id, error))
-      return error instanceof DispatchWriteLandedError
     }
   }
 
@@ -635,16 +665,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const value = body.slice(typed?.[0].length ?? 0).trim()
     const effort = name === "effort" ? pickedEffort(value) : undefined
     if (!session.connected()) {
-      if (
-        await answer(
-          delivery,
-          typedInputReply(body, { error: "this session has no link to Claude Code" }),
-          acceptingSessionId,
-          "refused",
-        )
-      ) {
-        options.taken({ sessionId: acceptingSessionId, messageId: delivery.id })
-      }
+      await answer(
+        delivery,
+        typedInputReply(body, { error: "this session has no link to Claude Code" }),
+        { acceptingSessionId, outcome: "refused" },
+      )
       return
     }
     let running = true
@@ -700,9 +725,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // A pick has run by now: the header shows its new value before the reply that names it
     // reaches the page.
     options.refreshSettings()
-    if (await answer(delivery, said, acceptingSessionId, outcome)) {
-      options.taken({ sessionId: acceptingSessionId, messageId: delivery.id })
-    }
+    await answer(delivery, said, { acceptingSessionId, outcome })
   }
 
   /** A BTW: one question of the model with the conversation as its context, answered on Dispatch.

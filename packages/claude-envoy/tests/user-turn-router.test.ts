@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, jest, setDefaultTimeout, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -26,8 +26,8 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
   MOD_ROUTE_REQUESTS,
@@ -46,7 +46,7 @@ import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { TmuxPaneInput } from "../src/session-title"
-import { readTakenMessages, recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
   commandPrintedNothing,
@@ -65,10 +65,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -599,7 +596,7 @@ for (const [name, body] of [
       expect(mod.madeOf("session.message")).toHaveLength(1)
       expect(mod.madeOf("command.run")).toEqual([])
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
-      expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -1678,15 +1675,14 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     })
     expect(session.state.messageOf("same-text-typed-at-terminal")).toBeUndefined()
     expect(answered).toBe(false)
-    expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
       { row: "exact-Claude-row", message_id: MESSAGE },
     ])
-    await waitFor(
-      async () => (await readTakenMessages(session.directory, SESSION)).has(MESSAGE),
-      "the recovered terminal take marker",
+    await until("the recovered terminal take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
     )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
@@ -2377,7 +2373,7 @@ for (const [body, mode] of [
       await session.state.idle()
       // The prompt API can resolve undefined before any row exists.
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
-      expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
       session.observe({
         kind: "append",
         uuid: `actual-${mode}`,
@@ -2389,9 +2385,8 @@ for (const [body, mode] of [
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([
         { row: `actual-${mode}`, message_id: MESSAGE },
       ])
-      await waitFor(
-        async () => (await readTakenMessages(session.directory, SESSION)).has(MESSAGE),
-        "the actual terminal row's marker",
+      await until("the actual terminal row's marker", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
       )
     } finally {
       await rm(session.directory, { recursive: true, force: true })
@@ -2416,15 +2411,14 @@ test("a pane take is recorded after the bridge took the step, under the original
   try {
     const delivery = session.router.route(frame(personSends("pane take")))
     await reached.promise
-    expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     recipient = "new-session"
     bridge.resolve("taken")
     await delivery
-    await waitFor(
-      async () => (await readTakenMessages(session.directory, SESSION)).has(MESSAGE),
-      "the pane take marker",
+    await until("the pane take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
     )
-    expect(await readTakenMessages(session.directory, recipient)).toEqual(new Set())
+    expect(await recordedTakes(session.directory, recipient)).toEqual(new Set())
   } finally {
     bridge.resolve("taken")
     await rm(session.directory, { recursive: true, force: true })
@@ -2446,7 +2440,7 @@ for (const result of ["withdrawn", "failed"] as const) {
       const delivery = session.router.route(frame(personSends("never taken")))
       if (result === "failed") await expect(delivery).rejects.toThrow("bridge disconnected")
       else expect(await delivery).toBe("withdrawn")
-      expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
     } finally {
       await rm(session.directory, { recursive: true, force: true })
@@ -2472,11 +2466,10 @@ for (const landed of [false, true]) {
     try {
       await session.router.route(frame(personSends("side question", { mode: "btw" })))
       await posting.promise
-      expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
       release.resolve()
-      await waitFor(
-        async () => (await readTakenMessages(session.directory, SESSION)).has(MESSAGE),
-        "the posted BTW take",
+      await until("the posted BTW take", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
       )
       expect(session.replies).toHaveLength(1)
     } finally {
@@ -2497,9 +2490,9 @@ test("a failed side question's posted error is not a take", async () => {
   })
   try {
     await session.router.route(frame(personSends("side question", { mode: "btw" })))
-    await waitFor(async () => session.replies.length === 1, "the side question's error")
+    await until("the side question's error", () => session.replies.length === 1)
     expect(session.replies[0]?.error).toContain("side question failed")
-    expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -2529,15 +2522,14 @@ test("a command still-running notice is not a take; only the posted final reply 
   try {
     await session.router.route(frame(personSends("/clear")))
     // The wait observes the real command-notice timer, not a guessed duration.
-    await waitFor(async () => session.replies.length === 1, "the still-running notice")
-    expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+    await until("the still-running notice", () => session.replies.length === 1)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     running.resolve()
     await postingFinal.promise
-    expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     finalReply.resolve()
-    await waitFor(
-      async () => (await readTakenMessages(session.directory, SESSION)).has(MESSAGE),
-      "the final command take",
+    await until("the final command take", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
     )
   } finally {
     running.resolve()
@@ -2563,12 +2555,11 @@ for (const posted of ["success", "landed", "failed"] as const) {
     try {
       await session.router.route(frame(personSends("/clear")))
       if (posted === "failed") {
-        await waitFor(async () => session.warnings.length === 1, "the failed final post")
-        expect(await readTakenMessages(session.directory, SESSION)).toEqual(new Set())
+        await until("the failed final post", () => session.warnings.length === 1)
+        expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
       } else {
-        await waitFor(
-          async () => (await readTakenMessages(session.directory, SESSION)).has(MESSAGE),
-          "the posted final reply's take",
+        await until("the posted final reply's take", async () =>
+          (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
         )
       }
       expect(session.replies[0]).not.toHaveProperty("command_outcome")

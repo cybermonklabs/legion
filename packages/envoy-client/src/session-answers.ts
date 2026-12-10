@@ -313,11 +313,30 @@ function listedCount(
   return inWindow.length + unsent;
 }
 
+/** How the line naming the read a cached list stands in for begins (`As read at <time>; this read
+ *  failed: <reason>`): the line `renderSessionAnswers` writes under the marker when it answers from
+ *  the cache, and only then. */
+export const SESSION_ANSWERS_READ_LINE_PREFIX = "As read at ";
+
+/** What the read line says between the time and the reason. */
+const READ_LINE_FAILED = "; this read failed: ";
+
 /** A list's first line, and for a cached list the line naming the read it stands in for. */
 function listHeader(options: RenderSessionAnswersOptions): string {
   return options.cached === undefined
     ? SESSION_ANSWERS_MARKER
-    : `${SESSION_ANSWERS_MARKER}\nAs read at ${options.cached.readAt}; this read failed: ${failureSentence(options.cached.reason)}`;
+    : `${SESSION_ANSWERS_MARKER}\n${SESSION_ANSWERS_READ_LINE_PREFIX}${options.cached.readAt}${READ_LINE_FAILED}${failureSentence(options.cached.reason)}`;
+}
+
+/** Why the read that produced the list `text` failed, as its read line says it
+ *  (`SESSION_ANSWERS_READ_LINE_PREFIX`): the sentence after `this read failed: `, as the renderer
+ *  wrote it, which renders the same line again. Undefined when `text` has no such line: a list
+ *  rendered from a read Dispatch answered, or the failure line. */
+export function sessionAnswersReadLineFailure(text: string): string | undefined {
+  const line = text.split("\n")[1];
+  if (line?.startsWith(SESSION_ANSWERS_READ_LINE_PREFIX) !== true) return undefined;
+  const at = line.indexOf(READ_LINE_FAILED);
+  return at < 0 ? undefined : line.slice(at + READ_LINE_FAILED.length);
 }
 
 /** A list's text: its header, each block, and the left-out line when `leftOut` counts any item. */
@@ -395,6 +414,21 @@ function failureSentence(reason: string): string {
 /** The line a request carries in place of the list when no list it could carry renders. */
 export function sessionAnswersFailureLine(reason: string): string {
   return `${FAILURE_MARKER}${reason.replace(/\s+/g, " ").trim()}); run \`dispatch answers\`.]`;
+}
+
+/** What a list a host rendered again without some of its items carries: `text`, the list it
+ *  renders, or, where it renders none, the failure line of a read that failed (`reason`), except
+ *  against a Dispatch with no answers route (`withoutCommand`), whose line would send the agent to
+ *  a command that cannot read it; undefined for a read that answered. */
+export function sessionAnswersTextOrFailure(
+  text: string | undefined,
+  reason: string | undefined,
+  options: Pick<RenderSessionAnswersOptions, "withoutCommand">
+): string | undefined {
+  if (text !== undefined) return text;
+  return reason === undefined || options.withoutCommand === true
+    ? undefined
+    : sessionAnswersFailureLine(reason);
 }
 
 /** Only an explicit cut answer can omit the list and count. Missing, unnamed members in a 200
@@ -685,68 +719,83 @@ const FINAL_COMMAND_OUTCOMES: Record<NonNullable<SessionAnswer["command_outcome"
   not_known: false,
 };
 
-const NO_MESSAGES: ReadonlySet<string> = new Set();
-
-/** Whether the session took the person's targeted message `item`: `taken`, the Dispatch messages
- *  the host's durable record proves it took, names it, or its command outcome is `ran`, `refused`
- *  or `not_sent`, which Dispatch records only from the session's final reply. A `not_known`
- *  outcome needs the id: a command the session has not answered yet reads `not_known` too. */
-export function sessionAnswerTaken(item: SessionAnswer, taken: ReadonlySet<string>): boolean {
+/** Whether `item`'s command outcome shows that the person's command ended: `ran`, `refused` or
+ *  `not_sent`, which Dispatch records only from the session's final reply. A `not_known` outcome,
+ *  and an item with none, shows nothing: a command the session has not answered yet reads
+ *  `not_known` too. */
+export function hasFinalCommandOutcome(item: SessionAnswer): boolean {
   return (
-    taken.has(item.id) ||
-    (item.command_outcome !== undefined && FINAL_COMMAND_OUTCOMES[item.command_outcome] === true)
+    item.command_outcome !== undefined && FINAL_COMMAND_OUTCOMES[item.command_outcome] === true
   );
 }
 
+/** Whether the session took the person's targeted message `item`: `taken`, the Dispatch messages
+ *  the host's durable record proves it took, names it, or its item shows that its command ended
+ *  (`hasFinalCommandOutcome`). A `not_known` outcome needs the id. */
+export function sessionAnswerTaken(item: SessionAnswer, taken: ReadonlySet<string>): boolean {
+  return taken.has(item.id) || hasFinalCommandOutcome(item);
+}
+
+/** What a request knows of the people's targeted messages: `taken`, those the host's durable
+ *  record proves the session took, and `newInput`, those the request carries as its new input,
+ *  after its last reply (none where the host carries the list with no conversation behind it, as
+ *  a hook does). */
+export interface SessionAnswersTakes {
+  readonly taken: ReadonlySet<string>;
+  readonly newInput?: ReadonlySet<string> | undefined;
+}
+
+/** Whether a list holds back the person's targeted message `item`: the request carries it as its
+ *  new input, however it was taken, or the session has not taken it (`sessionAnswerTaken`). The
+ *  one rule every host's list follows (`sessionAnswersAfterTakes`). */
+export function sessionAnswerHeld(item: SessionAnswer, takes: SessionAnswersTakes): boolean {
+  return takes.newInput?.has(item.id) === true || !sessionAnswerTaken(item, takes.taken);
+}
+
 /** The message items `snapshot`'s list printed (its `shown`, so never one the cap or the window
- *  left out) that Dispatch marks targeted, or that `targeted` names: the items a take decides
- *  (`sessionAnswersAfterTakes`), in the snapshot's order. */
-export function sessionAnswersPrintedTargeted(
-  snapshot: SessionAnswersSnapshot,
-  targeted: ReadonlySet<string> = NO_MESSAGES
-): SessionAnswer[] {
+ *  left out) that Dispatch marks targeted: the items a take decides (`sessionAnswersAfterTakes`),
+ *  in the snapshot's order. */
+export function sessionAnswersPrintedTargeted(snapshot: SessionAnswersSnapshot): SessionAnswer[] {
   const printed = new Set(
     snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
   );
   return snapshot.items.filter(
-    (item) =>
-      item.kind === "message" &&
-      printed.has(item.id) &&
-      (item.targeted === true || targeted.has(item.id))
+    (item) => item.kind === "message" && printed.has(item.id) && item.targeted === true
   );
 }
 
 /**
- * `read` without each message item its list prints that Dispatch marks `targeted` (a direct, a
- * session-targeted or a broadcast message) and the session has not taken into its conversation
- * (`sessionAnswerTaken`), or that the request carries as its new input: the model reads a
- * person's targeted message in the list only once the session took it, and never beside the turn
- * or card that takes it. `newInput` names the Dispatch messages the request carries after its
- * last reply: such a message is left out however it was taken. An item with no `targeted: true`
- * (every item an older Dispatch sends, an untargeted issue message, a comment, an answer) is
- * never left out, and the read goes on as it is.
+ * `read` without each message item its list prints that Dispatch marks `targeted` (one the
+ * session's own delivery reached: a direct message, one sent to the session or to a role it
+ * holds, a broadcast copy) and that the list holds back (`sessionAnswerHeld`):
+ * the session has not taken it into its conversation, or the request carries it as its new
+ * input. The model reads a person's targeted message in the list only once the session took it,
+ * and never beside the turn or card that takes it. `newInput` names the Dispatch messages the
+ * request carries after its last reply: such a message is left out however it was taken. An item
+ * with no `targeted: true` (every item an older Dispatch sends, an untargeted issue message, a
+ * comment, an answer) is never left out, and the read goes on as it is.
  *
  * The list keeps its cut: each item it printed and left in prints with the same bytes, under the
  * same header and window, and the left-out line counts the same items, so no item the character
  * cap left out takes the place of one left out here. An item the cap left out is never left out
  * here either, since the list shows none of its words. `words` and `since` are the remaining
  * items' (`sessionAnswersWindow`), so the request after the take, whose read is otherwise the
- * same, shows the change. When no item is left to print and the cap left none out, a read that
- * failed (`reason`) gives the failure line, except against a Dispatch with no answers route
- * (`withoutCommand`), whose line would send the agent to a command that cannot read it; any other
- * read gives no text. `read` itself, the same object, when it has no snapshot or prints no item
- * to leave out. Each host filters the list it carries through this, so the rule is one rule.
+ * same, shows the change. When no item is left to print and the cap left none out, the read
+ * carries what `sessionAnswersTextOrFailure` gives for no list. `read` itself, the same object,
+ * when it has no snapshot or prints no item to leave out. Each host filters the list it carries
+ * through this, so the rule is one rule.
  */
 export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   taken: ReadonlySet<string>,
-  newInput: ReadonlySet<string> = NO_MESSAGES
+  newInput?: ReadonlySet<string>
 ): Read {
   const snapshot = read.snapshot;
   if (snapshot === undefined) return read;
+  const takes: SessionAnswersTakes = { taken, newInput };
   const held = new Set<string>();
   for (const item of sessionAnswersPrintedTargeted(snapshot)) {
-    if (newInput.has(item.id) || !sessionAnswerTaken(item, taken)) held.add(item.id);
+    if (sessionAnswerHeld(item, takes)) held.add(item.id);
   }
   if (held.size === 0) return read;
   const isHeld = (identity: SessionAnswerIdentity): boolean =>
@@ -771,11 +820,7 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
       : listText(listHeader(options), blocks, leftOut, options.withoutCommand !== true);
   return {
     ...read,
-    text:
-      text ??
-      (read.reason === undefined || options.withoutCommand === true
-        ? undefined
-        : sessionAnswersFailureLine(read.reason)),
+    text: sessionAnswersTextOrFailure(text, read.reason, options),
     ...sessionAnswersWindow(items, options.now),
     snapshot: {
       items,

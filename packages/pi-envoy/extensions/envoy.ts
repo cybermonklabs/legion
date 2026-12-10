@@ -304,6 +304,7 @@ import {
   ANSWERS_SENT_ENTRY,
   type CarriedAnswers,
   carriedAnswers,
+  LEGACY_OMISSIONS,
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
@@ -1918,13 +1919,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // `messageId` (`MESSAGE_TAKEN_ENTRY`) where no message of its conversation names that message:
   // a `pi.sendUserMessage` turn (`message`, whose key the record keeps, so a request that carries
   // the turn as new input is known as one after a resume too), a BTW whose answer Dispatch took,
-  // or a command whose final reply Dispatch took naming no outcome. A card's `details` and a typed
-  // turn's tag name their message themselves, and are the record of their take. The list of what
-  // people wrote holds a targeted message only once the session's file proves its take
-  // (`withSessionAnswers`). The entry goes only to the transcript of `session`, the session the
-  // message was delivered to, while the host and this instance are both on it
-  // (`transcriptSessionID`): a take that lands while the host is on another session is not
-  // recorded, and the log says so; that session's list then leaves the message out.
+  // a command whose final reply Dispatch took naming no outcome, or a `/` command the host ran that
+  // printed nothing, which posts no reply. A card's `details` and a typed turn's tag name their
+  // message themselves, and are the record of their take. The list of what people wrote holds a
+  // targeted message only once the session's file proves its take (`withSessionAnswers`). The entry
+  // goes only to the transcript of `session`, the session the message was delivered to, while the
+  // host and this instance are both on it (`transcriptSessionID`): a take that lands while the host
+  // is on another session is not recorded, and the log says so; that session's list then leaves the
+  // message out.
   const recordTake = (session: string, messageId: string, message?: unknown): void => {
     if (transcriptSessionID() !== session) {
       logger.warn(
@@ -2474,7 +2476,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            return typedInputAnswer(turn, result);
+            const answer = typedInputAnswer(turn, result);
+            // A `/` command the host ran that printed nothing has no reply to post, and reads
+            // `not known` in the list, as a command not answered yet does: the host's answer that
+            // it handled the command is the command's end, so the session records the take now.
+            if (
+              answer === undefined &&
+              result.handled === "command" &&
+              slashCommandFrom(turn.body) !== undefined
+            ) {
+              recordTake(replySessionID, turn.messageId);
+            }
+            return answer;
           },
           (error: unknown) => {
             if (input?.cancellation.signal.aborted) return undefined;
@@ -7246,9 +7259,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ),
         legacyOmitted: (cause) =>
           logger.warn(
-            cause === "stop"
-              ? "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line."
-              : "envoy: an older answers list could not be rebuilt without a person's targeted Dispatch message this session has not taken. This request omits only that list and keeps the current list, the omission notice or the failure line.",
+            `envoy: ${LEGACY_OMISSIONS[cause].log}. This request omits only that list and keeps the current list, the omission notice or the failure line.`,
             { sessionID: id }
           ),
         // The answers message this request appends goes into the session file as it is sent, so

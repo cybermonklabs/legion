@@ -85,13 +85,15 @@ message from Dispatch's Agents page as that person's own turn.
   `not_known` needs a local take recorded after the final reply.
   These takes use immutable empty files at
   `turns/<encoded-session>.taken/<encoded-message>.taken`, with 0700 directories and 0600 files,
-  under `CLAUDE_PLUGIN_DATA` (Codex uses `PLUGIN_DATA`, then `CLAUDE_PLUGIN_DATA`).
+  under `CLAUDE_PLUGIN_DATA` (Codex uses `PLUGIN_DATA`, then `CLAUDE_PLUGIN_DATA` where
+  `PLUGIN_DATA` is unset or blank), which every reader and writer resolves one way.
   Independent hook and server writers cannot overwrite each other's ids or the turns JSON.
   A marker is on disk when its writer's call returns, so nothing answered after a take precedes it.
   The hook looks up only the markers of listed targeted messages without a final command outcome.
   A detached refresher from an earlier release kept no structured list: the hook carries its list
-  only where this session's local cache re-renders that whole list exactly, and otherwise reads
-  the cached list with no network call and a reason saying why.
+  only where this session's local cache re-renders that whole list exactly, its read line's
+  failure included, and otherwise reads the cached list with no network call and a reason saying
+  why.
   The hook reads legacy terminal rows on every invocation; handled attempts and Codex inbox
   renames prove no take.
   Missing files mean no takes; an unset directory or malformed or unreadable state is logged,

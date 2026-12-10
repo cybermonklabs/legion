@@ -15,7 +15,9 @@ import { until } from "@legion/test-fixtures/wait"
 import {
   exerciseRealTakeRetention,
   expectReference,
+  HELD_ROLE,
   heldRelay,
+  ISSUE,
   messageItem,
   newestReference,
   pathPresent,
@@ -28,6 +30,7 @@ import {
   referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
+import { recordedTakes } from "./recorded-takes"
 
 // What people wrote to a session, on the real Claude Code (hooks/session-hook.ts
 // `answers`): Claude Code keeps a hook's additionalContext where only the requests it
@@ -906,6 +909,93 @@ describe("over NATS", () => {
     },
   )
 
+  // A person's Send to a role the session holds, on an issue: Dispatch lists it from its delivery
+  // to the session on, and the session takes it only as a card, since a message on an issue is no
+  // turn of the user's own, so Dispatch is asked to accept nothing for it. A SubagentStart while its
+  // frame is held leaves it out; the card's take, its marker once the mod confirms the card's row,
+  // brings it into a later SubagentStart list. With a recording, the recorded Send to the
+  // session's role on the issue.
+  test.skipIf(skipped)(
+    "real references: a NATS Send to the session's role, taken as a card, stays out of a SubagentStart list until its take and reaches a later one",
+    async () => {
+      const began = performance.now()
+      const setup = await realSetUp()
+      const keep = preservedItems(setup.session)
+      setup.routes.items = keep
+      const host = streamSession(setup, ["--session-id", setup.session])
+      await host.turn("Establish the role's holder.")
+      await modConnected(setup)
+      const recorded = recordedReferenceScenario(setup.session)
+      const role = recorded?.roleSend ?? personMessage("ROLE-SEND")
+      const items = recorded?.items ?? [
+        messageItem(setup.session, role, { targeted: true, issue: true }),
+        ...keep,
+      ]
+      setup.routes.items = items
+      setup.routes.total = recorded?.total
+      setup.routes.since = recorded?.since
+      const beforeExcluded = recorded?.pending ?? new Set([role.id])
+      const afterExcluded = new Set(beforeExcluded)
+      afterExcluded.delete(role.id)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const roleFrame = relay.hold(
+        role,
+        "steer",
+        recorded?.roleIssue ?? ISSUE.key,
+        `role:${HELD_ROLE}`,
+      )
+      const before = await startSubagent(setup, host, "BEFORE-ROLE-CARD")
+      expect(relay.released).toEqual([])
+      const held = Promise.withResolvers<readonly Block[]>()
+      cleanup.push(async () => {
+        held.resolve([{ type: "text", text: "Case ended." }])
+      })
+      setup.standin.respond = (request) =>
+        carries(request, "Role card barrier.") ? held.promise : [{ type: "text", text: "Noted." }]
+      const turn = host.turn("Role card barrier.")
+      await until("the role card barrier's provider payload", () =>
+        setup.standin.messages.find((request) => carries(request, "Role card barrier.")),
+      )
+      await roleFrame.release()
+      await until("the role card's take marker", async () =>
+        (await recordedTakes(setup.pluginData, setup.session)).has(role.id),
+      )
+      held.resolve([{ type: "text", text: "Read the role's card." }])
+      const transcript = await transcriptOf(setup)
+      await claudeUserTake(transcript, role.body)
+      await turn
+      setup.standin.respond = undefined
+      const after = await startSubagent(setup, host, "AFTER-ROLE-CARD")
+      expect(providerTexts(after.body).join("\n")).toContain(role.body)
+      expectReference(
+        after.body,
+        items,
+        afterExcluded,
+        `SubagentStart provider request ${after.index}, after the role card's take`,
+        { total: setup.routes.total ?? items.length },
+      )
+      // The card is the take: nothing asked Dispatch to accept the role's Send as a turn.
+      expect(
+        setup.routes.requests.filter((request) =>
+          request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+        ),
+        "an accept of the role's Send as the user's own turn",
+      ).toEqual([])
+      await host.end()
+      console.log(
+        `Claude role Send ${role.id} to role:${HELD_ROLE}: SubagentStart ${before.index} with its frame held; card take marker; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+      // Deliberately last: a leak before the take must not stop the real take being exercised.
+      expectReference(
+        before.body,
+        items,
+        beforeExcluded,
+        `SubagentStart provider request ${before.index}, the role's frame held`,
+        { total: setup.routes.total ?? items.length },
+      )
+    },
+  )
+
   test.skipIf(skipped || bridgeBinary === undefined)(
     `real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list${bridgeBinary === undefined ? " [requires LEGION_TEST_LEGION]" : ""}`,
     async () => {
@@ -1244,8 +1334,8 @@ describe("over NATS", () => {
         `released Claude metadata-absent request ${absent.index}`,
         { total: setup.routes.total ?? items.length },
       )
-      // Step (2) of c-targeted-field: the released reader renders the head route's response as it
-      // renders the response at main for the same rows.
+      // A reader released before the field renders the head route's response as it renders the
+      // response at main for the same rows.
       expect(newestReference(absent.body), "released Claude: the response at main's list").toBe(
         newestReference(flagged.body),
       )

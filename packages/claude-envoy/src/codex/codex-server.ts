@@ -46,7 +46,7 @@ import {
   sessionAdmission,
 } from "../channel-connection"
 import type { ChannelConnection } from "../channel-topics"
-import { configuredValue } from "../claude-session"
+import { configuredValue, pluginDataDirectory } from "../claude-session"
 import {
   type ChannelSession,
   type ChannelToolRuntime,
@@ -564,12 +564,12 @@ export function runDispatchCommand(
   })
 }
 
-/** The plugin's state directory: the one Codex hands its hooks, worked out from where it
- *  installed the plugin, else a directory of the plugin's own under the person's state home. */
+/** The plugin's state directory: the one Codex names (`pluginDataDirectory`), else the one it
+ *  hands its hooks, worked out from where it installed the plugin, else a directory of the
+ *  plugin's own under the person's state home. */
 function stateDirectoryFor(pluginRoot: string): string {
   return (
-    configuredValue(process.env["PLUGIN_DATA"]) ??
-    configuredValue(process.env["CLAUDE_PLUGIN_DATA"]) ??
+    pluginDataDirectory(process.env, "codex") ??
     codexPluginDataDirectory(pluginRoot) ??
     join(
       configuredValue(process.env["XDG_STATE_HOME"]) ?? join(homedir(), ".local", "state"),

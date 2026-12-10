@@ -313,7 +313,7 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	command("a command still running, its notice posted", "/cost", "not_known", map[string]any{
 		"body": "/cost is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.",
 	}, http.StatusCreated)
-	command("a command accepted with no reply", "/compact", "not_known", nil, 0)
+	command("a command accepted with no reply", "/silent", "not_known", nil, 0)
 	storeOnly.Store(true)
 	stored := direct("/usage")
 	storeOnly.Store(false)

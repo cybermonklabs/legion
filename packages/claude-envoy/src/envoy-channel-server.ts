@@ -136,7 +136,12 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
-import { claudeProjectDirectory, claudeSessionId, configuredValue } from "./claude-session"
+import {
+  claudeProjectDirectory,
+  claudeSessionId,
+  configuredValue,
+  pluginDataDirectory,
+} from "./claude-session"
 import {
   bridgeSupportsStop,
   type ClaudeStop,
@@ -3350,7 +3355,7 @@ function refuseClaimWhileStopping(session: ChannelSession, role: string): void {
 }
 
 function pluginStateDirectory(): string {
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   if (pluginData === undefined) {
     throw new Error(
       "CLAUDE_PLUGIN_DATA is required to preserve an Envoy role across channel server restarts",
@@ -3403,7 +3408,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // `CLAUDE_PLUGIN_DATA` is read here, rather than through `pluginStateDirectory` below, because
   // that throws when it is unset and runs only after the Envoy-off return: a session with Envoy
   // off and no plugin data must still serve.
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   const title = await sessionTitle(
     {
       ENVOY_SESSION_TITLE: process.env["ENVOY_SESSION_TITLE"],

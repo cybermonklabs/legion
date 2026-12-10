@@ -921,7 +921,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	cases["a command still running, its notice posted"] = targetedCase{ID: command("/cost", map[string]any{
 		"body": waitingForCost,
 	}, http.StatusCreated), Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
-	cases["a command accepted with no reply"] = targetedCase{ID: command("/compact", nil, 0), Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
+	cases["a command accepted with no reply"] = targetedCase{ID: command("/silent", nil, 0), Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
 	storeOnly.Store(true)
 	stored := direct("/usage", "steer")
 	storeOnly.Store(false)

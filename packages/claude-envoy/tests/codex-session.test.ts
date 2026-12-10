@@ -50,9 +50,10 @@ import {
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
-import { readTakenMessages, recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage } from "../src/taken-messages"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
+import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 
 const directory = temporaryDirectory("codex-session")
@@ -835,19 +836,18 @@ describe("the Codex router of a person's messages", () => {
         try {
           await session.router.route(frame(mode === "command" ? "steer" : "btw", "question"))
           await reached.promise
-          expect(await readTakenMessages(session.takeDirectory, "s1")).toEqual(new Set())
+          expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
           live = "s2"
           release.resolve()
           if (posted === "failed") {
-            await waitFor(async () => session.warnings.length === 1, "the failed Codex reply")
-            expect(await readTakenMessages(session.takeDirectory, "s1")).toEqual(new Set())
+            await until("the failed Codex reply", () => session.warnings.length === 1)
+            expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
           } else {
-            await waitFor(
-              async () => (await readTakenMessages(session.takeDirectory, "s1")).has(MESSAGE),
-              "the posted Codex reply take",
+            await until("the posted Codex reply take", async () =>
+              (await recordedTakes(session.takeDirectory, "s1")).has(MESSAGE),
             )
           }
-          expect(await readTakenMessages(session.takeDirectory, "s2")).toEqual(new Set())
+          expect(await recordedTakes(session.takeDirectory, "s2")).toEqual(new Set())
           expect(session.replySessions.every((id) => id === "s1")).toBe(true)
         } finally {
           release.resolve()
@@ -862,8 +862,8 @@ describe("the Codex router of a person's messages", () => {
       askThrows: new Error("side turn failed"),
     })
     await session.router.route(frame("btw", "question"))
-    await waitFor(async () => session.replies.length === 1, "the Codex side-turn error reply")
-    expect(await readTakenMessages(session.takeDirectory, "s1")).toEqual(new Set())
+    await until("the Codex side-turn error reply", () => session.replies.length === 1)
+    expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
   })
 })
 

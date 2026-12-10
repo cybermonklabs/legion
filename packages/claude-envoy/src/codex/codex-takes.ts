@@ -98,7 +98,6 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
 
   return {
     restore,
-    expect,
     async queue(
       command: CodexCommand,
       thread: string,

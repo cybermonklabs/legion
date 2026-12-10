@@ -41,6 +41,9 @@ export interface PersonMessage {
 }
 export const ISSUE = { key: "REF-1", title: "Preserve the reference list" }
 export const HOUR = 3_600_000
+/** The role the session holds that a person's Send to a role names (`role:<name>`): the one the
+ *  route's database-backed check makes its session the holder of. */
+export const HELD_ROLE = "reviewer"
 
 /** The remote runner keeps these complete payloads beside stdout, including on a red control. */
 export function recordReferenceEvidence(host: string, event: Readonly<Record<string, unknown>>) {
@@ -61,6 +64,9 @@ export interface RecordedReferenceScenario {
   readonly send: PersonMessage
   readonly card: PersonMessage
   readonly cardIssue: string
+  /** The person's Send to a role the session holds, on an issue, and that issue's key. */
+  readonly roleSend: PersonMessage
+  readonly roleIssue: string
   readonly pending: ReadonlySet<string>
 }
 
@@ -114,6 +120,9 @@ export function recordedReferenceScenario(session: string): RecordedReferenceSce
   const issue = named("a message on the routed issue sent to the session")
   const cardIssue = issue.owner?.issue?.key
   if (cardIssue === undefined) throw new Error("recorded issue-message fixture has no issue owner")
+  const role = named("a Send to the session's role on the issue")
+  const roleIssue = role.owner?.issue?.key
+  if (roleIssue === undefined) throw new Error("recorded role-Send fixture has no issue owner")
   const mainFile = process.env["LEGION_TEST_REFERENCE_MAIN_RESPONSE"]
   const mainItems =
     mainFile === undefined
@@ -144,6 +153,8 @@ export function recordedReferenceScenario(session: string): RecordedReferenceSce
     send: { id: direct.id, body: direct.text },
     card: { id: issue.id, body: issue.text },
     cardIssue,
+    roleSend: { id: role.id, body: role.text },
+    roleIssue,
     pending,
   }
 }
@@ -281,8 +292,8 @@ export function expectReference(
   const baseline = renderSessionAnswers(items, renderOptions)
   let expected = baseline.text
   if (expected === undefined) throw new Error(`${label}: main's expected list is empty`)
-  // Subtract only blocks main printed. Re-rendering the remaining source could promote an
-  // older item across main's cap and change its left-out line, neither of which R1 permits.
+  // Subtract only blocks main printed. Re-rendering the remaining source could promote an older
+  // item across main's cap and change its left-out line, neither of which the take rule permits.
   for (const identity of baseline.shown) {
     if (identity.kind !== "message" || !excluded.has(identity.id)) continue
     const item = items.find((item) => item.kind === identity.kind && item.id === identity.id)
@@ -435,11 +446,14 @@ export function referenceRoutes(
   return state
 }
 
+/** A person's message delivered to `session`, as Dispatch's delivery frame carries it: targeted at
+ *  the session, unless `target` names another party, such as a role it holds (`role:<name>`). */
 export function dispatchEnvelope(
   session: string,
   message: PersonMessage,
   mode: "steer" | "aside" | "btw" = "steer",
   issue: boolean | string = false,
+  target = `session:${session}`,
 ): string {
   const actor = { id: "alice", kind: "user" }
   const issueKey = typeof issue === "string" ? issue : issue ? ISSUE.key : null
@@ -460,7 +474,7 @@ export function dispatchEnvelope(
           id: message.id,
           in_reply_to: null,
           issue_key: issueKey,
-          target: `session:${session}`,
+          target,
         },
       },
       delivery: { attempt: 1, mode },
@@ -515,8 +529,9 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
       message: PersonMessage,
       mode: "steer" | "aside" | "btw" = "steer",
       issue: boolean | string = false,
+      target?: string,
     ) {
-      const payload = codec.encode(dispatchEnvelope(session, message, mode, issue))
+      const payload = codec.encode(dispatchEnvelope(session, message, mode, issue, target))
       return {
         async release() {
           released.push(message.id)

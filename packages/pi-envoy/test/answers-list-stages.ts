@@ -242,9 +242,9 @@ type RecordedCases = Readonly<
   >
 >;
 
-/** What the head's real answers route answered for the rows of its database-backed check
- *  (c-targeted-field): its response, its case map, and the route's response at main for the
- *  same rows where that was recorded too. */
+/** What the head's real answers route answered for the rows of its database-backed check: its
+ *  response, its case map, and the route's response at main for the same rows where that was
+ *  recorded too. */
 export interface RecordedAnswers {
   readonly head: RouteResponse;
   readonly main: RouteResponse | undefined;
@@ -686,6 +686,28 @@ export function mainRecordsExtension(): string {
         { deliverAs: "steer", triggerTurn: true }
       )
     ).catch((error) => console.error(error));
+  });
+}
+`;
+}
+
+/** The command `silentCommandExtension` registers, as a person's Send names it. */
+export const SILENT_COMMAND = "/silent";
+
+/**
+ * An Oh My Pi extension that registers `/silent`, a command that prints nothing: its handler only
+ * appends the line `ran` to `ranFile`, which a case reads as the proof that the host ran it, and
+ * returns, so the host answers the typed input of it as a command it handled with no output.
+ */
+export function silentCommandExtension(ranFile: string): string {
+  return `import { appendFileSync } from "node:fs";
+
+export default function silentCommand(pi) {
+  pi.registerCommand(${JSON.stringify(SILENT_COMMAND.slice(1))}, {
+    description: "Run, and print nothing",
+    handler: async () => {
+      appendFileSync(${JSON.stringify(ranFile)}, "ran\\n");
+    },
   });
 }
 `;

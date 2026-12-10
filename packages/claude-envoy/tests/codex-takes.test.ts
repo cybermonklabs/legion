@@ -3,18 +3,18 @@ import { existsSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { fitArgument } from "../src/codex/codex-cli"
+import { until } from "@legion/test-fixtures/wait"
+import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import { codexTakes } from "../src/codex/codex-takes"
 import { followTranscript, transcriptEvents } from "../src/codex/codex-transcript"
 import {
   queuedTakesDirectory,
-  readTakenMessages,
   takenMarkerName,
   takenMessagesDirectory,
 } from "../src/taken-messages"
-import { waitFor } from "./channel-session-harness"
+import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
@@ -35,42 +35,73 @@ function user(id: string, text: string) {
   return transcriptEvents(userLine(id, text))
 }
 
+/** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
+ *  the message, which writes no transcript row, and keeps the `--message=` argument it was handed,
+ *  which `argument` reads back. */
+async function storingCodex(
+  directory: string,
+): Promise<{ readonly command: CodexCommand; readonly argument: () => Promise<string> }> {
+  const binary = join(directory, "codex")
+  const kept = join(directory, "queued-argument")
+  await writeFile(
+    binary,
+    `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+const word = process.argv.find((each) => each.startsWith('--message='));
+writeFileSync(${JSON.stringify(kept)}, word.slice('--message='.length));
+`,
+    { mode: 0o700 },
+  )
+  return {
+    command: { executable: binary, codexHome: directory, env: {} },
+    argument: () => readFile(kept, "utf8"),
+  }
+}
+
 test("queue receipts stay absent; each transcript user event restores exactly one identical message, including after restart", async () => {
   const directory = scratch()
   const warnings: string[] = []
+  // Ten bytes of transcript before the queue: a row that can take a queued message starts at
+  // byte 10 or after.
+  const journal = join(directory, "rollout.jsonl")
+  await writeFile(journal, "0123456789")
+  const { command } = await storingCodex(directory)
   const before = codexTakes(directory, (text) => warnings.push(text))
-  before.expect("thread", "identical body", { sessionId: "recipient", messageId: "first" }, 10)
-  before.expect("thread", "identical body", { sessionId: "recipient", messageId: "second" }, 10)
+  for (const messageId of ["first", "second"]) {
+    await before.queue(
+      command,
+      "thread",
+      { content: "identical body", take: { sessionId: "recipient", messageId } },
+      journal,
+    )
+  }
   for (const event of user("historical-identical", "identical body"))
     before.observe("thread", event, 0)
-  expect(await readTakenMessages(directory, "recipient")).toEqual(new Set())
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
   const firstEvent = user("user-1", "identical body")
   for (const event of firstEvent) before.observe("thread", event, 10)
-  await waitFor(
-    async () => (await readTakenMessages(directory, "recipient")).has("first"),
-    "the first transcript take",
+  await until("the first transcript take", async () =>
+    (await recordedTakes(directory, "recipient")).has("first"),
   )
-  expect(await readTakenMessages(directory, "recipient")).toEqual(new Set(["first"]))
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
   // Model a crash after the journal take but before its marker survived.
   await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
   const after = codexTakes(directory, (text) => warnings.push(text))
   await after.restore("thread")
   // Loading pending attribution itself is no take. Replaying the first event must not take second.
-  expect(await readTakenMessages(directory, "recipient")).toEqual(new Set())
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
   for (const event of user("historical-identical", "identical body"))
     after.observe("thread", event, 0)
   for (const event of firstEvent) after.observe("thread", event, 10)
   for (const event of firstEvent) after.observe("thread", event, 10)
-  await waitFor(
-    async () => (await readTakenMessages(directory, "recipient")).has("first"),
-    "the reconciled first take after restart",
+  await until("the reconciled first take after restart", async () =>
+    (await recordedTakes(directory, "recipient")).has("first"),
   )
   await after.restore("thread")
-  expect(await readTakenMessages(directory, "recipient")).toEqual(new Set(["first"]))
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
   for (const event of user("user-2", "identical body")) after.observe("thread", event, 20)
-  await waitFor(
-    async () => (await readTakenMessages(directory, "recipient")).has("second"),
-    "the second transcript take",
+  await until("the second transcript take", async () =>
+    (await recordedTakes(directory, "recipient")).has("second"),
   )
   expect(warnings).toEqual([])
 })
@@ -80,30 +111,33 @@ test("a fitted long queue matches its real transcript argument and keeps the ori
   const takes = codexTakes(directory, (warning) => {
     throw new Error(warning)
   })
+  const journal = join(directory, "rollout.jsonl")
+  await writeFile(journal, "")
+  const { command, argument } = await storingCodex(directory)
   const original = "long message ".repeat(10_000)
-  const fitted = fitArgument(original, join(directory, "long"))
-  expect(fitted).not.toBe(original)
-  takes.expect(
+  await takes.queue(
+    command,
     "thread-after-new",
-    fitted,
-    { sessionId: "original-recipient", messageId: "long" },
-    0,
+    { content: original, take: { sessionId: "original-recipient", messageId: "long" } },
+    journal,
   )
+  const fitted = await argument()
+  expect(fitted).not.toBe(original)
+  expect(fitted).toContain("the whole of it is in")
   for (const event of user("wrong-thread", fitted)) takes.observe("thread-before-new", event, 0)
   for (const event of user("unfitted", original)) takes.observe("thread-after-new", event, 0)
-  expect(await readTakenMessages(directory, "original-recipient")).toEqual(new Set())
+  expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set())
   const restored = codexTakes(directory, (warning) => {
     throw new Error(warning)
   })
   await restored.restore("thread-after-new")
-  expect(await readTakenMessages(directory, "original-recipient")).toEqual(new Set())
+  expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set())
   for (const event of user("actual-fitted-row", fitted))
     restored.observe("thread-after-new", event, 0)
-  await waitFor(
-    async () => (await readTakenMessages(directory, "original-recipient")).has("long"),
-    "the fitted queue take",
+  await until("the fitted queue take", async () =>
+    (await recordedTakes(directory, "original-recipient")).has("long"),
   )
-  expect(await readTakenMessages(directory, "thread-after-new")).toEqual(new Set())
+  expect(await recordedTakes(directory, "thread-after-new")).toEqual(new Set())
 })
 
 test("a failed queue cannot turn a later identical user row into a take", async () => {
@@ -128,7 +162,7 @@ test("a failed queue cannot turn a later identical user row into a take", async 
   })
   await afterRestart.restore("thread")
   for (const event of user("typed-later", "failed queue")) afterRestart.observe("thread", event, 0)
-  expect(await readTakenMessages(directory, "recipient")).toEqual(new Set())
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
 })
 
 test("the inbox's taken rename is not take evidence", async () => {
@@ -136,7 +170,7 @@ test("the inbox's taken rename is not take evidence", async () => {
   const inbox = codexInboxDirectory(directory, "thread")
   await putInbox(inbox, { content: "card", take: { sessionId: "recipient", messageId: "card" } })
   expect(await takeInbox(inbox, "hook")).toHaveLength(1)
-  expect(await readTakenMessages(directory, "recipient")).toEqual(new Set())
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
 })
 
 for (const [flush, person] of [
@@ -189,18 +223,18 @@ Bun.write = async (destination, value, ...rest) => {
     const output = new Response(child.stdout).text()
     const errors = new Response(child.stderr).text()
     try {
-      await waitFor(async () => existsSync(ready), "the hook reaching stdout flush")
-      expect(await readTakenMessages(directory, recipient)).toEqual(new Set())
+      await until("the hook reaching stdout flush", () => existsSync(ready))
+      expect(await recordedTakes(directory, recipient)).toEqual(new Set())
       await writeFile(release, "")
       expect(await child.exited).toBe(0)
       if (flush === "success") {
         const printed = JSON.parse(await output)
         expect(printed.hookSpecificOutput.additionalContext).toContain("card text")
-        expect(await readTakenMessages(directory, recipient)).toEqual(new Set(["card"]))
+        expect(await recordedTakes(directory, recipient)).toEqual(new Set(["card"]))
       } else {
         expect(await output).toBe("")
         expect(await errors).toContain("stdout flush failed")
-        expect(await readTakenMessages(directory, recipient)).toEqual(new Set())
+        expect(await recordedTakes(directory, recipient)).toEqual(new Set())
       }
     } finally {
       child.kill()
@@ -208,7 +242,7 @@ Bun.write = async (destination, value, ...rest) => {
       await output
       await errors
     }
-  }, 60_000)
+  })
 }
 
 for (const path of ["idle", "turn-end-sweep"] as const) {
@@ -255,9 +289,8 @@ writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
         take: { sessionId: "recipient", messageId: "message" },
       })
       if (path === "turn-end-sweep") {
-        await waitFor(
-          async () => existsSync(join(inbox, "waiting")),
-          "the line entering the running-turn inbox",
+        await until("the line entering the running-turn inbox", () =>
+          existsSync(join(inbox, "waiting")),
         )
         await delivery.turnEnded()
       }
@@ -267,15 +300,14 @@ writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
       expect(observed.argument).toEqual(
         path === "idle" ? expect.stringContaining("the whole of it is in") : content,
       )
-      expect(await readTakenMessages(directory, "recipient")).toEqual(new Set())
+      expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
       await appendFile(journal, `${userLine("queue-user-row", observed.argument)}\n`)
-      await waitFor(
-        async () => (await readTakenMessages(directory, "recipient")).has("message"),
-        "the queued input entering the transcript",
+      await until("the queued input entering the transcript", async () =>
+        (await recordedTakes(directory, "recipient")).has("message"),
       )
     } finally {
       follower.stop()
       await delivery.stop()
     }
-  }, 60_000)
+  })
 }

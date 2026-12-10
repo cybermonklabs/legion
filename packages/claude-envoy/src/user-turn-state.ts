@@ -236,10 +236,7 @@ async function activeOrUnreadable(entries: string[]): Promise<boolean> {
  *  Remove them only with an untouched session's turns state. Cached/cut answers count as
  *  activity too, but are never removed here: a later token can impose that old cut afresh.
  *  After full cleanup an old targeted item has no local take and is excluded again. */
-export async function pruneStaleSessionTurns(
-  stateDirectory: string,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): Promise<void> {
+export async function pruneStaleSessionTurns(stateDirectory: string): Promise<void> {
   const directory = join(stateDirectory, TURNS_DIRECTORY)
   const names = await readdir(directory).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) return []
@@ -274,7 +271,7 @@ export async function pruneStaleSessionTurns(
     }
     let dispatchEntries: string[]
     try {
-      const dispatchState = sessionDirectory(env, sessionId)
+      const dispatchState = sessionDirectory(process.env, sessionId)
       dispatchEntries = (
         await readdir(dispatchState).catch((error: unknown) => {
           if (hasErrnoCode(error, "ENOENT")) return []
