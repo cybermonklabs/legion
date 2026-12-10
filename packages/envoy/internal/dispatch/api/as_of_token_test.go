@@ -1,9 +1,10 @@
 // as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
 // decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
 // whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// answers it and names the cut. Every other read and GET /ws/live answer it 403
-// AS_OF_TOKEN_NOT_SERVED naming the cut, and never read its as_of. Every row outside the read
-// class answers it 403 READ_ONLY_TOKEN, as it answers every read-only token.
+// and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut. Every other
+// read and GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of.
+// Every other row outside the read class and the caller-introspection routes answers 403
+// READ_ONLY_TOKEN, as it answers every read-only token.
 package api
 
 import (
@@ -223,10 +224,12 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 //     no as_of; on a pass with as_of, GET /api/v2/me, whose query the decoder reads and declares no
 //     as_of since /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2), answers 400
 //     QUERY_KEY_UNKNOWN, and its handler does not run;
+//   - a caller-introspection route runs its handler once with no cut and no Dispatch-As-Of
+//     header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the handler runs;
 //   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
 //     a 400, and its handler does not run;
-//   - every row outside the read class, every write among them, answers 403 READ_ONLY_TOKEN, and
-//     its handler does not run.
+//   - every other row outside the read class, every other write among them, answers 403
+//     READ_ONLY_TOKEN, without running its handler.
 //
 // A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts, so a walk that skipped a row fails.
@@ -252,7 +255,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if pass.asOf != "" {
 				query = "?" + url.Values{asOfParameter: {pass.asOf}}.Encode()
 			}
-			walked, answered, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0
+			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
 			for _, route := range table {
 				name := route.Method + " " + route.Pattern
 				entry := declaredClass(route)
@@ -308,13 +311,21 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case name == asOfCallerV2Row && pass.asOf != "":
+				case (route.CallerIntrospection || name == asOfCallerV2Row) && pass.asOf != "":
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",
 							name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.runs), unknownKey)
 					}
 					undeclared++
+				case route.CallerIntrospection:
+					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) ||
+						response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q and %s header %q, want one run with no cut or header and 204",
+							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs,
+							contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
+					}
+					present++
 				case callerRow:
 					var answer struct {
 						Cut *string `json:"cut"`
@@ -339,8 +350,8 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if walked == 0 || walked != mounted {
 				t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 			}
-			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
-				walked, answered, cut, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
+			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
+				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
 		})
 	}
 }
