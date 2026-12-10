@@ -544,10 +544,11 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	const repo, base, middleBranch = "acme/widgets", "legion/ACME-0", "legion/ACME-2"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	const unnamedCarrierFirst = "unnamed_base_merged_before_the_close"
+	const keptCarrierFirst = "kept_base_carrier_merged_before_the_close"
 	for _, name := range []string{"done_before_base_merge", "later_base_rerun_keeps_the_recorded_check", "done_before_child_merge",
 		"kept_base_merged_too_early", "base_merged_in_the_same_second", "base_merge_with_no_time",
 		"older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before",
-		"rerun_child_closes_its_earlier_check", unnamedCarrierFirst} {
+		"rerun_child_closes_its_earlier_check", unnamedCarrierFirst, keptCarrierFirst} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			base := base
@@ -643,7 +644,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					t.Fatalf("production check %s = %+v, want none", when, got)
 				}
 			}
-			baseMergedEarly := name == "kept_base_merged_too_early" || name == "intermediate_base_merged_before"
+			baseMergedEarly := name == "kept_base_merged_too_early" || name == "intermediate_base_merged_before" || name == keptCarrierFirst
 			unordered := name == "base_merged_in_the_same_second" || name == "base_merge_with_no_time"
 			baseAlreadyMerged := baseMergedEarly || unordered
 			if baseAlreadyMerged {
@@ -708,6 +709,36 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				if got := storedPullRequest(t, pool, repo, 41); got == nil || got.Issue != root || got.Branch != base ||
 					got.State != record.PullRequestMerged || !got.MergedAt.Before(childMerge.MergedAt) {
 					t.Fatalf("premise: %s#41 = %+v, want %s's pull request on %s merged before %s's merge at %s", repo, got, root, base, child, childMerge.MergedAt)
+				}
+				if got := storedPullRequest(t, pool, repo, 45); got == nil || got.Issue != root || got.Branch != base || got.State != record.PullRequestOpen {
+					t.Fatalf("premise: %s#45 = %+v, want %s's pull request open on %s", repo, got, root, base)
+				}
+				noCheck("after the base merged, before the child closed")
+				closeChild()
+				check := productionCheck(t, pool, child)
+				if check == nil || !check.Open() || check.Repo != repo || check.Number != carrier.Number || check.MergeSHA != carrier.MergeSHA ||
+					check.OpenedGeneration != issue.Generation {
+					t.Fatalf("production check at the close after the base merged = %+v, want open on %s#%d at %s", check, repo, carrier.Number, carrier.MergeSHA)
+				}
+				assertStackedWait(t, pool, child, "", time.Time{})
+				return
+			case keptCarrierFirst:
+				mergeChild()
+				seedPull(root, base, "main", carrier.Number)
+				apply("base-merged", carrier)
+				seedPull(root, base, "main", 45)
+				var own *record.PullRequest
+				seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+					own, err = record.NewStore().PullRequestRowOnBranch(t.Context(), tx, root, base)
+					return err
+				})
+				if own == nil || own.Number != 40 || own.State != record.PullRequestMerged || !own.MergedAsOwn || !own.MergedAt.Before(childMerge.MergedAt) {
+					t.Fatalf("premise: %s's own pull request on %s = %+v, want #40 merged as its own before %s's merge at %s", root, base, own, child, childMerge.MergedAt)
+				}
+				if got := storedPullRequest(t, pool, repo, carrier.Number); got == nil || got.Issue != root || got.Branch != base ||
+					got.State != record.PullRequestMerged || got.MergeSHA != carrier.MergeSHA || !got.MergedAt.Equal(carrier.MergedAt) {
+					t.Fatalf("premise: %s#%d after its merge = %+v, want %s's pull request on %s merged at %s on %s", repo, carrier.Number, got,
+						root, base, carrier.MergeSHA, carrier.MergedAt)
 				}
 				if got := storedPullRequest(t, pool, repo, 45); got == nil || got.Issue != root || got.Branch != base || got.State != record.PullRequestOpen {
 					t.Fatalf("premise: %s#45 = %+v, want %s's pull request open on %s", repo, got, root, base)
