@@ -3,8 +3,10 @@
 -- The GitHub reads the results read owes: one row for each answer about GitHub that a results read
 -- found no stored row for, or found older than its span, whichever reads and issues missed it. The
 -- read sends GitHub no request of its own for it; the delivery reconcile reads each row from GitHub
--- once, stores the answer where the results read reads it, and wakes each issue the row names
--- (delivery.OweComparisonReads, Reconcile.readOwedComparisonReads).
+-- once, stores the answer where the results read reads it, and wakes the issues the row names: one
+-- whose read found the answer missing once an answer stands stored, and one whose read found it
+-- stale where the stored answer changed (delivery.OweComparisonReads,
+-- Reconcile.readOwedComparisonReads).
 --
 --   kind        what the row reads: the pull requests of a commit (commit_pulls), the default
 --               branch of a repository (default_branch), whether a branch carries a commit
@@ -17,6 +19,13 @@
 --   number      the pull request (merged_pull_request), else 0.
 --   issue_keys  the issues that owe the read, each once, at most 1,000 of them: an owe adds no
 --               key to a row that holds 1,000.
+--   missing_issue_keys
+--               the keys of issue_keys whose read found the answer missing: no stored row, or a
+--               merged pull request's row without its merge time or its merge commit. Every
+--               other key of issue_keys found it stale, past its span. An owe that found it
+--               missing holds its key here whatever another owe of that key found, and the
+--               settlement takes out each key it woke from a row it keeps because the row was
+--               owed again while its read was under way.
 --   reads       how many times the reconcile read the row and GitHub failed the read.
 --   owed_at     when the row was first owed.
 --   revision    moves at each owe, so the reconcile deletes a row only at the revision it read:
@@ -41,6 +50,7 @@ create table comparison_reads_owed (
     sha text not null default '',
     number integer not null default 0,
     issue_keys text[] not null default '{}',
+    missing_issue_keys text[] not null default '{}',
     reads integer not null default 0,
     owed_at timestamptz not null default now(),
     revision bigserial,

@@ -17,10 +17,13 @@ import (
 // results_merge.go's, and whether a pass stands is results_pass_stands.go's.
 //
 // Every comparison reads stored answers alone. A missing answer is unknown; a stale answer
-// stands as stored. Both owe a background read where GitHub can answer the question. The reader
-// folds those owes by the delivery queue's key and writes them once after the handler has built
-// its answer (oweReads). A writer and a read-only caller read and owe the same things. Only the
-// check-run read, outside this comparison (deriveCIResults), still reads GitHub on the request.
+// stands as stored. Both owe a background read where GitHub can answer the question, and each owe
+// says which of the two the read found (delivery.OwedRead.Freshness): the delivery reconcile wakes
+// the issue once an answer stands for a missing one, and only where the answer changed for a stale
+// one. The reader folds those owes by the delivery queue's key and writes them once after the
+// handler has built its answer (oweReads). A writer and a read-only caller read and owe the same
+// things. Only the check-run read, outside this comparison (deriveCIResults), still reads GitHub on
+// the request.
 
 // resultsNow is the moment a results read takes each of its moments from: server.resultsClock's,
 // or time.Now's where that is nil, as it is on every server the deployment builds.
@@ -227,8 +230,9 @@ func newComparisonReader(s *server, issueKey, at string) *comparisonReader {
 	}
 }
 
-// owe folds a read by the key comparison_reads_owed uses. A named-commit comparison and a
-// deployment holding no App key owe nothing.
+// owe folds a read by the key comparison_reads_owed uses and what the read found of it, missing or
+// stale; the write keeps a key this read found both ways as missing (delivery.OweComparisonReads).
+// A named-commit comparison and a deployment holding no App key owe nothing.
 func (c *comparisonReader) owe(read delivery.OwedRead) {
 	if c.at != noCommitNamed || c.server.deps.GitHub == nil {
 		return
@@ -613,7 +617,8 @@ func (c *comparisonReader) onNamedBranch(
 
 // owePulls owes a read only where a read of a commit's pull requests can repair its answer:
 // there is an App key and a repository, its stored default branch does not say unreadable, no
-// stored open or merged head is at the commit, and no answered read stands within its span.
+// stored open or merged head is at the commit, and no answered read stands within its span. The
+// owe carries what the read found: no answered read (missing) or one past its span (stale).
 // Missing and stale default branches do not refuse this owe. A database failure owes nothing.
 func (c *comparisonReader) owePulls(ctx context.Context, result model.CheckResult) {
 	if c.server.deps.GitHub == nil {
@@ -634,7 +639,7 @@ func (c *comparisonReader) owePulls(ctx context.Context, result model.CheckResul
 		return
 	}
 	if freshness != delivery.AnswerFresh {
-		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitPulls, Repo: repo, SHA: result.CommitSHA})
+		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitPulls, Repo: repo, SHA: result.CommitSHA, Freshness: freshness})
 	}
 }
 
@@ -718,19 +723,19 @@ func (c *comparisonReader) storedDefaultBranch(ctx context.Context, repo string)
 }
 
 // defaultBranchIn answers the stored row, including a stale one, and owes a missing or stale
-// read. A missing row is unknown, not a repository refusal. With no App key it is unreadable
-// with no name and owes nothing, as before.
+// read, as the owe says. A missing row is unknown, not a repository refusal. With no App key it is
+// unreadable with no name and owes nothing, as before.
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) defaultBranchAnswer {
 	answer := c.storedDefaultBranch(ctx, repo)
 	if !answer.failed && answer.freshness != delivery.AnswerFresh {
-		c.owe(delivery.OwedRead{Kind: delivery.OwedDefaultBranch, Repo: repo})
+		c.owe(delivery.OwedRead{Kind: delivery.OwedDefaultBranch, Repo: repo, Freshness: answer.freshness})
 	}
 	return answer
 }
 
-// onBranch answers the stored commit/branch pair and owes its read where stale or missing.
-// A stored unreadable repository owes no comparison; its missing default-branch answer is
-// unknown and any other missing branch is unseen. With no App key a missing answer is unseen.
+// onBranch answers the stored commit/branch pair and owes its read where stale or missing, as the
+// owe says. A stored unreadable repository owes no comparison; its missing default-branch answer
+// is unknown and any other missing branch is unseen. With no App key a missing answer is unseen.
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{strings.ToLower(repo), branch, sha}
 	if answer, held := c.commits[memo]; held {
@@ -749,7 +754,7 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		}
 	}
 	if err == nil && !repository.failed && !unreadable && freshness != delivery.AnswerFresh {
-		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitOnBranch, Repo: repo, Ref: branch, SHA: sha})
+		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitOnBranch, Repo: repo, Ref: branch, SHA: sha, Freshness: freshness})
 	}
 	c.commits[memo] = answer
 	return answer

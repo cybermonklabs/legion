@@ -123,9 +123,9 @@ func cannotSeeRepository(err error) bool {
 //
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.
-func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
+func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	var answer BranchCommit
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select on_branch, checked_at from branch_commits
 		where repo = lower($1) and branch = $2 and sha = $3
 	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
@@ -142,15 +142,22 @@ func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, s
 // lowercased repository readBranchCommit reads by: the one key this table has, and the reason
 // it has one, are that comment's.
 //
-// It takes a refs.Execer rather than the pool, so the same statement runs on the pool for a
-// compare read's answer (readOwedCommitOnBranch) and inside a transaction for a merge's
-// permanent yes, which commits with the head row it was learned from or not at all
-// (UpsertPullRequestHead).
+// A stored yes is kept as it was written: no later write replaces it or stamps it again
+// (BranchCommitStaleAfter keeps a yes for good). So a compare read that answers no after a merge
+// seeded its commit's yes, a read that was under way when the merge was recorded, leaves the yes
+// standing; a caller that needs the answer the table holds afterwards reads it back
+// (readOwedCommitOnBranch).
+//
+// It takes a refs.Execer rather than the pool, so the same statement runs inside the
+// transaction that settles an owed compare read (readOwedCommitOnBranch, settleOwedRead) and
+// inside the transaction of a merge's permanent yes, which commits with the head row it was
+// learned from or not at all (UpsertPullRequestHead).
 func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
 	_, err := db.Exec(ctx, `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
+		where not branch_commits.on_branch
 	`, repoFull, branch, sha, onBranch, now)
 	if err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)

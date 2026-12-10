@@ -124,8 +124,10 @@ var landingQuery = `
 // merged, and false where no merged row of it is stored: the read the delivery reconcile makes of
 // an owed merged pull request before and after its refresh (Attributor.RefreshPullRequestHead,
 // which answers only whether the refresh failed, and nothing where GitHub answered 404 and the
-// row was stamped), to learn whether the merge commit or the time of merge the refresh stored is
-// another (readOwedMergedPullRequest). repo is compared without case, as LandingOf compares it.
+// row was stamped), to learn whether the row holds both its merge time and its merge commit
+// (mergeStored): before it, where a row that holds both asks GitHub nothing, and after it, in the
+// settlement, where a row that holds both is the answer that stands (readOwedMergedPullRequest).
+// repo is compared without case, as LandingOf compares it.
 func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int) (MergedPullRequest, bool, error) {
 	merged, err := readMerged(ctx, q, fmt.Sprintf("the merged pull request %s#%d", repo, number), mergedPullRequestOfQuery, repo, number)
 	if err != nil || len(merged) == 0 {

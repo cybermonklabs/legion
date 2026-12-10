@@ -11,8 +11,8 @@ import (
 // results_merge.go chooses the stored merge of an issue's work on each branch (mergeOn), and
 // reads whether a result's commit holds it (holds). A missing merge time leaves a set unordered;
 // a missing merge commit leaves that merge unknown. Where a GitHub refresh could answer, the
-// reader owes it and answers the row as it stands. The delivery reconcile stores those answers
-// and wakes each owing issue (delivery.OweComparisonReads).
+// reader owes it as missing and answers the row as it stands. The delivery reconcile stores those
+// answers and wakes each owing issue once one stands (delivery.OweComparisonReads).
 
 // mergeLandings bounds the chain of pull requests followed from an integration branch to trunk.
 const mergeLandings = 8
@@ -37,25 +37,24 @@ type mergeAnswer struct {
 }
 
 // mergesOrdered reports whether the stored merge times can order rows. A single row needs no
-// order. The first missing time stops the read, as a failed refresh did: a row an older rule
-// judged owes a merged-pull-request read; one the current rule already offered is not refreshed
-// for its time again. No request changes the rows or their ordering.
+// order. The first missing time stops the read and owes its lookup, regardless of the attribution
+// rule: judging attribution does not supply a missing merge time. No request changes the rows or
+// their ordering.
 func (c *comparisonReader) mergesOrdered(ctx context.Context, rows []delivery.MergeTime) bool {
 	if len(rows) < 2 {
 		return true
 	}
 	for _, row := range rows {
 		if row.MergedAt == nil {
-			if row.AttributionRule < delivery.AttributionRuleVersion {
-				c.oweMerge(ctx, row.Repo, row.Number)
-			}
+			c.oweMerge(ctx, row.Repo, row.Number)
 			return false
 		}
 	}
 	return true
 }
 
-// oweMerge replaces a refresh of a merged row. It owes no read without an App key or where the
+// oweMerge replaces a refresh of a merged row, which lacks its merge time or its merge commit: the
+// owe says the read found the answer missing. It owes no read without an App key or where the
 // repository's stored answer says unreadable. Checking that row does not owe a default-branch
 // read: a refresh did not read a default branch of its own.
 func (c *comparisonReader) oweMerge(ctx context.Context, repo string, number int) {
@@ -66,7 +65,7 @@ func (c *comparisonReader) oweMerge(ctx context.Context, repo string, number int
 	if answer.failed || answer.known && !answer.readable {
 		return
 	}
-	c.owe(delivery.OwedRead{Kind: delivery.OwedMergedPullRequest, Repo: repo, Number: number})
+	c.owe(delivery.OwedRead{Kind: delivery.OwedMergedPullRequest, Repo: repo, Number: number, Freshness: delivery.AnswerMissing})
 }
 
 // inMergeOrder reports whether pulls, already listed newest merge first by delivery, can be
@@ -187,7 +186,8 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 }
 
 // holds answers the immutable stored containment fact. Equality needs no read. A missing fact
-// owes a read unless the stored repository is unreadable; a failed store read owes nothing.
+// owes a read, as missing, unless the stored repository is unreadable; a failed store read owes
+// nothing. A stored fact never goes stale.
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	if commit == merge {
 		return delivery.Holds
@@ -200,7 +200,7 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	if err != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repo, "commit", commit, "merge", merge, "error", err)
 	} else if repository := c.storedDefaultBranch(ctx, repo); !repository.failed && (!repository.known || repository.readable) && freshness == delivery.AnswerMissing {
-		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitHolds, Repo: repo, Ref: merge, SHA: commit})
+		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitHolds, Repo: repo, Ref: merge, SHA: commit, Freshness: freshness})
 	}
 	c.holdAnswers[key] = answer
 	return answer
