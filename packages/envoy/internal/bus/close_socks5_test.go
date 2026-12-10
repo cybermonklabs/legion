@@ -15,28 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testsocks5"
 )
 
-// A loopback proxy closes after one successful connect. The next connect makes ten failed
-// dials, with retry waits driven by the fake dial clock. Its error must preserve both
-// nats.ErrNoServers and the proxy dial's syscall.ECONNREFUSED, and name the proxy address.
-// After Reopen, a connect succeeds and Accepted() rises. The first client is closed before
-// the proxy so its reconnects cannot inflate that count.
 func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	proxy := testsocks5.Start(t, hostOf(t, uri))
+	proxy := testsocks5.StartClosed(t, hostOf(t, uri))
 	urls := []string{withHost(t, uri, unresolvable)}
 	dialClock := clocktest.New(time.Now())
 	options := bus.Answered(t, bus.WithName(t.Name()), bus.WithEnvironment(proxied(proxy.Addr)), bus.WithDialClock(dialClock))
 	connect := func() (*bus.Client, error) {
 		return bus.Connect(urls, options...)
 	}
-	client, err := bus.CallOnDialClock(t, dialClock, "connect through the proxy", connect)
-	if err != nil {
-		t.Fatalf("connect through the proxy: %v", err)
-	}
-	// Stop the first client so its reconnects cannot count as the later connect's acceptance.
-	client.Close()
-	proxy.Close()
 
 	failed, err := bus.CallOnDialClock(t, dialClock, "connect through the closed proxy", connect)
 	if failed != nil {
@@ -52,14 +40,13 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 		t.Fatalf("proxy dial finding no server answered %v, want the proxy address %s", err, proxy.Addr)
 	}
 
-	accepted := proxy.Accepted()
-	proxy.Reopen(t)
-	reopened, err := bus.CallOnDialClock(t, dialClock, "connect through the reopened proxy", connect)
+	proxy.Open(t)
+	opened, err := bus.CallOnDialClock(t, dialClock, "connect through the opened proxy", connect)
 	if err != nil {
-		t.Fatalf("connect through the reopened proxy: %v", err)
+		t.Fatalf("connect through the opened proxy: %v", err)
 	}
-	t.Cleanup(reopened.Close)
-	if got := proxy.Accepted(); got <= accepted {
-		t.Fatalf("the reopened proxy accepted %d connections, want more than %d", got, accepted)
+	t.Cleanup(opened.Close)
+	if proxy.Accepted() == 0 {
+		t.Fatalf("the opened proxy accepted no connection")
 	}
 }

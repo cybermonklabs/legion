@@ -558,7 +558,7 @@ const (
 //
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
-// for a refused dial, so the proxy's own dial error is wrapped with ErrNoServers to preserve
+// for a refused dial, so the proxy's own dial error is joined with nats.go's error, keeping
 // both identities. CheckSOCKS5Proxy admits only an IP address without a zone or a DNS name,
 // so the address carries no credentials. natsconn.ConnectionError prints the failure as its
 // class alone: a dial error can name a server host that holds a credential (refuseRemoteNATS).
@@ -659,7 +659,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 	}
 	if dialer != nil && errors.Is(lastErr, nats.ErrNoServers) {
 		if dialErr := dialer.LastError(); dialErr != nil {
-			lastErr = fmt.Errorf("%w (%w)", dialErr, nats.ErrNoServers)
+			lastErr = errors.Join(dialErr, lastErr)
 		}
 	}
 	return nil, natsconn.ConnectionError(lastErr)

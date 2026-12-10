@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,7 +30,8 @@ type Request struct {
 
 // Server is a SOCKS5 server on a loopback port. Started with Start, it serves every request from
 // one target, whatever address the request names, so a name that resolves nowhere is served; started
-// with StartRefusing, it answers every request with one reply code and relays nothing. Either way it
+// with StartRefusing, it answers every request with one reply code and relays nothing; started with
+// StartClosed, it refuses every dial until Open, then serves as Start's does. However it started, it
 // records each request (Requests) and counts every connection it accepts (Accepted).
 type Server struct {
 	// Addr is the server's host:port, the value an ENVOY_NATS_SOCKS5_PROXY names.
@@ -38,9 +41,15 @@ type Server struct {
 	reply    byte
 	accepted atomic.Int64
 
+	// mu guards the fields below while the server runs: Open sets listener and held, Close reads
+	// listener and clears held, and each connection's handle appends to requests and relayed. start
+	// and StartClosed set listener or held before any other goroutine has the server.
 	mu sync.Mutex
-	// listener is the one the server serves now: Start's, or Reopen's once Close let it go.
+	// listener is the one the server serves: start's, or Open's once it listened on held.
 	listener net.Listener
+	// held is StartClosed's socket, bound and never listening, until Open listens on it or Close
+	// closes it; nil on every other server, and on that one after either.
+	held     *os.File
 	requests []Request
 	relayed  []net.Conn
 }
@@ -58,33 +67,75 @@ func StartRefusing(t testing.TB, reply byte) *Server {
 	return start(t, &Server{reply: reply})
 }
 
+// StartClosed is a server that is down until Open: its Addr is a loopback address whose port the
+// server holds bound and never listening, so every dial to it is refused (syscall.ECONNREFUSED),
+// as a dial to a proxy that is down is. No other program can bind that port meanwhile, with or
+// without SO_REUSEADDR or SO_REUSEPORT, because the held socket sets neither (testport.Refused).
+// Open listens on that same socket and relays every request to target (host:port) as Start's
+// server does, so the port is never free between the refused dials and the served ones.
+func StartClosed(t testing.TB, target string) *Server {
+	t.Helper()
+	// Under ForkLock, so no child started between the two calls inherits the descriptor, as
+	// testport.Refused makes its socket.
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatalf("make the socket that holds the closed SOCKS5 test server's port: %v", err)
+	}
+	server := &Server{target: target, held: os.NewFile(uintptr(fd), "testsocks5 held socket")}
+	t.Cleanup(server.Close)
+	ip := testport.LoopbackIP()
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte(ip)}); err != nil {
+		t.Fatalf("bind a port at %s for the closed SOCKS5 test server: %v", ip, err)
+	}
+	name, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatalf("read the closed SOCKS5 test server's port: %v", err)
+	}
+	server.Addr = net.JoinHostPort(ip.String(), strconv.Itoa(name.(*syscall.SockaddrInet4).Port))
+	return server
+}
+
 func start(t testing.TB, server *Server) *Server {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the SOCKS5 test server: %v", err)
 	}
-	server.Addr = listener.Addr().String()
-	server.mu.Lock()
-	server.listener = listener
-	server.mu.Unlock()
+	server.Addr, server.listener = listener.Addr().String(), listener
 	go server.serve(listener)
 	t.Cleanup(server.Close)
 	return server
 }
 
-// Reopen serves again on Addr after Close, as the server served before, so a client whose proxy
-// setting names that address reaches the server through it again at its next dial, as a proxy that
-// comes back does.
-func (s *Server) Reopen(t testing.TB) {
+// Open listens on the socket StartClosed holds and serves it as Start's server serves, so dials to
+// Addr, refused until then, are served from then on, and the port is held throughout. It fails the
+// test on any other server: one already opened or closed, or one Start or StartRefusing made.
+func (s *Server) Open(t testing.TB) {
 	t.Helper()
-	listener, err := net.Listen("tcp", s.Addr)
-	if err != nil {
-		t.Fatalf("listen again on the SOCKS5 test server's address %s: %v", s.Addr, err)
-	}
+	// Under mu for the whole move from held to listener, so a Close meanwhile finds one of them
+	// and closes it once.
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held == nil {
+		t.Fatalf("open the SOCKS5 test server at %s: it holds no unopened socket: it was opened or closed already, or StartClosed did not start it", s.Addr)
+	}
+	if err := syscall.Listen(int(s.held.Fd()), syscall.SOMAXCONN); err != nil {
+		t.Fatalf("listen on the closed SOCKS5 test server's socket at %s: %v", s.Addr, err)
+	}
+	// FileListener serves a duplicate of the descriptor, which keeps the socket and its port open
+	// once held's own descriptor is closed.
+	listener, err := net.FileListener(s.held)
+	if err != nil {
+		t.Fatalf("serve the SOCKS5 test server's socket at %s: %v", s.Addr, err)
+	}
+	_ = s.held.Close()
+	s.held = nil
 	s.listener = listener
-	s.mu.Unlock()
 	go s.serve(listener)
 }
 
@@ -111,12 +162,17 @@ func (s *Server) DropAll() {
 	s.relayed = nil
 }
 
-// Close stops the server: it accepts nothing more, and every connection it relays is closed.
+// Close stops the server: it accepts nothing more, a StartClosed server not yet opened lets its
+// port go, and every connection it relays is closed.
 func (s *Server) Close() {
 	s.mu.Lock()
-	listener := s.listener
+	if s.listener != nil {
+		_ = s.listener.Close()
+	} else if s.held != nil {
+		_ = s.held.Close()
+		s.held = nil
+	}
 	s.mu.Unlock()
-	_ = listener.Close()
 	s.DropAll()
 }
 
