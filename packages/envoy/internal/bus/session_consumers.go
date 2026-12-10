@@ -392,6 +392,12 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.drainBegun = observe
 }
 
+// SetAckWait makes every consumer this handle creates or updates use wait for its acknowledgement
+// window, in place of SessionConsumerAckWait. It is a seam for tests that keep automatic
+// redelivery beyond their deadline; nothing else sets it. It is set once, before the handle
+// creates or updates any consumer; nothing reads the field while it is written.
+func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
+
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
 // session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
 // listener holds its sessions' frames in flight to what a relay socket buffers for a client

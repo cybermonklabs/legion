@@ -18,7 +18,8 @@ const relayPausedPrefix = "session relay paused: the session answered no frame"
 // clock holds every receipt, pause and retry deadline until the row advances it.
 func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
+	window := newNoticeAckWindow(t)
+	rig, fake := newRelayRigOnFakeClock(t, window.configure)
 	limit := int(rig.harness.client.Conn.MaxPayload())
 
 	t.Run("a message 64 bytes under the limit is sent as a notice the session's done settles, with one WARN", func(t *testing.T) {
@@ -26,6 +27,7 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		window.require(t, rig.consumers, sessionID)
 		large, largeSeq := storeSized(t, rig, agent, limit-64)
 		first := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{first}, noticeEventOf(t, rig, largeSeq))
@@ -53,6 +55,8 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 				}
 			}
 		}()
+		// noticeAckWindow keeps automatic redelivery beyond the bounded binary's deadline.
+		// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 		warnings := edgeSessionLogLines(rig.harness.logs.String(), "WARN", relayTooLargeLine, sessionID)
 		if len(warnings) != 1 || warnings[0]["event_id"] != large.EventID || warnings[0]["stream_seq"] != float64(largeSeq) {
 			t.Errorf("the relay wrote %+v, want one WARN %q naming event %s at stream sequence %d", warnings, relayTooLargeLine, large.EventID, largeSeq)
@@ -68,6 +72,7 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		window.require(t, rig.consumers, sessionID)
 		half, _ := storeSized(t, rig, agent, limit/2)
 		marker, markerSeq := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 2), half, marker)
@@ -82,6 +87,7 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		window.require(t, rig.consumers, sessionID)
 		marker, _ := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 1), marker)
 		expireReceiptWait(t, fake)
@@ -94,6 +100,7 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		window.require(t, rig.consumers, sessionID)
 		large, largeSeq := storeSized(t, rig, agent, limit-64)
 		requireFrames(t, standIn.receive(t, 1), noticeEventOf(t, rig, largeSeq))
 		expireReceiptWait(t, fake)

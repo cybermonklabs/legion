@@ -87,7 +87,8 @@ func newTooLargeRig(t *testing.T, sessionID string) (tooLargeRig, *clocktest.Fak
 
 func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayedFrame) []string) (tooLargeRig, *clocktest.Fake) {
 	t.Helper()
-	rig, fake := newRelayRigOnFakeClock(t)
+	window := newNoticeAckWindow(t)
+	rig, fake := newRelayRigOnFakeClock(t, window.configure)
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var switched atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
@@ -97,6 +98,7 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 		return answerDone(frame)
 	})
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	window.require(t, rig.consumers, sessionID)
 	before, beforeSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, listenerWaitBound(t)), before)
 	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
@@ -159,6 +161,8 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored message at sequence %d: %v", rig.bandSeq, err)
 	}
+	// noticeAckWindow keeps automatic redelivery beyond the bounded test binary's deadline.
+	// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run (noticeAckWindow).
 	wantHeader := map[string]string{
 		bus.RelayHeaderSubject:   rig.agent,
 		bus.RelayHeaderStreamSeq: strconv.FormatUint(rig.bandSeq, 10),
@@ -201,6 +205,8 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		return armed, len(rig.standIn.frames) != 0
 	})
 	rig.standIn.noneBefore(t, marker)
+	// The exact WARN count uses the same noticeAckWindow as the delivery header above.
+	// The measured 41.788 s run leaves more than 3558 s below that window's 1 h floor.
 	rig.requireOneLogLine(t, "WARN", relayTooLargeLine, rig.sessionID, map[string]any{
 		"stream_seq": rig.bandSeq,
 		"event_id":   rig.banded.EventID,
@@ -262,11 +268,13 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart after the session answered", func(t *testing.T) {
 		t.Parallel()
-		rig, _ := newRelayRigOnFakeClock(t)
+		window := newNoticeAckWindow(t)
+		rig, _ := newRelayRigOnFakeClock(t, window.configure)
 		const sessionID = "ses_too_large_restart"
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		window.require(t, rig.consumers, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 
 		_, bandSeq := storeSized(t, rig, agent, maxPayload)
@@ -280,6 +288,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 
 		requireEventuallyDelivered(t, standIn, after, listenerWaitBound(t))
 		rig.noneThroughMarker(t, standIn, sessionID)
+		window.require(t, rig.consumers, sessionID)
+		// Only the explicit relay restart can repeat broker work inside noticeAckWindow.
+		// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 		if lines := len(rig.logLines(t, relayTooLargeLine, sessionID)); lines != 1 {
 			t.Errorf("across the restart the listener wrote %d lines %q for sequence %d, want one after the message was settled",
 				lines, relayTooLargeLine, bandSeq)
@@ -288,11 +299,13 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 
 	t.Run("a restart before the session answered", func(t *testing.T) {
 		t.Parallel()
-		rig, _ := newRelayRigOnFakeClock(t)
+		window := newNoticeAckWindow(t)
+		rig, _ := newRelayRigOnFakeClock(t, window.configure)
 		const sessionID = "ses_too_large_restart_unanswered"
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		window.require(t, rig.consumers, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 
 		banded, bandSeq := storeSized(t, rig, agent, maxPayload)
@@ -313,6 +326,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 			t.Errorf("after the restart the session was sent stream sequence %d under reply %q (the first notice's %q), want the message's own %d in a frame of its own",
 				again.seq, again.msg.Reply, first.msg.Reply, bandSeq)
 		}
+		window.require(t, rig.consumers, sessionID)
+		// The recreated consumer retains noticeAckWindow; this is its first delivery, not an expiry.
+		// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 		if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
 			t.Errorf("the notice sent after the consumer is recreated carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
 		}
@@ -362,10 +378,12 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, _ := newRelayRigOnFakeClock(t, shortenEdgeNakLadder)
+			window := newNoticeAckWindow(t)
+			rig, _ := newRelayRigOnFakeClock(t, window.configure, shortenEdgeNakLadder)
 			agent := contracts.LegacyAgentSubject(row.sessionID)
 			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
 			rig.subscribe(t, consumerRegistration(row.sessionID, "epoch-1"))
+			window.require(t, rig.consumers, row.sessionID)
 			banded, bandSeq := storeSized(t, rig, agent, int(rig.harness.client.Conn.MaxPayload()))
 			notice := noticeEventOf(t, rig, bandSeq)
 
@@ -382,6 +400,9 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 			for send := 2; send <= row.sends; send++ {
 				again := standIn.receive(t, 1)[0]
 				requireFrames(t, []relayedFrame{again}, notice)
+				window.require(t, rig.consumers, row.sessionID)
+				// noticeAckWindow excludes automatic expiry; the explicit nak causes delivery 2.
+				// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 				if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); again.seq != bandSeq || delivered != strconv.Itoa(send) {
 					t.Errorf("the notice sent again after the session's %s carries stream sequence %d and %s %q, want the message's own %d and delivery %d",
 						row.answer, again.seq, bus.RelayHeaderDelivered, delivered, bandSeq, send)
@@ -589,6 +610,9 @@ func ackFloorOf(t *testing.T, consumers *bus.SessionConsumers, sessionID string)
 // requireTooLargeLines fails the test unless the listener wrote exactly n lines relayTooLargeLine
 // for sessionID, one for each send of the notice of banded, stored at seq: each a WARN naming the
 // message's event id and stream sequence.
+// Callers configure noticeAckWindow before any consumer is created and read it back after a
+// restart: automatic acknowledgement expiry cannot add a send before the binary's deadline.
+// The measured 41.788 s run leaves more than 3558 s below the window's conservative 1 h floor.
 func requireTooLargeLines(t *testing.T, rig *relayRig, sessionID string, banded contracts.Envelope, seq uint64, n int) {
 	t.Helper()
 	lines := rig.logLines(t, relayTooLargeLine, sessionID)

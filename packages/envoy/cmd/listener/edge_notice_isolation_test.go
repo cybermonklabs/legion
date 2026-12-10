@@ -86,6 +86,7 @@ type noticeIsolationRig struct {
 	met    *metrics.Registry
 	limit  int64
 	bare   bool
+	window noticeAckWindow
 }
 
 func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolationRig {
@@ -97,8 +98,9 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 	}
 	held := []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}
 	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, held), url, relayPauseFirst, relayPauseMax, grant)
+	window := newNoticeAckWindow(t)
 	fake := clocktest.New(time.Unix(0, 0))
-	owner := newEdgeRigOn(t, relay, []string{"PRIV"}, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
+	owner := newEdgeRigOn(t, relay, []string{"PRIV"}, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
 	owner.tick(t)
 	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: held})
 	met := metrics.New()
@@ -107,7 +109,7 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 		"PRIV":  {repositories: []string{"acme/pub", "acme/two"}, readAt: at},
 		"OTHER": {repositories: []string{"acme/priv"}, readAt: at},
 	}}
-	return &noticeIsolationRig{owner: owner, socket: socket, met: met, limit: limit, bare: bare}
+	return &noticeIsolationRig{owner: owner, socket: socket, met: met, limit: limit, bare: bare, window: window}
 }
 
 // open opens session's relay socket on the socket replica with a token listing projects,
@@ -125,6 +127,7 @@ func (rig *noticeIsolationRig) open(t *testing.T, session string, projects ...st
 func (rig *noticeIsolationRig) register(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	requireStatus(t, rig.owner.subscribe(t, rig.owner.personToken(session, "PRIV"), session, topics...), http.StatusOK, "the registration of "+session)
+	rig.window.require(t, rig.owner.consumers, session)
 }
 
 // store stores item on subject as a message in the band of the rig's limit - its event id 160
@@ -367,6 +370,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if err := json.Unmarshal(nextRelayed(t, relayed).Data, &marker); err != nil || !strings.HasPrefix(marker.DedupeKey, "relay-test-") {
 						t.Errorf("the relay published %+v first (%v), want the marker: it published something of the message it withholds", marker, err)
 					}
+					// noticeAckWindow excludes automatic redelivery from this exact withheld count.
+					// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 					if after := counted(func() int64 { return rig.owner.withheld(t, row.reason) }); after != before+1 {
 						t.Errorf("the owner counted %d frames withheld under %s, want %d", after, row.reason, before+1)
 					}
@@ -380,6 +385,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					_, _, seq := rig.store(t, subject, item)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
+					// The same noticeAckWindow covers the socket's judgement and its done to the owner.
+					// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 					if after := counted(func() int64 { return withheldOn(t, rig.met, row.reason) }); after != before+1 {
 						t.Errorf("the socket counted %d frames withheld under %s, want %d", after, row.reason, before+1)
 					}
@@ -457,12 +464,16 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 					frame := client.next(listenerWaitBound(t))
 					rig.requireNotice(t, frame, github, item, data, seq, "acme/pub")
+					// noticeAckWindow leaves the socket's explicit nak as the only redelivery cause.
+					// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 					if delivered := frame.Headers[bus.RelayHeaderDelivered]; len(delivered) != 1 || delivered[0] != "2" {
 						t.Errorf("the client's first frame carries %s %v, want the relay's notice of the message's second delivery, after the socket's nak of the altered one", bus.RelayHeaderDelivered, delivered)
 					}
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("after the socket held the altered replacement the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)
 					}
+					// That same window also guards the exact WARN and unchanged-withheld totals.
+					// The measured 41.788 s run leaves more than 3558 s below its 1 h floor.
 					if lines := edgeSessionLogLines(rig.socket.logs.String(), "WARN", "listener: the relay socket held a notice", session); len(lines) != 1 || lines[0]["reason"] != withheldNoticeNotCanonical {
 						t.Errorf("the socket logged %v for the altered replacement, want one WARN naming %s", lines, withheldNoticeNotCanonical)
 					}
