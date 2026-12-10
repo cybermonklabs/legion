@@ -7,24 +7,53 @@ body: |-
   with less room than those headers take could not be published as a frame: the publish failed, the
   relay restarted at the consumer's ack floor, the same message came first again, and the session
   received nothing more until the stream's 72-hour retention removed it. The relay now sends a
-  notice in the frame's place, under the frame's own headers and reply subject, so the session's
-  `done` acknowledges the message and its `nak` has the server send it again, and the later messages
-  arrive. The relay acknowledges nothing itself, so a notice that cannot be published leaves the
-  message to be sent again rather than acknowledged with the session never told of it. The notice
-  is the listener's own envelope on the message's own topic, and its payload names the message:
-  `reason` `too_large`, its `event_id`, `original_topic`, `stream_seq`, `size`, the `frame_size`
-  those bytes make with the headers, and the server's `max_payload`. It is built to fit its own
-  frame whatever the message holds: each text it copies is cut to one line of 160 characters, a
-  `repo` past GitHub's own limits or named in a way readers disagree on and a role mark it would cut
-  are left out, and a topic past what NATS takes as a subject gives way to the subject the stream
+  notice in the frame's place, under the frame's own headers and reply subject, and goes on to the
+  session's next message, so the later messages arrive. The session answers the notice as it would
+  the frame: its `done` acknowledges the message, and its `nak` has the server send it again, and so
+  the notice again. The relay acknowledges nothing itself, and for each notice it sends it writes
+  one warning,
+  `session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message`,
+  so a `nak`, or a relay restart before the session answered, sends the notice and its line again
+  under the same event id.
+
+  The notice is the listener's own envelope on the message's own topic, its summary begins
+  `a message too large to deliver:`, and its payload names the message: `reason` `too_large`, its
+  `event_id`, `original_topic`, `stream_seq`, `size`, the `frame_size` those bytes make with the
+  headers, the server's `max_payload`, and the message's `source`, `source_session`,
+  `payload_summary` and a GitHub event's `repo`. It is built to fit its own frame whatever the
+  message holds: each text it copies is cut to one line of 160 characters, a `repo` past GitHub's
+  own limits or named in a way readers disagree on and a role mark it would cut are left out, and a
+  topic that is empty or past what NATS takes as a subject gives way to the subject the stream
   stored the message on. `cut` names each text the notice does not carry as the message held it,
   the topic among them, by the payload's field name or, for the role mark and the trace id, the
-  notice envelope's. A notice still past its frame's room is sent bare: it carries none of the
-  message's texts, and its topic is the subject the stream stored the message on, so `cut` names
-  each text the message held, and the topic only where the message's topic is not that subject;
-  where it is, as it usually is, the topic is neither left out nor named. The listener's size
-  checks also keep the relay's headers their room now, so a message either message route accepts,
-  and a role send's forward to a live holder, reaches a session whole, and one past that room is
-  answered `413` naming the message's size, its frame's size and the max payload. The writes that
-  keep the stream's bound alone, which `bus.RelayFrameHeaderBytes` names, are not held to that
-  room, and their message reaches its session whole or as the notice.
+  notice envelope's.
+  A notice still past its frame's room is sent bare: it carries none of the message's texts, and
+  its topic is the subject the stream stored the message on, so `cut` names each text the message
+  held, and the topic only where the message's topic is not that subject; where it is, as it
+  usually is, the topic is neither left out nor named. Only on a server whose max payload cannot
+  hold even the bare notice, its subject and the relay's headers does the relay send no notice:
+  the frame fails as any failed publish does, the relay restarts at the ack floor, and the message
+  stays unacknowledged and still holds the later messages back.
+
+  An edge listener's relay socket judges a notice by the message the stream holds at the frame's
+  stream sequence, subject and stream identity, under the socket's own token, and not by the
+  notice's own fields: the notice of a message the token may not receive reaches the session no
+  more than that message would, and a notice reaches it only as the one the relay builds of that
+  message. A notice the socket cannot check that way is answered `nak`, never `done`, so the
+  message stays unacknowledged and comes again. So while a relay and a socket run builds that build
+  different notices, or hold their sends to different max payloads, each notice to an edge session
+  is held until they agree: a delay, not a loss.
+  A socket of an earlier build reads a notice by its own fields, as any frame, and can withhold
+  one it cannot judge and answer `done`, which acknowledges the message with no notice.
+
+  The listener's size checks also keep the relay's headers their room now: a send to a session's
+  own subject, a publish on a topic the stream stores and a role send's forward to a live holder
+  past that room are answered `413` naming the message's size, the size of its relay frame with
+  the relay's headers, and the server's max payload, in the words
+  `a message of <n> bytes, which reaches a session in a relay frame of <f> bytes with the relay's headers, against the server's max payload of <m> bytes`,
+  and a GitHub or Slack delivery past it is refused `422` with the same words, as one past the max
+  payload is. A message for a role no session holds is held to the max payload alone, since no
+  holder's subject is known yet, and its kept copy reaches the next holder whole or as the notice.
+  The writes that keep the stream's bound alone are not held to that room either: Dispatch's
+  outbox sends, delivery exceptions, a role's kept copy and its forward, and the raw stored writes.
+  A message they store reaches its session whole or as the notice.

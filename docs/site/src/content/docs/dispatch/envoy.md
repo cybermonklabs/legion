@@ -513,14 +513,36 @@ its messages from a NATS subscription of its own, so a message published while t
 running, was restarting or had lost its connection, or while its listener restarted, reaches the
 session once when it is back, up to 72 hours later.
 The one exception is a message so close to the NATS payload limit (1 MiB by default) that its
-delivery, the message with the listener's headers, is past that limit. The listener sends the
-session a notice in that message's place, under the same headers and reply subject, naming the
-message's event id, topic, stream sequence and size, and logs a warning that names the session and
-the event. The session answers the notice as it would the message: its `done` marks the message
-delivered, and a `nak` has the message sent again, and so the notice again. The listener marks
-nothing delivered on its own, so a notice that could not be sent leaves the message to be sent
-again rather than delivered unseen. The session does not receive that message itself, and it does
-not hold back the messages after it.
+delivery, the message with the listener's headers, is past that limit. The listener accepts no such
+message from a sender that waits for its answer: a send, a publish on a topic the stream keeps and
+a role send's forward to a live holder are answered `413` when the message, with the most bytes
+those headers can take (264 bytes beside the subject the message is stored on), is past the limit,
+and the answer names the message's size, its delivery's size and the limit. A message past the
+limit itself is answered `413` naming its size with its headers and the limit, whoever holds the
+role it names and with or without a keep, and a GitHub or Slack delivery past either bound is
+refused `422`. A message stored another way can still be in that band, such as a message Dispatch's
+outbox sends, a role message kept for the role's next holder, or one stored under a larger limit.
+The session gets a notice in its place: a message from Envoy (`source` `envoy`) on the message's
+own topic, under the same headers and reply subject, whose summary begins
+`a message too large to deliver:` and whose payload names the message's stream sequence, its size,
+its delivery's size and the limit, and its event id, topic, source, sender session, summary and
+GitHub repository where they fit. Each text is cut to one line of 160 characters, a repository
+longer than GitHub allows and a role the notice would have to cut are left out, and a notice that
+is still too large is sent bare: with none of the message's texts, and the subject the message was
+stored on as its topic. The payload's `cut` names each text the notice does not carry as the
+message held it. The session answers the notice as it would the message: its `done` marks the
+message delivered, and a `nak` has the message sent again, and so the notice again. The listener
+marks nothing delivered on its own, and logs one warning for each notice it sends, naming the
+session, the stream sequence, the event and the topic, so a `nak`, or a restart of the session's
+delivery before the session answered, sends the notice and its warning again. The messages after
+it still arrive.
+The one message no notice stands for is one on a NATS server whose payload limit cannot hold even
+the bare notice with the listener's headers: the listener sends nothing, starts the session's
+delivery again at the first message it has not marked delivered, as after any send that fails,
+and leaves that message undelivered, so it holds back the messages after it. Through an edge
+listener's relay socket a notice reaches the session only when the message it stands for is one
+the session's own token may receive, and only as the notice the listener builds of the message the
+stream holds; a notice the socket cannot check that way is answered `nak`, so it comes again later.
 A session registers no port of its own, and the listener opens no connection to a session: a
 registration naming a port above 0 is refused `400` naming the `port` field, and the answer's
 `port` is always 0.
