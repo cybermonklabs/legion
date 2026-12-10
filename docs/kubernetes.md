@@ -10754,25 +10754,66 @@ each issue's pod (every role of it alike) and the image probe's.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
+  An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
-  A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
+
+  - A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
+    Count from its join, a later message or sign-off mark, or the return of a kept place.
+    The bound holds while it stays in that queue until its let-out.
+    `k` counts first-queue let-outs ahead of it during that interval, including returned kept places.
+    An older kept place can delay a newer one.
+    The log's `joinedAt` and `turnsWaited` count from the original join.
+
+  - When the controller or operator suspends or stops a waiting launch, its machine keeps the launch's queue position.
+    It saves the queue, join sequence, original join time and original join turn.
+    After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
+    A kept first-queue position survives the clearing of a charged death.
+    A current first-queue reason, including sign-off, promotes a kept second-queue position.
+    A let-out that wins the race with the suspension or stop spends the position.
+
+    The kept place is memory-only and ends at the next let-out or ready agent.
+    A daemon restart instead restores launches in the existing order of their owed work.
+    An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
+
+  - The pacing reads no rank.
+    Where shared effective delivery rank orders a queue, the saved sequence orders only launches of equal rank in that queue.
+    A launch of higher effective delivery rank goes first there.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
   The estimate counts each turn ahead at the limiter's mean spacing (`Limiter.Pace`): the interval plus the mean of the jitter, which is a uniform draw from zero to one interval, so one and a half intervals at a burst of 1, from the first turn of a fresh limiter on; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
   A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
-  A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
-  The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's join to its let-out.
-  A wake the first queue let out also names its `reason`: `sign-off`, `message` or `death`; a wake of the second queue names none.
-  For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that the wake's work started, read from the daemon's clock as the work starts rather than at the pacing's let-out, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up.
-  A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
-  A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
-  A `catch-up` that waited names the same fields, `laterThanDue` counted to the moment the outbox publishes it.
-  A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
-  The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
-  A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
+  A returned kept place can also move the estimate.
+
+  - A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
+    A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
+    The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
+
+  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's original join to its let-out.
+    A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when one stands; a wake of the second queue names none.
+    A restored first-queue position whose old reason cleared names no reason.
+    Each paced release names `letOutAt`, the let-out moment.
+    A supervisor release also names `joinedAt`, the original join time.
+    A restored launch also names `keptPlace`.
+
+    For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
+    `laterThanDue` measures how much later than that the wake's work started.
+    The daemon reads its clock as the work starts rather than at the pacing's let-out.
+    Besides the jitter, `passedBy` and `leftAhead` explain the difference.
+    They count wakes that went ahead after that join and wakes ahead that gave their place up, respectively.
+    For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+    A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+    `joinedAt` and `turnsWaited` still describe the original join.
+
+    A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
+    A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
+    A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
+
+  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+    It names `letOutAt` but no `joinedAt`, since its notice records no join.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.
@@ -11631,10 +11672,16 @@ Such a write writes nothing, and the token gets the answer of a target that does
 Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `packages/envoy/cmd/dispatch/README.md`).
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named` or `public`: a job's token writes under its session, for its service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
-It serves a read-only token, one that holds `read`, on the reads of its read class (each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too), and answers it `403 READ_ONLY_TOKEN` on every other route of its route table and on `GET /ws/live`.
-It answers a read-only token that carries a cut as of that cut on each `/api/v1` route that answers `as_of`, names the cut on `GET /api/v1/whoami` and `GET /api/v2/me`, and answers it `403 AS_OF_TOKEN_NOT_SERVED` on every other read, each other `/api/v2` read among them, and on `GET /ws/live`: no `/api/v2` route answers `as_of`.
+Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+The read class is each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too.
+Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
+A read-only token that carries a cut reads as of the cut on `/api/v1` routes that answer `as_of`.
+`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
+Other reads and `GET /ws/live` refuse the cut token with `403 AS_OF_TOKEN_NOT_SERVED`.
+No `/api/v2` route answers `as_of`.
 The Envoy listener answers every read-only token `401`, because a verifier accepts one only where its service asks for it (`ciphertoken.Options.ServesReadOnly`), and the listener does not ask.
-It serves a result entry's token on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `packages/envoy/internal/dispatch/api`), today `POST /api/v1/projects/{key}/results` alone, and answers it `403 RESULTS_ONLY_TOKEN` on every other route and on `GET /ws/live`.
+Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently only `POST /api/v1/projects/{key}/results`.
+Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.
 
