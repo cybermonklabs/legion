@@ -406,10 +406,15 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 	}
 	for i := range rungs {
 		rung := &rungs[i]
-		injector := connectPeer(t, server.URL, rung.room, "alice")
-		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
-			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
+		injector, response, err := documentDialer(t).DialContext(ctx, socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
+		if err != nil {
+			t.Fatalf("open a writer's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
 		}
+		testcleanup.Add(t, func() { _ = injector.Close() })
+		writeHocuspocusFrame(t, injector, rung.room, hocuspocusSync, ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients)))
+		// ygo's read loop handles a socket's frames in turn, so its Pong follows applySyncUpdate's
+		// relay of the update to the peers then in the room, and connection, dialed after, gets none.
+		readToPong(t, injector, rung.room, deadline)
 		testwait.Until(t, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() (int, bool) {
 			room := service.srv.GetDoc(rung.room)
 			if room == nil {
