@@ -60,9 +60,9 @@ function changedTables(
 /** Yjs does not export the class of the items on an UndoManager's stacks. */
 type StackItem = Y.UndoManager["undoStack"][number];
 
-/** The Undo or Redo during which a peer repair was queued, the item it pushed, and the function
+/** The item pushed by the Undo or Redo during which a peer repair was queued, and the function
  *  that stops folding writes into that item. */
-type UndoStep = { manager: Y.UndoManager; item?: StackItem; release: () => void };
+type UndoStep = { item?: StackItem; release: () => void };
 
 /**
  * Folds into `stackItem` each Yjs transaction the editor's sync view writes with
@@ -78,12 +78,14 @@ function foldIntoStackItem(manager: Y.UndoManager, stackItem: StackItem): () => 
     if (transaction.origin !== ySyncPluginKey || transaction.meta.get("addToHistory") !== false) {
       return;
     }
-    if (!(manager.undoStack.includes(stackItem) || manager.redoStack.includes(stackItem))) return;
     const insertions = Y.createDeleteSet();
     transaction.afterState.forEach((end, client) => {
       const start = transaction.beforeState.get(client) ?? 0;
       if (end > start) insertions.clients.set(client, [{ clock: start, len: end - start }]);
     });
+    // As UndoManager's capture does, skip a transaction that changed nothing.
+    if (insertions.clients.size === 0 && transaction.deleteSet.clients.size === 0) return;
+    if (!(manager.undoStack.includes(stackItem) || manager.redoStack.includes(stackItem))) return;
     stackItem.insertions = Y.mergeDeleteSets([stackItem.insertions, insertions]);
     stackItem.deletions = Y.mergeDeleteSets([stackItem.deletions, transaction.deleteSet]);
     // As in UndoManager's capture, retain deleted content and its parents until a clear
@@ -215,7 +217,7 @@ export const tableRepairPlugin = $prose(() => {
           // listeners it had when it began to call them, so the fold, added while the Undo's or
           // Redo's own transaction calls them, does not take that transaction, which UndoManager
           // captured itself.
-          const step: UndoStep = { manager, release: () => {} };
+          const step: UndoStep = { release: () => {} };
           undoStep = step;
           manager.once("stack-item-added", ({ stackItem, origin }) => {
             // A step that ended before the push arms no fold, which nothing would release.
