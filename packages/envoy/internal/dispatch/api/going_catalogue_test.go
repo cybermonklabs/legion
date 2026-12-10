@@ -39,6 +39,11 @@ var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
+	// Settings' Disconnect GitHub, which ends the signed-in person's own GitHub account link and
+	// revokes the access token it holds. goingToolRoutes gives it no row on purpose: only that
+	// person ends their own link, and the loop that proposes operations on Dispatch's graph must
+	// never propose that. Keep it here; never give it a row.
+	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
