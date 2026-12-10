@@ -592,6 +592,22 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 	}
 }
 
+// newestIssueEventSeq is the sequence of key's newest issue event in Dispatch's log, decoded as
+// the daemon's consumer decodes it (issueFactsOf). The record's LastDispatchSeq counts issue
+// events alone (intake.IsIssueEvent), while Dispatch's last_seq also counts the documents the
+// daemon writes on the issue, close-wait.md among them, which no issue event follows. A wait for
+// the record to reach what Dispatch shows compares it with this sequence, never with last_seq,
+// whichever of the reassertion's echo and such a document lands first.
+func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
+	r.t.Helper()
+	client := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil))
+	var newest int64
+	for _, event := range issueFactsOf(loggedEventsAfter(r.t, client, key, 0)) {
+		newest = max(newest, event.Seq)
+	}
+	return newest
+}
+
 // continueRunningChildChange proves the live todo, offline todo and withdrawal sequence.
 func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, task string, pass int, queuedRead int64) {
 	t := r.t
@@ -628,15 +644,15 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 		identity("after " + when + " todo")
 		testwait.Eventually(t, "the child's "+when+" reassertion and Dispatch echo", func() bool {
 			var shown struct {
-				Status  string `json:"status"`
-				LastSeq int64  `json:"last_seq"`
+				Status string `json:"status"`
 			}
 			if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
 				t.Fatal(err)
 			}
+			newest := r.newestIssueEventSeq(child)
 			got := readIssue(t, r.st.Pool(), child)
-			return shown.Status == "in_progress" && shown.LastSeq > written.LastSeq &&
-				got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= shown.LastSeq
+			return shown.Status == "in_progress" && newest > written.LastSeq &&
+				got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
 		})
 		identity("after " + when + " reassertion and echo")
 	}
@@ -943,9 +959,10 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		if err != nil {
 			t.Fatal(err)
 		}
+		newest := r.newestIssueEventSeq(child)
 		got := readIssue(t, r.st.Pool(), child)
-		return shown.Status == "in_progress" && shown.LastSeq > echo.Seq &&
-			got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= shown.LastSeq
+		return shown.Status == "in_progress" && newest > echo.Seq &&
+			got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
 	})
 	r.runningChildIdentity(child, promoted, starts, "after delayed creation reassertion and echo")
 	for _, call := range r.rt.Calls() {
