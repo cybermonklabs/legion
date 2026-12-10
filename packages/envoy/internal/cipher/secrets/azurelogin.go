@@ -64,18 +64,6 @@ type azureLoginRelease struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
-// Mint returns a JSON document for an Azure federated sign-in: the stored identity, the
-// federated token and that token's own expiry, which the Minted carries too. Its first test is
-// whether req is the configured secret or a profile of it (SecretName against req.Source): such a
-// release gets the projected token at human tier alone, and the cluster gets no call; every other
-// release gets its ServiceAccount's token (mintServiceAccountToken). A malformed identity is a
-// stored-value failure. A release the minter does not serve is refused: the configured secret
-// below human tier, and another secret whose stored name is no ServiceAccount name, or while
-// Issuer is empty or Kubernetes nil; so is a request the cluster refuses
-// (mintStatusError.refused). An unreadable, malformed or expired projected token, a cluster the
-// pod cannot reach or whose answer is no usable token, and a token whose issuer is not Issuer are
-// upstream failures for the broker's operator. Errors never quote stored fields, token bytes, a
-// token's claims or file paths.
 func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if m.SecretName == "" || req.Source != m.SecretName {
 		return m.mintServiceAccountToken(ctx, req)
@@ -179,18 +167,6 @@ type kubernetesTokenAnswer struct {
 	} `json:"status"`
 }
 
-// mintServiceAccountToken is Mint for every secret but the configured one: a token of the
-// ServiceAccount named as the stored secret, req.Source, never as the name asked for, so a
-// profile mints its source's subject. Each refusal before the cluster is asked anything comes in
-// this order: a Source Kubernetes takes for no ServiceAccount name, an empty Issuer and a nil
-// Kubernetes are refused, and a value ParseValue refuses is the stored value's; then a cluster
-// the pod cannot reach as connect reads it fails upstream. The mint then makes the three calls a
-// TokenRequest needs, each through mintCall under the one share of Retry the mint starts with:
-// the GET of the ServiceAccount; its create where that GET answers 404, where a 409 is another
-// replica's create that came first and the mint goes on; and the TokenRequest. Any other failure
-// of a call is that call's error. The answer must hold a JWT whose iss claim is exactly Issuer and
-// an RFC 3339 expiry after now, or it is ErrMintUpstream and nothing is released; no error quotes
-// the token or its claims.
 func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest) (Minted, error) {
 	name := req.Source
 	if !validServiceAccountName(name) {
