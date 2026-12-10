@@ -351,7 +351,13 @@ type coldFold struct {
 // the fold to the others. Only the read's own context decides that it ended. A fold that fails
 // fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
+var faultColdReadBallast []byte
+
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
+	faultColdReadBallast = make([]byte, 512<<20)
+	for i := range faultColdReadBallast {
+		faultColdReadBallast[i] = 1
+	}
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
