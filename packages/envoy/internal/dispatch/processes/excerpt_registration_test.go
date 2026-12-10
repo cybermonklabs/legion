@@ -36,9 +36,9 @@ type registrationSchemaCase struct {
 // upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
 // schema both upgraded-from-main templates copy, built once per test binary for both.
 var upgradedSharedPrefixTemplate = storetest.Built{
-	Key:       processestest.SharedPrefix20261202061244Key,
-	FromEmpty: true,
-	Build:     processestest.MigrateThrough20261202061244,
+	Key:   processestest.SharedPrefix20261202061244Key,
+	From:  storetest.Template1,
+	Build: processestest.MigrateThrough20261202061244,
 }
 
 // upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two

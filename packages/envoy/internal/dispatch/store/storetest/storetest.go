@@ -24,7 +24,7 @@
 // binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
 // each filled template (Filled), a copy of Open's into which a Fill writes rows once, for tests
 // that each need the same rows; OpenFilled clones it. For tests that need state written by a
-// process, Built starts from a copy of Open's template, of template1 (FromEmpty) or of another
+// process, Built starts from a copy of Open's template, of template1 (Template1) or of another
 // Built's, and is the binary's own too. OpenBuilt clones the result.
 //
 // Main and Run find or make Open's template in TestMain, before any test runs, so no test pays for
@@ -32,8 +32,8 @@
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them, and MainEagerBuilt (or RunEagerBuilt) makes each Built
-// it names, with the Built that each one's From field names. Any other template is made by the
-// first test that asks.
+// it names, with the Built that each one's From field names where that is not Template1. Any other
+// template is made by the first test that asks.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -624,8 +624,8 @@ func templateEntry(key string) *templateDatabase {
 }
 
 // emptyTemplate is the database each build of Open's template (serverTemplate), each OpenFrom
-// caller's template, each FromEmpty Built's template and Empty's database copy: template1, the one
-// Postgres copies where a create database names none.
+// caller's template, each template of a Built whose From is Template1 and Empty's database copy:
+// template1, the one Postgres copies where a create database names none.
 const emptyTemplate = "template1"
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
@@ -715,11 +715,8 @@ func OpenFilled(t testing.TB, filled Filled) *store.Store {
 // Key names the template in the same namespace as OpenFrom and Filled. RunEagerBuilt, where the
 // package's TestMain names the Built, or otherwise the first test that asks for its Key, makes its
 // template as a file copy of From's template, making From's first if needed. If From is nil, the
-// source is Open's migrated template, the server's, or, where FromEmpty is set, template1, an
-// empty database, as OpenFrom's is: for a Build that brings a database from empty to a schema of
-// its own, such as an earlier release's, which Open's has already passed. A Built that sets both
-// From and FromEmpty names two sources, and every test that asks for it fails with an error that
-// says so.
+// source is Open's migrated template, the server's. If From is Template1, the source is template1,
+// an empty database, as OpenFrom's is (Template1).
 //
 // Build gets the template's connection string, whose connects end by the maker's connect end
 // (testdb.WithConnectEnd). Its context has no deadline. After Build returns, storetest closes the
@@ -727,11 +724,19 @@ func OpenFilled(t testing.TB, filled Filled) *store.Store {
 // for any session still ending when it copies the template. If Build returns an error or ends
 // its test, every later caller fails with the template's error.
 type Built struct {
-	Key       string
-	From      *Built
-	FromEmpty bool
-	Build     func(ctx context.Context, databaseURL string) error
+	Key   string
+	From  *Built
+	Build func(ctx context.Context, databaseURL string) error
 }
+
+// Template1 is the From of a Built whose template copies template1, an empty database, as
+// OpenFrom's does, rather than Open's migrated template: for a Build that brings a database from
+// empty to a schema of its own, such as an earlier release's, which Open's has already passed.
+// storetest knows it by this pointer alone and treats it as template1 wherever it reads a From: it
+// runs no Build for it, makes no template of it and drops nothing for it. Name it only as a From,
+// never as the Built a test opens (OpenBuilt) or a TestMain makes (MainEagerBuilt, RunEagerBuilt):
+// it has no Build.
+var Template1 = &Built{Key: emptyTemplate}
 
 // OpenBuilt returns a store on a new database cloned from built's template and drops the clone
 // after t ends. Tests clone the state Build wrote instead of running the process again. It skips t
@@ -807,30 +812,26 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	})
 }
 
-// makeBuilt prepares the source before asking makeTemplate to copy it. It refuses a Built that
-// sets both From and FromEmpty, naming its key, and makes nothing for it. A failure to prepare the
-// source names its key so the caller can tell which template failed. Where From is set the source
-// is From's template, made first where no caller has, which is the binary's own and which no sweep
-// drops. Where FromEmpty is set the source is template1 (emptyTemplate), which no sweep drops
-// either. Otherwise the source is Open's template, the server's, which it resolves again, once,
-// where the copy finds it gone, as makeFilled does.
+// makeBuilt prepares the source before asking makeTemplate to copy it. A failure to prepare the
+// source names its key so the caller can tell which template failed. Where From is nil the source
+// is Open's template, the server's, which it resolves again, once, where the copy finds it gone,
+// as makeFilled does. Where From is Template1 the source is template1 (emptyTemplate), for which
+// it builds and makes nothing, and which no sweep drops. Any other From's template is the binary's
+// own, made first where no caller has, which no sweep drops either.
 func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
-	if built.From != nil && built.FromEmpty {
-		return "", fmt.Errorf("storetest.Built %q cannot set both From and FromEmpty: its template copies From's template or template1, not both", built.Key)
-	}
 	fromKey := openKey
 	var from string
 	var again func() (string, error)
 	var err error
-	switch {
-	case built.From != nil:
-		fromKey = built.From.Key
-		from, err = makeBuilt(*built.From, end, bounded)
-	case built.FromEmpty:
-		from = emptyTemplate
-	default:
+	switch built.From {
+	case nil:
 		from, err = makeOpen(end, bounded)
 		again = func() (string, error) { return resolveOpen(end, bounded) }
+	case Template1:
+		from = emptyTemplate
+	default:
+		fromKey = built.From.Key
+		from, err = makeBuilt(*built.From, end, bounded)
 	}
 	if err != nil {
 		return "", fmt.Errorf("prepare the template it copies, %q: %w", fromKey, err)
@@ -931,8 +932,8 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 // through the entries OpenFrom, OpenFilled, OpenBuilt, RunEager and RunEagerBuilt share
 // (templates), where no caller has made it yet: a new database that copies from's files
 // (cloneStatement), or, where from is gone and again is not nil, the files of what again answers
-// (createFrom: OpenFilled's from is Open's template, the server's, and so is a Built's with neither
-// From nor FromEmpty; OpenFrom's is template1, as is a FromEmpty Built's, and another Built's is
+// (createFrom: OpenFilled's from is Open's template, the server's, and so is a Built's whose From
+// is nil; OpenFrom's is template1, as is a Built's whose From is Template1, and another Built's is
 // the binary's own, and those take none), runs with JIT off, is brought to what the template holds
 // by fill, given its name and its connection string, and is then closed to connections. Each
 // template it makes is the binary's own, which Run drops; Open's, the server's, is
@@ -1215,10 +1216,10 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // RunEagerBuilt is RunEager for Built templates: before run, once Open's template is resolved, it
 // makes each of built's templates, in order, each once, through the entries OpenBuilt reads
 // (makeBuilt), and the Built its From field names first where no caller has made it, so a From
-// that two of them share is made once. Its admin pool, its bounds and a template that could not be
-// made are as RunEager says, and it writes RunEager's line for each of built's, whose time takes in
-// each From it made first. Run drops each template it made after run, each From among them. With
-// no built it is Run.
+// that two of them share is made once; for a From that is Template1 it makes nothing. Its admin
+// pool, its bounds and a template that could not be made are as RunEager says, and it writes
+// RunEager's line for each of built's, whose time takes in each From it made first. Run drops each
+// template it made after run, each From among them, and never template1. With no built it is Run.
 func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, nil, nil, built) }
 
 // runPackage is what Run, RunEager, RunEagerFrom and RunEagerBuilt do: before run, where a test

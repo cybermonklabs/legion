@@ -41,7 +41,7 @@ func TestMain(m *testing.M) {
 }
 
 // eagerBuiltChildEnv makes TestMain run RunEagerBuilt of eagerBuilt in place of Main, in a copy of
-// this test binary that TestRunLeavesOpensTemplateAndDropsTheBinarysOwn starts.
+// this test binary that TestRunEagerBuiltMakesItsTemplateBeforeTheTests starts.
 const eagerBuiltChildEnv = "STORETEST_EAGER_BUILT_CHILD"
 
 // eagerBuilds counts the calls of eagerBuilt's Build, and eagerBuildsDone counts those whose SQL
@@ -80,15 +80,15 @@ func execOnBuild(ctx context.Context, databaseURL string, statements ...string) 
 	return nil
 }
 
-// A Built that sets FromEmpty copies template1, not Open's template, so its Build brings an empty
-// database to a schema of its own; two Builts whose From is that one each copy what its Build
+// A Built whose From is Template1 copies template1, not Open's template, so its Build brings an
+// empty database to a schema of its own; two Builts whose From is that one each copy what its Build
 // wrote, and its Build runs once for both. Each clone holds the prefix's row and its own Build's,
 // which inserts into the table only the prefix's Build creates, and no schema_migrations, which
 // Open's template holds.
-func TestABuiltFromEmptyStartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *testing.T) {
+func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *testing.T) {
 	t.Parallel()
 	var prefixBuilds, firstBuilds, secondBuilds atomic.Int64
-	prefix := Built{Key: filledKey(t), FromEmpty: true, Build: func(ctx context.Context, databaseURL string) error {
+	prefix := Built{Key: filledKey(t), From: Template1, Build: func(ctx context.Context, databaseURL string) error {
 		prefixBuilds.Add(1)
 		return execOnBuild(ctx, databaseURL, "create table built_from_empty_rows (n integer primary key)", "insert into built_from_empty_rows values (1)")
 	}}
@@ -119,47 +119,20 @@ func TestABuiltFromEmptyStartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *testin
 		}
 	}
 	if got := prefixBuilds.Load(); got != 1 {
-		t.Errorf("the FromEmpty prefix's Build ran %d times for the two Builts that copy it; want 1", got)
+		t.Errorf("the Template1 prefix's Build ran %d times for the two Builts that copy it; want 1", got)
 	}
 	if gotFirst, gotSecond := firstBuilds.Load(), secondBuilds.Load(); gotFirst != 1 || gotSecond != 1 {
 		t.Errorf("the two Builts' Builds ran %d and %d times; want 1 each", gotFirst, gotSecond)
 	}
 }
 
-// A Built that sets both From and FromEmpty names two sources: every OpenBuilt of it fails with
-// an error that names its key and says it cannot set both, and neither Build runs.
-func TestABuiltThatSetsBothFromAndFromEmptyFails(t *testing.T) {
-	t.Parallel()
-	ready(t) // Skip on the test goroutine if the database URL is unset, not inside fatalOf.
-	var builds atomic.Int64
-	count := func(context.Context, string) error {
-		builds.Add(1)
-		return nil
-	}
-	from := Built{Key: filledKey(t), Build: count}
-	built := Built{Key: filledKey(t), From: &from, FromEmpty: true, Build: count}
-
-	failure := fatalOf(t, func(t testing.TB) { OpenBuilt(t, built) })
-	for _, want := range []string{fmt.Sprintf("%q", built.Key), "cannot set both From and FromEmpty"} {
-		if !strings.Contains(failure, want) {
-			t.Errorf("OpenBuilt failed with %q; want it to say %q", failure, want)
-		}
-	}
-	if again := fatalOf(t, func(t testing.TB) { OpenBuilt(t, built) }); again != failure {
-		t.Errorf("a second OpenBuilt failed with %q; want the first error, %q", again, failure)
-	}
-	if got := builds.Load(); got != 0 {
-		t.Errorf("a Build ran %d times for a Built that sets both From and FromEmpty; want none", got)
-	}
-}
-
-// TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild is the eager-Built test in
-// TestRunLeavesOpensTemplateAndDropsTheBinarysOwn's copy: eagerBuilt's Build completed once when
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild is the copy's test of
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTests: eagerBuilt's Build completed once when
 // RunEagerBuilt called run, and OpenBuilt clones what it wrote without running it again. It runs
 // only in a copy that row starts.
 func TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild(t *testing.T) {
 	if os.Getenv(eagerBuiltChildEnv) == "" {
-		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunLeavesOpensTemplateAndDropsTheBinarysOwn")
+		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunEagerBuiltMakesItsTemplateBeforeTheTests")
 	}
 	if eagerBuildsBeforeRun != 1 {
 		t.Fatalf("eagerBuilt's Build had run %d times when RunEagerBuilt called run; want 1", eagerBuildsBeforeRun)
