@@ -13,6 +13,7 @@ go_library(
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/tlsalert",
+        "//packages/daemon/internal/wakepace",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
         "@com_github_go_jose_go_jose_v4//:go-jose",
