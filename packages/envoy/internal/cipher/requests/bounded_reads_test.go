@@ -60,8 +60,7 @@ func keepProject(t *testing.T, st *store.Store, person, project, visibility stri
 // minute ago, that carol may see INFRA and that she is a full member. Her revoke, on the route's
 // bound (wire.RelayedDeadline), ends the grant within the bound: the person rule's read of INFRA
 // (hideUnseenGrant) and her member kind's (revokeApproves) end revokeReadReserve before the
-// deadline, the kept answers decide both, and the transaction has its time. The arrival is set
-// back under wire.RelayedDeadline, leaving the reserve and 500 ms for its read.
+// deadline, the kept answers decide both, and the transaction has its time.
 //
 // Control: the person rule's read on the request's context, and the revoke fails at the bound,
 // its transaction begun on an ended context.
@@ -79,13 +78,13 @@ func TestARevokeByALoginTheGrantDoesNotNameEndsItWhileDispatchHangs(t *testing.T
 	p := silentKeptProcess(t, m.Store)
 	m.Projects = p.client
 
-	arrived := time.Now().Add(-(wire.RelayedDeadline - revokeReadReserve - 500*time.Millisecond))
-	deadline := arrived.Add(wire.RelayedDeadline)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	ctx, cancel := context.WithTimeout(t.Context(), wire.RelayedDeadline)
 	defer cancel()
+	start := time.Now()
 	err := m.RevokeByApprover(ctx, grantID, insider, record.HumanActor(insider))
-	if ended := time.Now(); err != nil || !ended.Before(deadline) {
-		t.Fatalf("RevokeByApprover(the judged grant, %s) while Dispatch hangs = %v at %s; want it ended before %s, the route's bound %v after arrival", insider, err, ended, deadline, wire.RelayedDeadline)
+	took := time.Since(start)
+	if err != nil || took >= wire.RelayedDeadline {
+		t.Fatalf("RevokeByApprover(the judged grant, %s) while Dispatch hangs = %v after %v; want it ended within the route's bound, %v", insider, err, took, wire.RelayedDeadline)
 	}
 	requireRevokedBy(t, m, grantID, insider)
 	if p.projectUnchecked(t, "visible") == 0 || p.unchecked(t, projectaccess.MemberFull) == 0 {
@@ -146,8 +145,7 @@ func (a *answeredOnce) States(ctx context.Context, projects []string) (map[strin
 // (AirlockValues), under a deadline, answers SLACK_TOKEN limited to no channel, as while Dispatch
 // does not answer, and writes its grant.used row within the deadline: the channel limit's reads
 // end channelReadReserve before it, so the row's transaction (auditGrantUsed) has its time. The
-// arrival is set back under the route's actual wire.ReleaseDeadline, leaving the reserve and
-// 500 ms for its read rather than waiting through the earlier part of the route.
+// reserve is measured from the deadline, so the test's 4 seconds stand for the airlock's 25.
 //
 // Control: channelLimit's reads on the release's context, and the release fails at the deadline
 // with no grant.used row.
@@ -160,13 +158,14 @@ func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 	front := newAnsweredOnce(t, projectaccess.New(dispatch.URL, dispatch.Account, nil))
 	m.Projects = front
 
-	arrived := time.Now().Add(-(wire.ReleaseDeadline - channelReadReserve - 500*time.Millisecond))
-	deadline := arrived.Add(wire.ReleaseDeadline)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	const deadline = 4 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
+	start := time.Now()
 	values, _, err := m.AirlockValues(ctx, grantID)
-	if ended := time.Now(); err != nil || !ended.Before(deadline) {
-		t.Fatalf("AirlockValues while the channel limit's reads hang = %v at %s; want the values before %s, the route's bound %v after arrival", err, ended, deadline, wire.ReleaseDeadline)
+	took := time.Since(start)
+	if err != nil || took >= deadline {
+		t.Fatalf("AirlockValues while the channel limit's reads hang = %v after %v; want the values within the %v deadline", err, took, deadline)
 	}
 	if got := values[slackToken]; !got.Limited || got.Channels == nil || len(got.Channels) != 0 {
 		t.Errorf("%s is released with Limited=%v Channels=%#v; want it limited to no channel, as while Dispatch does not answer", slackToken, got.Limited, got.Channels)
@@ -186,14 +185,13 @@ func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 // operator may see PRIV and that TEAM is public. Under a deadline the second session is refused
 // ErrNotYours (403 NOT_YOURS) within it: the session rule's two reads (hideFromSession), PRIV for
 // the operator and TEAM for nobody, end sessionRuleReserve before the deadline, the kept answers
-// show both, and the owner check that refuses the session (checkRelease) has its time. The arrival
-// is set back under the route's actual wire.ReleaseDeadline, leaving the reserve and 500 ms for
-// its read rather than waiting through the earlier part of the route.
+// show both, and the owner check that refuses the session (checkRelease) has its time. The reserve
+// is measured from the deadline, so the test's 4 seconds stand for the release route's 25.
 //
 // Control: the session rule's reads on the request's context, and the release fails at the
 // deadline rather than answer its refusal.
 func TestANonHoldersReleaseIsRefusedNotYoursWhileDispatchHangs(t *testing.T) {
-	// Not parallel: it holds the release to wire.ReleaseDeadline on the wall clock.
+	// Not parallel: it holds the release to a 4 s deadline on the wall clock.
 	// Each kept-answer read has a one-second timeout independent of the route's context.
 	// The package's parallel tests could exhaust that timeout.
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -206,13 +204,14 @@ func TestANonHoldersReleaseIsRefusedNotYoursWhileDispatchHangs(t *testing.T) {
 	p := silentKeptProcess(t, m.Store)
 	m.Projects = p.client
 
-	arrived := time.Now().Add(-(wire.ReleaseDeadline - sessionRuleReserve - 500*time.Millisecond))
-	deadline := arrived.Add(wire.ReleaseDeadline)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	const deadline = 4 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
+	start := time.Now()
 	release, err := m.Values(ctx, grantID, other, ReleaseCall{})
-	if ended := time.Now(); !errors.Is(err, ErrNotYours) || !ended.Before(deadline) {
-		t.Fatalf("Values(the grant, another session) while Dispatch hangs = %v, %v at %s; want ErrNotYours before %s, the route's bound %v after arrival", release.Values, err, ended, deadline, wire.ReleaseDeadline)
+	took := time.Since(start)
+	if !errors.Is(err, ErrNotYours) || took >= deadline {
+		t.Fatalf("Values(the grant, another session) while Dispatch hangs = %v, %v after %v; want ErrNotYours within the %v deadline", release.Values, err, took, deadline)
 	}
 	if p.projectUnchecked(t, "visible") == 0 || p.projectUnchecked(t, projectaccess.VisibilityPublic) == 0 {
 		t.Fatal("the session rule was decided by no kept answer of PRIV or of TEAM: Dispatch's silence decided nothing, and the test is blind")
