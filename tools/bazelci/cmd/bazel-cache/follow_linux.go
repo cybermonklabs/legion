@@ -70,11 +70,14 @@ type nativeFollower struct {
 	dirWatch   int32
 	notify     *os.File
 	readNotify func([]byte) (int, error)
-	producer   *nativeProducerCompletion
-	stopCancel func() bool
-	cancelDone chan struct{}
-	offset     int64
-	buffer     [16 * 1024]byte
+	// producerDone is closed once control stdin reached its end of file, the producer's completion,
+	// or failed with producerErr.
+	producerDone chan struct{}
+	producerErr  error // published by closing producerDone
+	stopCancel   func() bool
+	cancelDone   chan struct{}
+	offset       int64
+	buffer       [16 * 1024]byte
 	// waiting is a test barrier at a genuine temporary EOF, not a clock or poll.
 	waiting func(int64)
 }
@@ -132,10 +135,16 @@ func openNativeFollower(ctx context.Context, path string, control io.Reader) (*n
 		return fail(fmt.Errorf("watch BEP deadlines: %w", err))
 	}
 	wake := func() { _ = f.notify.SetReadDeadline(time.Unix(1, 0)) }
-	f.producer, err = watchNativeProducer(control, wake)
-	if err != nil {
-		return fail(err)
-	}
+	// Control stdin's end of file is the producer's completion. Where the follow ends first, this
+	// goroutine stays blocked in its read until the process, about to exit, ends.
+	f.producerDone = make(chan struct{})
+	go func() {
+		if _, err := io.Copy(io.Discard, control); err != nil {
+			f.producerErr = fmt.Errorf("control stdin: %w", err)
+		}
+		close(f.producerDone)
+		wake()
+	}()
 	f.cancelDone = make(chan struct{})
 	f.stopCancel = context.AfterFunc(ctx, func() {
 		defer close(f.cancelDone)
@@ -147,9 +156,6 @@ func openNativeFollower(ctx context.Context, path string, control io.Reader) (*n
 func (f *nativeFollower) Close() error {
 	if f.stopCancel != nil && !f.stopCancel() {
 		<-f.cancelDone
-	}
-	if f.producer != nil {
-		f.producer.Close()
 	}
 	if f.notify != nil {
 		f.notify.Close()
@@ -256,9 +262,9 @@ func (f *nativeFollower) Read(p []byte) (int, error) {
 		// EOF requires another read, so its concurrently appended final chunk is kept.
 		complete := false
 		select {
-		case <-f.producer.done:
-			if f.producer.err != nil {
-				return 0, f.producer.err
+		case <-f.producerDone:
+			if f.producerErr != nil {
+				return 0, f.producerErr
 			}
 			complete = true
 		default:
@@ -298,135 +304,4 @@ func (f *nativeFollower) Read(p []byte) (int, error) {
 			return 0, err
 		}
 	}
-}
-
-// The control fd has a separate, interruptible readiness wait. Duplicating it never
-// changes the caller's blocking mode or closes shared process stdin. A private pipe's
-// HUP stops epoll_wait and Close joins the goroutine, even when stdin remains open.
-type nativeProducerCompletion struct {
-	done     chan struct{}
-	joined   chan struct{}
-	stopping chan struct{}
-	stop     *os.File
-	err      error // published by closing done
-}
-
-func watchNativeProducer(input io.Reader, wake func()) (*nativeProducerCompletion, error) {
-	file, ok := input.(*os.File)
-	if !ok {
-		return nil, errors.New("--follow requires file-backed control stdin (a pipe, terminal, or file)")
-	}
-	raw, err := file.SyscallConn()
-	if err != nil {
-		return nil, err
-	}
-	fd := -1
-	var dupErr error
-	if err := raw.Control(func(original uintptr) {
-		dup, _, errno := syscall.Syscall(syscall.SYS_FCNTL, original, syscall.F_DUPFD_CLOEXEC, 0)
-		if errno != 0 {
-			dupErr = errno
-		} else {
-			fd = int(dup)
-		}
-	}); err != nil {
-		return nil, err
-	}
-	if dupErr != nil {
-		return nil, dupErr
-	}
-	epfd, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
-	if err != nil {
-		syscall.Close(fd)
-		return nil, err
-	}
-	stopRead, stopWrite, err := os.Pipe()
-	if err != nil {
-		syscall.Close(epfd)
-		syscall.Close(fd)
-		return nil, err
-	}
-	cleanup := func() {
-		stopRead.Close()
-		syscall.Close(epfd)
-		syscall.Close(fd)
-	}
-	fail := func(err error) (*nativeProducerCompletion, error) {
-		cleanup()
-		stopWrite.Close()
-		return nil, err
-	}
-	stopFD := int(stopRead.Fd())
-	err = syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, stopFD, &syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLHUP | syscall.EPOLLERR, Fd: int32(stopFD)})
-	if err != nil {
-		return fail(err)
-	}
-	err = syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, fd, &syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLHUP | syscall.EPOLLERR, Fd: int32(fd)})
-	// Regular files and always-ready devices such as /dev/null cannot join epoll.
-	// Their reads do not wait for a producer; EOF can be consumed directly.
-	direct := errors.Is(err, syscall.EPERM)
-	if err != nil && !direct {
-		return fail(err)
-	}
-	if direct {
-		info, statErr := file.Stat()
-		null, nullErr := os.Stat("/dev/null")
-		if statErr != nil || (!info.Mode().IsRegular() && (nullErr != nil || !os.SameFile(info, null))) {
-			return fail(errors.New("--follow control stdin must support readiness notifications, be a regular file, or be /dev/null"))
-		}
-	}
-	c := &nativeProducerCompletion{
-		done: make(chan struct{}), joined: make(chan struct{}),
-		stopping: make(chan struct{}), stop: stopWrite,
-	}
-	go func() {
-		defer close(c.joined)
-		defer cleanup()
-		defer func() {
-			close(c.done)
-			wake()
-		}()
-		var events [2]syscall.EpollEvent
-		var buf [4096]byte
-		for {
-			select {
-			case <-c.stopping:
-				return
-			default:
-			}
-			if !direct {
-				n, err := syscall.EpollWait(epfd, events[:], -1)
-				if errors.Is(err, syscall.EINTR) {
-					continue
-				}
-				if err != nil {
-					c.err = fmt.Errorf("control stdin wait: %w", err)
-					return
-				}
-				for _, event := range events[:n] {
-					if int(event.Fd) == stopFD {
-						return
-					}
-				}
-			}
-			n, err := syscall.Read(fd, buf[:])
-			if errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) {
-				continue
-			}
-			if err != nil {
-				c.err = fmt.Errorf("control stdin: %w", err)
-				return
-			}
-			if n == 0 {
-				return
-			}
-		}
-	}()
-	return c, nil
-}
-
-func (c *nativeProducerCompletion) Close() {
-	close(c.stopping)
-	c.stop.Close()
-	<-c.joined
 }

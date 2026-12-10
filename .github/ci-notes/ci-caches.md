@@ -987,8 +987,8 @@ Writes provide ordinary append visibility, not crash persistence: there is no `f
 Control stdin is separate from BEP: its EOF, not the BEP file's current EOF or `IN_CLOSE_WRITE`, signals producer completion.
 The caller is the only reader of control stdin and closes its writer only after the producer finishes its final append.
 The reader then drains through a read begun after completion was observed, accepts a complete final object without a newline, and prints the existing JSON report once.
-It never closes shared process stdin; it stops and joins its owned control-readiness worker on return.
-Control stdin must be a readiness-capable file descriptor (normally a pipe or terminal), a regular file, or `/dev/null`.
+It never closes shared process stdin: one goroutine reads control stdin to its end of file, and where the reader returns first that goroutine stays blocked in its read in a process about to exit.
+Control stdin may be any input: a pipe, a terminal, a regular file or `/dev/null`.
 No status polling or sleeps drive observation.
 
 SIGINT/SIGTERM cancellation is different from normal completion.

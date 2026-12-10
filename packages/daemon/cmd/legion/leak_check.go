@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -190,16 +190,17 @@ type prepushStep struct {
 }
 
 // prepushStepOf is the push step of a push the leak check cleared, which is not local, or nil for
-// none. It reads the deployment's trusted list (readPrepushRepositories), and a destination whose
-// URL the list does not hold (prepushTrusted) gets none, with nothing printed and nothing more
-// read; a list that cannot be read trusts no repository, with one line that says so. For a listed
-// destination it reads the ref (leakguard's Guard.DefaultBranchRef), through the guard's own git,
-// for a push to a URL from the first remote whose URL names a listed repository that the URL
-// names too (prepushSameRepository). A `git remote` that fails, or a read the bound stops, prints
-// one line and leaves the ref empty, so the step runs and says that it checked nothing; a remote
-// whose `git remote get-url` fails is passed over, with nothing printed.
+// none. It reads the deployment's trusted list at prepushRepositoriesFile alone
+// (ghconfig.ReadPrepushRepositories), and a destination whose URL the list does not hold
+// (prepushTrusted) gets none, with nothing printed and nothing more read; a list that cannot be
+// read trusts no repository, with one line that says so. For a listed destination it reads the ref
+// (leakguard's Guard.DefaultBranchRef), through the guard's own git, for a push to a URL from the
+// first remote whose URL names the repository that URL names (prepushSameRepository). A `git
+// remote` that fails, or a read the bound stops, prints one line and leaves the ref empty, so the
+// step runs and says that it checked nothing; a remote whose `git remote get-url` fails is passed
+// over, with nothing printed.
 func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url string, lines []byte, stderr io.Writer) *prepushStep {
-	list, err := readPrepushRepositories()
+	list, err := ghconfig.ReadPrepushRepositories(prepushRepositoriesFile)
 	if err != nil {
 		fmt.Fprintln(stderr, "prepush: the trusted list could not be read, so no repository is trusted: "+err.Error())
 		return nil
@@ -207,11 +208,7 @@ func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url
 	if !prepushTrusted(list, url) {
 		return nil
 	}
-	ref, err := guard.DefaultBranchRef(ctx, dir, remote, func(remoteURL string) bool {
-		return slices.ContainsFunc(list, func(listed string) bool {
-			return prepushSameRepository(listed, url) && prepushSameRepository(listed, remoteURL)
-		})
-	})
+	ref, err := guard.DefaultBranchRef(ctx, dir, remote, func(remoteURL string) bool { return prepushSameRepository(url, remoteURL) })
 	if err != nil {
 		fmt.Fprintln(stderr, "prepush: "+err.Error())
 	}
@@ -219,12 +216,12 @@ func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url
 }
 
 // run execs the push step in place of this process: prepushCheckPath with argv
-// [prepushCheckPath, remote, URL, ref], the process's own environment less every PREPUSH_DIR
-// entry (exec), and git's update lines on its standard input, from a temporary file that is
-// unlinked before the exec, so nothing is left of it once the step ends. The hook's exit status is
-// then the step's. It returns only when the step could not start, its standard input or the exec
-// failing: the push step then ran no check, which is an incomplete check and no FAIL, so it prints
-// one line that says what failed and answers 0, the leak check having cleared the push.
+// [prepushCheckPath, remote, URL, ref], the process's own environment, and git's update lines on
+// its standard input, from a temporary file that is unlinked before the exec, so nothing is left
+// of it once the step ends. The hook's exit status is then the step's. It returns only when the
+// step could not start, its standard input or the exec failing: the push step then ran no check,
+// which is an incomplete check and no FAIL, so it prints one line that says what failed and
+// answers 0, the leak check having cleared the push.
 func (s *prepushStep) run(stderr io.Writer) int {
 	if err := s.exec(); err != nil {
 		fmt.Fprintf(stderr, "prepush: the push step could not start (%v), not checked\n", err)
@@ -232,35 +229,26 @@ func (s *prepushStep) run(stderr io.Writer) int {
 	return leakguard.StatusClean
 }
 
-// exec is run's exec, and why it failed where it returns. The step gets this process's
-// environment less every PREPUSH_DIR entry: the step tells its own work from its outer part by
-// PREPUSH_DIR (prepush-check), and its work runs with no bound, no kill of its session and no
-// recovery of a native failure record, and always exits 0, so a caller's PREPUSH_DIR would skip
-// all of them and let a push of a FAIL go on.
+// exec is run's exec, and why it failed where it returns.
 func (s *prepushStep) exec() error {
 	keepFailure := func(err error) error {
 		return fmt.Errorf("keep git's update lines for it: %w", err)
 	}
-	file, err := os.CreateTemp("", "legion-prepush-lines-")
+	file, err := unlinkedTemp("legion-prepush-lines-")
 	if err != nil {
 		return keepFailure(err)
 	}
 	defer file.Close()
-	if err := os.Remove(file.Name()); err != nil {
-		return keepFailure(err)
-	}
 	if _, err := file.Write(s.lines); err != nil {
 		return keepFailure(err)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return keepFailure(err)
 	}
-	// A dup onto 0 leaves the new descriptor open across the exec, and file's own closes there.
-	if err := dupOnto(int(file.Fd()), 0); err != nil {
+	if err := ontoStandardInput(file); err != nil {
 		return fmt.Errorf("hand it git's update lines: %w", err)
 	}
-	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "PREPUSH_DIR=") })
-	err = syscall.Exec(prepushCheckPath, []string{prepushCheckPath, s.remote, s.url, s.ref}, env)
+	err = syscall.Exec(prepushCheckPath, []string{prepushCheckPath, s.remote, s.url, s.ref}, os.Environ())
 	return fmt.Errorf("run %s: %w", prepushCheckPath, err)
 }
 

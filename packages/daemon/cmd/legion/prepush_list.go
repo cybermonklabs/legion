@@ -19,14 +19,6 @@ import (
 // be the deployment's.
 var prepushRepositoriesFile = sandbox.GHConfigDir + "/" + ghconfig.PrepushRepositoriesFile
 
-// readPrepushRepositories is the trusted list the file at prepushRepositoriesFile holds, and read
-// from nowhere else (ghconfig.ReadPrepushRepositories): a missing file and an empty one trust no
-// repository, as a pod made before the list existed has none, and a file that cannot be read is
-// an error, with no list.
-func readPrepushRepositories() ([]string, error) {
-	return ghconfig.ReadPrepushRepositories(prepushRepositoriesFile)
-}
-
 // prepushTrusted reports whether url, the URL git hands the pre-push hook, names a repository list
 // holds (prepushSameRepository). An empty list trusts none.
 func prepushTrusted(list []string, url string) bool {

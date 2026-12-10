@@ -17,15 +17,20 @@ const prepushRepositoriesKey = "prepush_repositories"
 // prepushURLRule is what every refusal of an entry says the entry must be, after its place.
 const prepushURLRule = " must be a repository URL: a github.com repository as https://github.com/<owner>/<name>.git, ssh://git@github.com/<owner>/<name>.git or git@github.com:<owner>/<name>.git, or another host's as <scheme>://<host>/<path> or <host>:<path>, with no space or control character"
 
+// prepushCredentialRule is what the refusal of an entry that holds a credential says, after its
+// place.
+const prepushCredentialRule = " must hold no credential: no password after its user, and no user at all in an http or https URL"
+
 // urlScheme is a URL's scheme as RFC 3986 writes one: a letter, then letters, digits, "+", "-"
 // and ".".
 var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 
 // readPrepushRepositories is `prepush_repositories`: a list of repository URLs, each a
-// prepushURL, kept as written and in file order. A null key is the key unset, which trusts no
-// repository, as `prepush_repositories: []` and a file that names no key do. An entry is refused
-// by its place alone, `prepush_repositories[<n>]`, never as written: a value that is no URL need
-// not be one at all, and a token pasted where the URL goes is not.
+// prepushURL that holds no credential (prepushCredential), kept as written and in file order. A
+// null key is the key unset, which trusts no repository, as `prepush_repositories: []` and a file
+// that names no key do. An entry is refused by its place alone, `prepush_repositories[<n>]`, never
+// as written: a value that is no URL need not be one at all, and a token pasted where the URL goes,
+// or into its user, is not.
 func readPrepushRepositories(value *yaml.Node, key string) ([]string, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -42,6 +47,9 @@ func readPrepushRepositories(value *yaml.Node, key string) ([]string, error) {
 		}
 		if !prepushURL(url) {
 			return nil, fmt.Errorf("%s%s", field, prepushURLRule)
+		}
+		if prepushCredential(url) {
+			return nil, fmt.Errorf("%s%s", field, prepushCredentialRule)
 		}
 		urls = append(urls, url)
 	}
@@ -70,4 +78,23 @@ func prepushURL(entry string) bool {
 		return leakguard.RepoFromURL(entry) != ""
 	}
 	return true
+}
+
+// prepushCredential reports whether entry, a prepushURL, holds a credential, which the daemon would
+// write into every role's Secret and gh bundle: a password, a ":" in the user, the text before the
+// last "@" of the authority (its text before the first "/" in git's host form, where
+// `<user>:<password>@<host>:<path>` reads as a password though git would take `<user>` for the
+// host); or any user of an http or https URL, which a token can stand in for. The user of an ssh
+// URL or of git's host form, GitHub's `git@`, is no credential.
+func prepushCredential(entry string) bool {
+	scheme, rest, found := strings.Cut(entry, "://")
+	if !found {
+		scheme, rest = "", entry
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return false
+	}
+	return strings.Contains(authority[:at], ":") || strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")
 }

@@ -27,11 +27,17 @@ const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
 // NoCurl as the curl of its record of a TLS handshake timeout (tlsTimeoutCurl) and stamps as that
 // record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
 // the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of
-// the pod's; and list as its trusted list (prepushRepositoriesFile) and check as its push step
-// (prepushCheckPath), so it reads no list and execs no push step of the pod's. A caller appends
-// its own -X to them, its deadline among them, in the same -ldflags.
-func LegionLinkFlags(roleState, stamps, list, check string) string {
-	return NoCurlLinked + " -X main.ghRoleStateBase=" + roleState +
+// the pod's; list as its trusted list (prepushRepositoriesFile) and check as its push step
+// (prepushCheckPath), so it reads no list and execs no push step of the pod's; and deadline, the
+// building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
+// built binary sets on a program it starts takes what is left of it, none where deadline is
+// empty. A caller appends its own -X to them in the same -ldflags.
+func LegionLinkFlags(roleState, stamps, list, check, deadline string) string {
+	flags := NoCurlLinked + " -X main.ghRoleStateBase=" + roleState +
 		" -X main.tlsTimeoutCurl=" + NoCurl + " -X main.tlsTimeoutStampDir=" + stamps +
 		" -X main.prepushRepositoriesFile=" + list + " -X main.prepushCheckPath=" + check
+	if deadline != "" {
+		flags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
+	}
+	return flags
 }

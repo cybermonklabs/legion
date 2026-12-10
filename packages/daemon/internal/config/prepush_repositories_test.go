@@ -39,7 +39,8 @@ func TestPrepushRepositoriesDefaultToNone(t *testing.T) {
 
 // A file that names the key trusts what it names, each URL as written and in file order: a
 // github.com repository in each spelling git writes one in, and another host's repository by its
-// URL, in either of git's two network forms.
+// URL, in either of git's two network forms and as an ssh URL with a user of its own: the user of
+// an ssh URL or of git's host form is no credential (prepushCredential).
 func TestAnAddedPrepushRepositoryIsKept(t *testing.T) {
 	want := []string{
 		"https://github.com/cybermonklabs/legion.git",
@@ -47,6 +48,7 @@ func TestAnAddedPrepushRepositoryIsKept(t *testing.T) {
 		"ssh://git@github.com/acme/gadgets",
 		"https://git.example.test/acme/tools.git",
 		"git@git.example.test:acme/tools.git",
+		"ssh://deploy@git.example.test/acme/tools.git",
 	}
 	body := "prepush_repositories:\n"
 	for _, url := range want {
@@ -96,6 +98,33 @@ func TestAPrepushEntryThatIsNoURLIsRefusedByItsKey(t *testing.T) {
 			_, err := Load(writeConfigFile(t, minimalFile+tc.body), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("Load error = %v, want %q", err, tc.want)
+			}
+			holdsNoPiece(t, err, token)
+		})
+	}
+}
+
+// An entry that holds a credential is refused at load, by its key and index alone, as one that is
+// no URL is, since the daemon would write it into every role's Secret and gh bundle: a password
+// after the user, in an https, an ssh, a git or a git+ssh URL and in git's host form, and any user
+// of an http or https URL, a token standing in as the user among them.
+func TestAPrepushEntryWithACredentialIsRefusedByItsKey(t *testing.T) {
+	const rule = " must hold no credential: no password after its user, and no user at all in an http or https URL"
+	token := fakeTokens()[3].text
+	for _, tc := range []struct{ name, url string }{
+		{"an https URL with a user and a token", "https://x-access-token:" + token + "@github.com/acme/widgets.git"},
+		{"an https URL with a token as its user", "https://" + token + "@github.com/acme/widgets.git"},
+		{"an http URL with a user", "http://deploy@git.example.test/acme/tools.git"},
+		{"an ssh URL with a password", "ssh://git:" + token + "@github.com/acme/widgets.git"},
+		{"a git URL with a password", "git://deploy:" + token + "@git.example.test/acme/tools.git"},
+		{"a git+ssh URL with an empty password", "git+ssh://deploy:@git.example.test/acme/tools.git"},
+		{"git's host form with a password", "git:" + token + "@github.com:acme/widgets.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "prepush_repositories:\n  - https://github.com/cybermonklabs/legion.git\n  - '" + tc.url + "'\n"
+			_, err := Load(writeConfigFile(t, minimalFile+body), noEnv)
+			if want := "prepush_repositories[1]" + rule; err == nil || err.Error() != want {
+				t.Fatalf("Load error = %v, want %q", err, want)
 			}
 			holdsNoPiece(t, err, token)
 		})

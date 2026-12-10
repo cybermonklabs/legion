@@ -38,9 +38,9 @@ func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	}
 	reads := func(t *testing.T, what string, want []string) {
 		t.Helper()
-		got, err := readPrepushRepositories()
+		got, err := ghconfig.ReadPrepushRepositories(prepushRepositoriesFile)
 		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s: readPrepushRepositories() = %q, %v; want %q and no error", what, got, err, want)
+			t.Errorf("%s: the list at prepushRepositoriesFile = %q, %v; want %q and no error", what, got, err, want)
 		}
 	}
 
@@ -66,8 +66,8 @@ func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	if err := os.Mkdir(prepushRepositoriesFile, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readPrepushRepositories(); err == nil || len(got) != 0 {
-		t.Errorf("readPrepushRepositories() over a directory = %q, %v; want no list and an error", got, err)
+	if got, err := ghconfig.ReadPrepushRepositories(prepushRepositoriesFile); err == nil || len(got) != 0 {
+		t.Errorf("the list at prepushRepositoriesFile over a directory = %q, %v; want no list and an error", got, err)
 	}
 	if err := os.Remove(prepushRepositoriesFile); err != nil {
 		t.Fatal(err)

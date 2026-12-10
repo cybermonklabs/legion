@@ -1390,9 +1390,10 @@ provider_keys:
   from a Kubernetes pod runs the push step for, and a pane reads nothing of it: no pre-push hook
   runs in a pane, and a pane's gh bundle holds no `prepush-repositories.txt`. A file that names no
   key trusts no repository, as `prepush_repositories: []` does, so no push runs the step until a
-  repository is listed. The loader refuses an entry that is no repository URL under either
-  runtime, naming the key and the entry's index and never the entry (`docs/kubernetes.md`,
-  "Anatomy of a Sandbox pod", says what a URL is and how a push's URL matches one).
+  repository is listed. The loader refuses an entry that is no repository URL, or that holds a
+  credential, under either runtime, naming the key and the entry's index and never the entry
+  (`docs/kubernetes.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
+  refuses and how a push's URL matches one).
 - **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
   under `runtime: kubernetes` recorded on the same store ([Moving a project onto
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a

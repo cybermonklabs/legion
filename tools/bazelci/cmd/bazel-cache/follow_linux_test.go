@@ -95,7 +95,7 @@ func (r *nativeFollowRig) start(t *testing.T, labels []string, onWrite func([]by
 	}()
 	t.Cleanup(func() {
 		r.cancel()
-		<-r.finished // includes control-reader and cancellation-callback joins
+		<-r.finished // includes the cancellation callback's join
 	})
 }
 

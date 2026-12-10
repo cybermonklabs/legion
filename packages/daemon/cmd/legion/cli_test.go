@@ -77,11 +77,8 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // since go build takes only the last, and an -X of a name already here wins, the linker taking
 // the last -X of a name (prepushLegion).
 func legionLinkFlags() string {
-	ldflags := leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck)
-	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
-		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
-	}
-	return ldflags
+	deadline, _ := os.LookupEnv(testDeadlineEnv)
+	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
 }
 
 // buildLegion is legionBuild's binary, or the test's failure when it could not be built.

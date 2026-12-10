@@ -63,24 +63,31 @@ func (o *nativeFailureObserver) observe(s *bep.Stream) error {
 	if err := o.ctx.Err(); err != nil {
 		return err
 	}
-	for o.completed < len(s.Completed) {
-		b := &s.Completed[o.completed]
-		o.completed++
-		if err := o.record(b.Label, b.Configuration, b.Event, func() nativeJudgment { return judgeNativeCompleted(b) }); err != nil {
-			return err
-		}
+	if err := observeAppended(o, s.Completed, &o.completed, func(b *bep.Completed) (string, string, int) {
+		return b.Label, b.Configuration, b.Event
+	}, judgeNativeCompleted); err != nil {
+		return err
 	}
-	for o.results < len(s.TestResults) {
-		r := &s.TestResults[o.results]
-		o.results++
-		if err := o.record(r.ID.Label, r.ID.Configuration, r.Event, func() nativeJudgment { return judgeNativeResult(r) }); err != nil {
-			return err
-		}
+	if err := observeAppended(o, s.TestResults, &o.results, func(r *bep.TestResult) (string, string, int) {
+		return r.ID.Label, r.ID.Configuration, r.Event
+	}, judgeNativeResult); err != nil {
+		return err
 	}
-	for o.summaries < len(s.TestSummaries) {
-		ts := &s.TestSummaries[o.summaries]
-		o.summaries++
-		if err := o.record(ts.Label, ts.Configuration, ts.Event, func() nativeJudgment { return judgeNativeSummary(ts) }); err != nil {
+	return observeAppended(o, s.TestSummaries, &o.summaries, func(ts *bep.TestSummary) (string, string, int) {
+		return ts.Label, ts.Configuration, ts.Event
+	}, judgeNativeSummary)
+}
+
+// observeAppended records (o.record) each terminal event of one kind that the stream appended
+// past *seen, the cursor of that kind, in order: identity names the event's label, configuration
+// and ordinal, and judge judges it. The cursor moves past each event before it is recorded, so
+// each event is visited once.
+func observeAppended[E any](o *nativeFailureObserver, events []E, seen *int, identity func(*E) (label, config string, event int), judge func(*E) nativeJudgment) error {
+	for *seen < len(events) {
+		e := &events[*seen]
+		*seen++
+		label, config, event := identity(e)
+		if err := o.record(label, config, event, func() nativeJudgment { return judge(e) }); err != nil {
 			return err
 		}
 	}

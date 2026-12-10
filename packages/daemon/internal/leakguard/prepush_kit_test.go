@@ -1,0 +1,350 @@
+package leakguard_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+)
+
+// The variables a push carries for the harness: the stand-in's log directory, the wrappers and the
+// local bare repository of its nested push and the client it pushes with, the file whose being
+// there lets a held stand-in run end (check.sh); the file the shared check appends git's update
+// lines to (prepushCheck); the push's own mark, which every process the push starts inherits, so a
+// process of it that is left is found by it; what gitKit's git and hook and the stand-in timeout
+// of TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts do for the push; and the fixture's
+// system-trust git directory.
+const (
+	prepushStandInLog          = "PREPUSH_STANDIN_LOG"
+	prepushStandInWrappers     = "PREPUSH_STANDIN_WRAPPERS"
+	prepushStandInLocal        = "PREPUSH_STANDIN_LOCAL"
+	prepushStandInClient       = "PREPUSH_STANDIN_CLIENT"
+	prepushStandInRelease      = "PREPUSH_STANDIN_RELEASE"
+	prepushCheckLog            = "PREPUSH_HARNESS_CHECK_LOG"
+	prepushPushMark            = "PREPUSH_PUSH_MARK"
+	prepushHarnessGit          = "PREPUSH_HARNESS_GIT"
+	prepushHarnessGitLog       = "PREPUSH_HARNESS_GIT_LOG"
+	prepushHarnessHookStatus   = "PREPUSH_HARNESS_HOOK_STATUS"
+	prepushHarnessTimeoutAfter = "PREPUSH_HARNESS_TIMEOUT_AFTER"
+	prepushTrustPath           = "PREPUSH_HARNESS_TRUST_PATH"
+)
+
+// prepushGitContext is the eight Git context variables that the push step takes out of the
+// environment it starts bazel/prepush.sh with: a check that inherited one would read the caller's
+// repository, index or objects in place of its own worktree's. It is the one table of them that
+// the harness exports (TestPushStepGivesTheChecksNoCallerGitContext) and that every stand-in run
+// is held to, so a script that leaves out any one fails.
+var prepushGitContext = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_CONFIG_PARAMETERS",
+}
+
+// prepushAdded is every name a stand-in run may see that its push did not carry, and who adds it:
+// git puts its exec path in a hook's environment; jj runs its git with LC_MESSAGES=C, so that git
+// prints what jj reads in the words jj knows; legion jj marks the jj it runs (cmd/legion's
+// wrappedJJAt); the push step names the commit's scratch parent and failure marker; the stand-in
+// bazel/prepush.sh hands its checks its two arguments and their merge base; and the shells set
+// their own. A name outside this list, or a value of the push's own that changed other than PATH,
+// is a variable the step gave a check, which checkRuns refuses: the step gives a check no secret.
+var prepushAdded = []string{
+	"GIT_EXEC_PATH",
+	"LC_MESSAGES",
+	"WRAPPED_JJ_AT",
+	"PREPUSH_SCRATCH_PARENT", "PREPUSH_FAILURE_MARKER",
+	"PREPUSH_STANDIN_COMMIT", "PREPUSH_STANDIN_REF", "PREPUSH_STANDIN_BASE",
+	"PWD", "OLDPWD", "SHLVL", "_",
+}
+
+// prepushCheck is the body of the shared public leak check of every push (PUBLIC_LEAK_CHECK,
+// written by leakguardtest.Write): the guard runs it with git's update lines on its standard
+// input, as the leak check read them, and it appends them to the file prepushCheckLog names and
+// clears the push. That file is the leak check's log of the update lines it read, which
+// TestPushStepSkipsADeletion and TestPushStepRunsNothingWhenTheLeakCheckRefuses read back.
+const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n"
+
+// prepushZero is the object id git writes for a ref that is not there.
+var prepushZero = strings.Repeat("0", 40)
+
+// prepushKit is a legion built from the head for the harness, and the files its link names and the
+// pushes run: the trusted list it reads (prepushRepositoriesFile), the hooks directory whose
+// prepush-check it execs (prepushCheckPath), with prepush-work beside it, beside a copy of the
+// pod's pre-push hook pointed at that legion, and copies of the pod's git and jj wrappers in bin,
+// pointed at that legion, that hooks directory and the real git and jj.
+type prepushKit struct {
+	dir, legion, hooks, list, bin, git, jj string
+
+	mu     sync.Mutex
+	listed map[string]int
+}
+
+// kitOnce is a kit the whole test binary shares, built once, by the first test that asks for it,
+// in a directory of the one TestMain makes and removes (leakguard.PrepushHarnessDir). Its legion
+// takes its bounds from the test binary's deadline (programbound's linkedDeadline), as
+// cmd/legion's builds do, where the binary has one.
+type kitOnce struct {
+	once sync.Once
+	kit  *prepushKit
+}
+
+// The three kits the harness shares: the step as the head builds it, the same with the step taken
+// out of the hook, and the step with gitKit's git first on its PATH.
+var sharedKits struct{ step, stepless, git kitOnce }
+
+// get is the kit, built in sub of leakguard.PrepushHarnessDir as how says on the first call.
+func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir string) kitBuild) *prepushKit {
+	t.Helper()
+	k.once.Do(func() {
+		dir := filepath.Join(leakguard.PrepushHarnessDir, sub)
+		b := how(t, dir)
+		if end, ok := t.Deadline(); ok {
+			b.deadline = end.Format(time.RFC3339Nano)
+		}
+		k.kit = buildKit(t, dir, b)
+	})
+	if k.kit == nil {
+		t.Fatal("the harness's legion was not built: the test that first asked for it says why")
+	}
+	return k.kit
+}
+
+// prepushTrustPrefix puts the fixture's system-trust git first only inside the hook, after jj
+// has checked that the push's PATH names the kit's git wrapper.
+const prepushTrustPrefix = "if [ -n \"${" + prepushTrustPath + ":-}\" ]; then\n" +
+	"  PATH=\"$" + prepushTrustPath + ":$PATH\"\n" +
+	"fi\n"
+
+// harnessKit is the kit of the step as the head builds it, in leakguard.PrepushHarnessDir itself.
+func harnessKit(t *testing.T) *prepushKit {
+	t.Helper()
+	return sharedKits.step.get(t, "", func(*testing.T, string) kitBuild { return kitBuild{prefix: prepushTrustPrefix} })
+}
+
+// prepushNoList is the trusted list steplessKit's legion links (prepushRepositoriesFile): a path
+// with no file, which trusts no repository.
+const prepushNoList = "/nonexistent/legion-prepush-harness-no-list"
+
+// steplessKit is the kit of the hook with the step taken out: its legion is the head's, built with
+// a trusted list that names no file (prepushNoList), which the decision reads as a list that
+// trusts no repository before it reads or starts anything more (prepushStepOf), so the hook runs
+// the leak check alone and nothing of the step's runs for any push. It is what a push to a
+// destination off the list is compared with (TestPushStepTrustsNoUnlistedDestination): such a
+// destination still reaches the step's decision, so taking it off the list takes nothing out.
+func steplessKit(t *testing.T) *prepushKit {
+	t.Helper()
+	return sharedKits.stepless.get(t, "stepless", func(*testing.T, string) kitBuild {
+		return kitBuild{prefix: prepushTrustPrefix, list: prepushNoList}
+	})
+}
+
+// gitKit is the kit whose hook's copy puts gitKit's git first on the PATH of the leak check and
+// the step (gitStandIn), and, for a push that names a file in PREPUSH_HARNESS_HOOK_STATUS, runs
+// legion as its child under a trap of SIGINT, SIGTERM and SIGHUP and writes its exit status to
+// that file: git dies of a signal it shares with its hook and reads no status of the hook's, and
+// a trapped signal comes back to its default in legion and the script after it, so the hook is
+// as the pod's in all but that it outlives git to say how it ended.
+func gitKit(t *testing.T) *prepushKit {
+	t.Helper()
+	return sharedKits.git.get(t, "git-stand-in", func(t *testing.T, dir string) kitBuild {
+		bin := standInBin(t, filepath.Join(dir, "stand-in"), map[string]func(string) string{"git": gitStandIn})
+		legion := shellprefix.Literal(filepath.Join(dir, "legion"))
+		return kitBuild{prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
+			"if [ -n \"${" + prepushHarnessHookStatus + ":-}\" ]; then\n" +
+			"  trap : INT TERM HUP\n" +
+			"  " + legion + " leak-check pre-push \"$@\"\n" +
+			"  status=$?\n" +
+			"  echo \"$status\" >\"$" + prepushHarnessHookStatus + "\"\n" +
+			"  exit \"$status\"\n" +
+			"fi"}
+	})
+}
+
+// gitStandIn is gitKit's git, first on the PATH of the leak check, the step and the bazel/prepush.sh
+// the step runs: it runs real, the real git, for every call but those of the step and of the
+// consumer it starts (a process whose environment holds PREPUSH_DIR, which prepush-check exports
+// and takes out of the consumer's, or PREPUSH_SCRATCH_PARENT, which it sets for the consumer) that
+// PREPUSH_HARNESS_GIT names. With `merge-base` it hangs in the consumer's git merge-base, and with
+// `rev-parse` in the step's git rev-parse that peels a pushed object (TestPushStepBoundsItsOwnGit);
+// with `worktree-remove` it ignores SIGTERM and hangs in any git worktree remove of the step's
+// cleanup or the consumer's (TestPushStepEndsEveryProcessOfTheSession and
+// TestPushStepBoundsItsOwnGit), after it appends the command of its parent and its own arguments
+// to the file PREPUSH_HARNESS_GIT_LOG names. A hang is a sleep that ends at the first signal it
+// does not ignore, as a git that waits on its network or disk does.
+func gitStandIn(real string) string {
+	return "#!/bin/sh\n" +
+		"if [ -n \"${PREPUSH_DIR:-}${PREPUSH_SCRATCH_PARENT:-}\" ]; then\n" +
+		"  case ${" + prepushHarnessGit + ":-} in\n" +
+		"  merge-base)\n" +
+		"    [ \"$1\" = merge-base ] && exec sleep 300\n" +
+		"    ;;\n" +
+		"  rev-parse)\n" +
+		"    for arg; do\n" +
+		"      case $arg in *'^{commit}') exec sleep 300 ;; esac\n" +
+		"    done\n" +
+		"    ;;\n" +
+		"  worktree-remove)\n" +
+		"    case \" $* \" in\n" +
+		"    *' worktree remove '*)\n" +
+		"      echo \"$(cat /proc/$PPID/comm) $*\" >>\"$" + prepushHarnessGitLog + "\"\n" +
+		"      trap '' TERM\n" +
+		"      exec sleep 300\n" +
+		"      ;;\n" +
+		"    esac\n" +
+		"    ;;\n" +
+		"  esac\n" +
+		"fi\n" +
+		"exec " + shellprefix.Literal(real) + " \"$@\"\n"
+}
+
+// kitBuild is what a kit's legion and hook are built with beyond what every kit has: the deadline
+// its legion links (programbound's linkedDeadline, none where empty), lines the hook's copy runs
+// before it execs legion (prefix), and the trusted list its legion links (list), the kit's own
+// list file where empty.
+type kitBuild struct{ deadline, prefix, list string }
+
+// buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the link flags
+// cmd/legion's tests link into the `legion` they build (leakguardtest.LegionLinkFlags): a role
+// state and a TLS stamps directory of dir's, and the list's and the script's paths files of dir,
+// so the built legion runs no curl of the machine's and reaches no state of the pod's; and the
+// rest as b says. Its hooks directory holds the head's prepush-check and prepush-work, copied byte
+// for byte, since prepush-check runs the prepush-work beside it.
+func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
+	t.Helper()
+	k := &prepushKit{
+		dir: dir, legion: filepath.Join(dir, "legion"), hooks: filepath.Join(dir, "hooks"),
+		list: filepath.Join(dir, "prepush-repositories.txt"), bin: filepath.Join(dir, "bin"),
+		git: fixturegit.CompiledGit(t), jj: fixturegit.CompiledJJ(t), listed: map[string]int{},
+	}
+	for _, sub := range []string{k.hooks, k.bin, filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps")} {
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(k.list, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := k.list
+	if b.list != "" {
+		list = b.list
+	}
+	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline)
+	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", k.legion, "github.com/sjawhar/legion/daemon/cmd/legion")
+	build.Dir = testcheckout.Dir(t)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build legion: %v\n%s", err, out)
+	}
+	for _, script := range []string{"prepush-check", "prepush-work"} {
+		writeExecutable(t, filepath.Join(k.hooks, script), []byte(prepushFile(t, filepath.Join("../../docker/githooks", script))))
+	}
+	execs := "exec " + shellprefix.Literal(k.legion)
+	if b.prefix != "" {
+		execs = b.prefix + "\n" + execs
+	}
+	leakguard.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
+	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
+		[2]string{"real=/usr/bin/git", "real=" + k.git},
+		[2]string{"hooks=/opt/legion/githooks", "hooks=" + k.hooks},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
+	)
+	leakguard.RepointedCopy(t, "jj", filepath.Join(k.bin, "jj"), 0o755,
+		[2]string{"real=/usr/local/bin/jj", "real=" + k.jj},
+		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + filepath.Join(k.bin, "git")},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
+	)
+	return k
+}
+
+// writeExecutable writes body to path as a program under the fork lock (testexec.WriteFile), since
+// the harness's tests run beside each other (docs/testing.md, "A file a test runs").
+func writeExecutable(t *testing.T, path string, body []byte) {
+	t.Helper()
+	if err := testexec.WriteFile(path, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// standInBin makes the directory dir and writes in it, for each name of programs, a program in
+// front of the real one, the body programs[name] makes of the real one's path: the harness's git
+// (fixturegit.CompiledGit) for git, and the one the test's PATH finds for any other name. It
+// answers dir, for a PATH that holds it first.
+func standInBin(t *testing.T, dir string, programs map[string]func(real string) string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range programs {
+		real, err := exec.LookPath(name)
+		if name == "git" {
+			real, err = fixturegit.CompiledGit(t), nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeExecutable(t, filepath.Join(dir, name), []byte(body(real)))
+	}
+	return dir
+}
+
+// trust puts each of urls on the kit's trusted list until the test ends. Tests that share the kit
+// each list their own destinations, and the list is rewritten whole and renamed into place, so a
+// hook reading it meanwhile reads one list or the other.
+func (k *prepushKit) trust(t *testing.T, urls ...string) {
+	t.Helper()
+	k.setTrusted(t, true, urls...)
+	t.Cleanup(func() { k.setTrusted(t, false, urls...) })
+}
+
+// setTrusted adds each of urls to the list (on) or takes it off.
+func (k *prepushKit) setTrusted(t *testing.T, on bool, urls ...string) {
+	t.Helper()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, url := range urls {
+		if on {
+			k.listed[url]++
+		} else if k.listed[url]--; k.listed[url] <= 0 {
+			delete(k.listed, url)
+		}
+	}
+	lines := make([]string, 0, len(k.listed))
+	for url := range k.listed {
+		lines = append(lines, url+"\n")
+	}
+	slices.Sort(lines)
+	next := k.list + ".next"
+	if err := os.WriteFile(next, []byte(strings.Join(lines, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, k.list); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prepushStandInFiles is what every fixture commit holds beside a case's own files: each path in
+// the commit to its file of testdata/prepush-standin, the stand-in bazel/prepush.sh, its list of
+// checks and the stand-in check.
+var prepushStandInFiles = map[string]string{
+	"bazel/prepush.sh": "prepush.sh",
+	"standin/checks":   "checks",
+	"check.sh":         "check.sh",
+}
+
+// prepushFile is the file at path, read.
+func prepushFile(t *testing.T, path string) string {
+	t.Helper()
+	read, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(read)
+}

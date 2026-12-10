@@ -1328,9 +1328,10 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # fails every installing launch. The entry buys nothing today — Debian's priority:required set
 # already brings util-linux into the base — and buys a build failure instead of a fleet-wide launch
 # failure the day a base drops it. Do not delete it as redundant.
-# procps (pkill, ps) and util-linux (setsid): the push step, /opt/legion/githooks/prepush-check,
-# runs its work in a session of its own with setsid, reads that session's id with ps, and kills
-# every process left in the session with pkill -s, so no check outlives the step's bound. procps
+# procps (pgrep, pkill, ps) and util-linux (setsid): the push step, /opt/legion/githooks/prepush-check,
+# runs its work in a session of its own with setsid, reads that session's id with ps, and ends
+# every process left in the session with pkill -s, waiting with pgrep -s between its SIGTERM and
+# its SIGKILL, so no check outlives the step's bound. procps
 # comes into the image today only as a dependency of other packages (ucf's, which postgresql-common
 # needs, and dconf-service's), so it is named for util-linux's reason: a build failure, not a push
 # step that leaves its processes behind, the day those dependencies change.
@@ -2348,6 +2349,9 @@ COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/
 # git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
 # out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
+# The push step's work, root's beside it: prepush-check runs it by its path, in a session of its
+# own, and it runs each pushed commit's bazel/prepush.sh (packages/daemon/docker/githooks/prepush-work).
+COPY --chmod=0755 packages/daemon/docker/githooks/prepush-work /opt/legion/githooks/prepush-work
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
 # it. The pod's launcher reads the pin from its own environment and names it to the daemon, and
@@ -2400,9 +2404,9 @@ ARG BAZEL_VERSION
 # repository under /tmp with a probe identity, LEGION_ROLE=tester and the Oh My Pi session
 # image-probe, must carry the lines `Omp-Session: image-probe` and `Legion-Role: tester`. That
 # runs the image's own git wrapper with the image's own `legion`, which no pod runs before the
-# image rolls out. The pre-push hook and the push step's prepush-check beside it are root's,
-# executable, and in the root-owned directory checked above, so no role can edit either or put
-# another in its place. flock is pinned
+# image rolls out. The pre-push hook and the push step's prepush-check and prepush-work beside it
+# are root's, executable, and in the root-owned directory checked above, so no role can edit any
+# of them or put another in its place. flock is pinned
 # the same way, and for a reason the other gates do not
 # cover: the installs Legion renders call it as /usr/bin/flock — the plugin pair's for an
 # installing launch (installBlock) and Claude Code's for every Claude launch (claudeCodeBlock), both
@@ -2537,6 +2541,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
     prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
     test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
+    prepush_work="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-work)"; echo "prepush-work: $prepush_work"; \
+    test "$prepush_work" = "0:0 755"; test -x /opt/legion/githooks/prepush-work; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
     tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \

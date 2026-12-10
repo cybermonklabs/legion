@@ -26,6 +26,13 @@
 #     fails the run;
 #   - STUBBORN, it starts a child that ignores SIGTERM, in this check's process group, which sleeps
 #     300 s, and writes its pid to stubborn in the run's directory;
+#   - WRAPPER, it starts a child in this check's process group in the shape of Bazel's
+#     process-wrapper: the child runs a grandchild, a sleep of 300 s, in a session of its own
+#     (setsid), which no signal to this check's session reaches, writes the grandchild's pid to
+#     wrapped in the run's directory once that session is the grandchild's, and waits; only on
+#     SIGTERM does it kill the grandchild's process group and exit, as process-wrapper ends the
+#     session of its action. The check waits for wrapped, at most 5 s, and neither process holds its
+#     output open;
 #   - SIGNALME, it writes signal-me in the run's directory and waits 300 s for a signal of the
 #     test's, which the test sends to the process group "process" names;
 #   - EXIT, it exits with the status the file holds;
@@ -95,6 +102,25 @@ if [ -e STUBBORN ]; then
     exec sleep 300
   ) &
   echo "$!" >"$run/stubborn"
+fi
+if [ -e WRAPPER ]; then
+  (
+    setsid sleep 300 &
+    action=$!
+    trap 'kill -s KILL -- "-$action"; exit' TERM
+    # shellcheck disable=SC2086 # the stat's fields after the command's name, one word each
+    until stat=$(cat "/proc/$action/stat" 2>/dev/null) && fields=${stat##*)} && [ "$(group $fields)" = "$action $action" ]; do
+      sleep 0.05
+    done
+    echo "$action" >"$run/wrapped"
+    sleep 300 &
+    wait
+  ) </dev/null >/dev/null 2>&1 &
+  n=0
+  until [ -s "$run/wrapped" ] || [ "$n" -ge 100 ]; do
+    n=$((n + 1))
+    sleep 0.05
+  done
 fi
 if [ -e SIGNALME ]; then
   : >"$run/signal-me"
