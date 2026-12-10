@@ -37,6 +37,7 @@ go_test(
     ],
     embed = [":identity"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
