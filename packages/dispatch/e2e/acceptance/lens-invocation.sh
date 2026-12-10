@@ -454,7 +454,7 @@ readonly child_ref="dispatch://$child_key"
 
 send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" \
   '{name: "verification.md", actor: {kind: "session", id: $s},
-    markdown: ":::check{#k-v2 surface=\"api\" run=\"true\"}\nCheck for lens v2.\n:::\n"}')"
+    content: "How this issue is proved.\n\n:::check{#k-v2 surface=\"api\" run=\"true\"}\nCheck for lens v2.\n:::\n"}')"
 want_status 201 V2 "upload verification document for result kind"
 
 person_send POST "/api/v1/issues/$key/results" \
