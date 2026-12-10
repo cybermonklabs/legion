@@ -438,11 +438,14 @@ test("a row an address or a key places on screen stays at its place while the ro
   try {
     const { page, phone } = await throttledPage(context, testInfo);
     // Sample every frame from the load on, from the layout that frame paints, as the fill's row
-    // above does: in a ResizeObserver callback on the root, observed afresh in each
-    // animation-frame callback. Each sample reads the row that holds the focus and its box, the
-    // named row's box and every row on screen. A layout-shift observer keeps every shift the
-    // browser reports, with what it moved. A key counts from its keydown on, heard on the window
-    // before any listener of the page's.
+    // above does: in the callback of a ResizeObserver on the root made afresh in each
+    // animation-frame callback (`watch`), which the browser calls after every observer the page
+    // made before it, the tree's keeper's among them (`IssueTree.tsx`'s `keepTheReadersRow`), so
+    // the sample reads the row where that keeper's correction leaves it, as the frame paints it.
+    // Each sample reads the row that holds the focus and its box, the named row's box and every
+    // row on screen. A layout-shift observer keeps every shift the browser reports, with what it
+    // moved. A key counts from its keydown on, heard on the window before any listener of the
+    // page's.
     await page.addInitScript(
       ({ namedId }: { namedId: string }) => {
         if (window !== window.top) return;
@@ -489,7 +492,7 @@ test("a row an address or a key places on screen stays at its place while the ro
         if (PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")) {
           new PerformanceObserver((list) => {
             for (const entry of list.getEntries()) {
-              const frame = entry as PerformanceEntry & Omit<LongFrame, "startTime">;
+              const frame = entry as PerformanceEntry & LongFrame;
               place.longFrames.push({
                 blockingDuration: frame.blockingDuration,
                 duration: frame.duration,
@@ -519,7 +522,7 @@ test("a row an address or a key places on screen stays at its place while the ro
           },
           { capture: true }
         );
-        const sample = new ResizeObserver(() => {
+        const read = (sample: ResizeObserver): void => {
           sample.disconnect();
           const row = document.activeElement?.closest("[data-issue-body] [data-node-row]") ?? null;
           const box = row?.getBoundingClientRect();
@@ -548,14 +551,18 @@ test("a row an address or a key places on screen stays at its place while the ro
             visible,
           });
           if (!place.done && place.frames.length < 20_000) requestAnimationFrame(watch);
-        });
+        };
         // This script runs before the page's own parse, where the document may hold no root
         // element yet, and observing none throws: the root is read in each frame, and a frame
         // without one waits for the next.
         function watch(): void {
           const root: Element | null = document.documentElement;
-          if (root === null) requestAnimationFrame(watch);
-          else sample.observe(root);
+          if (root === null) {
+            requestAnimationFrame(watch);
+            return;
+          }
+          const sample = new ResizeObserver(() => read(sample));
+          sample.observe(root);
         }
         requestAnimationFrame(watch);
       },

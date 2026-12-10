@@ -14346,10 +14346,13 @@ interface StackedPage {
  *  (`document.documentElement.clientHeight`, which happy-dom lays out as 0). `read`, where given,
  *  is called at each read of a row's box or of the port's height, as it is made. `restore` gives
  *  back the boxes, the scroll and the port. */
-function rowsStackedOnThePage(
-  read?: () => void,
-  heightOf: (row: HTMLElement) => number = () => 100
-): StackedPage {
+function rowsStackedOnThePage({
+  heightOf = () => 100,
+  read,
+}: {
+  readonly heightOf?: (row: HTMLElement) => number;
+  readonly read?: () => void;
+} = {}): StackedPage {
   let scrolledTo = 0;
   const boxes = htmlBoxes(function (this: HTMLElement) {
     if (!this.matches("[data-node-row]")) return new DOMRect();
@@ -14487,14 +14490,15 @@ test("rows a slice draws above the row the reader is at while the reader is scro
 // that growth in its size observer's callback, which the browser runs before it paints
 // (`IssueTree.tsx`'s `keepTheReadersRow`). It does so for the row a key moved the focus to, whose
 // scroll the browser's focus makes and which the reader's keys count as their scroll for frames
-// after it, while the rows that scroll brought near the viewport grow; and it writes nothing
-// while the reader's own scroll may still be moving the page, as a turn of the wheel does until
-// frames pass with no scroll (the frames are held). happy-dom lays nothing out and observes no
-// size: the rows are stacked on the page (`rowsStackedOnThePage`), the first row grows by 200 px
-// as the browser's layout of it would, and each size observer still observing is called by hand
-// (`sizesByHand`), once in the frame after the paint and once as the row grows. The page opens
-// on its first row, and a read then brings two rows above it, which the slices' hold leaves where
-// the reader saw it (above).
+// after it, while the rows that scroll brought near the viewport grow, and a click on the focused
+// row before the key, which changes no size, takes nothing from the key's hold; and it writes
+// nothing while the reader's own scroll may still be moving the page, as a turn of the wheel does
+// until frames pass with no scroll (the frames are held). happy-dom lays nothing out and observes
+// no size: the rows are stacked on the page (`rowsStackedOnThePage`), the first row grows by
+// 200 px as the browser's layout of it would, and each size observer still observing is called by
+// hand (`sizesByHand`), once in the frame after the paint and once as the row grows. The page
+// opens on its first row, and a read then brings two rows above it, which the slices' hold leaves
+// where the reader saw it (above).
 for (const [title, input, at, scrolledTo, stands] of [
   [
     "a row above the focused row that grows once every slice has drawn moves the page by its growth, so the focused row stays where it was",
@@ -14506,6 +14510,13 @@ for (const [title, input, at, scrolledTo, stands] of [
   [
     "a row above the row a key moved the focus to that grows in the frames after the key moves the page by its growth",
     "key",
+    "two",
+    400,
+    200,
+  ],
+  [
+    "a row above the row a key moved the focus to after a click on the focused row that grows in the frames after the key moves the page by its growth",
+    "click",
     "two",
     400,
     200,
@@ -14526,9 +14537,9 @@ for (const [title, input, at, scrolledTo, stands] of [
     );
     // The first row's height: 100 px as every other row's, until the browser lays it out.
     let first = 100;
-    const page = rowsStackedOnThePage(undefined, (row) =>
-      row.dataset.nodeId === "one" ? first : 100
-    );
+    const page = rowsStackedOnThePage({
+      heightOf: (row) => (row.dataset.nodeId === "one" ? first : 100),
+    });
     const sizes = sizesByHand();
     const view = renderTree(issueOf([placed]));
     const top = (id: string) => rowsFor(view.container, id)[0]?.getBoundingClientRect().top;
@@ -14537,22 +14548,23 @@ for (const [title, input, at, scrolledTo, stands] of [
       await waitFor(() => expect(focusedRow(view.container)).toBe("placed"));
       await waitForRows(view.container);
       view.reread(issueOf([...brought, placed]));
+      // Until the paint has ended, every row drawn.
       await waitForRows(view.container);
       expect(drawnRowIds(view.container), "the read drew no rows above").toEqual([
         "one",
         "two",
         "placed",
       ]);
-      expect(
-        view.container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`),
-        "the paint had not ended"
-      ).toBeNull();
       expect(top("placed"), "the slices' hold left the reader's row elsewhere").toBe(300);
       // The frame after the paint, whose layout the tree's size observer is told of.
       await sizes.resized();
       if (input !== "none") {
         frames = framesByHand();
-        if (input === "key") {
+        if (input === "key" || input === "click") {
+          // A click on the focused row, which changes the size of nothing.
+          if (input === "click") {
+            await act(async () => rowsFor(view.container, "placed")[0]?.click());
+          }
           await pressOnFocus("k");
           expect(focusedRow(view.container), "k did not move the focus up a row").toBe("two");
           // The scroll the key's focus made, which the browser tells in its next frame.
@@ -14601,8 +14613,10 @@ test("a slice of the outline's rows reads no layout before it draws its first ro
   // The row the slice under way draws, and the reads made while that row is not in the page.
   let drawing: string | undefined;
   let early = 0;
-  const page = rowsStackedOnThePage(() => {
-    if (drawing !== undefined && rowsFor(document.body, drawing).length === 0) early += 1;
+  const page = rowsStackedOnThePage({
+    read: () => {
+      if (drawing !== undefined && rowsFor(document.body, drawing).length === 0) early += 1;
+    },
   });
   const frames = framesByHand();
   jest.useFakeTimers();
