@@ -1146,11 +1146,21 @@ type IssueSummary struct {
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
 // offset+limit) of the filtered listing, in its order, and Total, how many the filters matched.
+// A page read with after= answers Offset 0, and its issues are the Limit rows after the cursor's
+// row, not the rows at [Offset, Offset+Limit).
+// A page of one priority's issues and nothing else (advances=<id>, with open, limit, offset or
+// after alone) carries NextAfter where more rows follow its last, but only once the server sends
+// that page's own statement, which it does once it has read the fills of priority_members'
+// membership, fields and order done. NextAfter is the cursor of the last row, which `after=` reads
+// the next page from. Until then such a page carries no NextAfter even where more rows follow, so
+// a caller that gets none pages on by Total, Limit and Offset. Every other page, and the last,
+// carries none.
 type IssueSummaryPage struct {
-	Issues []IssueSummary `json:"issues"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
+	Issues    []IssueSummary `json:"issues"`
+	Total     int            `json:"total"`
+	Limit     int            `json:"limit"`
+	Offset    int            `json:"offset"`
+	NextAfter string         `json:"next_after,omitempty"`
 }
 
 // SearchOwner identifies the issue or standalone project document that owns a search result.
