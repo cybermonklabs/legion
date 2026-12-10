@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -706,7 +707,7 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	messagePage := searchResponse(t, handler, "q=wibbleflorp")
 	for _, want := range []struct {
 		kind, id string
-		page     model.SearchResponse
+		page     displaymodel.SearchResponse
 		at       *time.Time
 		// cleared is whether the hit was read after the delete, and so carries the empty snippet
 		// the cleared body gives.

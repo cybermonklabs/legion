@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The pull-request body line now marks with one `…` each place it leaves out words of the
+  recorded reading, or of the check's text for a result derived from CI. Consecutive dropped
+  words share one mark, and a cut adds no second mark after one already there. A reading with
+  only marks left still says that the line leaves out all its words. The word rules and the
+  stored reading stay unchanged.
+time: 2026-12-09T16:59:50Z
+custom:
+  Issue: pr8476
