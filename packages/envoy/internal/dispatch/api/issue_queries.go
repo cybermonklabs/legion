@@ -1742,7 +1742,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ReferencedByCount: parts.referencedByCount,
+		ReferencedByCount: parts.referencedByCount + 1,
 		ApprovalGate:      issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
