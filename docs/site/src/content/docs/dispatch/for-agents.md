@@ -538,12 +538,18 @@ the API with its token as `Authorization: Bearer <token>`. A session under
 `DISPATCH_TOKEN_BROKER=1` holds no bearer: its tools read the API, and post a comment, through
 `dispatch proxy` ([The proxy](#the-proxy)).
 
-On `/api/v2` every list answers `{items, total, limit, offset}`, and every write takes an `Idempotency-Key`.
-A query key the route does not declare, named once, is refused `400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is never read as no filter.
-A query key named more than once that the route does not declare a list, declared or not, is refused `400 INVALID_QUERY` naming the key, on every route.
-`GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares no refusal codes for them, a query key they do not declare is ignored when it is named once, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The test hooks under `/api/v2/_test/`, which a server serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
-Those routes and the test hooks still refuse a repeated query key they do not declare a list `400 INVALID_QUERY`, as every route does.
+On `/api/v2` every list answers `{items, total, limit, offset}`. A query key the
+route does not declare is refused
+`400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
+never read as no filter,
+and every write takes an `Idempotency-Key`.
+`GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
+`GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
+`GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
+no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
+`DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server serves
+only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
 `/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
 `unsettled` member a document's text read adds among them), an answer

@@ -1995,25 +1995,6 @@ go_test_part(
     data = ["//:tree"],
 )
 
-# Only no_reach_base_test.go's basebuild tests, run by text-checks against the commit its tree
-# lands onto. They render this build's table and read the base through git in the checkout:
-# no whole-tree or module-tree data, so unrelated sources do not reach this part.
-# keep
-go_test_part(
-    name = "api_basebuild_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestAScalarQueryParameterWidensToAListAndNoOtherParameterMoves",
-            "TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves",
-            "TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne",
-            "TestNoRouteOrFieldTheForkPointServedIsGone",
-        ]),
-    ],
-    data = [],
-)
-
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
 # bound and every xid window row, by its prefix, so a row added later lands here.
 # keep

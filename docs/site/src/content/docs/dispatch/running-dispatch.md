@@ -1048,13 +1048,20 @@ release works against either while the release rolls.
 
 ## The HTTP API
 
-Dispatch serves two versions of its API side by side.
-`/api/v2`, from the first `legion-envoy` release that carries pull request #4274, is the one to call: every list answers `{items, total, limit, offset}`, a query key a route does not declare, named once, is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
-A query key named more than once that the route does not declare a list, declared or not, is refused `400 INVALID_QUERY` naming the key, on every route.
-`GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document lists no refusal codes for them, a query key they do not declare is ignored when it is named once, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The test hooks under `/api/v2/_test/`, which a server serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
-Those routes and the test hooks still refuse a repeated query key they do not declare a list `400 INVALID_QUERY`, as every route does.
-`GET /api/v2` lists every route with its method, who may call it, what it serves and a description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is the same list.
+Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
+release that carries pull request #4274, is the one to call: every list answers
+`{items, total, limit, offset}`, a query key a route does not
+declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
+`GET /api/v2/delivery/measures`,
+`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
+`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
+lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
+and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server
+serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+`GET /api/v2` lists every route with its method, who may call it, what it serves and a
+description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
+the same list.
 
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the

@@ -21,8 +21,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -51,17 +49,14 @@ func MainCommit(t testing.TB) string {
 // commitOf answers the full id of the commit the environment variable variable names. It fails
 // the test at once when the variable is unset or empty, naming the variable and telling the run
 // what advice says to name, and when git cannot read the commit, as in a shallow clone that does
-// not hold it. It runs git in the checkout's directory of the test's package (testcheckout),
-// rather than Bazel's runfiles tree; outside Bazel this is the test's own working directory.
+// not hold it. It runs git in the test's own working directory, which is inside the checkout.
 func commitOf(t testing.TB, variable, advice string) string {
 	t.Helper()
 	named := strings.TrimSpace(os.Getenv(variable))
 	if named == "" {
 		t.Fatalf("%s is unset: %s", variable, advice)
 	}
-	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", named+"^{commit}")
-	cmd.Dir = testcheckout.Dir(t)
-	out, err := cmd.Output()
+	out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", named+"^{commit}").Output()
 	commit := strings.TrimSpace(string(out))
 	if err != nil || commit == "" {
 		t.Fatalf("%s=%s names no commit this checkout holds (git rev-parse --verify: %v)", variable, named, err)

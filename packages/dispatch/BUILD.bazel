@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
 # contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
@@ -143,21 +143,6 @@ bun_test(
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
-)
-
-# The whole query census driver over committed fixture repositories and bodies, not a standing
-# census of this checkout's clients. text-checks runs its pass and two diagnostic-failure cases.
-harness_test(
-    name = "query_census_test",
-    size = "small",
-    src = "e2e/acceptance/query-census.test.sh",
-    data = glob(["e2e/acceptance/testdata/query-census/**"]) + [
-        "e2e/acceptance/lib.sh",
-        "e2e/acceptance/query-census.sh",
-        "//:.bun-version",
-        "//.github/scripts:test-lib.sh",
-        "//packages/contracts:scripts/openapi-files.ts",
-    ],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run

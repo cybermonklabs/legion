@@ -84,13 +84,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The query-census fixture harness reads this assembler, not this checkout's API documents.
-# keep
-exports_files(
-    ["scripts/openapi-files.ts"],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 # The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
 # and contracts/*.json, which src/daemon-contract.ts and scripts/daemon-contract.sh read for this
 # tree's daemon API contract.

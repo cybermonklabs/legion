@@ -1340,7 +1340,6 @@ exports_files(
         "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
-        "//packages/dispatch:__pkg__",
     ],
 )
 

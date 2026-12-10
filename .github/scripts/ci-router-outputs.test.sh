@@ -1206,8 +1206,7 @@ check "text-checks: its sub-job runs" \
 check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
   "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
 broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
-  "    name: text-checks-share"$'\n'"    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" \
-  "    name: text-checks-share"$'\n'"    if: fromJSON(")
+  "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
 check "a sub-job whose term is gone skips when changes failed" \
   "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=false)"
 broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \

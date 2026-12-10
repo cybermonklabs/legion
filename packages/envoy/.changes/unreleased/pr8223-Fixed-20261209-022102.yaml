@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  CI compares Dispatch's API with the OpenAPI document served by the commit a change
-  builds on, so removing a route or field fails the reached text-checks unit. The
-  basebuild comparison finds the checkout under Bazel without changing the named
-  host runs of the other basebuild tools.
-time: 2026-12-09T02:21:02Z
-custom:
-  Issue: pr8223

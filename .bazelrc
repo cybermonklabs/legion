@@ -90,7 +90,6 @@ build:race --@rules_go//go/config:race
 # the files of that tag into the same go_test targets. A go vet target passes its tags in its own
 # args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
 # has a configuration here.
-build:basebuild --@rules_go//go/config:tags=basebuild
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess

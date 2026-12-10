@@ -76,8 +76,7 @@ const (
 	// predicateCostScaleTestEnv gates the run, as api/inbox_dismissed_scale_test.go's
 	// dismissedScaleEnv gates a14: building the base commit, writing about 70,000 blocks into
 	// each of two databases and taking about 12,000 timed readings costs tens of minutes, which
-	// no ordinary run should pay. CI builds basebuild for internal/dispatch/api, not this
-	// cmd/dispatch cost tool.
+	// no ordinary run should pay. No CI job builds the basebuild tag, so CI never runs it.
 	predicateCostScaleTestEnv = "LEGION_SCALE_TEST"
 	// predicateCostScaleEnv is the share of the check's sizes a run writes and reads: a fraction
 	// above 0 and at most 1, and 1 where it is unset, which is the check. Below 1 the run is a
@@ -537,8 +536,7 @@ func predicateCostShapePhrase(shape string) string { return predicateCostPhrase 
 // p95 and the p99 bind nothing. GET /api/v1/lenses and the fourth shape have no reading at the
 // base build, so they are printed and bind nothing either.
 //
-// It runs only where LEGION_SCALE_TEST=1 is set, under the basebuild tag.
-// CI builds that tag for internal/dispatch/api, not this cmd/dispatch cost tool.
+// It runs only where LEGION_SCALE_TEST=1 is set, under the basebuild tag, which no CI job builds.
 // LEGION_READ_COST_SCALE writes and reads a share of these sizes, for a smoke of the test that is
 // no reading of the check: such a run measures and prints every reading and then ends in SKIP.
 // LEGION_READ_COST_CONTROL set to drop-inbound-indexes runs the check's negative control

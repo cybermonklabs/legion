@@ -1,7 +1,7 @@
 //go:build basebuild
 
-// The basebuild tests here are per-change tools, not standing tests. Each is run at a child's
-// head against a base its Verification document names, never on its own as a check of main: this
+// The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
+// against a base its Verification document names, never on its own as a check of main: this
 // file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
 // branches that carry predicate_lens_read_cost_test.go.
 // That read cost runs only where LEGION_SCALE_TEST=1 is set.
@@ -21,8 +21,8 @@
 //
 //	git rev-parse "$(git log --first-parent --diff-filter=A -1 --format=%H <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql')^"
 //
-// CI's text-checks job runs internal/dispatch/api's basebuild tests, not these tools. Run each of
-// these by name, one at a time, as
+// They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
+// time and by name, as
 //
 //	BASELINE_SHA=<that base> go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 

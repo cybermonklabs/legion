@@ -112,9 +112,11 @@ have targets. A unit with no reached target is absent, so a sub-job whose `if:` 
 presence there is skipped and has nothing to fail.
 A unit's own flags (`--config=<x>`, `--test_filter`, `--test_timeout`, `--test_env`) are written
 in the `.github/actions/bazel-test` step that runs it, beside the services its sub-job starts.
-A unit that runs Go tests under a build tag's configuration in packages whose untagged tests another unit runs includes only the tests that tag adds, not the untagged ones again.
-The memory, multiprocess, natslive, serverchange and twobuild steps derive their `--test_filter` at run time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off the source, not which files a change touched.
-The `api-base` unit instead runs `//packages/envoy/internal/dispatch/api:api_basebuild_test`, a `go_test_part` that names its four basebuild tests.
+A unit that runs Go tests under a build tag's configuration in packages whose untagged tests
+another unit runs (the memory, multiprocess, natslive, serverchange and twobuild steps) runs only
+the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
+time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
+the source, not which files a change touched.
 
 `ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
 A different output can still suppress a native call when a full lane replaces it.
@@ -841,12 +843,12 @@ pull requests and merge groups, without reading a changed-package list
 The commit main pointed at before the push the bypass check read. It has two readers, and a
 change to the input's name or to what the bypass check passes changes both.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs and pass it to .github/scripts/edited-migrations-base.sh.
-  envoy-go-build compares every migration it holds with this run's tree, the range the push landed.
-  text-checks uses the base for the move registry's TestRegistryMoves (tools/moves/registry) and the Dispatch API comparison.
-  A dispatch on main without it fails envoy-go-build's check, which cannot tell what the run lands.
-  A dispatch on another branch without it compares with the branch's merge base with main.
-
+- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
+  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
+  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
+  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
+  the run lands. A dispatch on another branch without it compares with the branch's merge base
+  with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -2408,10 +2410,11 @@ the runner's other cores idle while it runs as a step of its own. Each command m
 temporary directory (mktemp); the pool gives it none. The lint and envoy-go-build jobs queue their
 independent checks this way, and each job's note says which and why:
 .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
-.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
-text-checks queues none: its checks are targets of its two Bazel units.
-Bazel runs the targets within each unit beside each other; the two `.github/actions/bazel-test` steps run in sequence (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
-Bazel also runs the shell harnesses of the test, envoy-go-checks and envoy-session-stall jobs, each a Bazel target (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
+.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group. text-checks queues
+none: its checks are targets of its one Bazel unit, which Bazel runs beside each other
+(.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool), as it
+runs the shell harnesses of the test, envoy-go-checks and envoy-session-stall jobs, each a Bazel
+target (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
 Each pooled step keeps its name, its `if:` and its working directory, and runs
 `harness-pool.sh start <name> <command>`, which queues the command and returns: the step's
@@ -3209,16 +3212,6 @@ units (`.github/scripts/go_name_lists.py` holds the split targets in step). Beca
 depend on the trees they walk, Bazel selects this job whenever a checked text changes, and on
 every change for the whole-tree tests, which is why the job is kept this cheap
 (`.github/workflows/ci-job-text-checks.yaml`'s header).
-
-The job's `api-base` unit runs `//packages/envoy/internal/dispatch/api:api_basebuild_test` under `--config=basebuild`.
-That part runs only `no_reach_base_test.go`'s basebuild tests, including `TestNoRouteOrFieldTheForkPointServedIsGone`, and no untagged API tests or cmd/dispatch basebuild tools.
-The step that points `origin/main` at the commit the run's tree lands onto also passes that commit as `BASELINE_SHA`, using the same base rule as the changes job (#the-commit-a-change-is-measured-against).
-The comparison renders this build's route table and reads the base's committed OpenAPI document through git in the checkout, not through Bazel's runfiles tree.
-The part declares no module-wide or whole-tree data, so Bazel reaches it only from its package, its dependencies and the shared Bazel pins; a docs-only change does not select the unit.
-
-The text-checks unit also runs `//packages/dispatch:query_census_test`, which executes the whole `e2e/acceptance/query-census.sh` driver in committed fixture repositories.
-Its committed body files exercise a passing census, a missing client and a repeated scalar query key; each case checks the exit status and the driver's message.
-The target declares the driver, the fixtures, its shared shell helpers and the real split-document reader, so changes to those inputs select it without adding a census table for unrelated pull requests to maintain.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

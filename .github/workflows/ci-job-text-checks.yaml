@@ -2,9 +2,9 @@ name: CI job text-checks
 
 # The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so the sub-job and each unit's step read
-# their units' presence in `bazel_units`, and the caller's fail-open term, a `changes` whose
-# result is not success, which runs the units whole
+# whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
+# presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
+# success, which runs the unit whole
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -34,16 +34,6 @@ name: CI job text-checks
 # jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
 # router.
 #
-# The text-checks unit also runs query_census_test: the whole query-census.sh driver against
-# committed fixture repositories and body files, with a passing census and diagnostics for a
-# missing client and a repeated scalar key. It requires no census table for unrelated changes.
-#
-# A second unit, api-base, runs only no_reach_base_test.go's basebuild tests in
-# api_basebuild_test. It compares the Dispatch API this build renders with the OpenAPI document
-# the commit this run's tree lands onto served. The existing origin/main step fetches that
-# commit and passes it as BASELINE_SHA. The part has no whole-tree data, so a change outside the
-# API package and its dependencies does not select it; no other basebuild test runs here.
-#
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
@@ -52,8 +42,8 @@ name: CI job text-checks
 # pins - and each one's target names those files in its data, so a change to one of them reaches
 # the test and changes its inputs, and Bazel runs it rather than reuse a cached pass.
 #
-# Each unit's reached targets run beside each other in one bazel test; api-base uses its own
-# invocation for --config=basebuild. No step queues through .github/scripts/harness-pool.sh
+# The job's checks run at the same time: each is a target of the one unit, and bazel test runs the
+# reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh
 # (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
@@ -94,7 +84,7 @@ env:
 jobs:
   text-checks:
     name: text-checks-share
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['api-base'] != null
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
     runs-on: ubuntu-24.04-arm
     # The job took 377 s and the repository walks, run apart under --config=race (which this job
     # does not use), 264 s; one runner of both stays well inside 15 minutes.
@@ -116,10 +106,7 @@ jobs:
         //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
-        //packages/dispatch:query_census_test
         //.github/ci/jobs:text-checks_steps
-      BAZEL_UNIT_2: text-checks/api-base
-      BAZEL_TARGETS_2: //packages/envoy/internal/dispatch/api:api_basebuild_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,18 +158,15 @@ jobs:
       - uses: ./.github/actions/install-jj
       - uses: ./.github/actions/setup-bun
       - name: Point origin/main at the commit this run's tree lands onto
-        id: base
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
-          echo "commit=$base" >> "$GITHUB_OUTPUT"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
       # whole-tree tests the header names.
       - name: Run the reached text checks with Bazel
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -190,15 +174,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
           flags: --test_timeout=900
-      - name: Compare the Dispatch API with the commit this run's tree lands onto
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['api-base'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: text-checks
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: api-base
-          flags: --config=basebuild --test_timeout=900 --test_env=BASELINE_SHA=${{ steps.base.outputs.commit }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

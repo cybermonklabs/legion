@@ -11,9 +11,8 @@
 # bazel/affected.sh compares the head with
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves and the Dispatch API
-# comparison. On a merge group the lint job's step "Find main's commit under this merge group"
-# runs it once for the daemon API
+# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
+# lint job's step "Find main's commit under this merge group" runs it once for the daemon API
 # contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
 # its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
 # reads the base's clone baseline, and .github/scripts/merge-group-entries.sh lists the pull
