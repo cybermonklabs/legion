@@ -34,6 +34,7 @@ import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
 import { TYPE_LABELS } from "../web/src/features/inbox/grouping";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { CRUMB_TITLE_LIMIT } from "../web/src/features/issue-page/IssueIdentityRow";
+import { CONDENSED_AFTER } from "../web/src/features/issue-page/identity-block";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -13512,6 +13513,183 @@ test("row 81: the Inbox card's document-name link opens its document with the as
     );
     await expect(opened, `${named}: the open ask is on screen`).toBeInViewport();
   }
+});
+
+/** Where row 82 leaves the page, in px down the document: just past `CONDENSED_AFTER`, between,
+ *  and 94 px. A band that gave back room in the page's flow as it turned slim moved the page back
+ *  up to `CONDENSED_AFTER` px or less from each of them, where the whole band is at least that
+ *  much taller than the slim one, which the row asserts. */
+const BAND_RESTING_PLACES = [41, 60, 94] as const;
+
+/** How long row 82 watches each place: at least this many frames and at least this long, both,
+ *  so a band that turns at every frame and one that turns only after a read or a timer are both
+ *  seen turning. The band's turn to slim, on the scroll's own event a frame or two after it, is
+ *  waited for within as many frames. */
+const BAND_WATCH = { frames: 30, ms: 1_000 } as const;
+
+/** What `watchThePageLeftAt` read: every place the page stood at and every shape the band took
+ *  (its `data-condensed`), in the order first read, and how many frames and how long it watched
+ *  the band's shape. */
+interface BandWatch {
+  readonly condensed: readonly string[];
+  readonly frames: number;
+  readonly ms: number;
+  readonly scrollY: readonly number[];
+}
+
+/** Leaves the page `place` px down the document, as a reader's scroll that stops there does, and
+ *  reads the page's place at each frame from then on and the band's shape at each frame from its
+ *  turn to slim until `BAND_WATCH` has run. The page reads both itself, in the call that scrolls
+ *  it, so no frame goes unread. */
+function watchThePageLeftAt(page: Page, place: number): Promise<BandWatch> {
+  return page.evaluate(
+    async ({ frames, ms, top }) => {
+      const header = document.querySelector("[data-issue-page] [data-issue-header]");
+      const condensed = new Set<string>();
+      const scrollY = new Set<number>();
+      const nextFrame = async () => {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+        scrollY.add(window.scrollY);
+        return header?.getAttribute("data-condensed") ?? "no header";
+      };
+      window.scrollTo(0, top);
+      scrollY.add(window.scrollY);
+      let shape = await nextFrame();
+      for (let waited = 1; shape !== "true" && waited < frames; waited += 1) {
+        shape = await nextFrame();
+      }
+      condensed.add(shape);
+      const start = performance.now();
+      let seen = 0;
+      while (seen < frames || performance.now() - start < ms) {
+        condensed.add(await nextFrame());
+        seen += 1;
+      }
+      return {
+        condensed: [...condensed],
+        frames: seen,
+        ms: Math.round(performance.now() - start),
+        scrollY: [...scrollY],
+      };
+    },
+    { ...BAND_WATCH, top: place }
+  );
+}
+
+/** Leaves the page `top` px down the document, as a reader's scroll that stops there does. */
+function leavePageAt(page: Page, top: number): Promise<void> {
+  return page.evaluate((y) => window.scrollTo(0, y), top);
+}
+
+/** How far down the document `part` starts, in px, wherever the page stands. */
+function documentTop(part: Locator): Promise<number> {
+  return part.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+}
+
+// Once the page has scrolled past `CONDENSED_AFTER` the band draws one line (row 64), and it
+// keeps its whole height in the page's flow while it does (`useIdentityBlock`). A band that gave
+// that room back moved the page under the reader, and the browser's scroll anchoring scrolled the
+// page back by as much: from a page left less than that far past `CONDENSED_AFTER`, back up to
+// `CONDENSED_AFTER` px or less, where the band drew whole and moved the page down again, so the
+// band turned slim and whole without end, or came to rest whole at the page's top. At 1088 px
+// the page is left at 41, 60 and 94 px, each from its top: the page holds the place it was left
+// at, and the band holds its slim shape through 30 frames and 1 s, and the properties line under
+// the band stands where it stood under the whole band. At the page's end the band still stands
+// at the window's top, and a window widened while the band is slim keeps the room the band draws
+// whole at the new width.
+// SLOW(>=2s): a long title seeded, then three places watched for 1 s each, the page's end and a
+// window widened under the slim band.
+test("row 82: at 1088 px the band holds one shape and the page holds still wherever the reader leaves it past 40 px", async ({
+  page,
+}) => {
+  const seed = await seedLongIssueTitle();
+  const named = "the new page at 1088 px";
+  await at(page, 1088);
+  await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+  await expect(
+    page.getByRole("heading", { level: 1 }).first(),
+    `${named}: the page's title`
+  ).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  const band = page.locator("[data-identity-block]").first();
+  const properties = page
+    .locator('[data-issue-header] [data-testid="issue-state-actions"]')
+    .first();
+  const shape = (condensed: boolean) =>
+    page.locator(`[data-issue-header][data-condensed="${condensed}"]`).first();
+  await expect(band, `${named}: the header's own block`).toBeVisible();
+  await expect(properties, `${named}: the properties line under the block`).toBeVisible();
+  await expect(shape(false), `${named}: the band is whole at the page's top`).toBeAttached();
+  const whole = await boxOf(band, `${named}: the whole band`);
+  const underWhole = await documentTop(properties);
+  const reach = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight
+  );
+  expect(
+    reach,
+    `${named}: the page scrolls past the whole band's foot, ${Math.round(whole.y + whole.height)} px`
+  ).toBeGreaterThan(whole.y + whole.height);
+
+  for (const place of BAND_RESTING_PLACES) {
+    const left = `${named}, left at ${place} px`;
+    await leavePageAt(page, 0);
+    await expect(shape(false), `${left}: the band is whole at the page's top first`).toBeAttached();
+    await nextFrames(page);
+    const watched = await watchThePageLeftAt(page, place);
+    expect(watched.scrollY, `${left}: every place the page stood at`).toEqual([place]);
+    expect(
+      watched.condensed,
+      `${left}: every shape the band took from its turn to slim, over ${watched.frames} frames and ${watched.ms} ms`
+    ).toEqual(["true"]);
+    expect(watched.frames, `${left}: the frames watched`).toBeGreaterThanOrEqual(BAND_WATCH.frames);
+    expect(watched.ms, `${left}: the time watched, in ms`).toBeGreaterThanOrEqual(BAND_WATCH.ms);
+    const slim = await boxOf(band, `${left}: the slim band`);
+    expect(
+      Math.round(slim.height),
+      `${left}: the band is one line, ${Math.round(slim.height)} px tall`
+    ).toBeLessThanOrEqual(44);
+    expect(
+      whole.height - slim.height + CONDENSED_AFTER,
+      `${left}: the whole band, ${Math.round(whole.height)} px, is taller than the slim one by at least how far this place lies past ${CONDENSED_AFTER} px`
+    ).toBeGreaterThanOrEqual(place);
+    expect(
+      Math.abs((await documentTop(properties)) - underWhole),
+      `${left}: the properties line stands where it stood under the whole band`
+    ).toBeLessThanOrEqual(1);
+  }
+
+  await leavePageAt(page, reach);
+  await expect(shape(true), `${named}, at the page's end: the band is slim`).toBeAttached();
+  expect(
+    await settledScrollTop(page),
+    `${named}: the page reached its end, past the whole band's foot`
+  ).toBeGreaterThan(whole.y + whole.height);
+  const stuck = await boxOf(band, `${named}, at the page's end: the band`);
+  expect(
+    Math.abs(stuck.y),
+    `${named}, at the page's end: the band stands at the window's top, at ${Math.round(stuck.y)} px`
+  ).toBeLessThanOrEqual(1);
+
+  const wider = "the page widened to 1440 px under the slim band";
+  await at(page, 1440);
+  await settledScrollTop(page);
+  await expect(shape(true), `${wider}: the band stays slim`).toBeAttached();
+  await nextFrames(page);
+  const underSlim = await documentTop(properties);
+  await leavePageAt(page, 0);
+  await expect(shape(false), `${wider}: the band is whole at the page's top`).toBeAttached();
+  await nextFrames(page);
+  const wholeWider = await boxOf(band, `${wider}: the whole band`);
+  expect(
+    Math.abs(wholeWider.height - whole.height),
+    `${wider}: the whole band is ${Math.round(wholeWider.height)} px tall against ${Math.round(whole.height)} px at 1088 px`
+  ).toBeGreaterThan(1);
+  expect(
+    Math.abs(underSlim - (await documentTop(properties))),
+    `${wider}: the properties line stood under the slim band where it stands under the whole band`
+  ).toBeLessThanOrEqual(1);
 });
 
 // The gate line's chip on an approval of two documents: every point the press-square audit

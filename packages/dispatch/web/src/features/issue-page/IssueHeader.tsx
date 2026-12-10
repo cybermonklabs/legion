@@ -70,8 +70,10 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
  * Rows one and two are the identity block, which stays at the top of the screen from 761 px up
  * while the properties line scrolls away under it, and which scrolls away with the rest of the
  * header at 760 px and below, where the filter row stays instead (the prototype's
- * `#hdr-sticky`): the `<header>` itself draws no box (`display: contents`), so the block's
- * `position: sticky` holds against the page's whole column rather than against the header. The
+ * `#hdr-sticky`): the `<header>` itself draws no box (`display: contents`), so the block and the
+ * box that holds its place in the page's flow are `position: sticky` against the page's whole
+ * column rather than against the header. That box keeps the block's whole height while the
+ * block draws its slim band, so the page under it does not move as the band turns slim. The
  * block publishes the height of whatever stays (`identity-block.ts`), so the tree's focused row
  * can clear it rather than guess at it.
  *
@@ -104,15 +106,16 @@ export function IssueHeader({
 }): ReactNode {
   const { drafts, pendingStatus, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
-  const { condensed, scrolled } = useIdentityBlock(block);
+  const { condensed, scrolled, slim } = useIdentityBlock(block);
   // Whether the header draws the phone's order, the status before the title (the design's 11.1,
   // "Order"): the one width the header already reads, the width it scrolls away at.
   const narrowHeader = useMediaQuery(HEADER_SCROLLS_QUERY);
   // Whether this header is the slim band and nothing else: the page has scrolled past the
   // block and the band stays, which it does from 761 px up alone (`HEADER_SCROLLS_QUERY`). At
   // 760 px and below the whole header scrolls away, so the band never stands there and the
-  // rows draw whole.
-  const bandOnly = condensed && !narrowHeader;
+  // rows draw whole. For the one commit the block is drawn whole to be measured, before the
+  // browser paints, `slim` is false (`useIdentityBlock`).
+  const bandOnly = slim && !narrowHeader;
   const header = useRef<HTMLElement | null>(null);
   // The agents that follow the issue, read as the reader opens the "⋯" that lists them (the
   // design's 11.4: the menu "reads it only when opened"), so the action's own words count them
@@ -204,6 +207,19 @@ export function IssueHeader({
     !statusPickOnly(updateIssue.variables?.input) &&
     !writes.parentSaveFailed;
 
+  // The room the block keeps in the page's flow while it draws its slim band, the band's one
+  // line, and its edge: its lower line once the page has scrolled, and the soft shadow under it
+  // too once it is stuck. The comments over the two boxes below say why.
+  const flowRoom = bandOnly ? "min-[761px]:min-h-[var(--issue-identity-whole,0px)]" : "";
+  const bandLine = bandOnly
+    ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3"
+    : "";
+  const edge = condensed
+    ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
+    : scrolled
+      ? "shadow-[0_1px_0_var(--color-page-line)]"
+      : "";
+
   return (
     <header
       className="contents"
@@ -229,72 +245,78 @@ export function IssueHeader({
           spacing scale (the design's Part 3, 15.1), and from 761 px the line under it
           (`IssuePropertiesRow`) holds the 4 px between the two that its 2 px and the band's
           stood for. */}
-      <div
-        className={`z-20 flex min-w-0 flex-col px-4 pt-2 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 ${pagePaperBg} ${pageInkText} ${
-          condensed
-            ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3 shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
-            : scrolled
-              ? "shadow-[0_1px_0_var(--color-page-line)]"
-              : ""
-        }`}
-        data-identity-block=""
-        ref={block}
-      >
-        {isClosed ? (
-          // The closed line stands on the page's own pane, never on a yellow fill: yellow says
-          // an issue in progress or in review and nothing else (the design's Part 5, 21.2
-          // rule 7, and 15 "the closed line is neutral"; step 9's review, fix 32).
-          <p
-            className={`mb-1 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1 text-sm ${pageRowBorder} ${pagePaneBg} ${pageMutedText}`}
-            {...pageChrome}
-          >
-            {STATE_LINES.closed}
-            {/* Reopen is the one act on a closed issue (the design's 11.1 row 8). */}
-            <button
-              className={pageHeaderAct}
-              data-issue-action="reopen"
-              disabled={updateIssue.isPending}
-              onClick={() => writes.requestStatus("backlog")}
-              type="button"
+      {/* The box that holds the block's place in the page's flow. While the block draws its slim
+          band the box keeps the height the block draws whole (`useIdentityBlock`), so the page
+          under it stays where the reader left it: a block that shrank in the flow would move the
+          page under it, and the browser's scroll anchoring would scroll the page back by as
+          much, which can put it above 40 px again, where the block draws whole and moves the
+          page down, without end. The box sticks to the top with the block, since a box that
+          scrolled with the page would carry the block off the screen once the page scrolled past
+          it. It takes no press, so a press in the room under the slim band reaches what the page
+          draws there, and the block takes its own presses again. It stands over the page's sticky
+          columns as the block did (`z-20`). */}
+      <div className={`pointer-events-none z-20 min-[761px]:sticky min-[761px]:top-0 ${flowRoom}`}>
+        <div
+          className={`pointer-events-auto flex min-w-0 flex-col px-4 pt-2 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 ${pagePaperBg} ${pageInkText} ${bandLine} ${edge}`}
+          data-identity-block=""
+          ref={block}
+        >
+          {isClosed ? (
+            // The closed line stands on the page's own pane, never on a yellow fill: yellow says
+            // an issue in progress or in review and nothing else (the design's Part 5, 21.2
+            // rule 7, and 15 "the closed line is neutral"; step 9's review, fix 32).
+            <p
+              className={`mb-1 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1 text-sm ${pageRowBorder} ${pagePaneBg} ${pageMutedText}`}
               {...pageChrome}
             >
-              {pendingStatus === "backlog"
-                ? ANSWER_LINES.saving_reopen
-                : CONTROL_LABELS.reopen_into_backlog}
-            </button>
-          </p>
-        ) : null}
-        <IssueIdentityRow
-          actions={actions}
-          condensed={bandOnly}
-          controls={controls}
-          issueKey={issue.key}
-          onActionsOpen={() => setFollowingAsked(true)}
-          parent={issue.parent}
-          project={issue.project}
-        />
-        {followingOpen ? (
-          <HeaderFollowing header={header} issueKey={issue.key} subscribers={subscribers} />
-        ) : null}
-        {/* At 760 px and below the status, the priority and what waits on the reader stand
-            before the title, so a 1,000-character title never pushes the status off the first
-            screen (the design's 11.1, "Order"); the pull request stands after it, in the line
-            under the title. */}
-        {narrowHeader ? (
-          <IssuePropertiesRow
-            isClosed={isClosed}
-            issue={issue}
-            part="state"
-            priorityWrite={priorityWrite}
-            writes={writes}
+              {STATE_LINES.closed}
+              {/* Reopen is the one act on a closed issue (the design's 11.1 row 8). */}
+              <button
+                className={pageHeaderAct}
+                data-issue-action="reopen"
+                disabled={updateIssue.isPending}
+                onClick={() => writes.requestStatus("backlog")}
+                type="button"
+                {...pageChrome}
+              >
+                {pendingStatus === "backlog"
+                  ? ANSWER_LINES.saving_reopen
+                  : CONTROL_LABELS.reopen_into_backlog}
+              </button>
+            </p>
+          ) : null}
+          <IssueIdentityRow
+            actions={actions}
+            condensed={bandOnly}
+            controls={controls}
+            issueKey={issue.key}
+            onActionsOpen={() => setFollowingAsked(true)}
+            parent={issue.parent}
+            project={issue.project}
           />
-        ) : null}
-        <IssueTitleRow condensed={bandOnly} drafts={drafts} isClosed={isClosed} />
-        {drafts.titleError === null ? null : (
-          <p className={`text-sm ${pageFailedText}`} id="issue-title-help">
-            {drafts.titleError}
-          </p>
-        )}
+          {followingOpen ? (
+            <HeaderFollowing header={header} issueKey={issue.key} subscribers={subscribers} />
+          ) : null}
+          {/* At 760 px and below the status, the priority and what waits on the reader stand
+              before the title, so a 1,000-character title never pushes the status off the first
+              screen (the design's 11.1, "Order"); the pull request stands after it, in the line
+              under the title. */}
+          {narrowHeader ? (
+            <IssuePropertiesRow
+              isClosed={isClosed}
+              issue={issue}
+              part="state"
+              priorityWrite={priorityWrite}
+              writes={writes}
+            />
+          ) : null}
+          <IssueTitleRow condensed={bandOnly} drafts={drafts} isClosed={isClosed} />
+          {drafts.titleError === null ? null : (
+            <p className={`text-sm ${pageFailedText}`} id="issue-title-help">
+              {drafts.titleError}
+            </p>
+          )}
+        </div>
       </div>
       <IssuePropertiesRow
         isClosed={isClosed}
