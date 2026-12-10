@@ -87,29 +87,53 @@ const PLACES: Place[] = [
 
 /** Runs `put` with the caret at `place` in a new editor. Answers the Markdown the editor saves,
  *  without the spans that say who wrote the words (the keys and the insert attribute them at
- *  different boundaries, and the words are what these rows compare), and the document's text. */
+ *  different boundaries, and the words are what these rows compare), the document's text, and the
+ *  marks on the text `Zed`, other than authorship's: the Markdown writer writes literal delimiters
+ *  inside an authorship span as they are, so only the document tells a mark from typed text. */
 async function after(
   place: Place,
   put: (view: EditorView) => void
-): Promise<{ markdown: string; text: string }> {
+): Promise<{ markdown: string; text: string; zed: string[] }> {
   let markdown = "";
   let text = "";
+  const zed: string[] = [];
   await withMarksEditor(place.seed, ({ handle, view }) => {
     placeCaret(view, place.caret(view.state.doc));
     put(view);
     markdown = handle.getMarkdown().replace(/<span data-proof="authored"[^>]*>|<\/span>/g, "");
     text = view.state.doc.textContent;
+    const { doc } = view.state;
+    doc.descendants((block, pos) => {
+      const at = block.isTextblock ? block.textContent.indexOf("Zed") : -1;
+      if (at < 0) return !block.isTextblock;
+      const names = new Set<string>();
+      doc.nodesBetween(pos + 1 + at, pos + 4 + at, (node) => {
+        for (const mark of node.marks)
+          if (mark.type.name !== "proofAuthored") names.add(mark.type.name);
+      });
+      zed.push(...names);
+      return false;
+    });
   });
-  return { markdown, text };
+  return { markdown, text, zed };
 }
 
-/** Each mark rule's delimiters around `Zed`, which the editor writes back as they came in. */
-const MARKED = ["**Zed**", "*Zed*", "_Zed_", "`Zed`", "~~Zed~~"] as const;
+/** Each mark rule's delimiters around `Zed`, which the editor writes back as they came in, and the
+ *  mark the rule puts on `Zed`. */
+const MARKED = [
+  ["**Zed**", "strong"],
+  ["*Zed*", "emphasis"],
+  ["_Zed_", "emphasis"],
+  ["`Zed`", "inlineCode"],
+  ["~~Zed~~", "strike_through"],
+] as const;
 
 for (const place of PLACES) {
-  for (const words of MARKED) {
+  for (const [words, mark] of MARKED) {
     test(`${words} put in whole ${place.name} keeps Zed under its mark`, async () => {
-      const { markdown } = await after(place, (view) => typeText(view, words));
+      const { markdown, text, zed } = await after(place, (view) => typeText(view, words));
+      expect(zed).toEqual([mark]);
+      expect(text).not.toContain(words);
       expect(markdown).toBe(place.saved(words));
     });
   }
@@ -118,7 +142,9 @@ for (const place of PLACES) {
     const keys = await after(place, (view) => {
       for (const key of "**Zed**") typeText(view, key);
     });
-    expect((await after(place, (view) => typeText(view, "**Zed**"))).markdown).toBe(keys.markdown);
+    const whole = await after(place, (view) => typeText(view, "**Zed**"));
+    expect(whole.zed).toEqual(["strong"]);
+    expect(whole).toEqual(keys);
   });
 
   // The other shapes the browser rows put in whole (`SHAPES` in
@@ -150,7 +176,8 @@ for (const place of PLACES) {
 
 test("d** put in whole after **Ze keeps Zed under the strong mark", async () => {
   const place = { ...insideAParagraph, seed: "Alpha **ZeBravo" };
-  const { markdown } = await after(place, (view) => typeText(view, "d**"));
+  const { markdown, zed } = await after(place, (view) => typeText(view, "d**"));
+  expect(zed).toEqual(["strong"]);
   expect(markdown).toBe(place.saved("**Zed**"));
 });
 
