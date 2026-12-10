@@ -1409,7 +1409,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			if err := s.describeBlocks(ctx, artifactID, text.Blocks); err != nil {
 				return artifactText{}, err
 			}
-			blocks = listedBlocks(text.Blocks)
+			blocks = textBlocks(text.Blocks)
 		}
 	}
 	// kept for one release: stored-ask-state
@@ -1420,10 +1420,10 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	return answeredText(text, blocks, version, unsettled), nil
 }
 
-// listedBlocks is blocks as a text read that asked for them answers them: a document with no
+// textBlocks is blocks as a text read that asked for them answers them: a document with no
 // blocks answers the empty list, never a missing key, which is absent only where the request
 // asked for no blocks.
-func listedBlocks(blocks []model.ArtifactBlock) *[]model.ArtifactBlock {
+func textBlocks(blocks []model.ArtifactBlock) *[]model.ArtifactBlock {
 	if blocks == nil {
 		blocks = []model.ArtifactBlock{}
 	}
@@ -1527,7 +1527,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		var blocks *[]model.ArtifactBlock
 		if withBlocks {
 			describeBlocksFrom(text.Blocks, references[index], embedding[index])
-			blocks = listedBlocks(text.Blocks)
+			blocks = textBlocks(text.Blocks)
 		}
 		answers[index] = answeredText(text, blocks, versions[index], unsettled[index])
 	}

@@ -133,7 +133,9 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 
 // askedTexts is TextsWithAsks, or KeptTexts where kept: askedText of each document in turn, made
 // in three steps so the stamps the cold reads look up are read together. First each document's
-// read up to its cold read (heldAskedRead), in order, up to the first that fails; then, in one
+// read up to its cold read (heldAskedRead), in order, up to the first that askedFrom answers with
+// its error (askedRead.failed); a read whose error askedFrom answers from the latest version's
+// stored text instead (storedAskedText) fails no askedText, so it stops nothing. Then, in one
 // batch, the stamps of the documents whose read is cold (VersionedStore.DocumentStamps); then, in
 // order, each such document's cold read from its stamp (coldReadAt) and each document's answer
 // (askedFrom), up to the first that fails. So a document's stamp is read after its fork, its room
@@ -145,7 +147,7 @@ func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBloc
 	for _, artifactID := range artifactIDs {
 		document := s.heldAskedRead(ctx, artifactID, withBlocks)
 		held = append(held, document)
-		if document.err != nil {
+		if document.failed() {
 			break
 		}
 		if document.cold {
@@ -187,6 +189,14 @@ type askedRead struct {
 	cold           bool
 }
 
+// failed reports whether askedFrom answers held with the error its read met: it does for every
+// such error but a history that does not decode (ErrDocumentUnloadable) where the latest
+// version's stored text holds an ask block's opener (stored), which askedFrom serves from that
+// text instead (storedAskedText).
+func (held askedRead) failed() bool {
+	return held.err != nil && (held.stored == nil || !errors.Is(held.err, ErrDocumentUnloadable))
+}
+
 // heldAskedRead is askedText's read of artifactID up to its cold read: the latest version's stored
 // text where withBlocks asks for no blocks (storedText), then the document as a transaction's fork
 // or a room of this process holds it (heldDocument), which readDocument reads before a cold read.
@@ -218,12 +228,13 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	if held.served != nil {
 		return *held.served, nil
 	}
+	if held.failed() {
+		return AskedText{}, held.err
+	}
 	read, tree, err := held.read, held.tree, held.err
 	if err != nil {
-		if held.stored != nil && errors.Is(err, ErrDocumentUnloadable) {
-			return s.storedAskedText(ctx, artifactID, *held.stored, err, kept)
-		}
-		return AskedText{}, err
+		// The one error failed lets through: a history that does not decode, under a stored text.
+		return s.storedAskedText(ctx, artifactID, *held.stored, err, kept)
 	}
 	// text is the rendering of tree where the read holds one: the cache's, whose blocks are every
 	// reader's.
