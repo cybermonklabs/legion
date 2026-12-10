@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 188128b..4485f51 100644
+index ee0fea3..cf99569 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
 @@ -63,6 +63,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
@@ -11,5 +11,5 @@ index 188128b..4485f51 100644
 +		return
 +	}
  	stale := supervise.StaleRefusesCalls(held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
- 	var stored bool
  	if stale {
+ 		if !s.storeStaleActivity(w, r, m, held.Generation, req) {

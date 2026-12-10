@@ -67,13 +67,14 @@ The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s
 
 ## The control patches
 
-Every other arm's fixed side is `HEAD` with the arm's one change applied: its control patch, `scripts/e2e/lib/stale-plugin-control-<arm>.patch`, a unified diff of the repository in `git diff`'s form.
+Every other arm's fixed side is `HEAD` with the arm's one change applied: its control patch, `scripts/e2e/lib/stale-plugin-control-<arm>.patch`, a unified diff of the repository in `git diff`'s form, of files under `packages/daemon/` alone.
 The main script applies it with `git apply` to its `git archive` of `HEAD` (`--control-patch`), and refuses the run with exit 2, naming the patch and git's words, where it does not apply cleanly.
 A patch touches each file its change needs: `m-resume` and `d-generation` touch two, and every other arm one.
 Each changed block is marked by a comment that opens `// Control arm <arm>:`, an import's trailing comment among them, and so is each declaration a change adds (the table names each).
-The `inputs` check refuses the run with exit 2 before anything is built where a patch does not apply cleanly to `HEAD`'s tree, read into an index of the run's own (`git apply --cached --check`), so the checkout's own index and working tree are neither read nor written.
-Such a patch was made against code `HEAD` has since moved, so the arm cannot be built as its one change.
-The remedy is to make the patch again: in a checkout of `HEAD`, make the arm's change as the table above names it, at the points the old patch's `Control arm <arm>:` comments mark, then `git diff > scripts/e2e/lib/stale-plugin-control-<arm>.patch`.
+The `inputs` check refuses the run with exit 2 before anything is built, naming the patch, where a patch changes a path outside `packages/daemon/` (the fixed side's plugins are packed from the checkout, not from the patched tree, so such a hunk would never reach the run), and where it does not apply cleanly to `HEAD`'s tree, read into an index of the run's own (`git apply --cached --check`), so the checkout's own index and working tree are neither read nor written.
+A patch that does not apply was made against code `HEAD` has since moved, so the arm cannot be built as its one change.
+The remedy is to make the patch again: in a checkout of `HEAD`, make the arm's change as the table above names it, at the points the old patch's `Control arm <arm>:` comments mark, then `git diff -- packages/daemon > scripts/e2e/lib/stale-plugin-control-<arm>.patch`.
+The diff is of the daemon alone, so the patch being written is never part of it.
 
 ## How an arm is judged
 

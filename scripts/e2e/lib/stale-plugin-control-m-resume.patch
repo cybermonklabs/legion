@@ -1,18 +1,18 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 188128b..69b0def 100644
+index ee0fea3..75d6aad 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -73,9 +73,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
- 	if !stored {
+@@ -68,9 +68,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		if !s.storeStaleActivity(w, r, m, held.Generation, req) {
+ 			return
+ 		}
+-		if !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
+-			s.raiseStaleRefresh(req.ClaimToken, "activity")
+-		}
++		// Control arm m-resume: a settled report raises no refresh (Options.RaiseStaleRefresh).
+ 	} else if !s.storeActivity(w, r, held.Generation, req) {
  		return
  	}
--	if stale && !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
--		s.raiseStaleRefresh(req.ClaimToken, "activity")
--	}
-+	// Control arm m-resume: a settled report raises no refresh (Options.RaiseStaleRefresh).
- 	w.WriteHeader(http.StatusNoContent)
- }
- 
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
 index 51408e9..8459412 100644
 --- a/packages/daemon/internal/supervise/plugin.go
