@@ -393,7 +393,7 @@ func baseText(text string, runStart, runEnd int) string {
 // sizes[final-1] + len(text)), and the version each typed ask block's answer or resolve lands at
 // (versions[i] for steps[i]; one under 2 or past final takes the last free version).
 func planHistory(text string, sizes []int, final int, steps []askStep, versions []int) (historyPlan, error) {
-	p := historyPlan{Final: final, AskAt: map[int][]askStep{}}
+	p := historyPlan{Final: final, AskAt: map[int][]askStep{}, Unreachable: 1}
 	real := make([]int, final)
 	for n := range final {
 		switch {
