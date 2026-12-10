@@ -1,0 +1,163 @@
+package envoyload
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// nodeStandIn stands in for nats-server: it says ready, records SIGHUP, and exits 0 on SIGTERM.
+const nodeStandIn = `trap 'echo hup' HUP
+trap 'echo term; exit 0' TERM
+echo ready
+while :; do sleep 0.05; done`
+
+// nodeTestOutput is a stand-in server's output, safe to read while the server writes it.
+type nodeTestOutput struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (o *nodeTestOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+func (o *nodeTestOutput) lines(word string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return strings.Count(o.buf.String(), word+"\n")
+}
+
+// nodeProcState is the state letter of /proc/<pid>/stat, or "" once the process is gone.
+func nodeProcState(pid int) string {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return ""
+	}
+	line := string(data)
+	if f := strings.Fields(line[strings.LastIndexByte(line, ')')+1:]); len(f) > 0 {
+		return f[0]
+	}
+	return ""
+}
+
+func TestTheNodeSupervisorKillsStopsAndRestartsItsServer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	out := &nodeTestOutput{}
+	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", nodeStandIn}, Stdout: out, Stderr: out, Grace: 10 * time.Second}
+	t.Cleanup(func() { _, _ = s.Shutdown(context.Background()) })
+
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	first := s.PID()
+	if first == 0 || !s.Running() {
+		t.Fatalf("after Start: pid %d, running %t", first, s.Running())
+	}
+	testwait.Eventually(t, "the server to start", func() bool { return out.lines("ready") == 1 })
+	if err := s.Start(); err == nil {
+		t.Error("a second Start while the server runs did not fail")
+	}
+
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "SIGSTOP to stop the server", func() bool { return nodeProcState(first) == "T" })
+	if !s.Running() || s.PID() != first {
+		t.Errorf("a stopped server: pid %d, running %t; want pid %d running", s.PID(), s.Running(), first)
+	}
+	if err := s.Continue(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "SIGCONT to resume the server", func() bool {
+		state := nodeProcState(first)
+		return state != "" && state != "T"
+	})
+
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the server to record SIGHUP", func() bool { return out.lines("hup") == 1 })
+
+	state, err := s.Kill(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, ok := state.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+		t.Errorf("Kill: the server ended %v, want killed by SIGKILL", state)
+	}
+	if s.Running() || s.PID() != 0 {
+		t.Errorf("a killed server: pid %d, running %t", s.PID(), s.Running())
+	}
+	if err := s.Reload(); !errors.Is(err, errNodeNotRunning) {
+		t.Errorf("Reload of a killed server: %v, want errNodeNotRunning", err)
+	}
+
+	// Restart of a killed server starts it; of a running one, ends it with SIGTERM first.
+	if err := s.Restart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second := s.PID()
+	if second == 0 || second == first {
+		t.Fatalf("after Restart: pid %d, want a new pid other than %d", second, first)
+	}
+	testwait.Eventually(t, "the restarted server to start", func() bool { return out.lines("ready") == 2 })
+	if err := s.Restart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	third := s.PID()
+	if third == 0 || third == second || out.lines("term") != 1 {
+		t.Fatalf("after a second Restart: pid %d (was %d), %d SIGTERM records", third, second, out.lines("term"))
+	}
+	testwait.Eventually(t, "the server to start a third time", func() bool { return out.lines("ready") == 3 })
+
+	// The control directory: a reload request, then stop-supervisor, each answered in <tag>.done.
+	dir := t.TempDir()
+	for tag, command := range map[string]string{"a": "reload", "b": "stop-supervisor"} {
+		if err := os.WriteFile(filepath.Join(dir, tag+".req"), []byte(command+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.serveControl(ctx, dir, "", 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	for tag, command := range map[string]string{"a": "reload", "b": "stop-supervisor"} {
+		data, err := os.ReadFile(filepath.Join(dir, tag+".done"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var a nodeAnswer
+		if err := json.Unmarshal(data, &a); err != nil {
+			t.Fatal(err)
+		}
+		if a.Command != command || a.Error != "" || a.PID != third || !a.Running {
+			t.Errorf("%s.done = %+v, want %s answered with pid %d running", tag, a, command, third)
+		}
+	}
+	testwait.Eventually(t, "the server to record the requested SIGHUP", func() bool { return out.lines("hup") == 2 })
+
+	state, err = s.Shutdown(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Exited() || state.ExitCode() != 0 || out.lines("term") != 2 {
+		t.Errorf("Shutdown: the server ended %v with %d SIGTERM records, want exit 0 from its trap", state, out.lines("term"))
+	}
+	if s.Running() {
+		t.Error("the server runs after Shutdown")
+	}
+}

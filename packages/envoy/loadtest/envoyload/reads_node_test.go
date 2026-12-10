@@ -1,0 +1,243 @@
+package envoyload
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// writeTestFiles writes each name's content under dir, making its directories.
+func writeTestFiles(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for name, data := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheNodeReadsParseTheCapturedCgroupFiles(t *testing.T) {
+	t.Parallel()
+	memoryCurrent := capturedBytes(t, "node/memory.current")
+	memoryStat := capturedBytes(t, "node/memory.stat")
+	ioStat := capturedBytes(t, "node/io.stat")
+
+	current, err := ParseMemoryCurrent(memoryCurrent)
+	if err != nil || current != 22736896 {
+		t.Errorf("memory.current: got %d, %v, want 22736896", current, err)
+	}
+
+	stat, err := ParseMemoryStat(memoryStat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stat) != 66 {
+		t.Errorf("memory.stat: got %d values, want the capture's 66", len(stat))
+	}
+	for name, want := range map[string]uint64{
+		"anon":          14839808,
+		"file":          1376256,
+		"kernel":        2822144,
+		"inactive_anon": 14639104,
+		"active_file":   942080,
+		"slab":          1052392,
+		"pgfault":       1191085,
+		"pgmajfault":    1,
+		"thp_swpout":    0,
+	} {
+		if got, ok := stat[name]; !ok || got != want {
+			t.Errorf("memory.stat %s: got %d (present %v), want %d", name, got, ok, want)
+		}
+	}
+
+	wantIO := []IOStatEntry{{Device: "259:0", RBytes: 12288, WBytes: 1384448, RIOs: 3, WIOs: 330}}
+	entries, err := ParseIOStat(ioStat)
+	if err != nil || !slices.Equal(entries, wantIO) {
+		t.Errorf("io.stat: got %+v, %v, want %+v", entries, err, wantIO)
+	}
+
+	// The name ReadCgroupDir gives the cgroup v2 filesystem is the one `stat -fc %T` printed.
+	if got, want := fsTypeNames[0x63677270], strings.TrimSpace(string(capturedBytes(t, "node/cgroup-fs-type.txt"))); got != want || want != "cgroup2fs" {
+		t.Errorf("the cgroup v2 filesystem is named %q, the capture %q", got, want)
+	}
+
+	dir := t.TempDir()
+	writeTestFiles(t, dir, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat, "io.stat": ioStat})
+	snap, err := ReadCgroupDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.MemoryCurrent != 22736896 || !reflect.DeepEqual(snap.MemoryStat, stat) || !slices.Equal(snap.IOStat, wantIO) || snap.FSType == "" {
+		t.Errorf("ReadCgroupDir: got %+v", snap)
+	}
+
+	noIO := t.TempDir()
+	writeTestFiles(t, noIO, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat})
+	if snap, err := ReadCgroupDir(noIO); err != nil || snap.IOStat != nil || snap.MemoryCurrent != 22736896 {
+		t.Errorf("a cgroup without the io controller: got %+v, %v", snap, err)
+	}
+	if _, err := ReadCgroupDir(filepath.Join(noIO, "absent")); err == nil {
+		t.Error("ReadCgroupDir read a directory that does not exist")
+	}
+
+	for what, refused := range map[string]func() error{
+		"memory.current of max":      func() error { _, err := ParseMemoryCurrent([]byte("max\n")); return err },
+		"memory.stat without values": func() error { _, err := ParseMemoryStat([]byte("anon\n")); return err },
+		"empty memory.stat":          func() error { _, err := ParseMemoryStat(nil); return err },
+		"io.stat without =":          func() error { _, err := ParseIOStat([]byte("259:0 rbytes\n")); return err },
+	} {
+		if refused() == nil {
+			t.Errorf("%s was read", what)
+		}
+	}
+}
+
+func TestTheProcessReadsParseTheCapturedProcFiles(t *testing.T) {
+	t.Parallel()
+	procIO := capturedBytes(t, "node/proc-io")
+	procStatus := capturedBytes(t, "node/proc-status")
+	procStat := capturedBytes(t, "node/proc-stat")
+	procNetTCP := capturedBytes(t, "node/proc-net-tcp")
+
+	wantIO := ProcIO{
+		RChar:               12291381,
+		WChar:               20414275,
+		SyscR:               38704,
+		SyscW:               21547,
+		ReadBytes:           12288,
+		WriteBytes:          1515520,
+		CancelledWriteBytes: 278528,
+	}
+	if got, err := ParseProcIO(procIO); err != nil || got != wantIO {
+		t.Errorf("proc io: got %+v, %v, want %+v", got, err, wantIO)
+	}
+
+	wantStatus := ProcStatus{
+		Name:                     "nats-server",
+		State:                    "S (sleeping)",
+		Pid:                      29,
+		PPid:                     1,
+		Threads:                  8,
+		VmPeakKB:                 1277492,
+		VmSizeKB:                 1277492,
+		VmHWMKB:                  28948,
+		VmRSSKB:                  28948,
+		RssAnonKB:                13032,
+		RssFileKB:                15916,
+		VoluntaryCtxtSwitches:    9,
+		NonvoluntaryCtxtSwitches: 1,
+	}
+	if got, err := ParseProcStatus(procStatus); err != nil || got != wantStatus {
+		t.Errorf("proc status: got %+v, %v, want %+v", got, err, wantStatus)
+	}
+
+	wantStat := ProcStat{
+		Pid:        29,
+		Comm:       "nats-server",
+		State:      "S",
+		PPid:       1,
+		MinFlt:     5871,
+		MajFlt:     1,
+		UTime:      173,
+		STime:      103,
+		NumThreads: 8,
+		StartTime:  197888,
+		VSize:      1308151808,
+		RSSPages:   5922,
+	}
+	if got, err := ParseProcStat(procStat); err != nil || got != wantStat {
+		t.Errorf("proc stat: got %+v, %v, want %+v", got, err, wantStat)
+	}
+	// A comm with spaces and parentheses ends at the line's last ')'.
+	oddName := strings.Replace(string(procStat), "(nats-server)", "(a) b (c))", 1)
+	wantOdd := wantStat
+	wantOdd.Comm = "a) b (c)"
+	if got, err := ParseProcStat([]byte(oddName)); err != nil || got != wantOdd {
+		t.Errorf("proc stat of an odd comm: got %+v, %v, want %+v", got, err, wantOdd)
+	}
+
+	sockets, err := ParseProcNetTCP(procNetTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sockets) != 139 {
+		t.Fatalf("proc net tcp: got %d sockets, want the capture's 139", len(sockets))
+	}
+	loopback := netip.MustParseAddr("127.0.0.1")
+	states := map[uint8]int{}
+	var listening []uint16
+	for _, s := range sockets {
+		states[s.State]++
+		if s.State == TCPListen {
+			if s.Local.Addr() != loopback || s.Remote != netip.AddrPortFrom(netip.IPv4Unspecified(), 0) {
+				t.Errorf("a listening socket %+v is not on loopback", s)
+			}
+			listening = append(listening, s.Local.Port())
+		}
+		if s.TxQueue != 0 || s.RxQueue != 0 {
+			t.Errorf("socket %+v has queued bytes, which the capture has none of", s)
+		}
+	}
+	if want := map[uint8]int{TCPEstablished: 45, TCPTimeWait: 82, TCPListen: 12}; !reflect.DeepEqual(states, want) {
+		t.Errorf("proc net tcp states: got %v, want %v", states, want)
+	}
+	if want := []uint16{14220, 14221, 14222, 16220, 16221, 16222, 18220, 18221, 18222, 19220, 19221, 19222}; !slices.Equal(listening, want) {
+		t.Errorf("listening ports: got %v, want %v", listening, want)
+	}
+	for i, want := range map[int]ProcNetTCPEntry{
+		0:   {Local: netip.AddrPortFrom(loopback, 14220), Remote: netip.AddrPortFrom(netip.IPv4Unspecified(), 0), State: TCPListen, UID: 1000, Inode: 387265},
+		14:  {Local: netip.AddrPortFrom(loopback, 16220), Remote: netip.AddrPortFrom(loopback, 44580), State: TCPEstablished, UID: 1000, Inode: 361445},
+		138: {Local: netip.AddrPortFrom(loopback, 54028), Remote: netip.AddrPortFrom(loopback, 18222), State: TCPTimeWait},
+	} {
+		if sockets[i] != want {
+			t.Errorf("socket %d: got %+v, want %+v", i, sockets[i], want)
+		}
+	}
+	queued := "   0: 0100007F:0FA0 0100007F:C350 01 0000001A:00000F00 00:00000000 00000000  1000        0 4242 1 0000000000000000 20 4 30 10 -1\n"
+	wantQueued := ProcNetTCPEntry{Local: netip.AddrPortFrom(loopback, 4000), Remote: netip.AddrPortFrom(loopback, 50000), State: TCPEstablished, TxQueue: 26, RxQueue: 3840, UID: 1000, Inode: 4242}
+	if got, err := ParseProcNetTCP([]byte(queued)); err != nil || len(got) != 1 || got[0] != wantQueued {
+		t.Errorf("a socket with queued bytes: got %+v, %v, want %+v", got, err, wantQueued)
+	}
+
+	root := t.TempDir()
+	writeTestFiles(t, root, map[string][]byte{"29/io": procIO, "29/status": procStatus, "29/stat": procStat, "29/net/tcp": procNetTCP})
+	snap, err := ReadProcPID(root, 29)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.IO != wantIO || snap.Status != wantStatus || snap.Stat != wantStat || !slices.Equal(snap.NetTCP, sockets) {
+		t.Errorf("ReadProcPID: got %+v", snap)
+	}
+	if _, err := ReadProcPID(root, 30); err == nil {
+		t.Error("ReadProcPID read a pid that has no files")
+	}
+
+	for what, refused := range map[string]func() error{
+		"proc stat without (comm)": func() error { _, err := ParseProcStat([]byte("29 nats-server S 1")); return err },
+		"short proc stat":          func() error { _, err := ParseProcStat([]byte("29 (nats-server) S 1 1 1")); return err },
+		"proc io without rchar": func() error {
+			_, err := ParseProcIO([]byte(strings.Replace(string(procIO), "rchar:", "xchar:", 1)))
+			return err
+		},
+		"proc status without Pid": func() error {
+			_, err := ParseProcStatus([]byte(strings.Replace(string(procStatus), "\nPid:", "\nXPid:", 1)))
+			return err
+		},
+		"proc net tcp with an IPv6 address": func() error {
+			_, err := ParseProcNetTCP([]byte(strings.Replace(queued, "0100007F:0FA0", "00000000000000000000000001000000:0FA0", 1)))
+			return err
+		},
+	} {
+		if refused() == nil {
+			t.Errorf("%s was read", what)
+		}
+	}
+}
