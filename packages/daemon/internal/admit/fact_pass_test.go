@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -105,7 +104,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 
 	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
 		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"},
-		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
+		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
 		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
@@ -175,7 +174,7 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 
 	applyUnsettled(t, pool, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
 		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"},
-		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
+		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)

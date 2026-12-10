@@ -24,9 +24,6 @@ import (
 // owedPassStart is the fake clock's first reading in each row of the owed pass's timer.
 var owedPassStart = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 
-// owedPassFailedLine is the warning the owed pass's timer writes for each apply that failed.
-const owedPassFailedLine = "admission: the owed pass failed; the pass stays owed"
-
 // owedPassApply is one apply of the owed pass's timer: the fake clock's reading at it, its event id
 // and its fact.
 type owedPassApply struct {
@@ -164,17 +161,22 @@ func (r *owedPassRig) unarmed(what string) {
 	})
 }
 
-// appliedAt waits for the loop to arm its timer for at, moves the clock to just short of at and
-// holds that the loop applies nothing there, then moves it to at and answers the apply made there,
-// which names since, the start of the pass the rest ran from.
+// quiet wakes the loop twice and waits until it has taken each wake, so it has finished the step
+// it was in when quiet began and waits again: a check after it reads what that step armed or
+// applied, rather than racing it.
+func (r *owedPassRig) quiet() {
+	r.t.Helper()
+	for range 2 {
+		r.timer.wake()
+		testwait.Eventually(r.t, "the owed pass's loop to take its wake", func() bool { return len(r.timer.moved) == 0 })
+	}
+}
+
+// appliedAt waits for the loop to arm its timer for at alone, then moves the clock to at and
+// answers the apply made there, which names since, the start of the pass the rest ran from.
 func (r *owedPassRig) appliedAt(what string, at time.Time, since admit.PassReport) owedPassApply {
 	r.t.Helper()
 	r.armedAt(what, at)
-	before := r.count()
-	r.clock.Set(at.Add(-time.Millisecond))
-	if n := r.count(); n != before {
-		r.t.Fatalf("%s: the loop applied %d times before %s, want none before then", what, n-before, at.Format(time.RFC3339Nano))
-	}
 	r.clock.Set(at)
 	apply := r.next(what)
 	if !apply.at.Equal(at) {
@@ -212,6 +214,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r := newOwedPassRig(t, "boot-a")
 		r.passed(tick, 500*time.Millisecond, 0)
 		r.clock.Advance(time.Hour)
+		r.quiet()
 		r.end()
 		if n := r.count(); n != 0 {
 			t.Fatalf("the loop applied %d owed passes with none owed, want none", n)
@@ -270,15 +273,16 @@ func TestTheOwedPassTimer(t *testing.T) {
 		if first.eventID != second.eventID || second.eventID != third.eventID {
 			t.Fatalf("the applies of one owed count went under event ids %q, %q and %q, want one", first.eventID, second.eventID, third.eventID)
 		}
+		r.quiet()
 		r.unarmed("the timer once the third apply paid the count")
 		r.clock.Advance(time.Hour)
 		r.end()
 		if n := r.count(); n != 3 {
 			t.Fatalf("the loop applied %d times, want two failures and the apply that paid", n)
 		}
-		lines := linesOf(t, r.logs, owedPassFailedLine)
+		lines := linesOf(t, r.logs, loadOwedFailedMsg)
 		if len(lines) != 2 {
-			t.Fatalf("the loop wrote %d lines %q, want one for each failure: %s", len(lines), owedPassFailedLine, r.logs.String())
+			t.Fatalf("the loop wrote %d lines %q, want one for each failure: %s", len(lines), loadOwedFailedMsg, r.logs.String())
 		}
 		for i, line := range lines {
 			if line["level"] != "WARN" || line["failures"] != float64(i+1) || line["error"] != fmt.Sprintf("the database refused apply %d", i+1) {
@@ -342,6 +346,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		// same (admit's promoteHolds): its report is any pass's.
 		paused := r.next("the owed pass the pause stops")
 		r.clock.Advance(time.Hour)
+		r.quiet()
 		if n := r.count(); n != 1 {
 			t.Fatalf("the loop applied %d times with the count paid, want the one", n)
 		}
@@ -386,6 +391,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		}
 		apply := r.appliedAt("the owed pass of the release", owedPassStart.Add(owedPassRest), last)
 		wantEventID(t, apply, "boot-a", 1, owedPassStart)
+		r.quiet()
 		r.unarmed("the timer once the owed pass paid the release's count")
 		r.clock.Advance(time.Hour)
 		r.end()
@@ -402,12 +408,12 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.owe(1)
 		r.armedAt("the owed pass after the floor", owedPassStart.Add(owedPassRest))
 		r.end()
+		if armed := r.clock.Armed(); len(armed) != 0 {
+			t.Fatalf("the loop left its timer armed for %v after it returned", armed)
+		}
 		r.clock.Advance(time.Hour)
 		if n := r.count(); n != 0 {
 			t.Fatalf("the loop applied %d times after its context ended, want none", n)
-		}
-		if armed := r.clock.Armed(); len(armed) != 0 {
-			t.Fatalf("the loop left its timer armed for %v after it returned", armed)
 		}
 	})
 
@@ -515,7 +521,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		return slotted
 	})
 	passes := testwait.Until(t, "the owed pass's line", func() ([]map[string]any, bool) {
-		lines := linesOf(t, logged, "admission: pass")
+		lines := linesOf(t, logged, loadPassMsg)
 		return lines, len(lines) >= 2
 	})
 	stop()
@@ -524,7 +530,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the owed pass's loop did not end with the daemon's stop")
 	}
-	if lines := linesOf(t, logged, "admission: pass"); len(lines) != 2 {
+	if lines := linesOf(t, logged, loadPassMsg); len(lines) != 2 {
 		t.Fatalf("admission wrote %d pass lines, want the tick's and the owed pass's: %v", len(lines), lines)
 	}
 	tick, owed := passes[0], passes[1]

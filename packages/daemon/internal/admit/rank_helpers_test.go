@@ -35,13 +35,11 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 
 // applyUnsettled applies a committed fact as the daemon does and settles nothing after it: no
 // owed pass runs and no rank read answers, so a test reads what the fact's own transaction did.
-func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) intake.Result {
+func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...)
-	if err != nil {
+	if _, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
-	return result
 }
 
 // settleAdmission runs what a owes once a fact has committed, as the daemon runs it with no other

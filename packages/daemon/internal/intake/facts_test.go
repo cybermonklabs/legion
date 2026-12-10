@@ -205,12 +205,6 @@ func TestCarriedApprovalReadsTheReasonsPrefix(t *testing.T) {
 	}
 }
 
-type resultHandler struct{ result Result }
-
-func (h resultHandler) Apply(context.Context, pgx.Tx, Fact) (Result, error) {
-	return h.result, nil
-}
-
 func TestApplyHandlersCarriesTheStartedRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -224,7 +218,7 @@ func TestApplyHandlersCarriesTheStartedRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			handlers := make([]Handler, len(tc.roles))
 			for i, role := range tc.roles {
-				handlers[i] = resultHandler{Result{Started: role}}
+				handlers[i] = handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{Started: role}, nil })
 			}
 			got, err := ApplyHandlers(t.Context(), nil, HandoffComplete{}, handlers)
 			if err != nil || got.Started != tc.want {

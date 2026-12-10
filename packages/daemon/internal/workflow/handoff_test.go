@@ -530,21 +530,20 @@ func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
 func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		at       phase.Phase
-		role     claim.Role
-		want     claim.Role
-		child    bool
-		approved bool
-		busy     bool
-		held     bool
-		merged   bool
+		name   string
+		at     phase.Phase
+		role   claim.Role
+		want   claim.Role
+		child  bool
+		busy   bool
+		held   bool
+		merged bool
 	}{
 		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: claim.RoleImplementer},
 		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: claim.RoleTester},
 		{name: "the tester queues the reviewer", at: phase.Testing, role: claim.RoleTester, want: claim.RoleReviewer},
 		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
-		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true, approved: true},
+		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
 		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
 		{name: "the parent is held before its merge", at: phase.Testing, role: claim.RoleTester, held: true},
 		{name: "a merged pull request skips the merger", at: phase.Retro, role: claim.RoleImplementer, merged: true},
@@ -563,11 +562,9 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
 			}
 			seedPR(t, pool, pr)
-			if tc.held {
-				seedIssue(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"))
-			}
 			task := ""
 			if tc.held {
+				seedIssue(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"))
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
 				task = "a"
@@ -579,7 +576,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				task = "y"
 			}
 			row := record.PhaseRow{Issue: key, Role: tc.role}
-			if tc.approved {
+			if tc.child {
 				row.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
 			}
 			seedPhase(t, pool, row)

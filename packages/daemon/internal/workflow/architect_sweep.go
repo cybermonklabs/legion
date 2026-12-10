@@ -46,10 +46,10 @@ import (
 //     names (entry) was raised by the resume of a person's answer (record.PhaseEntry.Resumed,
 //     ResumeAwaitedRoot) and its claim has not been given it (run's record.RoleClaim.GivenEntry
 //     below that entry, 0 where no claim stands). The resume puts the root back at admitted, and
-//     where the answer opened the design gate the next admission pass promotes it to its first
-//     phase, within one rest and one pass. A start row of that resume that reaches no claim would
-//     otherwise leave the answer with nothing to send it: a lost row must lose none of it.
-//     It widens nothing by phase, since it holds only until the claim is given that entry. A root
+//     where the answer opened the design gate the same admission pass promotes it to its first
+//     phase, so a start row of that resume that reaches no claim would otherwise leave the answer
+//     with nothing to send it: a lost row must lose none of it (dispatch://INFRA-2614 R4). It
+//     widens nothing by phase, since it holds only until the claim is given that entry. A root
 //     waiting on a person is left out: it stands there because its architect handed the work back
 //     after that resume, and the answer to the new wait raises an entry of its own and queues the
 //     next start of its architect, which admit's architectClaimUnreachable tells the controller.

@@ -100,20 +100,26 @@ type Admission struct {
 
 	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
 	// the largest owed count a committed pass read when it began (passed): a pass is owed while
-	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). lastPass is the pass that
-	// committed last, whose start the owed pass's rest is measured from, and owedTodo is the
-	// controller's todo wake the first unlabelled todo event since the last paying pass owes with
-	// its pass (owedTodoWake). unsettled is the last pass whose commit's outcome the store could
-	// not say (unsettle), the zero report for none: its report waits for the store, and the owed
-	// pass rests from it until its report, a pass that began after it, or the owed pass that bounds
-	// its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed pass
-	// (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves, is
-	// told nothing.
-	owed, paid uint64
-	lastPass   PassReport
-	unsettled  PassReport
-	owedTodo   *owedTodoWake
-	owedTimer  OwedPassTimer
+	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). owedByWrite is the owed
+	// count the last owe of a fact that wrote a record admission reads raised (owe): while it is
+	// above paid, that owe stands unpaid, and the pass that pays it judges the block even where
+	// the project's pause stops it (beginPass, Apply's block rule). lastPass is the committed pass
+	// that began last, or the bound of one whose commit's outcome the store could not say
+	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
+	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
+	// Since). owedTodo is the controller's todo wake the first unlabelled todo event since the last
+	// paying pass owes with its pass (owedTodoWake). unsettled is the last pass whose commit's
+	// outcome the store could not say (unsettle), the zero report for none: its report waits for
+	// the store, and the owed pass rests from it until its report, a pass that began after it, or
+	// the owed pass that bounds its end settles it (passed, bounded). owedTimer is the daemon's
+	// timer for the owed pass (UseOwedPassTimer), told of each change; nil, which a test that
+	// registers none leaves, is told nothing.
+	owed, paid  uint64
+	owedByWrite uint64
+	lastPass    PassReport
+	unsettled   PassReport
+	owedTodo    *owedTodoWake
+	owedTimer   OwedPassTimer
 
 	// retroHeldReads is, for each parent held before its retro (record.HoldForChildren), what the
 	// facts of the last pass that read its release, committed, and whose hook ran before a later
@@ -384,12 +390,12 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // because a catch-up release stands that no pass past the pause has seen (catchUpPassOwed), owes
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
-// last pass has passed, runs the pass, the block judged with it (applyOwedPass). A catch-up
-// release owes its pass by itself (ReleaseCatchUp). These facts run the pass in their own
-// transaction whatever they wrote: the Dispatch consumer's position, whether or not it releases a
-// hold (release), the controller tick, a signal's deadline, a change of the P0 bound and the
-// facts passFact names. These run it in their own transaction where they wrote a record
-// (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
+// last pass has passed, runs the pass, the block judged with it as the block rule below has it
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). These facts run
+// the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
+// or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
+// P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
+// record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
 // removes its issue's parent or re-reads a root's Dispatch chain (applyFact), since that pass
 // adopts a queued root into a live tree (adoptQueuedRoots) and a later event can move the parent
 // back before an owed pass would run. Every pass that runs, the owed pass or a fact's own, pays
@@ -398,18 +404,23 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
-// past the project's pause records: judged, and convergeEntries for the entry sweep's read, so the
-// sweep judges the block through its read), where it ran a pass of its own, which the project's
-// pause stopped, and its transaction wrote a record admission reads (record.RecordsWritten), and
-// where it exists to judge the block whatever it wrote: the controller tick, the linger deadline
-// and the owed pass that runs. A fact that wrote such a record and ran no pass owes the judgement
-// with the pass (the owed pass judges it), so it reads nothing of the project (finalJudgement)
-// under the lock every fact takes (intake.SerializeFacts). Any other fact took neither and wrote no
-// record the block reads, so judging it would cost that read for a block no write of its own
-// moved. A sweep the project's pause stops reads nothing, and owes the judgement where it wrote.
-// What moves the block with no such write is judged too: the tick reads the rows whose writers
-// keep no mark (record.RecordsWritten), and so does the sweep's read where it runs, and the linger
-// deadline reads the clock a linger runs out against (queueAdmissionBlock).
+// past the project's pause records, the owed pass's among them: judged, and convergeEntries for
+// the entry sweep's read, so the sweep judges the block through its read), where it ran a pass of
+// its own, which the project's pause stopped, and either its transaction wrote a record admission
+// reads (record.RecordsWritten) or the pass pays the owe of a fact that wrote one (paysWrite), and
+// where it exists to judge the block whatever it wrote: the controller tick and the linger
+// deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
+// pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
+// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// other fact took neither and wrote no record the block reads, so judging it would cost that read
+// for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
+// pause stops that pays only the owes of facts that wrote nothing judges the block: while a
+// catch-up release the pause held back stands, every fact that runs no pass owes one
+// (catchUpPassOwed), and the stopped passes that pay those owes judge nothing. A sweep the
+// project's pause stops reads nothing, and owes the judgement where it wrote. What moves the
+// block with no such write is judged too: the tick reads the rows whose writers keep no mark
+// (record.RecordsWritten), and so does the sweep's read where it runs, and the linger deadline
+// reads the clock a linger runs out against (queueAdmissionBlock).
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	a.last = nil
 	a.fact = startFact(fact, a.now())
@@ -430,14 +441,15 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	switch fact.(type) {
 	case intake.ControllerTick, intake.LingerDeadline:
 		block = true
-	case intake.OwedPass:
-		block = a.fact.pass != nil
+	}
+	if run := a.fact.pass; run != nil && run.paysWrite {
+		block = true
 	}
 	if !block && record.RecordsWritten(ctx) {
 		if a.fact.pass != nil {
 			block = true
 		} else {
-			a.fact.owes = true
+			a.fact.owes, a.fact.wrote = true, true
 		}
 	}
 	_, tick := fact.(intake.ControllerTick)
@@ -740,10 +752,11 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// events of one edit burst find it pending and fold into it. Whether a slot stands free is
 		// a judgement of the whole project, so the fact owes the wake with its pass, due when this
 		// event makes it due, and the pass that pays it judges the slot after its own promotion and
-		// releases (wakeForOwedTodo).
+		// releases (wakeForOwedTodo). It owes the pass as one that wrote a record admission reads
+		// where the mirror wrote this issue's row (factRun.wrote).
 		due := a.now().Add(todoWakeDelay)
 		if !reparents {
-			a.fact.owes, a.fact.todo = true, &owedTodoWake{issue: observation.Key, due: due}
+			a.fact.owes, a.fact.wrote, a.fact.todo = true, record.RecordsWritten(ctx), &owedTodoWake{issue: observation.Key, due: due}
 			return nil, nil, nil
 		}
 		// Promotion comes before the slot is judged: a root this look admits takes a slot that
@@ -803,13 +816,17 @@ func (a *Admission) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([
 // oweWritten is the pass rule (Apply) for a fact whose pass the rule owes: where the rule gives
 // the fact a pass — it wrote a record admission reads (record.RecordsWritten), or a catch-up
 // release stands that no pass past the pause has seen (catchUpPassOwed) — the fact owes it, which
-// its commit records (endFact), and runs none. A fact that wrote nothing leaves every input of the
-// pass as the last pass left it, so a pass would decide nothing new: a push to a branch no issue
-// records, or a check of a head no pull request records, are most of what GitHub sends. What
-// changes without a fact — a claim's state, the clock, a catch-up hold's release — is the tick's,
-// the hold release's and the owed pass's.
+// its commit records (endFact), and runs none. An owe for a record it wrote is marked so
+// (factRun.wrote), since the pass that pays it judges the block even where the project's pause
+// stops it (Apply's block rule). A fact that wrote nothing leaves every input of the pass as the
+// last pass left it, so a pass would decide nothing new: a push to a branch no issue records, or
+// a check of a head no pull request records, are most of what GitHub sends. What changes without
+// a fact — a claim's state, the clock, a catch-up hold's release — is the tick's, the hold
+// release's and the owed pass's.
 func (a *Admission) oweWritten(ctx context.Context) {
-	if record.RecordsWritten(ctx) || a.catchUpPassOwed() {
+	if record.RecordsWritten(ctx) {
+		a.fact.owes, a.fact.wrote = true, true
+	} else if a.catchUpPassOwed() {
 		a.fact.owes = true
 	}
 }

@@ -627,7 +627,7 @@ func (e *Engine) tellInPlace(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // handed back before it is answered or listed here, and only a hand-back after it starts the
 // next wait. The members an open gate releases are not started here: each is an issue the cap
 // counts, so each takes its own place in the waiting line and starts at its own slot
-// (record.Waiting's LineFirstPhase), in the next admission pass, within one rest and one pass.
+// (record.Waiting's LineFirstPhase), in the same admission pass that resumed this root.
 //
 // The start carries the wait it answers (record.SuperviseRequest.Awaiting) and no text: the task
 // is rendered where it is sent (ResumeAwaitedRootTask, through the daemon's rootTask), from the

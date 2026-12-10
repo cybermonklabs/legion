@@ -120,11 +120,22 @@ func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bo
 	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq}
 }
 
-// release is the architect's wave release of keys, answered: a caller holds a refusal to its code
+// release is the architect's wave release of keys, answered, with the owed passes and rank asks it
+// leaves settled after it, as harness.request settles them: a caller holds a refusal to its code
 // with refused.
 func (a *adoptionHarness) release(keys ...string) *httptest.ResponseRecorder {
 	a.t.Helper()
-	return a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(a.t), "issues": keys}, nil)
+	recorder := a.releaseUnsettled(keys...)
+	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
+	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
+	return recorder
+}
+
+// releaseUnsettled is release with nothing settled after it (harness.requestUnsettled), so a caller
+// reads what the request alone did.
+func (a *adoptionHarness) releaseUnsettled(keys ...string) *httptest.ResponseRecorder {
+	a.t.Helper()
+	return a.requestUnsettled(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(a.t), "issues": keys}, nil)
 }
 
 // assertTheArchitectsBacklogStands is the architect of adoptionTree writing backlog on key in
@@ -538,8 +549,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		}
 
 		// Only the request is under test: an independent owed pass may promote this root later.
-		answer := a.requestUnsettled(http.MethodPost, "/legion/v1/waves/release",
-			map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptable, fresh, unadoptable}}, nil)
+		answer := a.releaseUnsettled(adoptable, fresh, unadoptable)
 		if message := refused(t, answer, http.StatusConflict, "CHILD_NOT_ADOPTABLE"); !strings.Contains(message, unadoptable) {
 			t.Fatalf("release of the wave says %q, want it to name %s", message, unadoptable)
 		}

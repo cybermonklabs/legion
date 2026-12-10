@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -36,25 +37,6 @@ const outcomeFactMatch = "legion.apply_fact"
 
 // outcomeRoot is the recorded root whose renames owe the passes of these tests.
 const outcomeRoot = "LEGION-101"
-
-// passClock is admission's clock in these tests (Admission.now): the test moves it, and a pass's
-// hook that the commit watcher runs late reads it on the watcher's goroutine.
-type passClock struct {
-	mu sync.Mutex
-	at time.Time
-}
-
-func (c *passClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.at
-}
-
-func (c *passClock) set(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at = at
-}
 
 // second is the clock's reading n seconds after fixedNow.
 func second(n int) time.Time { return fixedNow.Add(time.Duration(n) * time.Second) }
@@ -73,8 +55,9 @@ func (p sharedTurn) FactTurn(ctx context.Context) (func(), error) { return p.tur
 // outcomeRig is one cloned database carrying every migration, reached as intake's factFaultRig
 // reaches its own: direct, on which the facts that must commit apply, and faulted, the daemon's
 // guarded pool (store.Pool) through a proxy whose armed fault cuts one transaction's commit; shared
-// is the direct pool under faulted's fact turn. The admission, of one slot, runs on a clock the test
-// moves, logs as JSON into logs and tells its owed-pass timer, and outcomeRoot waits in its line.
+// is the direct pool under faulted's fact turn. The admission, of one slot, runs on a fake clock
+// the test moves, logs as JSON into logs and tells its owed-pass timer, and outcomeRoot waits in
+// its line.
 type outcomeRig struct {
 	direct    *pgxpool.Pool
 	faulted   *store.Pool
@@ -82,7 +65,7 @@ type outcomeRig struct {
 	fault     *testdb.CommitFault
 	admission *Admission
 	timer     *owedTimer
-	clock     *passClock
+	clock     *clocktest.Fake
 	logs      *testlog.Buffer
 }
 
@@ -93,8 +76,8 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	direct := openOutcomePool(t, dsn)
 	faulted := store.NewPool(openOutcomePool(t, proxied))
 	admission := quiet(t, 1)
-	clock := &passClock{at: fixedNow}
-	admission.now = clock.now
+	clock := clocktest.New(fixedNow)
+	admission.now = clock.Now
 	logs := &testlog.Buffer{}
 	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
 	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: direct, turns: faulted}, fault: fault,
@@ -124,24 +107,18 @@ func (r *outcomeRig) owe(t *testing.T, pool store.TxPool, seq int64) {
 		Seq: seq, Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("renamed %d", seq), Rank: "A", HandedOver: handed}, engineStub{}, r.admission)
 }
 
-// owedPass applies on pool the owed pass, measured from the pass that began at since, and answers
-// ApplyFact's error.
-func (r *outcomeRig) owedPass(pool store.TxPool, id string, since time.Time) error {
-	_, err := intake.ApplyFact(context.Background(), pool, "owed-pass", id, intake.OwedPass{Since: since}, r.admission)
-	return err
-}
-
-// tick is the controller tick, a listed fact that runs its own pass, as these tests apply it.
-func (r *outcomeRig) tick(ctx context.Context, pool store.TxPool, id string, handlers ...intake.Handler) <-chan error {
-	return applying(ctx, pool, "controller", id, intake.ControllerTick{}, append(handlers, engineStub{}, r.admission)...)
+// tick applies the controller tick, a listed fact that runs its own pass, on the faulted pool, as
+// these tests apply it.
+func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
+	return applying(r.faulted, "controller", id, intake.ControllerTick{}, append(handlers, engineStub{}, r.admission)...)
 }
 
 // applying applies fact on pool on a goroutine of its own, so the test can meet its fault or its
 // lock meanwhile, and answers ApplyFact's error on the channel it returns.
-func applying(ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
+func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.ApplyFact(ctx, pool, source, id, fact, handlers...)
+		_, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...)
 		done <- err
 	}()
 	return done
@@ -214,12 +191,12 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	r := newOutcomeRig(t)
 	r.owe(t, r.direct, 2)
 
-	r.clock.set(second(1))
+	r.clock.Set(second(1))
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-	tick := r.tick(context.Background(), r.faulted, "tick-outcome-unknown")
+	tick := r.tick("tick-outcome-unknown")
 	testdb.Met(t, fired)
-	r.clock.set(second(2))
-	owed := applying(context.Background(), r.shared, "owed-pass", "owed-after-the-tick", intake.OwedPass{}, r.admission)
+	r.clock.Set(second(2))
+	owed := applying(r.shared, "owed-pass", "owed-after-the-tick", intake.OwedPass{}, r.admission)
 	if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the tick whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
 	}
@@ -234,10 +211,8 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 
 	r.owe(t, r.direct, 3)
 	r.wantCounts(t, "after an event that owed while the tick's report waited", 2, 0)
-	r.clock.set(second(5))
-	if err := r.owedPass(r.direct, "owed-from-the-bound", second(1)); err != nil {
-		t.Fatalf("the owed pass measured from the tick's bound = %v, want nil", err)
-	}
+	r.clock.Set(second(5))
+	applyOwedPass(t, r.direct, r.admission, second(1))
 	owedPass := PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(5), Ended: second(5), Paid: 2}
 	r.wantPasses(t, "after the owed pass measured from the tick's bound", bound, owedPass)
 	r.wantLines(t, "after the owed pass measured from the tick's bound", "intake.OwedPass paid=2")
@@ -253,10 +228,8 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	}
 
 	r.owe(t, r.direct, 4)
-	r.clock.set(second(10))
-	if err := r.owedPass(r.direct, "owed-after-the-report", second(5)); err != nil {
-		t.Fatalf("the owed pass after the tick's report = %v, want nil", err)
-	}
+	r.clock.Set(second(10))
+	applyOwedPass(t, r.direct, r.admission, second(5))
 	r.wantLines(t, "after the owed pass that followed the tick's report", "intake.OwedPass paid=2", "intake.ControllerTick paid=1",
 		"intake.OwedPass paid=3")
 	r.wantCounts(t, "after the owed pass that followed the tick's report", 3, 3)
@@ -272,9 +245,9 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	r := newOutcomeRig(t)
 	r.owe(t, r.direct, 2)
 
-	r.clock.set(second(1))
+	r.clock.Set(second(1))
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-	first := applying(context.Background(), r.faulted, "owed-pass", "owed-outcome-unknown", intake.OwedPass{}, r.admission)
+	first := applying(r.faulted, "owed-pass", "owed-outcome-unknown", intake.OwedPass{}, r.admission)
 	testdb.Met(t, fired)
 	if err := testwait.Receive(t, "the first owed pass to return", first); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the owed pass whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
@@ -282,10 +255,8 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	r.owe(t, r.direct, 3)
 	r.wantCounts(t, "after an event that owed while the first owed pass's report waited", 2, 0)
 
-	r.clock.set(second(2))
-	if err := r.owedPass(r.shared, "owed-for-the-newer-owe", time.Time{}); err != nil {
-		t.Fatalf("the owed pass for the newer owe = %v, want nil", err)
-	}
+	r.clock.Set(second(2))
+	applyOwedPass(t, r.shared, r.admission, time.Time{})
 	bound := PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(1), Ended: second(2)}
 	r.wantPasses(t, "after the owed pass for the newer owe", bound)
 	r.wantLines(t, "after the owed pass for the newer owe")
@@ -301,10 +272,8 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 		t.Fatalf("once the first owed pass's report came, the last pass is %+v, want its own report %+v", last, firstPass)
 	}
 
-	r.clock.set(second(4))
-	if err := r.owedPass(r.direct, "owed-from-the-first", second(1)); err != nil {
-		t.Fatalf("the owed pass measured from the first = %v, want nil", err)
-	}
+	r.clock.Set(second(4))
+	applyOwedPass(t, r.direct, r.admission, second(1))
 	r.wantPasses(t, "after the owed pass measured from the first", bound, firstPass,
 		PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(4), Ended: second(4), Paid: 2})
 	r.wantLines(t, "after the owed pass measured from the first", "intake.OwedPass paid=1", "intake.OwedPass paid=2")
@@ -318,19 +287,17 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	r := newOutcomeRig(t)
 	r.owe(t, r.direct, 2)
 
-	r.clock.set(second(1))
+	r.clock.Set(second(1))
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutBeforeCommit)
-	tick := r.tick(context.Background(), r.faulted, "tick-cut-before-commit")
+	tick := r.tick("tick-cut-before-commit")
 	testdb.Met(t, fired)
 	if err := testwait.Receive(t, "the tick to return", tick); err == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the tick whose commit never reached the server = %v, want the error of a transaction the store says did not commit", err)
 	}
 	r.wantPasses(t, "after the tick that did not commit")
 
-	r.clock.set(second(2))
-	if err := r.owedPass(r.direct, "owed-after-the-rollback", time.Time{}); err != nil {
-		t.Fatalf("the owed pass after the tick that did not commit = %v, want nil", err)
-	}
+	r.clock.Set(second(2))
+	applyOwedPass(t, r.direct, r.admission, time.Time{})
 	r.wantPasses(t, "after the owed pass that followed the tick that did not commit",
 		PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(2), Ended: second(2), Paid: 1})
 	r.wantLines(t, "after the owed pass that followed the tick that did not commit", "intake.OwedPass paid=1")
@@ -387,12 +354,8 @@ $$`, commitGateKey),
 	return g
 }
 
-// write is a fact's handler that writes commit_gate, so the fact's commit waits at the gate, and
-// stores in pid the backend that runs the fact's transaction.
-func (g *commitGate) write(pid *atomic.Int32) intake.Handler {
-	return gateWrite{pid: pid}
-}
-
+// gateWrite is a fact's handler that writes commit_gate, so the fact's commit waits at the gate
+// (commitGate), and stores in pid the backend that runs the fact's transaction.
 type gateWrite struct{ pid *atomic.Int32 }
 
 func (w gateWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
@@ -481,9 +444,9 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			gate := newCommitGate(t, r.direct)
 			r.owe(t, r.direct, 2)
 
-			r.clock.set(second(1))
+			r.clock.Set(second(1))
 			var pid atomic.Int32
-			tick := r.tick(context.Background(), r.faulted, "tick-still-committing", gate.write(&pid))
+			tick := r.tick("tick-still-committing", gateWrite{pid: &pid})
 			gate.waitBlockedBy(t, "the tick's commit to wait at the commit gate", pid.Load, gate.pid)
 			r.fault.Refuse(true)
 			if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
@@ -491,10 +454,10 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			}
 			r.wantPasses(t, "when the tick returned")
 
-			r.clock.set(second(2))
-			owed := applying(context.Background(), r.shared, "owed-pass", "owed-behind-the-tick", intake.OwedPass{}, r.admission)
+			r.clock.Set(second(2))
+			owed := applying(r.shared, "owed-pass", "owed-behind-the-tick", intake.OwedPass{}, r.admission)
 			gate.waitBehind(t, "the owed pass to wait on the fact lock the tick's transaction holds", pid.Load())
-			r.clock.set(second(3))
+			r.clock.Set(second(3))
 			if row.aborts {
 				gate.abort(t)
 			}
@@ -516,10 +479,8 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 
 			r.fault.Refuse(false)
 			if row.aborts {
-				r.clock.set(second(4))
-				if err := r.owedPass(r.direct, "owed-from-the-bound", second(1)); err != nil {
-					t.Fatalf("the owed pass measured from the tick's bound = %v, want nil", err)
-				}
+				r.clock.Set(second(4))
+				applyOwedPass(t, r.direct, r.admission, second(1))
 				r.wantPasses(t, "after the owed pass measured from the bound of the tick that did not commit", bound,
 					PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(4), Ended: second(4), Paid: 1})
 				r.wantLines(t, "after the owed pass measured from the bound of the tick that did not commit", "intake.OwedPass paid=1")
@@ -558,7 +519,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 			r := newOutcomeRig(t)
 			r.owe(t, r.direct, 2)
 
-			r.clock.set(second(1))
+			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 			err := store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.NewStore().MarkProcessed(ctx, tx, "test", "the-outer-transaction"); err != nil {
@@ -582,10 +543,8 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 				t.Fatalf("the outer transaction whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
 			}
 
-			r.clock.set(second(2))
-			if err := r.owedPass(r.direct, "owed-after-the-outer-transaction", time.Time{}); err != nil {
-				t.Fatalf("the owed pass after the outer transaction = %v, want nil", err)
-			}
+			r.clock.Set(second(2))
+			applyOwedPass(t, r.direct, r.admission, time.Time{})
 			if row.fails {
 				r.wantPasses(t, "after the owed pass that followed a joined fact rolled back to its savepoint",
 					PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(2), Ended: second(2), Paid: 1})

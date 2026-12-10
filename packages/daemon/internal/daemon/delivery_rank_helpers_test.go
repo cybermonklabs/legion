@@ -199,8 +199,10 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 
 var owedPassDelivery atomic.Uint64
 
-// settleOwedPasses runs the admission passes a synchronous fixture owes after its facts commit.
-// These fixtures do not run the daemon's timer, so they apply its fact through the same handlers.
+// settleOwedPasses runs the admission passes a synchronous fixture owes after its facts commit,
+// applying the timer's fact through the same handlers. It may run beside the daemon's timer, which
+// a fixture can start too (startFixtureOwedPasses): whichever owed pass takes the fact lock first
+// pays the count, and the other runs no pass (admit's applyOwedPass).
 func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
 	if err := payOwedPasses(store.ForConcurrentWorker(t.Context()), pool, handlers...); err != nil {
@@ -223,7 +225,7 @@ func payOwedPasses(ctx context.Context, pool store.TxPool, handlers ...intake.Ha
 				return fmt.Errorf("owed passes did not settle: owed %d, paid %d", owed, paid)
 			}
 			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(ctx, pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+			if _, err := intake.ApplyFact(ctx, pool, owedPassSource, id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
 				return fmt.Errorf("apply %s: %w", id, err)
 			}
 		}

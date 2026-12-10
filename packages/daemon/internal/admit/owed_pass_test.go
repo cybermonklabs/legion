@@ -9,7 +9,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
 	"log/slog"
 	"maps"
 	"path/filepath"
@@ -113,6 +112,15 @@ func seedRewritten(t *testing.T, pool *pgxpool.Pool) {
 		Title: rewritten, Tree: rewritten, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done"})
 }
 
+// oweOnePass owes one pass on a: a push beside the handler that rewrites rewritten, which the
+// caller has seeded (seedRewritten), so the push wrote a record admission reads and the pass rule
+// owes its pass (oweWritten).
+func oweOnePass(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+	t.Helper()
+	applyUnsettled(t, pool, "github", "the-push-before", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"},
+		rewriteIssue{rewritten}, a)
+}
+
 // intakeFactKinds is every fact type of package intake, read from its own source: each type with
 // the method that makes a type an intake.Fact (namedIssue), in name order. A kind added there is
 // in this list the moment it is added.
@@ -177,13 +185,14 @@ const inventoryRoot = "LEGION-101"
 // the kinds the engine's switch names no case for. Each row applies its kind beside a handler that
 // rewrites one recorded issue unchanged, so the fact wrote a record admission reads, over a project
 // where any pass admits the root waiting with a slot free, after a push that owed one pass. A kind
-// that runs its pass (the facts R1 lists) admits the root at its own commit, reads the project,
-// and pays the pass the push owed; every other kind reads nothing of the project, admits nothing,
-// and owes one more pass, which intake.OwedPass pays by admitting the root. Five kinds take an
-// arrangement of their own: a rank read answers an ask the admission holds out, the Dispatch
-// consumer's position reaches a held root's target, a hand-over consumes its fence, the linger
-// deadline judges the block and promotes nothing, and the entry sweep makes its own read and owes
-// nothing. The owed pass itself is a row too: it runs the pass and pays.
+// that runs its pass (the facts the pass rule runs a pass for in their own transaction, Apply)
+// admits the root at its own commit, reads the project, and pays the pass the push owed; every
+// other kind reads nothing of the project, admits nothing, and owes one more pass, which
+// intake.OwedPass pays by admitting the root. Four kinds take an arrangement of their own: a rank
+// read answers an ask the admission holds out, the Dispatch consumer's position reaches a held
+// root's target, a hand-over consumes its fence, and the owed pass itself runs the pass and pays.
+// Two take a rule of their own: the linger deadline judges the block and promotes nothing, and the
+// entry sweep makes its own read and owes nothing.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -191,18 +200,13 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		// root is the root the row's pass admits, inventoryRoot where the row names none.
 		root string
 		// arrange seeds the row's records and owes the pass the row's fact pays or adds to
-		// (preOwe), and answers the fact to apply.
+		// (oweOnePass), and answers the fact to apply.
 		arrange func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
-	}
-	preOwe := func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-		t.Helper()
-		applyUnsettled(t, pool, "github", "the-push-before", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"},
-			rewriteIssue{rewritten}, a)
 	}
 	waiting := func(fact intake.Fact) func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
 		return func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
-			preOwe(t, pool, a)
+			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
 			return fact
@@ -226,7 +230,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			rankBoot(t, pool, a)
 			ask := rankAsk(t, a)
 			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-			preOwe(t, pool, a)
+			oweOnePass(t, pool, a)
 			return intake.RankDecisionRead{Ask: ask, Answer: &answer}
 		}},
 		"DispatchConsumerPosition": {rule: runsItsPass, root: "LEGION-102", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
@@ -238,14 +242,14 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				{Key: "LEGION-102", ResolvedRepo: "acme/widgets", Title: "LEGION-102", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
 			}, 3, 1, false)
 			if !a.Held() {
-				t.Fatal("the listing holds no root, want LEGION-HELD held behind the stream")
+				t.Fatal("the listing holds no root, want LEGION-102 held behind the stream")
 			}
-			preOwe(t, pool, a)
+			oweOnePass(t, pool, a)
 			return intake.DispatchConsumerPosition{AckFloorStream: 3}
 		}},
 		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
-			preOwe(t, pool, a)
+			oweOnePass(t, pool, a)
 			const lingering, child = "LEGION-103", "LEGION-104"
 			until, parent := fixedNow.Add(time.Hour), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -269,7 +273,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		}},
 		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
-			preOwe(t, pool, a)
+			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
 			_, _, last := a.OwedPasses()
@@ -373,16 +377,19 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 // replay of a key the boot's listing holds, a new labelled root, and a labelled root in triage
 // whose label a person set or a session set. Each arrives through the daemon's handler order (the
 // mirror, which writes its row, and the workflow), with a root waiting in the line, and the owed
-// pass then admits that root where a slot is free.
+// pass then admits that root where a slot is free. The fact queues no controller notice but the
+// triage wake of a labelled root in triage a session labelled, which its own fact queues whatever
+// its pass.
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
 	for _, tc := range []struct {
-		name  string
-		full  bool
-		hold  bool
-		fact  intake.DispatchIssue
-		after func(t *testing.T, pool *pgxpool.Pool)
+		name   string
+		full   bool
+		hold   bool
+		triage bool
+		fact   intake.DispatchIssue
+		after  func(t *testing.T, pool *pgxpool.Pool)
 	}{
 		{name: "a recorded issue's newer event", fact: intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "in_progress", Title: "renamed", Rank: "0", HandedOver: handed}},
@@ -401,8 +408,8 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			}},
 		{name: "a labelled triage root a person labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "user"}},
-		{name: "a labelled triage root a session labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1,
-			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "session"}},
+		{name: "a labelled triage root a session labelled", triage: true, fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
+			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "session"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -427,7 +434,11 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			if holdsSlot(t, pool, inventoryRoot) {
 				t.Fatalf("the event admitted %s in its own transaction, want the owed pass to", inventoryRoot)
 			}
-			assertControllerNotices(t, pool, triageWakes(t, pool))
+			var notices []effect
+			if tc.triage {
+				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}
+			}
+			assertControllerNotices(t, pool, notices)
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 0 {
 				t.Fatalf("the event left the owed count %d and the count paid %d, want 1 and 0", owed, paid)
 			}
@@ -443,20 +454,6 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			}
 		})
 	}
-}
-
-// triageWakes is the triage wakes of the controller the outbox holds, which a labelled root in
-// triage a session labelled queues in its own fact whatever its pass: an owing fact queues no other
-// controller notice.
-func triageWakes(t *testing.T, pool *pgxpool.Pool) []effect {
-	t.Helper()
-	var triage []effect
-	for _, row := range effects(t, pool) {
-		if notice, ok := row.payload.(record.ControllerNotice); ok && notice.Kind == record.TriageNotice {
-			triage = append(triage, row)
-		}
-	}
-	return triage
 }
 
 // A catch-up hold's release owes the pass that decides the root it held, by itself: the owed
@@ -535,6 +532,108 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 	}
 	if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
 		t.Fatalf("the owed pass wrote the block %v, want the block the state serves, %v", got, want)
+	}
+}
+
+// A pass the project's pause stops judges the admission block where it pays an owe of a fact that
+// wrote a record admission reads, and nowhere else, as that fact judged the block itself before
+// its pass was owed. A catch-up release the pause held back has every fact that runs no pass owe
+// one (catchUpPassOwed), so a fact that wrote nothing owes the pass too, and the pass that pays it
+// reads nothing of the project for the block and writes none: nothing moved the block. A link
+// that holds a waiting root back, written while the project is paused, owes the pass, and the pass
+// that pays it judges the block and writes the one the state serves: the owed pass, or the own
+// pass of a fact the pass rule lists, which wrote nothing and pays the owe as it begins, so no owed
+// pass follows to judge it. Where the project runs, the owed pass judges the block as every pass
+// that runs does. Each case ends with a later fact that wrote nothing, whose pass, owed or none,
+// judges nothing again: the block was judged once.
+func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
+	t.Parallel()
+	const held, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
+	push := intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED", Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}
+	link := intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: first,
+		Rank: "B", HandedOver: handed, Blockers: []string{blocker}}
+	owedPass := func(t *testing.T, pool *pgxpool.Pool, a *Admission, _ []intake.Handler) {
+		t.Helper()
+		if applied := settleOwedPasses(t, pool, a); applied != 1 {
+			t.Fatalf("%d owed passes paid the owes, want one", applied)
+		}
+	}
+	listed := func(t *testing.T, pool *pgxpool.Pool, a *Admission, handlers []intake.Handler) {
+		t.Helper()
+		applyUnsettled(t, pool, "supervise", "task-confirmed", intake.TaskConfirmed{}, handlers...)
+		if applied := settleOwedPasses(t, pool, a); applied != 0 {
+			t.Fatalf("%d owed passes followed the listed fact's pass, want none: it paid every owe", applied)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		paused bool
+		owing  intake.Fact
+		pay    func(t *testing.T, pool *pgxpool.Pool, a *Admission, handlers []intake.Handler)
+		judged bool
+	}{
+		{name: "paused, a fact that wrote nothing owes, the owed pass pays", paused: true, owing: push, pay: owedPass},
+		{name: "paused, a fact that wrote nothing owes, a listed fact pays", paused: true, owing: push, pay: listed},
+		{name: "paused, a link owes, the owed pass pays", paused: true, owing: link, pay: owedPass, judged: true},
+		{name: "paused, a link owes, a listed fact pays", paused: true, owing: link, pay: listed, judged: true},
+		{name: "running, a fact that wrote nothing owes, the owed pass pays", owing: push, pay: owedPass, judged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission, reads := passCounted(t, 1)
+			reads.Store = publishingStore()
+			handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+			seedWaiting(t, pool, held, "A")
+			seedWaiting(t, pool, first, "B")
+			seedMirror(t, pool, held, "todo")
+			seedMirror(t, pool, first, "todo")
+			seedMirror(t, pool, blocker, "in_progress")
+			seedNoRankRoute(t, pool)
+			admission.HoldForCatchUp(held)
+			applySweep(t, pool, admission, "sweep")
+			if tc.paused {
+				pauseTestProject(t, pool, fixedNow)
+			}
+			admission.ReleaseCatchUp(held)
+			applyUnsettled(t, pool, "fact", "the-owing-fact", tc.owing, handlers...)
+			if owed, paid := owedCounts(admission); owed != 2 || paid != 0 {
+				t.Fatalf("the release and the fact left the owed count %d and the count paid %d, want 2 and 0: each owes a pass", owed, paid)
+			}
+			before := admissionEvents(t, pool)
+			if len(before) == 0 {
+				t.Fatal("the sweep wrote no first block")
+			}
+			reads.live = 0
+
+			tc.pay(t, pool, admission, handlers)
+
+			after := admissionEvents(t, pool)
+			if (reads.live > 0) != tc.judged {
+				t.Fatalf("the paying pass read the project's live records %d times, want a read = %t", reads.live, tc.judged)
+			}
+			want := 0
+			if tc.judged {
+				want = 1
+			}
+			if got := len(after) - len(before); got != want {
+				t.Fatalf("the paying pass queued %d admission events, want %d: the block judged once where it moved", got, want)
+			}
+			if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
+				t.Fatalf("the last block written is %v, want the block the state serves, %v", got, want)
+			}
+			if owed, paid := owedCounts(admission); owed != paid {
+				t.Fatalf("the paying pass left the owed count %d above the count paid, %d", owed, paid)
+			}
+
+			reads.live = 0
+			applyUnsettled(t, pool, "github", "a-later-push", push, handlers...)
+			settleOwedPasses(t, pool, admission)
+			if got := len(admissionEvents(t, pool)) - len(after); reads.live != 0 || got != 0 {
+				t.Fatalf("a later fact that wrote nothing and the pass it owes read the project %d times and queued %d admission events, want neither: the block was judged once",
+					reads.live, got)
+			}
+		})
 	}
 }
 
@@ -685,10 +784,11 @@ func TestARankReadsPassReadsTheProjectOnce(t *testing.T) {
 }
 
 // A Dispatch issue fact whose observation sets, changes or removes the issue's parent, or that
-// carries a re-read of a root's Dispatch chain, runs its pass in its own transaction, as R1 keeps
-// it: the same pass adopts a queued root into a live tree, and a later event can move the parent
-// back before an owed pass would run. Each pays the pass an event before it owed, and the root
-// waiting in the line takes the free slot at the fact's own commit.
+// carries a re-read of a root's Dispatch chain, runs its pass in its own transaction, as the pass
+// rule keeps it for a change of the parent (applyFact's reparents): the same pass adopts a queued
+// root into a live tree, and a later event can move the parent back before an owed pass would run.
+// Each pays the pass an event before it owed, and the root waiting in the line takes the free slot
+// at the fact's own commit.
 func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) {
 	t.Parallel()
 	const moved = "LEGION-MOVED"
@@ -716,8 +816,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 			pool := migratedPool(t)
 			admission, reads := passCounted(t, 1)
 			seedRewritten(t, pool)
-			applyUnsettled(t, pool, "github", "the-push-before", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"},
-				rewriteIssue{rewritten}, admission)
+			oweOnePass(t, pool, admission)
 			if tc.recorded != nil {
 				putIssue(t, pool, *tc.recorded)
 			}
@@ -763,8 +862,7 @@ func TestAParentChangeKeepsItsOwnPassAfterTheWorkflowKeepsStatus(t *testing.T) {
 				issue.Parent, issue.LastDispatchSeq = new("LEGION-P1"), 1
 			})
 			seedRewritten(t, pool)
-			applyUnsettled(t, pool, "github", "ordinary", intake.Push{Repo: "acme/widgets", Branch: "main"},
-				rewriteIssue{rewritten}, admission)
+			oweOnePass(t, pool, admission)
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
 			reads.live = 0
@@ -807,7 +905,7 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 	t.Parallel()
 	const tree, child = "LEGION-168", "LEGION-214"
 	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := quiet(t, 1)
 	seedOpenTree(t, pool, tree)
 	putIssue(t, pool, queuedRoot(child, "", "B", 1))
 
@@ -912,7 +1010,7 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 				putIssue(t, pool, queuedRoot(root, "", "B", 1))
 				path.arrange(t, pool)
 				seedRewritten(t, pool)
-				applyUnsettled(t, pool, "github", "ordinary", intake.Push{Repo: "acme/widgets", Branch: "main"}, rewriteIssue{rewritten}, admission)
+				oweOnePass(t, pool, admission)
 				seedNoRankRoute(t, pool)
 				reads.live = 0
 

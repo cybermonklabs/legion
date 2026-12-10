@@ -2,7 +2,7 @@ package admit
 
 import (
 	"context"
-	"reflect"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,8 +53,10 @@ func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 
 // OwedPasses reads the owed count, the count paid, and the last committed pass (the zero report
 // before the first), or the bound of a pass whose commit's outcome the store could not say
-// (bounded), for the timer's start and for a caller outside the package that settles an owed pass:
-// a pass is owed while owed is above paid.
+// (bounded): a pass is owed while owed is above paid. No production code reads it, since the
+// daemon's timer is told of each change as it happens (UseOwedPassTimer): the tests of admit, api
+// and daemon read it to settle the passes owed, and daemon's to start a fixture's timer over an
+// admission that already owes.
 func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -70,14 +72,16 @@ type owedTodoWake struct {
 }
 
 // factRun is what Apply records of the fact it runs: its type name and when Apply began it, the
-// reads of the project's live records it made (liveIssues), whether it owes a pass (endFact) and
-// the todo wake it owes with it, and the pass it runs (beginPass), nil for none.
+// reads of the project's live records it made (liveIssues), whether it owes a pass (endFact),
+// whether it owes it for a record admission reads it wrote (record.RecordsWritten, owe), the todo
+// wake it owes with it, and the pass it runs (beginPass), nil for none.
 type factRun struct {
 	name     string
 	owedPass bool
 	began    time.Time
 	reads    int
 	owes     bool
+	wrote    bool
 	todo     *owedTodoWake
 	pass     *passRun
 }
@@ -85,19 +89,21 @@ type factRun struct {
 // startFact is the run of fact as Apply begins it at now.
 func startFact(fact intake.Fact, now time.Time) factRun {
 	_, owedPass := fact.(intake.OwedPass)
-	return factRun{name: reflect.TypeOf(fact).String(), owedPass: owedPass, began: now}
+	return factRun{name: fmt.Sprintf("%T", fact), owedPass: owedPass, began: now}
 }
 
 // passRun is a pass Apply runs (beginPass): its report as it stands once its transaction commits
-// (passed), the owed todo wake it found standing when it began, which it pays, and what its line
-// says of it besides.
+// (passed), the owed todo wake it found standing when it began, which it pays, whether it pays the
+// owe of a fact that wrote a record admission reads (paysWrite), for which a pass the project's
+// pause stops judges the block (Apply's block rule), and what its line says of it besides.
 type passRun struct {
-	report   PassReport
-	todo     *owedTodoWake
-	reads    int
-	paused   bool
-	admitted int
-	released int
+	report    PassReport
+	todo      *owedTodoWake
+	paysWrite bool
+	reads     int
+	paused    bool
+	admitted  int
+	released  int
 }
 
 // liveIssues is the project's live records (record.Store.LiveIssues), counted among the reads of
@@ -110,15 +116,18 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 // beginPass begins the pass of the fact Apply runs, once for the fact, and answers it: the pass
 // began when Apply did, under the fact lock, and it pays the owed count and the owed todo wake
 // it reads now, which every owe committed before the fact took the lock has raised
-// (intake.OnCommitBeforeNextFact). A pass no fact runs (Reconcile's) begins none and answers nil.
+// (intake.OnCommitBeforeNextFact), the owe of a fact that wrote a record admission reads among
+// them where the last such owe is above the count paid (owedByWrite). A pass no fact runs
+// (Reconcile's) begins none and answers nil.
 func (a *Admission) beginPass() *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
-	seen, todo := a.owed, a.owedTodo
+	seen, todo, paysWrite := a.owed, a.owedTodo, a.owedByWrite > a.paid
 	a.mu.Unlock()
-	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen}, todo: todo}
+	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen}, todo: todo,
+		paysWrite: paysWrite}
 	return a.fact.pass
 }
 
@@ -184,8 +193,8 @@ func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // rolls back.
 func (a *Admission) endFact(ctx context.Context) {
 	if a.fact.owes {
-		todo := a.fact.todo
-		afterCommitBeforeNextFact(ctx, func() { a.owe(todo) })
+		todo, wrote := a.fact.todo, a.fact.wrote
+		afterCommitBeforeNextFact(ctx, func() { a.owe(todo, wrote) })
 	}
 	if run := a.fact.pass; run != nil {
 		run.reads = a.fact.reads
@@ -198,11 +207,15 @@ func (a *Admission) endFact(ctx context.Context) {
 	}
 }
 
-// owe records one more owed pass, and todo, where the fact owed the controller's todo wake with
+// owe records one more owed pass, as the last owe of a fact that wrote a record admission reads
+// where wrote says so (owedByWrite), and todo, where the fact owed the controller's todo wake with
 // its pass, as the owed wake where none is owed yet, and tells the timer the owed count.
-func (a *Admission) owe(todo *owedTodoWake) {
+func (a *Admission) owe(todo *owedTodoWake, wrote bool) {
 	a.mu.Lock()
 	a.owed++
+	if wrote {
+		a.owedByWrite = a.owed
+	}
 	if a.owedTodo == nil {
 		a.owedTodo = todo
 	}
