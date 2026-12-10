@@ -72,10 +72,28 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
-// lockDeployProgram takes, for the rest of tx, the lock that orders the deploy writes of one
-// program of repo. Two programs of one repository record their deploys side by side.
+// deployProgramKey is the lock that orders the deploy writes of one program of repo. Two programs
+// of one repository record their deploys side by side. A deploy write waits for it before its
+// transaction begins (store.Pool.BeginHolding), in session-level tries on the connection that then
+// runs the transaction, and the transaction takes it again at once (lockDeployProgram), as the
+// build before this one takes it inside its transaction, so a deploy write of either build waits
+// for the other's.
+func deployProgramKey(repo, program string) store.AdvisoryKey {
+	const lock = `hashtextextended('deploy:' || $1 || ':' || $2, 0)`
+	return store.AdvisoryKey{
+		What:    "the deploys of " + program + " of " + repo,
+		Session: `select pg_advisory_lock(` + lock + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + lock + `)`,
+		Unlock:  `select pg_advisory_unlock(` + lock + `)`,
+		Args:    []any{repo, program},
+	}
+}
+
+// lockDeployProgram takes, for the rest of tx, the program lock of repo's program
+// (deployProgramKey).
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	key := deployProgramKey(repo, program)
+	_, err := tx.Exec(ctx, key.Xact, key.Args...)
 	return err
 }
 
@@ -90,9 +108,9 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 }
 
 // RecordDeploy records deploy as its program's deployed build and answers the deploy and whether it
-// is new. It takes the lock of the deploy's repository and program alone, takes no issue-owner
-// lock, and commits; the fan-out worker announces the deploy on each open issue with a live result
-// later (FanOutDeploys).
+// is new. It waits for the lock of the deploy's repository and program alone before its
+// transaction begins (deployProgramKey), takes no issue-owner lock, and commits; the fan-out worker
+// announces the deploy on each open issue with a live result later (FanOutDeploys).
 //
 // A deploy that names a generation is keyed by (repository, program, generation): the same
 // generation again answers the stored row and records nothing; a generation below the program's
@@ -103,7 +121,7 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 // deploy's commit again records nothing, and a deployed_at before the current deploy's is
 // DeployNotNewest.
 func RecordDeploy(ctx context.Context, pool *store.Pool, deploy model.Deploy) (model.Deploy, bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(deployProgramKey(deploy.Repo, deploy.Program)))
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
@@ -164,9 +182,11 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy model.Deploy) (m
 // source completion is stored separately from deployed_at: a rerun of the current build must
 // be remembered without starting a new interval for its existing results. A deploy of a new build
 // owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
-// commit; the first deploys a repository records, and a rerun of the current build, owe none.
+// commit; the first deploys a repository records, and a rerun of the current build, owe none. It
+// waits for the program lock of the deploy repository's delivery program before its transaction
+// begins (deployProgramKey), and claims the delivery ctx carries in the transaction after it.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(deployProgramKey(settings.DeployRepo, "delivery")))
 	if err != nil {
 		return 0, err
 	}

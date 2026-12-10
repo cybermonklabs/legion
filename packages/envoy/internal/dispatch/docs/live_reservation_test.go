@@ -55,16 +55,26 @@ func waitsOnALock(t *testing.T, conn *pgx.Conn, pid uint32) bool {
 }
 
 // queueRoomHolders takes room's lock in three transactions of their own, each kept for
-// reservedRoomHolderSpan once granted, the second and third queued behind the first, and answers
-// once both are queued.
-func queueRoomHolders(t *testing.T, database *store.Store, room string) {
+// reservedRoomHolderSpan once granted, the second and third queued behind the first.
+// Sampling starts before the first holder takes the lock. The last holder also waits for release
+// so the witness can hold back the actual edit's writes before the queue lets them through.
+func queueRoomHolders(t *testing.T, database *store.Store, room string) (*storetest.WriteWitness, func()) {
 	t.Helper()
 	ctx := context.Background()
 	key := store.RoomKey(room)
 	watch := connectApartFrom(t, database)
 	var group sync.WaitGroup
-	for index := range 3 {
-		conn := connectApartFrom(t, database)
+	var holders [3]*pgx.Conn
+	var pids []uint32
+	for index := range holders {
+		holders[index] = connectApartFrom(t, database)
+		pids = append(pids, holders[index].PgConn().PID())
+	}
+	witness := storetest.StartWriteWitness(t, database, pids...)
+	letLastGo := make(chan struct{})
+	release := sync.OnceFunc(func() { close(letLastGo) })
+	testcleanup.Add(t, func() { release(); group.Wait() })
+	for index, conn := range holders {
 		granted := make(chan error, 1)
 		group.Go(func() {
 			tx, err := conn.Begin(ctx)
@@ -79,6 +89,9 @@ func queueRoomHolders(t *testing.T, database *store.Store, room string) {
 			}
 			granted <- nil
 			time.Sleep(reservedRoomHolderSpan)
+			if index == len(holders)-1 {
+				testwait.Receive(t, "the queue's write witness to be ready", letLastGo)
+			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Errorf("commit room holder %d: %v", index+1, err)
 			}
@@ -95,7 +108,27 @@ func queueRoomHolders(t *testing.T, database *store.Store, room string) {
 			return waits, waits
 		})
 	}
-	testcleanup.Add(t, func() { group.Wait() })
+	return witness, release
+}
+
+// writeBehindRoomQueue witnesses the same call from before any queued holder acquires the room
+// through the call's commit. pid belongs to the call's single-connection store, not a holder or a
+// background writer. Holding writes back makes even the edit's shortest transaction observable.
+func writeBehindRoomQueue[T any](t *testing.T, database *store.Store, room string, pid uint32, call func() T) (T, storetest.LockTransactions) {
+	t.Helper()
+	witness, release := queueRoomHolders(t, database, room)
+	answered := make(chan T, 1)
+	go func() { answered <- call() }()
+	testwait.Until(t, "the live edit's own waiting request to be sampled", func() (bool, bool) {
+		select {
+		case answer := <-answered:
+			t.Fatalf("the live edit answered %+v before its waiting request was sampled", answer)
+		default:
+		}
+		seen := witness.SawWaiting(pid)
+		return seen, seen
+	})
+	return storetest.WitnessRelease(t, witness, storetest.HeldKey(store.RoomKey(room)), pid, release, answered)
 }
 
 // sampleRoomTries samples, every 50 ms until stop runs, how long each transaction of database's
@@ -183,20 +216,30 @@ func TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction(t *testing.T
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
 	logs, logger := testLogger(slog.LevelInfo)
-	service := newTestServiceOnTo(t, database, logger)
+	runner := storetest.SingleConnection(t, database)
+	service := newTestServiceOnTo(t, runner, logger)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	ctx := store.WithTransactionTracking(context.Background())
 
-	queueRoomHolders(t, database, artifactID)
+	pid := backendOf(t, runner)
 	stop := sampleRoomTries(t, database)
 	started := time.Now()
-	age, err := reservedEdit(ctx, service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}})
+	type result struct {
+		age time.Duration
+		err error
+	}
+	edited, identity := writeBehindRoomQueue(t, database, artifactID, pid, func() result {
+		age, err := reservedEdit(ctx, service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}})
+		return result{age, err}
+	})
 	waited := time.Since(started)
+	age, err := edited.age, edited.err
 	longest, saw := stop()
 	if err != nil {
 		t.Fatalf("the reserved edit: %v", err)
 	}
+	identity.RequireSeparate(t)
 	t.Logf("waited %v; longest room try open %v; transaction open %v before its commit", waited, longest, age)
 	if waited < 2*reservedRoomHolderSpan {
 		t.Errorf("the edit waited %v, want at least %v behind the queue", waited, 2*reservedRoomHolderSpan)
@@ -225,19 +268,48 @@ func TestALiveEditBehindQueuedRoomHoldersInsideItsTransactionKeepsItOpen(t *test
 	// Not parallel: it reads how long a transaction stayed open over a wait of about 9 s.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	runner := storetest.SingleConnection(t, database)
+	service := newTestServiceOn(t, runner)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	ctx := store.WithTransactionTracking(context.Background())
-	queueRoomHolders(t, database, artifactID)
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	type result struct {
+		age time.Duration
+		err error
 	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
-		t.Fatalf("lock the room: %v", err)
+	edited, identity := writeBehindRoomQueue(t, database, artifactID, backendOf(t, runner), func() result {
+		tx, err := runner.Pool.Begin(ctx)
+		if err != nil {
+			return result{err: err}
+		}
+		defer tx.Rollback(ctx)
+		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+			return result{err: err}
+		}
+		age := joinedTransactionAge(t, ctx, tx)
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}},
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+			return result{err: err}
+		}
+		return result{age: age, err: ledger.Commit(ctx)}
+	})
+	if edited.err != nil {
+		t.Fatalf("the live edit that waited inside its transaction: %v", edited.err)
 	}
-	if age := joinedTransactionAge(t, ctx, tx); age <= 5*time.Second {
+	if age := edited.age; age <= 5*time.Second {
 		t.Errorf("the transaction that waited for the room inside was open %v once it held it, want over 5s", age)
+	}
+	t.Logf("%s", identity)
+	if err := identity.Shared(); err != nil {
+		t.Errorf("the in-transaction control did not wait and write in one virtualtransaction: %v", err)
+	}
+	if err := identity.Separate(); err == nil {
+		t.Error("the identity check accepted the live edit's in-transaction room wait")
+	}
+	if got := liveMarkdownOf(t, service, artifactID); !strings.Contains(got, "Beta paragraph.") {
+		t.Errorf("the document reads %q after the control's commit, want the edit in it", got)
 	}
 }
 

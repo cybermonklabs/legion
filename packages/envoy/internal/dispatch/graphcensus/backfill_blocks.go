@@ -234,18 +234,17 @@ var BlockRowsStatement = `
 // and its project or its parties where its document has one (statedOf): every node here is new,
 // since a row that already names one is never written.
 func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRow, rule int) ([]blockRow, int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("begin the block batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
 	documents := make([]string, 0, len(batch))
 	for _, row := range batch {
 		documents = append(documents, row.artifactID)
 	}
-	if err := lockBlockDocuments(ctx, tx, documents); err != nil {
-		return nil, 0, err
+	// The documents' owners are held before the transaction begins (beginHeldBatch), and
+	// lockBlockDocuments takes them at once, then the fence rows.
+	tx, err := beginHeldBatch(ctx, database, blockDocumentOwners(documents), heldBlockDocuments(documents))
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin the block batch: %w", err)
 	}
+	defer tx.Rollback(ctx)
 	held, err := heldBlockRows(ctx, tx, batch)
 	if err != nil {
 		return nil, 0, err

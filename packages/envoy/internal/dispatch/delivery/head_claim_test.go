@@ -1,0 +1,178 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestTheHeadClaimTryRestoresTheExactLockTimeout pins the successful try's setting restore. The
+// head row is then held for longer than the internal 1 ms try, and its later read still waits
+// successfully under the earlier timeout rather than leaking the claim's try into the effect.
+func TestTheHeadClaimTryRestoresTheExactLockTimeout(t *testing.T) {
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	head := attributedHeadRow(197, nil, sourceNone)
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	holder, _ := beginOn(t, pool)
+	if _, _, err := headIssueBefore(ctx, holder, head.Repo, head.Number); err != nil {
+		t.Fatal(err)
+	}
+	tx, pid := beginOn(t, pool)
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '4s'`); err != nil {
+		t.Fatal(err)
+	}
+	var before, after string
+	if err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := tryHeadClaim(withDeliveryID(ctx, "restore-head-claim-timeout"), tx); err != nil || !claimed {
+		t.Fatalf("claim = %t, error %v", claimed, err)
+	}
+	if err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&after); err != nil || after != before {
+		t.Fatalf("lock_timeout after claim = %q, error %v; want exactly %q", after, err, before)
+	}
+	read := make(chan error, 1)
+	go func() {
+		_, _, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+		read <- err
+	}()
+	awaitBlocked(t, pool, pid, "the post-claim head read")
+	time.Sleep(2500 * time.Millisecond)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the post-claim head read", read); err != nil {
+		t.Fatalf("the head read inherited the short claim timeout: %v", err)
+	}
+}
+
+// TestCancellingAHeadClaimProbeLeavesNoClaimOrBackend cancels only once a rollback-only probe
+// has waited longer than the 1 ms effect try. The caller gets its context error, no effect or
+// claim commits, and no backend or acquired connection remains from the cancelled invocation.
+func TestCancellingAHeadClaimProbeLeavesNoClaimOrBackend(t *testing.T) {
+	database := storetest.Open(t)
+	pool, base := database.Pool, t.Context()
+	old, _ := beginOn(t, pool)
+	const delivery = "cancelled-head-claim"
+	if _, err := old.Exec(base, beforeClaimEffect, delivery, effectPullRequestHead); err != nil {
+		t.Fatal(err)
+	}
+	const name = "dispatch-cancelled-head-probe"
+	writer := headWriterPool(t, pool, newHeadWriteTrace(""), name)
+	acquired := writer.Stat().AcquiredConns()
+	ctx, cancel := context.WithCancel(base)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- UpsertPullRequestHead(withDeliveryID(ctx, delivery), writer, nil, attributedHeadRow(198, nil, sourceNone))
+	}()
+	testwait.Until(t, "a rollback-only claim probe to wait", func() (bool, bool) {
+		var probing bool
+		if err := pool.QueryRow(base, `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name = $1
+			  and cardinality(pg_blocking_pids(pid)) > 0
+			  and clock_timestamp() - xact_start > interval '10 milliseconds')`, name).Scan(&probing); err != nil {
+			t.Fatal(err)
+		}
+		return probing, probing
+	})
+	cancel()
+	if err := testwait.Receive(t, "the cancelled head write", done); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrHeadNotStored) {
+		t.Fatalf("cancelled head write = %v, want context cancellation wrapped with ErrHeadNotStored", err)
+	}
+	if err := old.Rollback(base); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the cancelled probe to release its backend", func() (bool, bool) {
+		var live int
+		if err := pool.QueryRow(base, `select count(*) from pg_stat_activity
+			where datname = current_database() and application_name = $1 and xact_start is not null`, name).Scan(&live); err != nil {
+			t.Fatal(err)
+		}
+		released := live == 0 && writer.Stat().AcquiredConns() == acquired
+		return released, released
+	})
+	var claims, heads int
+	if err := pool.QueryRow(base, `select
+		(select count(*) from applied_deliveries where delivery_id = $1),
+		(select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 198)`, delivery).Scan(&claims, &heads); err != nil {
+		t.Fatal(err)
+	}
+	if claims != 0 || heads != 0 {
+		t.Fatalf("cancel left %d claims and %d head rows, want neither", claims, heads)
+	}
+	if err := UpsertPullRequestHead(withDeliveryID(base, delivery), writer, nil, attributedHeadRow(198, nil, sourceNone)); err != nil {
+		t.Fatalf("a redelivery after cancellation: %v", err)
+	}
+}
+
+// TestAHeadClaimProbeBoundsSuccessiveOlderWriters puts a second earlier-build claim writer
+// behind a first before starting this build's head write. Each older writer holds the claim for
+// less than SessionLockTry, but together they outlast it. Every probe remains bounded over the
+// successive conflicts, rolls back, and the effect eventually commits exactly one claim.
+func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	const delivery = "successive-head-claim-writers"
+	h, _ := beginOn(t, pool)
+	if _, err := h.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead); err != nil {
+		t.Fatal(err)
+	}
+	w1, pid := beginOn(t, pool)
+	granted := make(chan error, 1)
+	go func() {
+		_, err := w1.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead)
+		granted <- err
+	}()
+	awaitBlocked(t, pool, pid, "the second earlier claim writer")
+	const name = "dispatch-successive-head-claim-probes"
+	writer := headWriterPool(t, pool, newHeadWriteTrace(""), name)
+	stop := sampleNamed(t, pool, name)
+	done := make(chan error, 1)
+	go func() {
+		done <- UpsertPullRequestHead(withDeliveryID(ctx, delivery), writer, nil, attributedHeadRow(199, nil, sourceNone))
+	}()
+	testwait.Until(t, "the new head write's claim probe to wait", func() (bool, bool) {
+		var queued bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name = $1
+			  and cardinality(pg_blocking_pids(pid)) > 0)`, name).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued
+	})
+	time.Sleep(1200 * time.Millisecond)
+	if err := h.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second older claim writer", granted); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if err := w1.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the head effect after both older writers", done); err != nil {
+		t.Fatal(err)
+	}
+	seen := stop()
+	requireShortWaiter(t, seen)
+	if len(seen.waiting) < 2 {
+		t.Fatalf("only saw claim wait virtualtransactions %v, want at least two bounded probes", seen.waiting)
+	}
+	var claims int
+	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = $1`, delivery).Scan(&claims); err != nil || claims != 1 {
+		t.Fatalf("claims after successive older writers = %d, error %v; want one", claims, err)
+	}
+	if store.SessionLockTry <= 1200*time.Millisecond {
+		t.Fatal("the older-writer hold must be shorter than one probe")
+	}
+}

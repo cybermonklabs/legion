@@ -652,17 +652,22 @@ var endedPreventionDocumentsRead = `
 // owner key (lockDocumentOwners): the lock the index pass that drops a check and the retirement of
 // its document hold while they retract, and which api's lockReasoningOwners takes before it
 // appends a prevented_by at a check, so such a write beside the pass commits first and the read
-// under the lock sees it. It then reads the tuples again under that lock and retracts each, dated
-// now and made by the run (backfillActor), caused by no event, as writeGoneRun moves a run's node.
+// under the lock sees it. It holds those owners before the transaction begins (beginHeldBatch).
+// It then reads the tuples again under that lock and retracts each, dated now and made by the run
+// (backfillActor), caused by no event, as writeGoneRun moves a run's node.
 func writeEndedPreventions(ctx context.Context, database *store.Store, documents []string) (int64, error) {
-	tx, err := database.Pool.Begin(ctx)
+	const picked = `ref_key = any($1)`
+	tx, err := beginHeldBatch(ctx, database,
+		func(ctx context.Context, q store.Queryer) (events.OwnerRows, error) {
+			return documentOwners(ctx, q, picked, documents)
+		},
+		func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
+			return lockDocumentOwners(ctx, tx, held, picked, documents)
+		})
 	if err != nil {
 		return 0, fmt.Errorf("begin the retraction of the prevented_by tuples at checks nobody runs: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentOwners(ctx, tx, `ref_key = any($1)`, documents); err != nil {
-		return 0, err
-	}
 	retracted, err := refs.PreventionRetractions(ctx, tx, endedChecks(`split_part(p.to_id, '#', 1) = any($1)`),
 		[]any{documents}, time.Now().UTC(), backfillActor)
 	if err != nil {

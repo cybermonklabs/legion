@@ -1901,28 +1901,66 @@ const lockParkableLinkReads = `
 	from (select distinct ` + headLinkReadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
+// parkableLinkReadsInKeyOrder is parkableLinkReads in the order lockParkableLinkReads takes their
+// head link read locks.
+const parkableLinkReadsInKeyOrder = parkableLinkReads + ` order by ` + headLinkReadLockKey
+
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
 // The park does not lock head rows or owners. Where it locks owed rows, it uses the same number
 // order as an issue PATCH.
+//
+// Those link read locks are the transaction's first locks, so they are held before it begins
+// (store.Pool.BeginHolding), in the same order, and the transaction waits for none of them inside
+// it: the candidates are read first on the pool, and the transaction reads them again under the
+// locks. A candidate owed since the first read, whose lock the hold does not hold, sends the park
+// back to read and hold them again (parkHolding), with nothing parked, for as long as ctx lets it.
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	for {
+		rows, err := r.pool.Query(ctx, parkableLinkReadsInKeyOrder, repo.full)
+		if err != nil {
+			return err
+		}
+		numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(numbers) == 0 {
+			return err
+		}
+		if parked, err := r.parkHolding(ctx, repo, numbers); err != nil || parked {
+			return err
+		}
+	}
+}
+
+// parkHolding is one transaction of parkLinkReads, holding from its start the head link read lock
+// of each of held, the candidates in lock-key order. It answers false, having parked nothing, where
+// the transaction's own read finds a candidate held leaves out.
+func (r *WindowReconcile) parkHolding(ctx context.Context, repo windowRepo, held []int64) (bool, error) {
+	keys := make([]store.AdvisoryKey, len(held))
+	for index, number := range held {
+		keys[index] = headLinkReadKey(repo.full, number)
+	}
+	tx, err := r.pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, store.HoldKeys(keys...))
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	rows, err := tx.Query(ctx, parkableLinkReads, repo.full)
 	if err != nil {
-		return err
+		return false, err
 	}
 	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return err
+		return false, err
+	}
+	for _, number := range numbers {
+		if !slices.Contains(held, number) {
+			return false, nil
+		}
 	}
 	if len(numbers) > 0 {
 		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.Exec(ctx, `
 			with locked as materialized (`+parkableLinkReads+`
@@ -1931,10 +1969,10 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 			update pull_request_link_reads l set due_at = 'infinity'
 			from locked where l.repo = lower($1) and l.number = locked.number`,
 			repo.full, numbers); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit(ctx)
+	return true, tx.Commit(ctx)
 }
 
 // readLinkedHeads reads through the App, as the delivery reconcile reads a head row

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,6 +56,63 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	}
 	if second.Asks != 0 || second.Comments != 0 || second.Skipped != 0 {
 		t.Fatalf("second backfill = %#v, want idempotent no-op", second)
+	}
+}
+
+// TestTheAnchorBlockBackfillWaitsForTheRowsOwnerOutsideItsTransaction holds the owner of an ask
+// and a comment the backfill pins (backfillAnchorBlock, refs.LockItemOwner) in another session
+// for storetest.HeldWaitSpan once the backfill's backend queues behind it, under each owner lock
+// protocol (requireHeldDocumentRunOutside). The backfill waits on the hold's statement with no
+// transaction older than storetest.HeldWaitTransactionBound, its wait and its write in different
+// virtualtransactions, and once the lock is given back pins both rows.
+func TestTheAnchorBlockBackfillWaitsForTheRowsOwnerOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
+	for _, protocol := range heldOwnerProtocols {
+		t.Run(protocol.name, func(t *testing.T) {
+			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldAnchorBackfill)
+		})
+	}
+}
+
+// readyHeldAnchorBackfill is an ask and a comment anchored in a document, whose anchors pin no
+// block yet, and the backfill that pins them (BackfillAnchorBlocks), which takes the rows' owner.
+func readyHeldAnchorBackfill(t *testing.T) heldDocumentRun {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	// No settlement runs during the hold: it would queue on the document's owner beside the backfill.
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
+	askID := insertAnchoredAsk(t, service, artifactID, "Target passage")
+	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
+	var issueKey, documentID *string
+	if err := service.store.Pool.QueryRow(context.Background(), `select issue_key, artifact_id::text from comments where id = $1`, commentID).Scan(&issueKey, &documentID); err != nil {
+		t.Fatalf("read the comment's owner: %v", err)
+	}
+	owner := store.OwnerOf(issueKey, documentID)
+	if owner == nil {
+		t.Fatal("the comment stands under no owner, so this test proves nothing")
+	}
+	return heldDocumentRun{
+		database: service.store,
+		owner:    *owner,
+		run: func(ctx context.Context) error {
+			report, err := service.BackfillAnchorBlocks(ctx)
+			if err == nil && (report.Asks != 1 || report.Comments != 1 || report.Skipped != 0) {
+				err = fmt.Errorf("the backfill = %+v, want the ask and the comment pinned", report)
+			}
+			return err
+		},
+		wrote: func(t *testing.T) bool {
+			t.Helper()
+			var pinned int
+			if err := service.store.Pool.QueryRow(context.Background(), `
+				select (select count(*) from asks where id = $1 and anchor->>'block_id' is not null)
+				     + (select count(*) from comments where id = $2 and anchor->>'block_id' is not null)
+			`, askID, commentID).Scan(&pinned); err != nil {
+				t.Fatalf("read the anchors' block ids: %v", err)
+			}
+			return pinned == 2
+		},
 	}
 }
 

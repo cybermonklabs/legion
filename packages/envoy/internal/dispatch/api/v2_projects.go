@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -261,57 +262,54 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	// Every write below takes the project's owner lock first, so the transaction holds it before it
+	// begins, as each PUT this patch stands for does, and waits for no other writer of the project.
+	events, err := store.RetryHeld(r.Context(), s.deps.Store.Pool, func() ([]model.Event, error) {
+		tx, err := s.beginHolding(r.Context(), projectOwner(key).hold())
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(r.Context())
+		project := project
+		var events []model.Event
+		if body.DefaultAssignee != nil {
+			event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, event)
+		}
+		// Later fields read the project as this attempt's preceding writes left it.
+		if body.ProvenSessions != nil {
+			event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions)
+			if err != nil {
+				return nil, err
+			}
+			if event != nil {
+				events = append(events, *event)
+			}
+		}
+		if body.GatedSteps != nil {
+			event, err := s.writeProjectGatedSteps(r.Context(), tx, actor, &project, steps)
+			if err != nil {
+				return nil, err
+			}
+			if event != nil {
+				events = append(events, *event)
+			}
+		}
+		if repoNamed {
+			_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, s.renamedRepo(repo))
+			if err != nil {
+				return nil, err
+			}
+			if event != nil {
+				events = append(events, *event)
+			}
+		}
+		return events, tx.Commit(r.Context())
+	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	var events []model.Event
-	if body.DefaultAssignee != nil {
-		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		events = append(events, event)
-	}
-	// The setting before the gated steps and the default repository: each of their writes reads
-	// the project row again under its owner lock, so its event carries the setting this patch
-	// wrote.
-	if body.ProvenSessions != nil {
-		event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if event != nil {
-			events = append(events, *event)
-		}
-	}
-	if body.GatedSteps != nil {
-		event, err := s.writeProjectGatedSteps(r.Context(), tx, actor, &project, steps)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if event != nil {
-			events = append(events, *event)
-		}
-	}
-	// The default repository last: its write reads the project row back in tx, so its event
-	// carries the row as every field of this patch left it.
-	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, s.renamedRepo(repo))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if event != nil {
-			events = append(events, *event)
-		}
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,7 +29,7 @@ import (
 //
 // Base replacements and folds share countsLock. The window kinds and the not-indexed kinds whose
 // tables grow without bound (rowPartKinds) are repaired one fixed primary-key range at a time, each
-// range's insert-only ledger rows replaced under a transaction lock of that range's own (partLock),
+// range's insert-only ledger rows replaced under a transaction lock of that range's own (partKey),
 // several ranges at once (countsPassWorkers). Only a complete pass reconciles the two ledgers into
 // the base, under countsLock; no scan of embeddings, artifact_versions, check_results or handoffs
 // holds countsLock.
@@ -69,6 +68,15 @@ const (
 	countsRollbackMargin = 500 * time.Millisecond
 )
 
+// countsLockTimeout bounds each lock wait of a counts transaction: the wait for its advisory lock
+// before it begins (store.HoldStep.Within), which ends as a lock_timeout does (SQLSTATE 55P03), the
+// wait for each of its tables outside it (waitForCountsTables), and every lock a statement of it
+// waits for, under countsLockTimeoutSetting, the same second.
+const (
+	countsLockTimeout        = time.Second
+	countsLockTimeoutSetting = `set local lock_timeout = '1s'`
+)
+
 var (
 	// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails. It
 	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
@@ -99,8 +107,20 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 }
 
 // countsLock takes the one transaction-scoped advisory lock the fold, the recount and the fill
-// share (pg_advisory_xact_lock), which ends with the transaction that took it.
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+// share (pg_advisory_xact_lock), which ends with the transaction that took it. countsKey is that
+// lock as a hold takes it before the transaction begins (store.HoldKeys): countsHold waits for it
+// at session level, countsLock takes it over into the transaction and countsUnlock gives the
+// session's back. countsTry takes it in a transaction without waiting, where the transaction's
+// relation locks come first (countsLocking.tables). An older build takes countsLock inside its
+// transaction; both levels of one key exclude each other.
+const (
+	countsLock   = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+	countsHold   = `select pg_advisory_lock(hashtext('search-coverage-counts'))`
+	countsUnlock = `select pg_advisory_unlock(hashtext('search-coverage-counts'))`
+	countsTry    = `select pg_try_advisory_xact_lock(hashtext('search-coverage-counts'))`
+)
+
+var countsKey = store.AdvisoryKey{What: "the search coverage counts", Session: countsHold, Xact: countsLock, Unlock: countsUnlock}
 
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
 // sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
@@ -212,6 +232,18 @@ var errFillTimedOut = errors.New("the search coverage counts fill ran past its t
 // errFillMadeToFail is what a fill answers while coverageFillFailures is above 0.
 var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
 
+// countsLocking is what a counts transaction locks before fn runs (countsTransaction): key, the
+// advisory lock fn runs under (countsKey, partKey), none where its What is empty; settings, local
+// settings fn's statements need; and tables, relation locks the transaction takes before key
+// (reconcileTables), with try, key's spelling that takes it inside the transaction without waiting
+// (countsTry).
+type countsLocking struct {
+	key      store.AdvisoryKey
+	settings string
+	tables   string
+	try      string
+}
+
 // countsTransaction budgets the client's wait for the whole transaction, not just for each
 // statement: its work has 3.5 wall-clock seconds from before Begin (countsWorkTimeout), its
 // rollback a further half second (countsRollbackMargin), and its statements run under a local
@@ -221,10 +253,25 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 // whole-transaction timeout backs these budgets, nor ends a transaction a stalled client leaves
 // idle.
 // The pass deadline is supplied separately because a fake clock keeps its deadline to itself.
-// prelude, the transaction's lock and any local settings its statements need, runs in the bounds'
-// round trip and before fn, so fn's snapshot sees the commit of the lock's previous holder. Every
-// setting is local and every advisory lock is transaction-scoped.
-func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, prelude string, fn func(context.Context, pgx.Tx) error) error {
+//
+// A transaction whose key is its first lock waits for that key before it begins, in session-level
+// tries on the connection it then runs on (store.Pool.BeginHolding), for at most countsLockTimeout,
+// which ends the wait with a lock_timeout's SQLSTATE 55P03 as the lock statement inside the
+// transaction ended before; the work's budget runs from before that wait, so a wait spends it. The
+// bounds' round trip then sets the statement timeout, countsLockTimeoutSetting and locking's
+// settings, before fn, so fn's statements, each with a snapshot of its own, see the commit of the
+// key's previous holder. Every setting is local and every advisory lock is transaction-scoped once
+// the transaction has begun.
+//
+// A transaction whose tables come before its key takes both where they always stood, the tables
+// and then the key, but neither waits inside it: the tables NOWAIT and the key by its try. A holder
+// of a table's ACCESS EXCLUSIVE lock, or a waiter for it queued ahead, may itself wait on a
+// transaction of an older build that holds the table and waits for the key, so the key is never
+// held while a table is waited for. Where either is not free at once the transaction rolls back,
+// waits for what was busy outside any transaction - the tables by waitForCountsTables, the key by a
+// hold of it given back at once (waitForCountsKey) - and begins again from the start. Each wait
+// gives up at countsLockTimeout, and the whole at the work's budget.
+func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locking countsLocking, fn func(context.Context, pgx.Tx) error) error {
 	started := time.Now()
 	work := min(countsWorkTimeout, deadline.Sub(c.Now()))
 	if work <= 0 {
@@ -232,10 +279,45 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	}
 	ctx, cancel := context.WithTimeout(ctx, work)
 	defer cancel()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
+	for {
+		var tx pgx.Tx
+		var err error
+		if locking.key.What != "" && locking.tables == "" {
+			tx, err = database.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(locking.key).Within(countsLockTimeout))
+			if err != nil {
+				return fmt.Errorf("take the counts transaction's lock before it begins: %w", err)
+			}
+		} else if tx, err = database.Pool.Begin(ctx); err != nil {
+			return err
+		}
+		busy, err := countsWork(ctx, started, work, tx, locking, fn)
+		switch busy {
+		case countsTablesBusy:
+			err = waitForCountsTables(ctx, started, work, database.Pool, locking.tables)
+		case countsKeyBusy:
+			err = waitForCountsKey(ctx, database.Pool, locking.key)
+		default:
+			return err
+		}
+		if err != nil {
+			return err
+		}
 	}
+}
+
+// countsBusy is what one attempt of a counts transaction found not free at once (countsWork).
+type countsBusy int
+
+const (
+	countsFree countsBusy = iota
+	countsTablesBusy
+	countsKeyBusy
+)
+
+// countsWork is one attempt of countsTransaction on tx: its bounds, its locks and fn, and its
+// commit. It rolls tx back unless it committed, and answers which of locking's tables or then its
+// key was not free at once, so the transaction begins again once the wait for it is over.
+func countsWork(ctx context.Context, started time.Time, work time.Duration, tx pgx.Tx, locking countsLocking, fn func(context.Context, pgx.Tx) error) (countsBusy, error) {
 	defer func() {
 		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(countsWorkTimeout+countsRollbackMargin))
 		defer cancel()
@@ -243,19 +325,80 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	}()
 	remaining := work - time.Since(started) - time.Millisecond
 	if remaining < time.Millisecond {
-		return context.DeadlineExceeded
+		return countsFree, context.DeadlineExceeded
 	}
-	setup := store.StatementTimeoutSetting(remaining) + "; set local lock_timeout = '1s'"
-	if prelude != "" {
-		setup += "; " + prelude
+	setup := store.StatementTimeoutSetting(remaining) + "; " + countsLockTimeoutSetting
+	if locking.settings != "" {
+		setup += "; " + locking.settings
+	}
+	if locking.tables != "" {
+		setup += "; lock table " + locking.tables + " in access share mode nowait"
 	}
 	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("bound the counts transaction and take its lock: %w", err)
+		var pgErr *pgconn.PgError
+		if locking.tables != "" && errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return countsTablesBusy, nil
+		}
+		return countsFree, fmt.Errorf("bound the counts transaction and take its locks: %w", err)
+	}
+	if locking.tables != "" {
+		var took bool
+		if err := tx.QueryRow(ctx, locking.try).Scan(&took); err != nil {
+			return countsFree, fmt.Errorf("take the counts transaction's lock: %w", err)
+		}
+		if !took {
+			return countsKeyBusy, nil
+		}
 	}
 	if err := fn(ctx, tx); err != nil {
+		return countsFree, err
+	}
+	return countsFree, tx.Commit(ctx)
+}
+
+// waitForCountsTables waits, outside any transaction, until tables can be locked in ACCESS SHARE
+// mode. Each try is one simple query, and so one implicit transaction that holds the tables only
+// until the query ends: its lock_timeout is countsLockTimeoutSetting, the counts transaction's own,
+// for each table it waits for, and its statement_timeout store.SessionLockTry, or the work's
+// remaining time where that is less, for the whole try, since it takes one table after another. A
+// try that waited longer for one table ends with that lock_timeout's SQLSTATE 55P03, which ends the
+// wait as the same lock inside the transaction ended it; a try store.SessionLockTry ended while each
+// of its tables was granted in time is followed by the next, and every other error, or the end of
+// the work's budget, ends the wait.
+func waitForCountsTables(ctx context.Context, started time.Time, work time.Duration, pool *store.Pool, tables string) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	defer conn.Release()
+	for {
+		remaining := work - time.Since(started) - time.Millisecond
+		if remaining < time.Millisecond {
+			return context.DeadlineExceeded
+		}
+		bound := min(store.SessionLockTry, remaining)
+		_, err := conn.Exec(ctx, store.StatementTimeoutSetting(bound)+"; "+countsLockTimeoutSetting+"; lock table "+tables+" in access share mode")
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if bound < remaining && ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+			continue
+		}
+		return fmt.Errorf("wait for the counts transaction's tables outside it: %w", err)
+	}
+}
+
+// waitForCountsKey waits for key outside any transaction as a counts transaction whose first lock
+// it is waits for it (store.Pool.BeginHolding, for at most countsLockTimeout), and gives it back at
+// once: the transaction it begins holding key is rolled back before it answers, so the next attempt
+// takes key where it stands, after the tables, by its try.
+func waitForCountsKey(ctx context.Context, pool *store.Pool, key store.AdvisoryKey) error {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(key).Within(countsLockTimeout))
+	if err != nil {
+		return fmt.Errorf("take the counts transaction's lock before it begins: %w", err)
+	}
+	return tx.Rollback(ctx)
 }
 
 // countsPassWorkers bounds the transactions one fill or recount runs at once (passTransactions):
@@ -266,7 +409,7 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 // where a part transaction's other round trips took 0.65 ms on a test Postgres. So the
 // pass runs its independent transactions side by side: the refresh's batches, each locking its
 // own issues' state rows, and the parts' repairs, each writing its own part's ledger rows under
-// its own lock (partLock). Four is the CPUs of the coverage-scale Job, whose database server runs
+// its own lock (partKey). Four is the CPUs of the coverage-scale Job, whose database server runs
 // beside the test. Each transaction runs on one connection of the shared pool (store.Pool, 63 at
 // sharedPoolSize) under countsWorkTimeout and countsRollbackMargin, takes no other connection
 // while it holds it, and waits on no other transaction of the pass, so a pass runs at most four
@@ -394,7 +537,7 @@ func (d CountsDeps) fold(ctx context.Context) error {
 	deadline := c.Now().Add(coverageFoldTimeout)
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
-	return countsTransaction(ctx, c, deadline, d.Store, countsLock, func(ctx context.Context, tx pgx.Tx) error {
+	return countsTransaction(ctx, c, deadline, d.Store, countsLocking{key: countsKey}, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, foldDeltas); err != nil {
 			return fmt.Errorf("fold the coverage counts: %w", err)
 		}
@@ -441,7 +584,7 @@ func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Tim
 			// Each page's keys are its own: the refreshes of the page before may still read theirs.
 			var keys []string
 			if err := pass.own(func(ctx context.Context) error {
-				if err := countsTransaction(ctx, c, deadline, database, "", func(ctx context.Context, tx pgx.Tx) error {
+				if err := countsTransaction(ctx, c, deadline, database, countsLocking{}, func(ctx context.Context, tx pgx.Tx) error {
 					rows, err := tx.Query(ctx, find, after, coverageStatementRows)
 					if err != nil {
 						return err
@@ -457,7 +600,7 @@ func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Tim
 			}
 			for batch := range slices.Chunk(keys, coverageRefreshBatch) {
 				if !pass.start(func(ctx context.Context) error {
-					if err := countsTransaction(ctx, c, deadline, database, "", func(ctx context.Context, tx pgx.Tx) error {
+					if err := countsTransaction(ctx, c, deadline, database, countsLocking{}, func(ctx context.Context, tx pgx.Tx) error {
 						_, err := tx.Exec(ctx, refreshIssues, batch)
 						return err
 					}); err != nil {
@@ -490,7 +633,7 @@ func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline t
 	}
 	for _, group := range countsGroups {
 		if err := pass.own(func(ctx context.Context) error {
-			if err := countsTransaction(ctx, c, deadline, d.Store, countsLock, func(ctx context.Context, tx pgx.Tx) error {
+			if err := countsTransaction(ctx, c, deadline, d.Store, countsLocking{key: countsKey}, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, group.statement, group.kinds)
 				return err
 			}); err != nil {
@@ -505,7 +648,7 @@ func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline t
 		return err
 	}
 	return pass.own(func(ctx context.Context) error {
-		return countsTransaction(ctx, c, deadline, d.Store, reconcileLocks+countsLock, func(ctx context.Context, tx pgx.Tx) error {
+		return countsTransaction(ctx, c, deadline, d.Store, reconcileLocking, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, reconcileWindowParts, windowCoverageKinds); err != nil {
 				return fmt.Errorf("reconcile the window coverage counts: %w", err)
 			}
@@ -522,27 +665,45 @@ func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline t
 	})
 }
 
-// reconcileLocks precede countsLock in the final reconciliation. A TRUNCATE of a table a ledger
-// counts empties that ledger, its deltas and its base together; taking the table's lock first
-// keeps that commit from falling between a reconciliation's snapshot and its base-row writes.
-// ACCESS SHARE waits only for an ACCESS EXCLUSIVE holder, such as a truncate or a schema change,
-// and the tables are named in the order migration 20261124011834 takes them in.
-const reconcileLocks = `lock table artifact_versions, embeddings, check_results, handoffs in access share mode; `
+// reconcileTables are locked in ACCESS SHARE mode before countsLock in the final reconciliation
+// (reconcileLocking). A TRUNCATE of a table a ledger counts empties that ledger, its deltas and
+// its base together; taking the table's lock first keeps that commit from falling between a
+// reconciliation's snapshot and its base-row writes. ACCESS SHARE is refused only beside an ACCESS
+// EXCLUSIVE holder or a waiter for it queued ahead, such as a truncate or a schema change, and the
+// tables are named in the order migration 20261124011834 takes them in. An older build takes them in
+// this order too, inside its transaction, before it waits there for countsLock.
+const reconcileTables = `artifact_versions, embeddings, check_results, handoffs`
 
-// The ledgers' names in their parts' transaction locks (partLock).
+// reconcileLocking is the final reconciliation's locks: reconcileTables, then the counts lock, in
+// that order and each without waiting inside the transaction (countsTransaction), so it never
+// waits for one of the tables while it holds the counts lock, nor for either while it holds the
+// other.
+var reconcileLocking = countsLocking{key: countsKey, tables: reconcileTables, try: countsTry}
+
+// The ledgers' names in their parts' transaction locks (partKey).
 const (
 	windowPartsLedger = "search-coverage-window-parts"
 	rowPartsLedger    = "search-coverage-row-parts"
 )
 
-// partLock takes the transaction lock of part of kind in ledger: the two-key advisory lock of
-// hashtext(ledger:kind) and part, whose keys no single-key lock shares. Two repairs of one part, of
-// one pass or of two, of one process or of two, run one after the other, each statement taking its
-// snapshot once the repair before it has committed, so it sees and replaces that repair's ledger
-// rows rather than adding a second count beside them. Repairs of different parts take different
-// locks and run at once, since each writes only its own part's ledger rows.
-func partLock(ledger, kind string, part int) string {
-	return "select pg_advisory_xact_lock(hashtext('" + ledger + ":" + kind + "'), " + strconv.Itoa(part) + ")"
+// The three spellings of a part's lock (partKey): $1 is ledger:kind and $2 the part.
+const (
+	partHold   = `select pg_advisory_lock(hashtext($1::text), $2::int)`
+	partXact   = `select pg_advisory_xact_lock(hashtext($1::text), $2::int)`
+	partUnlock = `select pg_advisory_unlock(hashtext($1::text), $2::int)`
+)
+
+// partKey is the lock of part of kind in ledger: the two-key advisory lock of hashtext(ledger:kind)
+// and part, whose keys no single-key lock shares, the lock an older build takes inside its
+// transaction with both keys written as literals. A repair holds it before its transaction begins
+// (countsTransaction). Two repairs of one part, of one pass or of two, of one process or of two,
+// run one after the other, each statement taking its snapshot once the repair before it has
+// committed, so it sees and replaces that repair's ledger rows rather than adding a second count
+// beside them. Repairs of different parts take different locks and run at once, since each writes
+// only its own part's ledger rows.
+func partKey(ledger, kind string, part int) store.AdvisoryKey {
+	name := ledger + ":" + kind
+	return store.AdvisoryKey{What: name, Session: partHold, Xact: partXact, Unlock: partUnlock, Args: []any{name, part}}
 }
 
 // windowHasText is a window part statement's test of a row's text, the counting trigger's
@@ -674,7 +835,7 @@ type windowDriftTotal struct {
 }
 
 // repairParts repairs every part of both ledgers, each in a transaction of its own under its own
-// lock (partLock), the pass's transactions (passTransactions): the 5,440 window parts
+// lock (partKey), the pass's transactions (passTransactions): the 5,440 window parts
 // (windowPartCounts), the kind of most rows first, then the 768 row parts, whose counts read the
 // primary key alone. A part whose transaction fails is tried once more, and a second failure ends
 // the pass before it reconciles, once the parts already running have ended. As a window part's
@@ -724,7 +885,7 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 					drift = drift[:0]
 					// No other index bounds both kind and id: partSettings keep this range scan
 					// independent of statistics or of the share of rows whose vectors are current.
-					return countsTransaction(ctx, c, deadline, d.Store, partSettings+"; "+partLock(windowPartsLedger, kind, part), func(ctx context.Context, tx pgx.Tx) error {
+					return countsTransaction(ctx, c, deadline, d.Store, countsLocking{key: partKey(windowPartsLedger, kind, part), settings: partSettings}, func(ctx context.Context, tx pgx.Tx) error {
 						rows, err := tx.Query(ctx, statementForWindowPart(kind, part), kind, part)
 						if err != nil {
 							return err
@@ -754,7 +915,7 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 			for part := range 256 {
 				first, last := rowPartBounds(part)
 				repair := func(ctx context.Context) error {
-					return countsTransaction(ctx, c, deadline, d.Store, partSettings+"; "+partLock(rowPartsLedger, kind, part), func(ctx context.Context, tx pgx.Tx) error {
+					return countsTransaction(ctx, c, deadline, d.Store, countsLocking{key: partKey(rowPartsLedger, kind, part), settings: partSettings}, func(ctx context.Context, tx pgx.Tx) error {
 						_, err := tx.Exec(ctx, rowPartStatements[i], kind, part, first, last)
 						return err
 					})
@@ -816,8 +977,8 @@ func repairTwice(ctx context.Context, what string, part int, repair func(context
 
 // partSettings keep a part statement of either ledger on its table's primary key: no statistics,
 // share of all-visible pages or share of current vectors turns the read of one range into a read
-// of a whole kind or table. A part's transaction sets them in its first round trip, with its lock
-// after them (countsTransaction's prelude).
+// of a whole kind or table. A part's transaction sets them in its first round trip, once it holds
+// its lock (countsLocking.settings).
 const partSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off; set local max_parallel_workers_per_gather = 0; set local jit = off`
 
 // rowPartKinds are the not-indexed kinds counted by parts, those notIndexedKinds names a table

@@ -509,7 +509,7 @@ func TestCountsTransactionsBoundTheWholeWorkAndClientStalls(t *testing.T) {
 	for _, stall := range []bool{false, true} {
 		started := time.Now()
 		var pid uint32
-		err := countsTransaction(ctx, clock.Real(), started.Add(time.Minute), database, countsLock, func(work context.Context, tx pgx.Tx) error {
+		err := countsTransaction(ctx, clock.Real(), started.Add(time.Minute), database, countsLocking{key: countsKey}, func(work context.Context, tx pgx.Tx) error {
 			pid = tx.Conn().PgConn().PID()
 			var statement, transaction string
 			if err := tx.QueryRow(work, `select current_setting('statement_timeout'), current_setting('transaction_timeout')`).Scan(&statement, &transaction); err != nil {

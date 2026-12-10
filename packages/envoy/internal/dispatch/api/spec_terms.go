@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The list of terms of The Spec (R50): what the approved covered documents under a root define,
@@ -50,12 +51,29 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // takes this lock before it reads the list: of two approvals under one root at one time, the
 // second reads the list once the first committed, with the first one's terms in it, and a second
 // definition in it is refused. It is the single-key form, keyed as the api package's other
-// transaction locks are (lockProjectRankAllocation).
+// transaction locks are (lockProjectRankAllocation), and runs specTermsKey's Xact, so a
+// transaction that began holding the key (specTermsHoldOfMove) is granted it at once.
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
-	if err := q.QueryRow(ctx, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root).Scan(nil); err != nil {
+	key := specTermsKey(root)
+	if err := q.QueryRow(ctx, key.Xact, key.Args...).Scan(nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil
+}
+
+// specTermsLock is the argument of the lock of a root's list of terms, the root its one parameter.
+const specTermsLock = `hashtext('spec-terms:' || $1)`
+
+// specTermsKey is the lock of root's list of terms (lockSpecTerms) in the spellings a hold takes it
+// in (store.Pool.BeginHolding).
+func specTermsKey(root string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the list of terms of " + root,
+		Session: `select pg_advisory_lock(` + specTermsLock + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + specTermsLock + `)`,
+		Unlock:  `select pg_advisory_unlock(` + specTermsLock + `)`,
+		Args:    []any{root},
+	}
 }
 
 // approvedSpec is what the approved covered documents under a root hold that a judgment reads: the
@@ -593,29 +611,68 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 
 // lockSpecTermsOfMove takes the lock of the list of terms of the root that a reparent from the
 // parent before to the parent after brings the moved issue under, in tx, which holds the move,
-// when the move changes the nearest named root above it (lockSpecTerms). It takes the lock before
-// the move appends its event, so the event's id orders the arrival among the approvals that the
-// list reads (approvedSpecTexts). A move inside one root, or out of every root, takes none. It
-// writes nothing: the list reads each arrival from the move's event, which every build writes.
+// when the move changes the nearest named root above it (lockSpecTerms, specTermsRootOfMove). It
+// takes the lock before the move appends its event, so the event's id orders the arrival among the
+// approvals that the list reads (approvedSpecTexts). A move inside one root, or out of every root,
+// takes none. It writes nothing: the list reads each arrival from the move's event, which every
+// build writes. A move that began holding the lock (specTermsHoldOfMove) is granted it at once.
 func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
-	if len(f.roots) == 0 {
-		return nil
-	}
-	left, err := f.nearestSpecRoot(ctx, tx, before)
-	if err != nil {
-		return err
-	}
-	joined, err := f.nearestSpecRoot(ctx, tx, after)
-	if err != nil || joined == "" || joined == left {
+	joined, err := f.specTermsRootOfMove(ctx, tx, before, after)
+	if err != nil || joined == "" {
 		return err
 	}
 	return lockSpecTerms(ctx, tx, joined)
 }
 
+// specTermsRootOfMove is the root whose list of terms a reparent from the parent before to the
+// parent after locks (lockSpecTermsOfMove): the nearest named root above after, where it is not the
+// one above before, and "" for none. It reads through q, the move's transaction or, before it
+// begins, the pool and the held connection (specTermsHoldOfMove). What it reads is the parent chain
+// above each parent, issues.parent_key up to refs.IssueDepthCap, which every writer of a parent
+// changes only under the deployment's issue dependency lock (lockIssueDependencyWrite).
+func (f SpecForm) specTermsRootOfMove(ctx context.Context, q store.Queryer, before, after *string) (string, error) {
+	if len(f.roots) == 0 {
+		return "", nil
+	}
+	left, err := f.nearestSpecRoot(ctx, q, before)
+	if err != nil {
+		return "", err
+	}
+	joined, err := f.nearestSpecRoot(ctx, q, after)
+	if err != nil || joined == left {
+		return "", err
+	}
+	return joined, nil
+}
+
+// specTermsHoldOfMove is the step of a reparent's hold that holds the lock of root's list of terms
+// (specTermsKey) before the move's transaction begins, root being specTermsRootOfMove read on the
+// pool, and no key for "" (the step's check alone). Its check reads the root again on the held
+// connection once the key is held, and answers store.ErrHoldStale where it moved, so a move never
+// begins without the hold of the lock its transaction then takes (lockSpecTermsOfMove), and the
+// caller reads its hold again. The hold's earlier steps must hold what pins the root's inputs: the
+// deployment's issue dependency lock for every parent chain, and the moved issue's owner for before.
+func (f SpecForm) specTermsHoldOfMove(root string, before, after *string) store.HoldStep {
+	step := store.HoldKeys()
+	if root != "" {
+		step = store.HoldKeys(specTermsKey(root))
+	}
+	return step.Then(func(ctx context.Context, q store.Queryer) error {
+		now, err := f.specTermsRootOfMove(ctx, q, before, after)
+		if err != nil {
+			return err
+		}
+		if now != root {
+			return fmt.Errorf("%w: the move's list of terms is %q's, not %q's", store.ErrHoldStale, now, root)
+		}
+		return nil
+	})
+}
+
 // nearestSpecRoot is the nearest named root at or above parent: parent itself, or the nearest named
 // one of its ancestors, "" for none or for no parent. So it is the root of an issue under parent,
 // which a move reads (lockSpecTermsOfMove), and the root of parent itself (specScopeOf).
-func (f SpecForm) nearestSpecRoot(ctx context.Context, q queryer, parent *string) (string, error) {
+func (f SpecForm) nearestSpecRoot(ctx context.Context, q store.Queryer, parent *string) (string, error) {
 	if parent == nil {
 		return "", nil
 	}

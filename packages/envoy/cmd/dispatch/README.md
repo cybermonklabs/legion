@@ -995,6 +995,12 @@ A merged pull request's pending entry ends without reading GitHub.
 A complete pass parks an entry for a closed but unmerged or not-yet-seen pull request without spending a request or a batch place, and the next head write that stores it as open or merged makes the entry due again.
 The head write and the pass take the same transaction advisory lock for the pull request before they change its pending read.
 If the head write commits first, the pass sees the open or merged head and does not park the entry.
+The park holds those keys on its pooled connection before beginning its transaction.
+A head writer keeps the delivery-claim, link-lock and owner-lock order; on a busy advisory key or an earlier build's owner row, it rolls back before waiting and retries the complete write under the original deadline.
+Owner-row readiness waits lock one row per implicit transaction, with both SQL timeouts bounded by `store.SessionLockTry`; each retry gives up its queue position.
+A duplicate head delivery tries its atomic claim with a local 1 ms lock timeout and restores the exact previous setting on success.
+If that try is busy, the entire effect rolls back before a separate probe waits for the claim.
+Every probe always rolls back, even when its insert succeeds, and has a whole-attempt bound of `store.SessionLockTry`; only the retried head write can commit the claim with its effect.
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
@@ -2078,14 +2084,35 @@ Measurements are taken with durability on and memory pinned, and every number is
 A cluster with the write settings off leaves no page all-visible, and a small `shared_buffers` decides a share-of-plan reading on its own.
 A full run at `--scale 1` takes about an hour and twenty minutes and leaves a database of about 14 GB.
 
-**What the seeded documents do not carry.**
-The seed writes `artifact_versions`, the block index and the reference rows, and it does not build the ygo document state that a version written through the API carries.
-Two things follow, and a measurement has to work around both:
-an upload over a seeded document (`POST /api/v1/issues/{key}/artifacts` under its name) answers `404`, where an upload over a document the API itself made answers `201`;
-and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown for one, however large its latest version is.
-`dispatch census` and every statement this tool exists to measure read the rows and are unaffected.
-A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
-the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
+**The seeded documents' histories.**
+Each document's history is the tree the seed rendered its latest version from, the one whose markdown and blocks it stores and indexes, with the seed's block, table-row and cell ids.
+The seed encodes that tree with `docs.EncodeDocumentTree`, the encoder a new document's seed goes through on the server, under a client id drawn from the document's id, so two runs store the same bytes; the server's own writes keep their random client ids.
+Each document holds one `doc_updates` row, version 1, a content change dated at its latest version, written in the document's own transaction after its `artifacts` row and before its versions, as `docs.CreateDocument` writes a new document.
+Its latest version records `doc_update_version` 1 and every older version 0.
+The seed writes no checkpoint, snapshot, pending settlement, compaction or render stamp, so a room loads each document from that one row, a text read answers its latest version's markdown, and the unfiltered `backfill-block-ids` visits every document and stamps none.
+
+`--check-document-history` takes `--database-url` alone and writes nothing:
+it loads every document of the database from its history as a room's load reads it (the room's fold, then the Proof schema, `docs.TreeOf`), and fails, naming the first 20 documents and why, where one holds no history, does not decode whole, holds a block with no id or a repeated one, records another cursor than its history's head, or does not render its latest version's markdown with the blocks `document_blocks` indexes.
+
+```sh
+go run ./cmd/dispatch-seed --database-url <url> --check-document-history
+```
+
+**Repairing a database seeded before the seed wrote histories.**
+`--repair-document-history`, given the profile and scale the database was seeded with, writes to each document of that seed's plan that holds no history the history the seed writes now, and changes nothing else; it never migrates, and refuses the seed's other flags.
+
+```sh
+go run ./cmd/dispatch-seed --database-url <url> --profile expert-press --scale 1 --repair-document-history
+```
+
+It rebuilds each tree from the stored markdown of the document's latest version with the seed's own parse (`renderVersion`), whose counter stamps the same ids the seed stamped, and refuses the database, naming the document and writing nothing, unless every one checks first:
+the version count is the plan's, the tree renders the stored markdown byte for byte, its blocks are the ids, types and text digests `document_blocks` holds, and every block an ask's or comment's anchor or a block ask names is a block, row or cell of the tree.
+It refuses a document of the plan the database lacks, a document holding part of a history but no update, a document outside the plan that holds no history, and a history held already that does not load (the check above).
+A document that holds a history, the 64 editable documents the transaction recipe writes through the API among them, is left as it is, so a second run writes nothing.
+It encodes outside its write transactions and writes 200 documents a transaction: their `doc_updates` rows, then their latest versions' `doc_update_version`, each statement guarded so a document written meanwhile rolls the transaction back.
+No trigger fires on those two writes, so no block index, window, embedding, search row or HNSW index moves.
+It ends with `vacuum (analyze) doc_updates, artifact_versions`, which prepares the database to be sealed again, and with the check above over every document.
+Run it on a fixture no server serves, with its template flag cleared and connections allowed; a repaired fixture is a new fixture, sealed again with its counts and fingerprint, and both arms of a comparison restore that one.
 
 ### Expert press corpus
 

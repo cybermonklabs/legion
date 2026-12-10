@@ -3,6 +3,8 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +19,11 @@ import (
 // and require every sampled transaction of the waiter to stay below HeldWaitTransactionBound.
 func TestUndrivenDocumentWaitsStayOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	t.Run("block-index", testHeldOwedDocumentIndex)
+	for _, protocol := range heldOwnerProtocols {
+		t.Run("block-index/"+protocol.name, func(t *testing.T) {
+			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldOwedDocumentIndex)
+		})
+	}
 	t.Run("settlement", testHeldSettlementRoomStep)
 	t.Run("room-writers/persistLastActor", testHeldLastActor)
 	t.Run("room-writers/forgetCompactionCandidate", testHeldForgetCompaction)
@@ -25,28 +31,32 @@ func TestUndrivenDocumentWaitsStayOutsideTheirTransactions(t *testing.T) {
 	t.Run("room-writers/backfillBlockIDs", testHeldBlockIDs)
 }
 
-func testHeldOwedDocumentIndex(t *testing.T) {
+// readyHeldOwedDocumentIndex is a settled document of CORE-1 owed its block index, and the index of
+// it (indexOwedDocument), which takes CORE-1's owner first.
+func readyHeldOwedDocumentIndex(t *testing.T) heldDocumentRun {
+	t.Helper()
 	database, service := blockIndexService(t)
 	id := createOwedDocument(t, database, service, "CORE-1", "", "waited-index", "# Notes\n\nA paragraph to index.\n", "")
 	settle(t, database, id)
-	type answer struct {
-		indexed, liveAhead bool
-		err                error
-	}
-	got, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldOwner(store.IssueOwner("CORE-1"), store.OwnerHoldStatement), func() answer {
-		indexed, liveAhead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil)
-		return answer{indexed, liveAhead, err}
-	})
-	samples.RequireOutside(t, store.OwnerHoldStatement)
-	if got.err != nil || !got.indexed || got.liveAhead {
-		t.Fatalf("index owed document = %+v", got)
-	}
-	if version := blockIndexAt(t, database, id); version == nil || *version != 1 {
-		t.Fatalf("block index version = %v, want 1", version)
-	}
-	var blocks int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from document_blocks where artifact_id = $1`, id).Scan(&blocks); err != nil || blocks == 0 {
-		t.Fatalf("stored blocks = %d, %v, want the document's blocks", blocks, err)
+	return heldDocumentRun{
+		database: database,
+		owner:    store.IssueOwner("CORE-1"),
+		run: func(ctx context.Context) error {
+			indexed, liveAhead, err := service.indexOwedDocument(ctx, owedDocument{id: id, version: 1}, nil)
+			if err == nil && (!indexed || liveAhead) {
+				err = fmt.Errorf("index owed document = indexed %t, live ahead %t; want indexed", indexed, liveAhead)
+			}
+			return err
+		},
+		wrote: func(t *testing.T) bool {
+			t.Helper()
+			var blocks int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from document_blocks where artifact_id = $1`, id).Scan(&blocks); err != nil {
+				t.Fatalf("count the stored blocks: %v", err)
+			}
+			version := blockIndexAt(t, database, id)
+			return version != nil && *version == 1 && blocks > 0
+		},
 	}
 }
 
@@ -161,11 +171,16 @@ func testHeldHistoryCheck(t *testing.T) {
 		replaced bool
 		err      error
 	}
-	got, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldKey(key), func() answer {
+	// This site reads only: its witness is its SELECT of doc_updates under the room's key, in another
+	// virtualtransaction than its waits, and no write of its own (storetest.HeldWaitLock.ReadingOnly).
+	got, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldKey(key).ReadingOnly("docs.historyReplacedUnderLock"), func() answer {
 		replaced, err := service.historyReplacedUnderLock(context.Background(), id, room)
 		return answer{replaced, err}
 	})
 	samples.RequireOutside(t, key.Session)
+	if read := samples.Transactions; read == nil || !strings.Contains(read.ReadQuery, "from doc_updates where artifact_id") {
+		t.Fatalf("the history check's read witness = %+v, want its SELECT of the document's stored bounds", read)
+	}
 	if got.err != nil || got.replaced {
 		t.Fatalf("history check = %+v, want the current stored history", got)
 	}
@@ -208,15 +223,21 @@ func testHeldBlockIDs(t *testing.T) {
 
 // TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions holds the owner a background
 // pass of the serving process takes first - the edit notice sweep's (sendEditNotice), the
-// reference excerpt reconciliation's record (recordReconciledExcerpts) and the decisions step's
-// catch-up of an ask (catchUpAsk) - in another session for HeldWaitSpan once the pass's backend
-// queues behind it. Each pass waits on the hold's statement with no transaction older than
-// HeldWaitTransactionBound, and once the lock is given back writes what it writes.
+// reference excerpt reconciliation's record (recordReconciledExcerpts), the decisions step's
+// catch-up of an ask (catchUpAsk) and its restore of an issue (restoreIssue) - in another session
+// for HeldWaitSpan once the pass's backend queues behind it. Each pass waits on the hold's
+// statement with no transaction older than HeldWaitTransactionBound, and once the lock is given
+// back writes what it writes.
 func TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	t.Run("edit-notices/sendEditNotice", testHeldEditNotice)
 	t.Run("reference-excerpts/recordReconciledExcerpts", testHeldExcerptRecord)
 	t.Run("decisions-step/catchUpAsk", testHeldAskCatchUp)
+	for _, protocol := range heldOwnerProtocols {
+		t.Run("decisions-step/restoreIssue/"+protocol.name, func(t *testing.T) {
+			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldIssueRestore)
+		})
+	}
 }
 
 func testHeldEditNotice(t *testing.T) {
@@ -285,6 +306,36 @@ func testHeldAskCatchUp(t *testing.T) {
 	}
 	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
 		t.Fatalf("the ask's node holds answer_state %q under event %d, want answered under the previous build's ask.answered %d", state, event, answered)
+	}
+}
+
+// readyHeldIssueRestore is an issue whose decisions document the decisions step's third phase
+// restores and retires (RestoreAndConvert, restoreIssue), which takes the issue's owner first.
+func readyHeldIssueRestore(t *testing.T) heldDocumentRun {
+	t.Helper()
+	issue, decisions, _, _ := newConversionIssue(t)
+	step := NewDecisionStep(issue.database, "", nil)
+	step.UseDocuments(issue.service)
+	retired := false
+	return heldDocumentRun{
+		database: issue.database,
+		owner:    store.IssueOwner(issue.key),
+		run: func(ctx context.Context) error {
+			pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
+			switch {
+			case err != nil:
+				return err
+			case len(pass.Failed) > 0:
+				return fmt.Errorf("the restore of %s failed: %w", pass.Failed[0].Issue, pass.Failed[0].Err)
+			case len(pass.Done) != 1 || pass.Done[0].Issue != issue.key:
+				return fmt.Errorf("the restore = %+v, want %s restored", pass, issue.key)
+			case !pass.Done[0].Retired:
+				return fmt.Errorf("the restore of %s retired no decisions document %s: %+v", issue.key, decisions, pass.Done[0])
+			}
+			retired = true
+			return nil
+		},
+		wrote: func(*testing.T) bool { return retired },
 	}
 }
 

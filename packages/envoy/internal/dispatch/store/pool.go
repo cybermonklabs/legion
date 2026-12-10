@@ -55,11 +55,16 @@ var ErrNestedAcquire = errors.New(
 // records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
 // gives it its transaction id; owners is the owners a held transaction's hold took
 // (BeginHolding), which its owner locks are checked against (heldOwners.admit); the release that
-// clears connection clears both.
+// clears connection clears both. busy is the HoldRowsBusy an owner call of the context's own held
+// transaction last answered (lockOwnersAt), which outlives that transaction's end for its caller
+// to read back (BusyOf), and commits counts the transactions the pool opened under the context
+// that have committed (trackedTx.Commit, CommittedSince); the release clears neither.
 type holding struct {
 	connection atomic.Bool
 	wrote      atomic.Bool
 	owners     atomic.Pointer[heldOwners]
+	busy       atomic.Pointer[HoldRowsBusy]
+	commits    atomic.Uint64
 }
 
 type holdingKey struct{}
@@ -1404,7 +1409,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit, tracker: trackerOf(ctx)}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1445,11 +1450,14 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // release absorbs that second call. Either part may be absent: a context the pool does not track
 // has no mark, and one with no step commits as it is. conn is the connection a held transaction
 // runs on (BeginHolding), which it gives back to the pool when it ends, before it clears the mark.
+// tracker, where the pool tracks the context, counts the transaction's commit once it succeeds
+// (CommittedSince).
 type trackedTx struct {
 	pgx.Tx
 	conn         *pgxpool.Conn
 	release      func()
 	beforeCommit BeforeCommit
+	tracker      *holding
 	ended        sync.Once
 }
 
@@ -1461,7 +1469,11 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 			return err
 		}
 	}
-	return t.Tx.Commit(ctx)
+	err := t.Tx.Commit(ctx)
+	if err == nil && t.tracker != nil {
+		t.tracker.commits.Add(1)
+	}
+	return err
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {

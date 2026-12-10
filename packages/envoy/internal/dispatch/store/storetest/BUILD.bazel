@@ -7,6 +7,7 @@ go_library(
         "check_rows.go",
         "clones.go",
         "document_storage.go",
+        "held_vxid.go",
         "holds.go",
         "large_arguments.go",
         "leases.go",

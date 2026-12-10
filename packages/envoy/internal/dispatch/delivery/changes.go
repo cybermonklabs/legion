@@ -105,8 +105,12 @@ const ChangesChannel = "delivery_changes"
 //     store a job of. Each delivery line writes no row but those it locked and those it wrote
 //     since: a row stored naming an old name after its locks stays as it is for the next boot's
 //     pass, so the line never waits on it while it holds the lock.
-//   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
-//     the session groups (writeSessionGroup, after the reads that decide it).
+//   - First, waited for before its transaction begins, after the session groups' lock and the
+//     reads that decide the write (ChangeLogKey, which store.Pool.BeginHolding holds), and taken
+//     again at the transaction's start, queued ahead of its writes (queueLockChanges): every write
+//     of the session groups (writeSessionGroup, DeleteSessionGroup). A group write of the build
+//     before this one takes it inside its transaction in the same place, after the same lock and
+//     reads.
 //   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
 //     before it locks the pending rows it moves.
 //
@@ -120,18 +124,32 @@ const ChangesChannel = "delivery_changes"
 // before taking the change log's lock.
 //
 // A path that takes it last holds it for its last statement and its commit; one that takes it
-// first, for the rest of its transaction, so those transactions are short and do their reads
-// before it.
+// first, from its hold before its transaction begins to the transaction's end, so those
+// transactions are short and do their reads before it.
 //
 // No Legion facts or filings write takes it: their changes wait in the outbox
 // (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
 // a short transaction of its own after they commit.
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
-// queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
-// statements queued after it run under it in the batch's one round trip.
+// ChangeLogKey is the change log's lock as a hold waits for it, outside the transaction it
+// precedes (store.Pool.BeginHolding). Its transaction-level spelling is lockChangesStatement, the
+// lock (6900, 0) the change triggers and the drain take inside their statements, so a write that
+// holds it before it begins and those statements wait for each other.
+func ChangeLogKey() store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the delivery change log",
+		Session: `select pg_advisory_lock(6900, 0)`,
+		Xact:    lockChangesStatement,
+		Unlock:  `select pg_advisory_unlock(6900, 0)`,
+	}
+}
+
+// queueLockChanges queues the change log's lock (ChangeLogKey) into batch, so the statements
+// queued after it run under it in the batch's one round trip.
 func queueLockChanges(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+	key := ChangeLogKey()
+	store.QueueExec(batch, "take the delivery change log's lock", key.Xact, key.Args...)
 }
 
 // drainBatch is the most pending rows one transaction of the drain moves. On the pod it was

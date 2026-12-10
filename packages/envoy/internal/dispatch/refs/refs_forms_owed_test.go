@@ -99,6 +99,11 @@ func (f inFixture) BeginHolding(ctx context.Context, _ pgx.TxOptions, _ ...store
 	return f.Begin(ctx)
 }
 
+// WaitForOwnerRows cannot wait outside the fixture's still-open transaction.
+func (inFixture) WaitForOwnerRows(context.Context, []store.Owner, bool) error {
+	return store.ErrNestedAcquire
+}
+
 // execAll runs each statement with args, as a build's index of a text runs them at the database.
 func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	t.Helper()

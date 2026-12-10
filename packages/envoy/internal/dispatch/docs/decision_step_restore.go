@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -185,15 +187,26 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 // (joinAtOnce), since the restore reads what it wrote earlier in the same transaction: the ask
 // rows it pointed at the spec, the versions it wrote before the events that name them, the nodes
 // it stated. It logs how long the transaction stood open, from its begin to its commit, or to its
-// rollback, which bounds how long it held a transaction id.
+// rollback, which bounds how long it held a transaction id. It holds the issue's owner and the
+// live writes of the issue's documents before it begins (beginRestore), so it waits for no writer
+// of the issue and no room inside it.
 //
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
-	began := time.Now()
-	tx, err := s.database.Pool.Begin(ctx)
+	return store.RetryHeld(ctx, s.database.Pool, func() (DecisionIssue, error) {
+		return s.restoreIssueOnce(ctx, issue, work, convert, dryRun)
+	})
+}
+
+// restoreIssueOnce owns one restore transaction and every reservation it acquires. Its defers
+// release all of them before RetryHeld waits for a legacy owner row and starts a fresh attempt.
+func (s *DecisionStep) restoreIssueOnce(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+	tx, reserved, err := s.beginRestore(ctx, issue)
 	if err != nil {
 		return DecisionIssue{Issue: issue}, fmt.Errorf("begin the restore of %s: %w", issue, err)
 	}
+	began := time.Now()
+	defer reserved.Release()
 	defer tx.Rollback(context.Background())
 	if other, err := s.anotherBuildLive(ctx, tx); err != nil || other {
 		if err == nil {
@@ -201,7 +214,7 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 		}
 		return DecisionIssue{Issue: issue}, err
 	}
-	joined, ledger := s.documents.joinAtOnce(ctx, tx)
+	joined, ledger := s.documents.joinAtOnce(reserved.Context(ctx), tx)
 	defer ledger.Discard()
 	result, err := s.documents.restoreIssueDecisions(joined, tx, issue, work, convert)
 	if err == nil && !dryRun {
@@ -216,6 +229,90 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 	s.log().Info("dispatch: decisions step ended the transaction of an issue's restore",
 		"issue", issue, "held", time.Since(began), "committed", err == nil && !dryRun, "dry_run", dryRun)
 	return result, err
+}
+
+// restoreHoldAttempts is how many times beginRestore reads and takes its hold before it answers
+// the last attempt's store.ErrHoldStale.
+//
+// kept for one release: decisions-step
+const restoreHoldAttempts = 3
+
+// beginRestore begins the transaction of issue's restore holding, before it begins, the locks the
+// restore takes first: the issue's owner, which the spec's owner lock is (restoreIssueDecisions,
+// lockArtifactOwner), and then the live write of each document the restore can write or read -
+// the flush of the other processes' rooms of it, its writer slot and its room's lock
+// (LiveWriteReservations) - in the order it writes them (restoreDocuments). The documents are read
+// on the pool and again on the held connection once the owner is held: every write that creates,
+// retires or removes a document of the issue holds its owner, so the second read is the one the
+// restore's own reads under the lock make, and a list that moved since the first answers
+// store.ErrHoldStale, upon which the hold is read and taken again, at most restoreHoldAttempts
+// times in all. A transaction that reads a document of the issue before it writes it finds the
+// document's room held too: every room of the issue is held once the owner is, and no writer that
+// takes two rooms of one issue takes them without its owner, so no order among them closes a
+// cycle. A document whose room is reloading or failed, or which the service is shutting down,
+// refuses the hold (LiveWriteReservations.Steps), and the pass leaves the issue for its next one.
+//
+// kept for one release: decisions-step
+func (s *DecisionStep) beginRestore(ctx context.Context, issue string) (pgx.Tx, *LiveWriteReservations, error) {
+	for attempt := 1; ; attempt++ {
+		documents, err := restoreDocuments(ctx, s.database.Pool, issue)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the documents of %s before its restore: %w", issue, err)
+		}
+		reserved := s.documents.ReserveLiveWrites(documents)
+		steps := append([]store.HoldStep{store.HoldOwners(store.IssueOwner(issue)).Then(func(ctx context.Context, q store.Queryer) error {
+			held, err := restoreDocuments(ctx, q, issue)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(held, documents) {
+				return fmt.Errorf("%w: the documents of %s are %v, and were %v", store.ErrHoldStale, issue, held, documents)
+			}
+			return nil
+		})}, reserved.Steps()...)
+		tx, err := s.database.Pool.BeginHolding(ctx, pgx.TxOptions{}, steps...)
+		if err == nil {
+			return tx, reserved, nil
+		}
+		reserved.Release()
+		if attempt == restoreHoldAttempts || !errors.Is(err, store.ErrHoldStale) {
+			return nil, nil, err
+		}
+	}
+}
+
+// restoreDocuments is the documents issue's restore can write, read on q in the order it writes
+// them: the issue's decisions document, a retired one a rollback edit owes again among them
+// (refs.DecisionsDocumentOf), then its spec, then every other document of the issue that is not
+// retired, in id order (IssueDocuments), the order writePresentDocuments writes them in.
+//
+// kept for one release: decisions-step
+func restoreDocuments(ctx context.Context, q store.Queryer, issue string) ([]string, error) {
+	var documents []string
+	for _, read := range []string{
+		`select a.id::text ` + refs.DecisionsDocumentOf("$1", false),
+		`select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary and a.kind = 'doc'
+		   and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`,
+	} {
+		var document string
+		switch err := q.QueryRow(ctx, read, issue).Scan(&document); {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return nil, err
+		default:
+			documents = append(documents, document)
+		}
+	}
+	others, err := IssueDocuments(ctx, q, issue)
+	if err != nil {
+		return nil, err
+	}
+	for _, document := range others {
+		if !slices.Contains(documents, document) {
+			documents = append(documents, document)
+		}
+	}
+	return documents, nil
 }
 
 // rewriteGatedSteps takes `decisions` out of each project's list of gated steps that holds it,

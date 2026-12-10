@@ -81,34 +81,44 @@ func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, ca
 // LockCommentOwners takes the owner lock of every comment of ids (store.LockOwners): its issue's,
 // or the document's that owns a comment on a document no issue owns, the lock every writer of a
 // comments row takes before it reads what it writes. A comment's owner never moves, so the owners
-// are read plainly first and the rows a writer goes on to write are read again under the locks.
-// A comment no row holds names no owner.
+// are read plainly first (CommentOwners) and the rows a writer goes on to write are read again
+// under the locks. A comment no row holds names no owner.
 func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
-	if len(ids) == 0 {
-		return nil
+	owners, err := CommentOwners(ctx, tx, ids)
+	if err != nil {
+		return err
 	}
-	rows, err := tx.Query(ctx, `
+	return store.LockOwners(ctx, tx, owners...)
+}
+
+// CommentOwners is the owner of every comment of ids that a row holds, each once, read plainly on
+// q: what LockCommentOwners locks, and what a transaction that takes those locks first holds
+// before it begins (store.HoldOwners).
+func CommentOwners(ctx context.Context, q store.Queryer, ids []string) ([]store.Owner, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
 		select distinct issue_key, artifact_id::text from comments where id = any($1::uuid[])
 	`, ids)
 	if err != nil {
-		return fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
+		return nil, fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
 	}
+	defer rows.Close()
 	var owners []store.Owner
 	for rows.Next() {
 		var issueKey, artifactID *string
 		if err := rows.Scan(&issueKey, &artifactID); err != nil {
-			rows.Close()
-			return fmt.Errorf("read the owner of a comment: %w", err)
+			return nil, fmt.Errorf("read the owner of a comment: %w", err)
 		}
 		if owner := store.OwnerOf(issueKey, artifactID); owner != nil {
 			owners = append(owners, *owner)
 		}
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
+		return nil, fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
 	}
-	return store.LockOwners(ctx, tx, owners...)
+	return owners, nil
 }
 
 // scanCommentRows reads every row of rows, a read of commentRow's columns in its order, and

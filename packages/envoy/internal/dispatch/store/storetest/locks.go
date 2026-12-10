@@ -295,10 +295,85 @@ const (
 )
 
 // HeldWaitLock is the exact lock a held wait's transaction takes. Take runs on the holder's
-// own connection; Statement is the hold's session-level spelling, checked while it waits.
+// own connection; Statement is the hold's session-level spelling, checked while it waits. Writes,
+// where set (Writing), is the one table whose writes the write witness holds back, for a
+// transaction that writes other tables before it takes the held key; empty, it holds back every
+// table's. ReadSite and Reads, where set (ReadingOnly), make the witness a read witness of that
+// named call's protected SELECT of that table, for the calls readWitnessSites names alone. Refused
+// (Refusing) says the call is refused under the lock and writes nothing, which the write witness
+// then holds it to; such a run proves no identity. UnderKey, where set (Under), is the advisory
+// key a protected write's transaction holds, for a wait on a lock no protected write holds, such
+// as a row's.
 type HeldWaitLock struct {
 	Take      func(context.Context, pgx.Tx) error
 	Statement string
+	Writes    string
+	ReadSite  string
+	Reads     string
+	Refused   bool
+	UnderKey  string
+}
+
+// Under is l with the write witness binding a protected write to key, an advisory key in
+// pg_locks' classid/objid/objsubid form (OwnerWitnessKey), rather than to the key the waiter waited
+// on: for a wait on a row, whose holder's transactionid no write holds, under the owner lock the
+// write's transaction holds.
+func (l HeldWaitLock) Under(key string) HeldWaitLock {
+	l.UnderKey = key
+	return l
+}
+
+// Writing is l with the write witness holding back the writes of table alone: a table the
+// protected transaction writes once it holds the key, where it writes or prepares a write of
+// another before (a batch's prepared insert takes ROW EXCLUSIVE when it is parsed), such as a
+// table a trigger of the protected statement writes.
+func (l HeldWaitLock) Writing(table string) HeldWaitLock {
+	l.Writes = table
+	return l
+}
+
+// readWitnessSite is a call that may prove its wait by a protected read (ReadingOnly): the table
+// its protected SELECT reads under the lock it waited for, and whether the call writes after its
+// reading transaction has ended, in a transaction of its own that is no witness of the wait.
+type readWitnessSite struct {
+	table       string
+	writesLater bool
+}
+
+// readWitnessSites are the only calls that may prove their wait by a protected read, by name:
+// docs.historyReplacedUnderLock (Verification v10), which reads doc_updates and writes nothing, and
+// the two the architect added (dispatch://LINUX-2878/comment/fdf8e945-6693-4dd0-b3f3-c8923984ab08,
+// for Verification v11): api.respondWithExistingExternalIssue, which reads issues under the issue's
+// owner, commits, and only then records its related check (relatedCheckNotRun), and
+// api.planParentStatusFixUnderLocks, which reads issues under the issues' owners and rolls back.
+var readWitnessSites = map[string]readWitnessSite{
+	"docs.historyReplacedUnderLock":        {table: "doc_updates"},
+	"api.respondWithExistingExternalIssue": {table: "issues", writesLater: true},
+	"api.planParentStatusFixUnderLocks":    {table: "issues"},
+}
+
+// ReadingOnly is l for site, one of the calls readWitnessSites names, which proves its wait by its
+// protected read: the call reads that site's table under the lock it waited for and writes nothing
+// in that reading transaction. The witness holds back every read of the table as well as every
+// write, records the waiting backend's own SELECT of it with its virtualtransaction and its
+// statement, follows that transaction until its commit or rollback ends it, and requires no write
+// of the backend's in it, and none at all unless the site writes later. Its proof is
+// LockTransactions.SeparateRead (SharedRead for a build that reads in the transaction it waited
+// in); Separate and Shared, the write proofs, refuse it. Any other site fails the test.
+func (l HeldWaitLock) ReadingOnly(site string) HeldWaitLock {
+	l.ReadSite = site
+	l.Reads = readWitnessSites[site].table
+	return l
+}
+
+// Refusing is l for a call that waits for the lock and then refuses, writing nothing: the write
+// witness holds every write back and requires that the waiting backend made none before the call
+// answered (LockTransactions.WroteNothing). It proves the wait's age and hold statement and the
+// refusal's empty write, never a virtualtransaction identity: Separate refuses it. The identity of
+// the same wait is a successful call's to prove.
+func (l HeldWaitLock) Refusing() HeldWaitLock {
+	l.Refused = true
+	return l
 }
 
 // HeldOwner excludes both exclusive and shared owner holders through store.LockOwner itself.
@@ -323,11 +398,15 @@ func HeldKey(key store.AdvisoryKey) HeldWaitLock {
 
 // HeldWaitSamples records every sampled transaction of one waiter, not just those with an xid.
 // A transaction-level advisory lock assigns no xid, so checking backend_xid alone cannot tell
-// a pre-BEGIN hold from an old transaction waiting inside BEGIN.
+// a pre-BEGIN hold from an old transaction waiting inside BEGIN. Transactions is what the held
+// call's write witness saw (HoldPastTries, HoldPastTriesNamed): the virtualtransactions the waiter
+// waited in and the one its first write after the release ran in, or, for the read witness, the
+// one its protected SELECT ran in. SampleHeldWait alone sets none.
 type HeldWaitSamples struct {
 	Longest          time.Duration
 	Samples, Waiting int
 	Span             time.Duration
+	Transactions     *LockTransactions
 	statements       map[string]bool
 	err              error
 }
@@ -335,8 +414,12 @@ type HeldWaitSamples struct {
 // Check reports an old transaction, a missing wait, or a wait on the wrong statement. The bound
 // is SessionLockTry + 250 ms: a healthy hold ends each implicit transaction within its 2 s lock
 // try; the margin allows the server and sampler to run around that boundary. An in-BEGIN wait
-// instead grows for the holder's whole lifetime. Check returns its error so a negative control
-// can require that the same check rejects such a waiter.
+// instead grows for the holder's whole lifetime. Where the samples carry a write witness
+// (Transactions), it also reports a write that ran in one of the virtualtransactions the waiter
+// waited in, or a witness that saw no wait or no write (LockTransactions.Separate); for the read
+// witness (HeldWaitLock.ReadingOnly) a read in one of them, a missing read or any write
+// (SeparateRead); and for a refused call (HeldWaitLock.Refusing) any write (WroteNothing). Check
+// returns its error so a negative control can require that the same check rejects such a waiter.
 func (s HeldWaitSamples) Check(statement string) error {
 	if s.err != nil {
 		return s.err
@@ -354,13 +437,30 @@ func (s HeldWaitSamples) Check(statement string) error {
 			}
 		}
 	}
+	switch {
+	case s.Transactions == nil:
+	case s.Transactions.Reads != "":
+		return s.Transactions.SeparateRead()
+	case s.Transactions.Refused:
+		return s.Transactions.WroteNothing()
+	default:
+		return s.Transactions.Separate()
+	}
 	return nil
 }
 
-// RequireOutside logs the observed maximum and requires Check to accept the waiter.
+// RequireOutside logs the observed maximum and requires Check to accept the waiter. A run of a call
+// annotated as refused (HeldWaitLock.Refusing) logs that it proves no identity: only the age, the
+// hold statement and that the waiting backend wrote nothing.
 func (s HeldWaitSamples) RequireOutside(t testing.TB, statement string) {
 	t.Helper()
 	t.Logf("held waiter for %v; max waiter transaction age %v; %d samples, %d waiting", s.Span, s.Longest, s.Samples, s.Waiting)
+	if s.Transactions != nil {
+		t.Logf("%s", s.Transactions)
+		if s.Transactions.Refused {
+			t.Logf("NO v8 IDENTITY PROVEN for backend %d: it is annotated as refused under its lock (HeldWaitLock.Refusing); this run proves its age, its hold statement and that it wrote nothing", s.Transactions.PID)
+		}
+	}
 	if err := s.Check(statement); err != nil {
 		t.Error(err)
 	}
@@ -380,7 +480,9 @@ func heldWaitConnection(t testing.TB, database *store.Store) *pgx.Conn {
 
 // SampleHeldWait samples pid every 50 ms on a separate autocommit connection, so every
 // pg_stat_activity reading is fresh even while the holder keeps its transaction open.
-// Every transaction age is checked, not just ages while a particular statement is running.
+// Every transaction age is checked, not just ages while a particular statement is running, and a
+// sample counts as waiting, with its statement, where pid waits for a lock of any kind: an advisory
+// key, a table, or a row.
 func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() HeldWaitSamples {
 	t.Helper()
 	conn := heldWaitConnection(t, database)
@@ -395,7 +497,7 @@ func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() Held
 			var age *time.Duration
 			var waiting bool
 			err := conn.QueryRow(context.Background(), `
-				select query, clock_timestamp() - xact_start, `+lockwaittest.WaitingOn("advisory")+`
+				select query, clock_timestamp() - xact_start, `+lockwaittest.Waiting+`
 				from pg_stat_activity where datname = current_database() and pid = $1`, pid).Scan(&query, &age, &waiting)
 			if err != nil && samples.err == nil {
 				samples.err = fmt.Errorf("sample waiter %d: %w", pid, err)
@@ -430,10 +532,26 @@ func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() Held
 // sampling that backend. It then releases the holder and returns call's answer for the caller
 // to require success and read back the write. A zero pid discovers the only queued backend;
 // that form is for isolated direct-call fixtures with no background writer of the held key.
+//
+// A write witness (held_vxid.go) samples pg_locks from before the holder takes the lock until
+// call answers. Once the span has passed, HoldPastTries waits for the waiter to queue again - the
+// same backend, or the one backend queued then where the call's pool moved it - holds every write
+// back and releases the lock, so that backend's first write after the release, the one the lock
+// protects, is sampled with its virtualtransaction however brief it is; the samples carry what the
+// witness saw (HeldWaitSamples.Transactions), which Check requires to show the wait and that write
+// in different virtualtransactions.
 func HoldPastTries[T any](t testing.TB, database *store.Store, pid uint32, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
+	t.Helper()
+	return HoldPastTriesFor(t, database, pid, HeldWaitSpan, lock, call)
+}
+
+// HoldPastTriesFor is HoldPastTries holding the lock for span rather than HeldWaitSpan, for a call
+// whose own deadline ends its wait sooner, which a hold of span stays inside.
+func HoldPastTriesFor[T any](t testing.TB, database *store.Store, pid uint32, span time.Duration, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
 	t.Helper()
 	ctx := context.Background()
 	conn := heldWaitConnection(t, database)
+	witness := startWriteWitness(t, database, conn.PgConn().PID())
 	holder, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the held-wait holder: %v", err)
@@ -445,30 +563,13 @@ func HoldPastTries[T any](t testing.TB, database *store.Store, pid uint32, lock 
 	answered := make(chan T, 1)
 	go func() { answered <- call() }()
 	if pid == 0 {
-		pid = testwait.Until(t, "the direct call's sole backend to queue behind the held lock", func() (uint32, bool) {
-			select {
-			case answer := <-answered:
-				t.Fatalf("the call answered %+v before it queued behind the held lock", answer)
-			default:
-			}
-			var pids []uint32
-			if err := holder.QueryRow(ctx, waitingBehindHolder+`select coalesce(array_agg(pid), '{}') from waiting`).Scan(&pids); err != nil {
-				t.Fatal(err)
-			}
-			if len(pids) > 1 {
-				t.Fatalf("the direct-call fixture has several queued backends %v; give the call its own pid", pids)
-			}
-			if len(pids) == 1 {
-				return pids[0], true
-			}
-			return 0, false
-		})
+		pid = soleQueued(t, holder, answered)
 	} else if answer, early := WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("the call answered %+v before backend %d queued behind the held lock", answer, pid)
 	}
 	t.Logf("backend %d queued behind holder %d; want hold statement %q", pid, conn.PgConn().PID(), lock.Statement)
 	stop := SampleHeldWait(t, database, pid)
-	timer := time.NewTimer(HeldWaitSpan)
+	timer := time.NewTimer(span)
 	defer timer.Stop()
 	select {
 	case answer := <-answered:
@@ -477,8 +578,49 @@ func HoldPastTries[T any](t testing.TB, database *store.Store, pid uint32, lock 
 	case <-timer.C:
 	}
 	samples := stop()
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the held-wait lock: %v", err)
-	}
-	return testwait.Receive(t, "the held call to answer after its lock was released", answered), samples
+	queued := testwait.Until(t, fmt.Sprintf("backend %d, or the one backend queued now, to queue behind the held lock again and a sample of pg_locks to see it wait", pid), func() (uint32, bool) {
+		select {
+		case answer := <-answered:
+			t.Fatalf("the call answered %+v while its lock was held (%+v)", answer, samples)
+		default:
+		}
+		var pids []uint32
+		if err := holder.QueryRow(ctx, waitingBehindHolder+`select coalesce(array_agg(pid), '{}') from waiting`).Scan(&pids); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case slices.Contains(pids, pid) && witness.sawWaiting(pid):
+			return pid, true
+		case len(pids) == 1 && witness.sawWaiting(pids[0]):
+			return pids[0], true
+		}
+		return 0, false
+	})
+	answer, seen := releaseWitnessed(t, witness, rollingBack(t, holder), lock, queued, answered)
+	samples.Transactions = seen
+	return answer, samples
+}
+
+// soleQueued waits for the one backend queued behind holder and answers it; a call that answers
+// first, or a second queued backend, fails the test.
+func soleQueued[T any](t testing.TB, holder pgx.Tx, answered <-chan T) uint32 {
+	t.Helper()
+	return testwait.Until(t, "the direct call's sole backend to queue behind the held lock", func() (uint32, bool) {
+		select {
+		case answer := <-answered:
+			t.Fatalf("the call answered %+v before it queued behind the held lock", answer)
+		default:
+		}
+		var pids []uint32
+		if err := holder.QueryRow(context.Background(), waitingBehindHolder+`select coalesce(array_agg(pid), '{}') from waiting`).Scan(&pids); err != nil {
+			t.Fatal(err)
+		}
+		if len(pids) > 1 {
+			t.Fatalf("the direct-call fixture has several queued backends %v; give the call its own pid", pids)
+		}
+		if len(pids) == 1 {
+			return pids[0], true
+		}
+		return 0, false
+	})
 }

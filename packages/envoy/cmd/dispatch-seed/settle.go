@@ -74,6 +74,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.checkNoOwedWindows(ctx); err != nil {
 		return err
 	}
+	if err := checkSeededHistories(ctx, r.database, r.plan.documentIDs()); err != nil {
+		return err
+	}
 	// kept for one release: decisions-step
 	if err := r.checkNoAsksOwed(ctx); err != nil {
 		return err
@@ -117,6 +120,58 @@ func (r *seedRun) seededIssueKeys() []string {
 		keys[index] = issue.Key
 	}
 	return keys
+}
+
+// documentIDs is the id of every document of the plan, in plan order: the documents a seed of the
+// plan writes, each with its history (writeDocument).
+func (p *seedPlan) documentIDs() []string {
+	ids := make([]string, len(p.documents))
+	for index, document := range p.documents {
+		ids[index] = document.ID
+	}
+	return ids
+}
+
+// documentHistoryDrift counts, over the documents $1 names, each way a document differs from the
+// history the seed writes (writeDocument): the documents whose doc_updates rows are not one row, a
+// content change at documentHistoryVersion; those whose latest version records another
+// doc_update_version than that one, or an older version any but 0, or that hold no version; and
+// those a server would owe work on, or load from anything but that row: a pending settlement, a
+// compaction, a checkpoint or a snapshot.
+const documentHistoryDrift = `
+	with documents as (select unnest($1::uuid[]) as id)
+	select
+	  (select count(*) from documents d
+	    where (select count(*) from doc_updates u where u.artifact_id = d.id) <> 1
+	       or not exists (select 1 from doc_updates u
+	                       where u.artifact_id = d.id and u.version = $2::bigint and u.content_changed)),
+	  (select count(*) from documents d
+	    where not exists (select 1 from artifact_versions v where v.artifact_id = d.id)
+	       or exists (select 1 from artifact_versions v
+	                   where v.artifact_id = d.id
+	                     and v.doc_update_version <> case
+	                           when v.number = (select max(m.number) from artifact_versions m where m.artifact_id = d.id)
+	                           then $2::bigint else 0 end)),
+	  (select count(*) from documents d
+	    where exists (select 1 from doc_settlements_pending p where p.artifact_id = d.id)
+	       or exists (select 1 from doc_compaction_owed o where o.artifact_id = d.id)
+	       or exists (select 1 from doc_checkpoints c where c.artifact_id = d.id)
+	       or exists (select 1 from doc_snapshots s where s.artifact_id = d.id))`
+
+// checkSeededHistories proves that each document ids names holds the history the seed writes
+// (documentHistoryDrift): one stored update, which its latest version records, and nothing a
+// server would settle, compact or load besides it. A room loads such a document from that update
+// alone, and a server owes it nothing.
+func checkSeededHistories(ctx context.Context, database *store.Store, ids []string) error {
+	var updates, cursors, owed int
+	if err := database.Pool.QueryRow(ctx, documentHistoryDrift, ids, documentHistoryVersion).Scan(&updates, &cursors, &owed); err != nil {
+		return fmt.Errorf("count the documents whose history is not the seed's: %w", err)
+	}
+	if updates|cursors|owed != 0 {
+		return fmt.Errorf("of %d documents, %d hold other doc_updates rows than the one update the seed writes, %d record another doc_update_version than that update's on their latest version or one on an older version, and %d hold a pending settlement, a compaction, a checkpoint or a snapshot",
+			len(ids), updates, cursors, owed)
+	}
+	return nil
 }
 
 // settleOwedIssueTexts writes each seeded issue's embedding text to its embeddings row where its

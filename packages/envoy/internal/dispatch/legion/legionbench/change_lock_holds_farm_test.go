@@ -331,16 +331,8 @@ func planFarmDrive(ctx context.Context, r *farmReport, pool *store.Pool, o farmO
 	deletes := int(math.Ceil(plan.groupsPerSecond*planned.Seconds()/farmDeleteEvery)) + 10
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 36)
 	for index := range deletes {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		group, err := delivery.CreateSessionGroup(ctx, tx, fmt.Sprintf("Bench crew %s %s %d", o.arm, stamp, index),
+		group, err := delivery.CreateSessionGroup(ctx, pool, fmt.Sprintf("Bench crew %s %s %d", o.arm, stamp, index),
 			[]string{fmt.Sprintf("bench-%s-%s-%d", o.arm, stamp, index)}, actor)
-		if err == nil {
-			err = tx.Commit(ctx)
-		}
-		_ = tx.Rollback(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("create session group %d: %w", index, err)
 		}
@@ -520,8 +512,10 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 }
 
 // driveGroups writes a session group each 1/groupsPerSecond seconds from the plan's start until ctx
-// ends, one after another as the route's transactions take the session groups' lock: a rename, and
-// in place of every fifth a delete of the oldest group left.
+// ends, one after another through the writes the routes make (delivery.UpdateSessionGroup,
+// delivery.DeleteSessionGroup), which wait for the session groups' lock and then the change log's
+// before their transactions begin: a rename, and in place of every fifth a delete of the oldest
+// group left.
 func (p *farmPlan) driveGroups(ctx context.Context, r *farmReport, writer *farmWriter) {
 	interval := time.Duration(float64(time.Second) / p.groupsPerSecond)
 	for index := 0; ; index++ {
@@ -535,28 +529,19 @@ func (p *farmPlan) driveGroups(ctx context.Context, r *farmReport, writer *farmW
 			r.fail("no session group is left to write")
 			return
 		}
-		write := func(tx pgx.Tx) error {
-			if index%farmDeleteEvery == farmDeleteEvery-1 {
-				id := p.groups[0]
-				p.groups = p.groups[1:]
-				return delivery.DeleteSessionGroup(ctx, tx, id)
-			}
+		var err error
+		if index%farmDeleteEvery == farmDeleteEvery-1 {
+			id := p.groups[0]
+			p.groups = p.groups[1:]
+			err = delivery.DeleteSessionGroup(ctx, writer.pool, id)
+		} else {
 			id := p.groups[index%len(p.groups)]
 			name := "Bench crew " + id
 			if p.renamed[id] {
 				name += " renamed"
 			}
 			p.renamed[id] = !p.renamed[id]
-			_, err := delivery.UpdateSessionGroup(ctx, tx, id, delivery.SessionGroupUpdate{Name: &name}, actor)
-			return err
-		}
-		tx, err := writer.pool.Begin(ctx)
-		if err == nil {
-			err = write(tx)
-			if err == nil {
-				err = tx.Commit(ctx)
-			}
-			_ = tx.Rollback(ctx)
+			_, err = delivery.UpdateSessionGroup(ctx, writer.pool, id, delivery.SessionGroupUpdate{Name: &name}, actor)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

@@ -112,6 +112,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
+	t.Run("all document histories load and the unfiltered block-id backfill changes nothing", func(t *testing.T) {
+		assertSeededDocumentsLoadAndNeedNoBlockIDs(t, first)
+	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first, staleExcerptCounts)
 	})
@@ -873,7 +876,8 @@ var checksums = []struct {
 	{"components", `project_key, id, title, prose, parent, snapshot_id, source_id`},
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
-	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text)`},
+	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text), doc_update_version`},
+	{"doc_updates", `artifact_id::text, version, md5(update), content_changed, created_at`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
 	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},

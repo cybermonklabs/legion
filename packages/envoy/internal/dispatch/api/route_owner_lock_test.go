@@ -88,6 +88,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project proven sessions on route", route: "PUT /api/v1/projects/{key}/proven-sessions (putProjectProvenSessions)", ready: readyProjectProvenSessionsOn},
 	{name: "the project proven sessions off route", route: "DELETE /api/v1/projects/{key}/proven-sessions (deleteProjectProvenSessions)", ready: readyProjectProvenSessionsOff},
 	{name: "the project default repository route", route: "PUT /api/v1/projects/{key}/default-repository (putProjectDefaultRepository)", ready: readyProjectDefaultRepository},
+	{name: "the v2 project patch route", route: "PATCH /api/v2/projects/{key} (patchProjectV2)", ready: readyProjectPatchV2},
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id} (changeAskFollower)", ready: readyAskFollow},
 }
@@ -731,6 +732,29 @@ func readyProjectDefaultRepository(t *testing.T, base routeFixture) lockedItemWr
 			}
 			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK"); set != 1 {
 				t.Fatal("the project names no default repository after the route answered 200")
+			}
+		})
+	write.owner = store.ProjectOwner("LOCK")
+	return write
+}
+
+// readyProjectPatchV2 drives PATCH /api/v2/projects/{key} naming the default repository, whose
+// write takes the project's owner lock first (patchProjectV2, writeProjectDefaultRepository).
+func readyProjectPatchV2(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Project patch")
+	write := fixture.routeWrite(t, "the project's default repository",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/LOCK",
+				map[string]any{"default_repository": "acme/widgets"}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("patch the project once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK"); set != 1 {
+				t.Fatal("the project names no default repository after the patch answered 200")
 			}
 		})
 	write.owner = store.ProjectOwner("LOCK")

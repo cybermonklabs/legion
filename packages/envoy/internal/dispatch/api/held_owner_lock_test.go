@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -44,15 +45,25 @@ func connectHeldOwnerTest(t *testing.T, database *store.Store) *pgx.Conn {
 }
 
 // queueOwnerHolders takes owner's lock (store.LockOwner) in three transactions of their own, each
-// kept for heldOwnerHolderSpan once granted, the second and third queued behind the first, and
-// answers once both are queued.
-func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) {
+// kept for heldOwnerHolderSpan once granted, the second and third queued behind the first.
+// Its witness starts before the first holder acquires anything. The last holder also waits for
+// release, so the caller can hold back the protected write before the queue lets it through.
+func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) (*storetest.WriteWitness, func()) {
 	t.Helper()
 	ctx := context.Background()
 	watch := connectHeldOwnerTest(t, database)
+	var holders [3]*pgx.Conn
+	var pids []uint32
+	for index := range holders {
+		holders[index] = connectHeldOwnerTest(t, database)
+		pids = append(pids, holders[index].PgConn().PID())
+	}
+	witness := storetest.StartWriteWitness(t, database, pids...)
+	letLastGo := make(chan struct{})
+	release := sync.OnceFunc(func() { close(letLastGo) })
 	var group sync.WaitGroup
-	for index := range 3 {
-		conn := connectHeldOwnerTest(t, database)
+	testcleanup.Add(t, func() { release(); group.Wait() })
+	for index, conn := range holders {
 		granted := make(chan error, 1)
 		group.Go(func() {
 			tx, err := conn.Begin(ctx)
@@ -67,6 +78,9 @@ func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) {
 			}
 			granted <- nil
 			time.Sleep(heldOwnerHolderSpan)
+			if index == len(holders)-1 {
+				testwait.Receive(t, "the queue's write witness to be ready", letLastGo)
+			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Errorf("commit owner holder %d: %v", index+1, err)
 			}
@@ -88,7 +102,7 @@ func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) {
 			return waits, waits
 		})
 	}
-	testcleanup.Add(t, func() { group.Wait() })
+	return witness, release
 }
 
 // backendTransactions is what sampleBackendTransactions saw of one backend: the longest a try of a
@@ -147,17 +161,41 @@ func TestACommentBehindQueuedOwnerHoldersWaitsOutsideItsTransaction(t *testing.T
 	issue := createInteractionIssue(t, handler, "HOLD", "Held comment", "Spec")
 	commentHandler, pid := oneConnectionHandler(t, deps)
 
-	queueOwnerHolders(t, database, store.IssueOwner(issue.Key))
 	stop := sampleBackendTransactions(t, database, pid)
+	owner := store.IssueOwner(issue.Key)
+	witness, release := queueOwnerHolders(t, database, owner)
 	started := time.Now()
-	response := dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-		map[string]any{"body": "Behind the queue."}, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": "Behind the queue."}, "alice")
+	}()
+	testwait.Until(t, "the comment's own waiting request to be sampled", func() (bool, bool) {
+		select {
+		case answer := <-answered:
+			t.Fatalf("the comment answered status=%d body=%s before its waiting request was sampled", answer.Code, answer.Body.String())
+		default:
+		}
+		seen := witness.SawWaiting(pid)
+		return seen, seen
+	})
+	response, identity := storetest.WitnessRelease(t, witness,
+		storetest.HeldOwner(owner, store.OwnerHoldStatement).Writing("comments"), pid, release, answered)
 	waited := time.Since(started)
 	samples := stop()
 	if response.Code != http.StatusCreated {
 		t.Fatalf("the comment behind the queue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	t.Logf("waited %v; longest try open %v; longest transaction open %v", waited, samples.longestTry, samples.longestTransaction)
+	identity.RequireSeparate(t)
+	commentID := decodeBody[mentionedCommentRead](t, response).ID
+	var body string
+	if err := database.Pool.QueryRow(context.Background(), `select body from comments where id = $1`, commentID).Scan(&body); err != nil {
+		t.Fatalf("read back the comment behind the queue: %v", err)
+	}
+	if body != "Behind the queue." {
+		t.Errorf("the committed comment reads %q, want Behind the queue.", body)
+	}
 	if waited < 2*heldOwnerHolderSpan {
 		t.Errorf("the comment waited %v, want at least %v behind the queue", waited, 2*heldOwnerHolderSpan)
 	}

@@ -57,19 +57,14 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 		writeError(w, r, apicode.SessionGroupInput, "sessions must name at least one session")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	group, err := delivery.CreateSessionGroup(r.Context(), tx, name, sessions, actor)
+	group, err := delivery.CreateSessionGroup(r.Context(), pool, name, sessions, actor)
 	if err != nil {
 		s.writeSessionGroupError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, group)
@@ -121,19 +116,14 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	if update.Remove, ok = sessionGroupSessions(w, r, "remove", input.Remove); !ok {
 		return
 	}
-	tx, err := s.begin(r.Context())
+	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	group, err := delivery.UpdateSessionGroup(r.Context(), tx, id, update, actor)
+	group, err := delivery.UpdateSessionGroup(r.Context(), pool, id, update, actor)
 	if err != nil {
 		s.writeSessionGroupError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, group)
@@ -159,18 +149,13 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	tx, err := s.begin(r.Context())
+	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	if err := delivery.DeleteSessionGroup(r.Context(), tx, id); err != nil {
+	if err := delivery.DeleteSessionGroup(r.Context(), pool, id); err != nil {
 		s.writeSessionGroupError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -35,9 +35,10 @@ const projectOwnerUsage = "project-owner: give a project to another owner with `
 
 // giveProject runs `envoy-dispatch project-owner <KEY> <email>`: it gives project KEY to the full
 // member email names, at any time and whoever owned it before, in one transaction that appends
-// project.access_changed as projectOwnerActor when the owner changes (access.SetOwner); giving the
-// project to its current owner writes nothing. It is how an operator gives an owner to a project
-// the boot names as having none (store.EnsureProjectOwners), beside
+// project.access_changed as projectOwnerActor when the owner changes (access.TransferProject, which
+// waits for the project's lock and the sessions of the person it takes the project from outside
+// that transaction); giving the project to its current owner writes nothing. It is how an operator
+// gives an owner to a project the boot names as having none (store.EnsureProjectOwners), beside
 // DISPATCH_PROJECT_OWNER_FALLBACK. It exits 0 once the change commits or when there is nothing to
 // change, 2 for wrong arguments, a key no project holds, or an email that is not a full member's,
 // writing nothing, and 1 when the database cannot be opened or written.
@@ -53,23 +54,13 @@ func giveProject(ctx context.Context, args []string, databaseURL string, stdout,
 	}
 	defer database.Pool.Close()
 	ctx = store.WithTransactionTracking(ctx)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "project-owner: begin: %v\n", err)
-		return 1
-	}
-	defer tx.Rollback(ctx)
-	given, event, err := access.SetOwner(ctx, tx, events.NewBroker(), key, owner, projectOwnerActor)
+	given, event, err := access.TransferProject(ctx, database.Pool, events.NewBroker(), key, owner, projectOwnerActor)
 	if errors.Is(err, access.ErrProjectNotFound) || errors.Is(err, access.ErrOwnerNotAllowed) {
 		fmt.Fprintf(stderr, "project-owner: %v\n", err)
 		return 2
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "project-owner: %v\n", err)
-		return 1
-	}
-	if err := tx.Commit(ctx); err != nil {
-		fmt.Fprintf(stderr, "project-owner: commit: %v\n", err)
 		return 1
 	}
 	if event.ID == 0 {

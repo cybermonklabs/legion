@@ -79,6 +79,9 @@ type lockedItemWrite struct {
 	// wrote fails the test unless the writer, run once the lock was given back, finished and
 	// left the row it meant to write.
 	wrote func(t *testing.T)
+	// refused reports an HTTP refusal after wrote has checked its exact status and no-write
+	// outcome. Such an invocation is a refusal control, not successful-contention write proof.
+	refused func() bool
 	// server, send and answered are a route row's own request, set by routeWrite alone: send
 	// runs the request on the handler it is given, answered fails the test unless what it
 	// answered is the write the row means, and server is the handler of the fixture the row
@@ -257,7 +260,14 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrite) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := write.database.Pool.Begin(ctx)
+	holderConn := connectHeldOwnerTest(t, write.database)
+	witness := storetest.StartWriteWitness(t, write.database, holderConn.PgConn().PID())
+	// The session lock keeps the writer queued after the meanwhile transaction commits.
+	// Only then can the witness take SHARE on the tables that transaction just wrote.
+	if _, err := holderConn.Exec(ctx, store.OwnerHoldStatement, store.OwnerLockNamespace, write.owner.LockKey()); err != nil {
+		t.Fatalf("hold the owner at session level: %v", err)
+	}
+	holder, err := holderConn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder transaction: %v", err)
 	}
@@ -303,8 +313,26 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
+	testwait.Until(t, "the writer's own waiting virtualtransaction to be sampled", func() (bool, bool) {
+		seen := witness.SawWaiting(write.pid)
+		return seen, seen
+	})
+	_, identity := storetest.WitnessRelease(t, witness, storetest.HeldOwner(write.owner, ""), write.pid, func() {
+		var unlocked bool
+		if err := holderConn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`,
+			store.OwnerLockNamespace, write.owner.LockKey()).Scan(&unlocked); err != nil {
+			t.Fatalf("release the session's owner lock: %v", err)
+		}
+		if !unlocked {
+			t.Fatal("the holder no longer held its session owner lock")
+		}
+	}, answered)
 	write.wrote(t)
+	if write.refused != nil && write.refused() {
+		t.Logf("%s refused the invocation after its meanwhile committed; not successful-contention write proof: %s", writer, identity)
+	} else {
+		identity.RequireSeparate(t)
+	}
 }
 
 // holdsTransactionID reports whether the backend pid holds a transaction id: it has written
@@ -375,6 +403,7 @@ func (f itemRowFixture) routeWrite(
 			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
 		},
 		wrote:    func(t *testing.T) { wrote(t, answer) },
+		refused:  func() bool { return answer != nil && answer.Code >= http.StatusBadRequest },
 		server:   f.handler,
 		send:     send,
 		answered: wrote,

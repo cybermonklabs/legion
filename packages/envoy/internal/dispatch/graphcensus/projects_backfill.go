@@ -655,9 +655,10 @@ func derefText(value *string) string {
 // The batch was read before this transaction opened, and a removal may commit in between: a node
 // written live then would stand behind no row. So for a kind a writer deletes rows of
 // (objectKind.owners) the transaction first takes the owner lock each of its rows stands under
-// (lockObjectOwners): api's removeArtifact takes the document's issue owner lock before it states
-// the node gone and deletes the row, and a removal of a build before this one takes it too and
-// states nothing. Under those locks it reads the stable identity of each row that still stands
+// (lockObjectOwners), held before the transaction begins (beginHeldBatch): api's removeArtifact
+// takes the document's issue owner lock before it states the node gone and deletes the row, and a
+// removal of a build before this one takes it too and states nothing. Under those locks it reads
+// the stable identity of each row that still stands
 // (objectKind.rows), and writes only the node of the same row the batch read. A replacement
 // document has another UUID even when its created_at is identical; it is left for the next run,
 // which the report's remaining count names. A removal waiting for this batch removes a row whose
@@ -687,12 +688,17 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 		ids[index] = node.ID
 	}
 	var written KindBackfill
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if kind.owners != "" {
-			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
-				return err
-			}
+	var read ownersRead
+	var lock heldLock
+	if kind.owners != "" {
+		read = func(ctx context.Context, q store.Queryer) (events.OwnerRows, error) {
+			return objectOwners(ctx, q, kind, ids)
 		}
+		lock = func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
+			return lockObjectOwners(ctx, tx, held, kind, ids)
+		}
+	}
+	if err := inHeldBatch(ctx, database, read, lock, func(tx pgx.Tx) error {
 		standing, err := readStanding(ctx, tx, kind, ids)
 		if err != nil {
 			return fmt.Errorf("read which rows of the batch stand: %w", err)
@@ -834,11 +840,21 @@ func partiesRefused(parties []string) bool {
 }
 
 // lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
-// once and in owner key order (events.LockOwnerRows, store.LockOwners).
-func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
-	rows, err := tx.Query(ctx, kind.owners, ids)
+// once and in owner key order (events.LockOwnerRows, store.LockOwners), where held, the owners the
+// batch holds from before its transaction began, covers them (lockHeld).
+func lockObjectOwners(ctx context.Context, tx pgx.Tx, held events.OwnerRows, kind objectKind, ids []string) error {
+	owners, err := objectOwners(ctx, tx, kind, ids)
 	if err != nil {
-		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
+		return err
+	}
+	return lockHeld(ctx, tx, held, owners)
+}
+
+// objectOwners is the owner row each row of ids stands under (objectKind.owners), read on q.
+func objectOwners(ctx context.Context, q store.Queryer, kind objectKind, ids []string) (events.OwnerRows, error) {
+	rows, err := q.Query(ctx, kind.owners, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
 	owners := events.OwnerRows{}
 	var issue, document string
@@ -846,9 +862,9 @@ func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []str
 		owners.Add(issue, document)
 		return nil
 	}); err != nil {
-		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
+		return nil, fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return owners, nil
 }
 
 // scopeKinds are the kinds whose writers stored nodes before a node named its project, each with
@@ -928,20 +944,30 @@ func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill,
 
 // writeScopeBatch fills one batch's scopes in one transaction. A block node is written under the
 // revision fence (refs.IndexBlocks), so the fill of a block's node takes the fence of each
-// document it fills first, as every other writer of a block's node does (lockBlockDocuments); a
-// comment's node is written under no fence, and its fill takes the node rows alone.
+// document it fills first, as every other writer of a block's node does (lockBlockDocuments),
+// the documents' owners held before the transaction begins (beginHeldBatch); a comment's node is
+// written under no fence, and its fill takes the node rows alone.
 func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {
-	var filled int64
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if kind == refs.BlockNodeKind {
+	var read ownersRead
+	var lock heldLock
+	if kind == refs.BlockNodeKind {
+		read = func(ctx context.Context, q store.Queryer) (events.OwnerRows, error) {
+			documents, err := blockDocuments(ctx, q, scopes)
+			if err != nil {
+				return nil, err
+			}
+			return blockDocumentOwners(documents)(ctx, q)
+		}
+		lock = func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
 			documents, err := blockDocuments(ctx, tx, scopes)
 			if err != nil {
 				return err
 			}
-			if err := lockBlockDocuments(ctx, tx, documents); err != nil {
-				return err
-			}
+			return lockBlockDocuments(ctx, tx, held, documents)
 		}
+	}
+	var filled int64
+	if err := inHeldBatch(ctx, database, read, lock, func(tx pgx.Tx) error {
 		var err error
 		filled, err = graphstore.FillScopes(ctx, tx, scopes)
 		return err
@@ -971,14 +997,14 @@ func readScopes(ctx context.Context, database *store.Store, kind, read, after st
 	return scopes, rows.Err()
 }
 
-// blockDocuments is the ids of the documents the block scopes belong to, read in tx off each
+// blockDocuments is the ids of the documents the block scopes belong to, read on q off each
 // block's address, which is its document's ref_key, '#' and its own id.
-func blockDocuments(ctx context.Context, tx pgx.Tx, scopes []graphstore.Scope) ([]string, error) {
+func blockDocuments(ctx context.Context, q store.Queryer, scopes []graphstore.Scope) ([]string, error) {
 	refKeys := make([]string, len(scopes))
 	for index, scope := range scopes {
 		refKeys[index], _, _ = strings.Cut(scope.ID, "#")
 	}
-	rows, err := tx.Query(ctx, `select id::text from artifacts where ref_key = any($1)`, refKeys)
+	rows, err := q.Query(ctx, `select id::text from artifacts where ref_key = any($1)`, refKeys)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents of a batch of block nodes: %w", err)
 	}

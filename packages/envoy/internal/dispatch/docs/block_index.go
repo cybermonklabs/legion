@@ -578,8 +578,10 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 // windowItem gives one comment, message or ask its windows without re-indexing any block or
 // reference. It reads a source token and prepares the windows outside a transaction, then
 // re-checks the token under the item's owner lock before every bounded prewrite and the last
-// whole-set write (refs.CheckItemWindows). A moved or removed item stops the write and stays
-// owed; a stored text that no longer pairs with its blocks is marked owed a block index instead.
+// whole-set write (refs.CheckItemWindows), a lock each of those transactions holds before it
+// begins (refs.ItemOwnerHold, windowTransaction). A moved or removed item stops the write and
+// stays owed; a stored text that no longer pairs with its blocks is marked owed a block index
+// instead.
 //
 // Between chunks, readers see each window's complete before or after row, never half of one.
 // Rewritten windows cover the new blocks while the others and obsolete windows still cover the
@@ -597,7 +599,11 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 	if err != nil || !found {
 		return false, err
 	}
-	return s.writeWindowSet(ctx, kind.WindowKind(), kind.WindowOwnerKey(id), windows, budget,
+	hold, err := refs.ItemOwnerHold(ctx, s.store.Pool, kind, id)
+	if err != nil {
+		return false, err
+	}
+	return s.writeWindowSet(ctx, kind.WindowKind(), kind.WindowOwnerKey(id), windows, budget, hold,
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return refs.CheckItemWindows(ctx, tx, kind, id, source, aligned)
 		},
@@ -612,8 +618,9 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 // version's rendering and pairs it with the indexed block ids. An unreadable version
 // is windowed as whole text under no block.
 //
-// Every write takes the document owner's advisory lock and re-checks the source token: the
-// indexed block version, latest markdown version, their row versions and the document title.
+// Every write takes the document owner's advisory lock, which its transaction holds before it
+// begins (artifactOwnerHold, windowTransaction), and re-checks the source token: the indexed
+// block version, latest markdown version, their row versions and the document title.
 // This also catches a version or an index landing between the separate preparatory snapshots,
 // before the first chunk. A moved token or a removed document stops the write, leaving it owed.
 // Changed windows holding vectors are prewritten in transactions of at most two HNSW inserts
@@ -653,7 +660,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string, budget 
 		}
 	}
 	windows := refs.DocumentWindows(source.title, markdown, blocks)
-	return s.writeWindowSet(ctx, refs.DocumentWindowKind, artifactID, windows, budget,
+	hold, _, err := s.artifactOwnerHold(ctx, artifactID)
+	if err != nil {
+		return false, err
+	}
+	return s.writeWindowSet(ctx, refs.DocumentWindowKind, artifactID, windows, budget, hold,
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -725,8 +736,10 @@ type windowPrewriteBudget struct {
 // writes nothing past refs.WindowStatementInserts: a vector the queue committed after the
 // preparatory read cannot turn it into an unbounded write. That refusal leaves the owner owed
 // and marks the tick's budget cut, so the next tick comes after blockIndexStep and splits again.
+// hold holds the owner lock check takes first, before each of these transactions begins
+// (windowTransaction).
 func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, windows []itemblocks.Window, budget *windowPrewriteBudget,
-	check func(context.Context, pgx.Tx) (bool, error), finish func(context.Context, pgx.Tx) (bool, error),
+	hold store.HoldStep, check func(context.Context, pgx.Tx) (bool, error), finish func(context.Context, pgx.Tx) (bool, error),
 ) (bool, error) {
 	changed, err := refs.ChangedEmbeddedWindows(ctx, s.store.Pool, kind, owner, windows)
 	if err != nil {
@@ -739,7 +752,7 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 			return false, nil
 		}
 		budget.left--
-		stood, err := s.windowTransaction(ctx, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		stood, err := s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			if stood, err := check(ctx, tx); err != nil || !stood {
 				return false, err
 			}
@@ -749,7 +762,7 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 			return false, err
 		}
 	}
-	return s.windowTransaction(ctx, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	return s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if stood, err := check(ctx, tx); err != nil || !stood {
 			return false, err
 		}
@@ -763,13 +776,25 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 
 // windowTransaction bounds lock acquisition, reads, the write and commit together
 // (windowWorkTimeout), with a separate rollback budget (windowRollbackBudget). No server-wide
-// whole-transaction timeout backs these client deadlines.
+// whole-transaction timeout backs these client deadlines. The owner's lock, the first lock write
+// takes, is waited for before the transaction begins and under the same deadline (hold,
+// store.Pool.BeginHolding), in tries that are each an implicit transaction of their own, so the
+// lock write takes is granted at once and the transaction waits for no writer of the owner. The
+// zero step, the hold of an owner gone before its read, begins as a plain transaction does.
 // A false answer still commits: CheckItemWindows may have marked an unaligned item owed.
-func (s *Service) windowTransaction(ctx context.Context, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
+func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, windowWorkTimeout)
 	defer cancel()
-	tx, err := s.store.Pool.Begin(ctx)
+	return store.RetryHeld(ctx, s.store.Pool, func() (bool, error) {
+		return s.windowTransactionOnce(ctx, started, hold, write)
+	})
+}
+
+// windowTransactionOnce shares the invocation's original deadline and rollback bound across
+// busy legacy-row retries.
+func (s *Service) windowTransactionOnce(ctx context.Context, started time.Time, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
 	if err != nil {
 		return false, err
 	}
@@ -1246,6 +1271,15 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // pass, as it leaves the block index's own mark. So a document rebuild-refs left owed is settled
 // by this build's block index of it, which writes its blocks, and not before.
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
+	result, err := store.RetryHeld(ctx, s.store.Pool, func() ([2]bool, error) {
+		indexed, liveAhead, err := s.indexOwedDocumentOnce(ctx, document, settle)
+		return [2]bool{indexed, liveAhead}, err
+	})
+	return result[0], result[1], err
+}
+
+// indexOwedDocumentOnce owns one transaction attempt; no transaction survives its return.
+func (s *Service) indexOwedDocumentOnce(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil
 	}

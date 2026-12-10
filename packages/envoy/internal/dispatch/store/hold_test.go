@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,8 @@ func backendWaits(t *testing.T, s *Store, pid uint32) bool {
 type transactionSamples struct {
 	longestTry, longestOther time.Duration
 	sawTry                   bool
+	waiting                  []heldLockIdentity
+	reads                    int
 	err                      error
 }
 
@@ -140,6 +143,7 @@ func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 	conn := connectApart(t, s)
 	quit := make(chan struct{})
 	ended := make(chan transactionSamples, 1)
+	started := make(chan struct{})
 	go func() {
 		var samples transactionSamples
 		ticker := time.NewTicker(50 * time.Millisecond)
@@ -147,6 +151,9 @@ func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 		for {
 			if err := samples.read(ctx, conn); err != nil && samples.err == nil {
 				samples.err = err
+			}
+			if samples.reads == 1 {
+				close(started)
 			}
 			select {
 			case <-quit:
@@ -156,6 +163,7 @@ func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 			}
 		}
 	}()
+	testwait.Receive(t, "the first sample before any holder takes its lock", started)
 	stop = sync.OnceValue(func() transactionSamples {
 		close(quit)
 		samples := testwait.Receive(t, "the sampler to stop", ended)
@@ -170,6 +178,7 @@ func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 
 // read takes one sample of the held waiter's backends through conn into samples.
 func (samples *transactionSamples) read(ctx context.Context, conn *pgx.Conn) error {
+	samples.reads++
 	rows, err := conn.Query(ctx, `
 		select query, clock_timestamp() - xact_start from pg_stat_activity
 		where datname = current_database() and application_name = $1 and xact_start is not null`, heldWaiterName)
@@ -190,7 +199,103 @@ func (samples *transactionSamples) read(ctx context.Context, conn *pgx.Conn) err
 			samples.longestOther = max(samples.longestOther, age)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	locks, err := conn.Query(ctx, `
+		select l.pid, l.virtualtransaction, concat_ws('/', l.classid, l.objid, l.objsubid)
+		from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		where a.datname = current_database() and a.application_name = $1
+		  and l.database = (select oid from pg_database where datname = current_database())
+		  and l.locktype = 'advisory' and not l.granted`, heldWaiterName)
+	if err != nil {
+		return err
+	}
+	defer locks.Close()
+	for locks.Next() {
+		var lock heldLockIdentity
+		if err := locks.Scan(&lock.pid, &lock.vxid, &lock.key); err != nil {
+			return err
+		}
+		if !slices.Contains(samples.waiting, lock) {
+			samples.waiting = append(samples.waiting, lock)
+		}
+	}
+	return locks.Err()
+}
+
+// heldLockIdentity identifies a lock's backend, virtualtransaction and advisory key.
+type heldLockIdentity struct {
+	pid       uint32
+	vxid, key string
+}
+
+// heldWriteIdentity reads the locks of the update already made by tx, before its commit.
+// Reading synchronously here cannot miss a short write: ROW EXCLUSIVE remains granted until
+// the commit. The advisory key must be granted in that same backend and virtualtransaction.
+func heldWriteIdentity(t *testing.T, ctx context.Context, tx pgx.Tx, owner Owner) heldLockIdentity {
+	t.Helper()
+	var write heldLockIdentity
+	if err := tx.QueryRow(ctx, `
+		select w.pid, w.virtualtransaction, concat_ws('/', k.classid, k.objid, k.objsubid)
+		from pg_locks w join pg_locks k
+		  on k.pid = w.pid and k.virtualtransaction = w.virtualtransaction and k.database = w.database
+		where w.pid = pg_backend_pid() and w.locktype = 'relation'
+		  and w.relation = 'issues'::regclass and w.mode = 'RowExclusiveLock' and w.granted
+		  and w.database = (select oid from pg_database where datname = current_database())
+		  and k.locktype = 'advisory' and k.granted
+		  and k.classid = $1::oid and k.objid = hashtext($2)::oid and k.objsubid = 2
+	`, OwnerLockNamespace, owner.LockKey()).Scan(&write.pid, &write.vxid, &write.key); err != nil {
+		t.Fatalf("read the protected update's relation lock and granted owner key: %v", err)
+	}
+	return write
+}
+
+// separateWrite refuses a missing wait, another backend's write, and a write in a waiting
+// virtualtransaction. The caller must obtain write from its own update before committing it.
+func (samples transactionSamples) separateWrite(write heldLockIdentity) error {
+	if write.pid == 0 || write.vxid == "" || write.key == "" {
+		return errors.New("no protected write identity")
+	}
+	found := false
+	for _, wait := range samples.waiting {
+		if wait.pid != write.pid || wait.key != write.key {
+			continue
+		}
+		found = true
+		if wait.vxid == write.vxid {
+			return fmt.Errorf("backend %d waited and wrote under key %s in virtualtransaction %s", write.pid, write.key, write.vxid)
+		}
+	}
+	if !found {
+		return fmt.Errorf("no waiting request of backend %d under key %s among %+v", write.pid, write.key, samples.waiting)
+	}
+	return nil
+}
+
+func TestTheHeldQueueIdentityCheckRejectsAnUnrelatedOrSharedTransaction(t *testing.T) {
+	t.Parallel()
+	wait := heldLockIdentity{pid: 17, vxid: "4/12", key: "1/2/2"}
+	samples := transactionSamples{waiting: []heldLockIdentity{wait}}
+	for _, row := range []struct {
+		name  string
+		write heldLockIdentity
+	}{
+		{"no write", heldLockIdentity{}},
+		{"the waiting transaction", wait},
+		{"another backend", heldLockIdentity{pid: 18, vxid: "5/13", key: wait.key}},
+		{"another key", heldLockIdentity{pid: wait.pid, vxid: "4/13", key: "1/3/2"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := samples.separateWrite(row.write); err == nil {
+				t.Fatalf("accepted %+v against waiting request %+v", row.write, wait)
+			}
+		})
+	}
+	if err := samples.separateWrite(heldLockIdentity{pid: wait.pid, vxid: "4/13", key: wait.key}); err != nil {
+		t.Fatalf("refused the same backend's separate protected transaction: %v", err)
+	}
 }
 
 // transactionAge is how long tx has been open, read off its own backend's xact_start.
@@ -246,8 +351,8 @@ func TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction(t *testing.T) {
 	// the machine with.
 	s, owner := heldStore(t)
 	ctx := WithTransactionTracking(context.Background())
-	queueHolders(t, s, ownerLock, OwnerLockNamespace, owner.LockKey())
 	stop := sampleWaiter(t, s)
+	queueHolders(t, s, ownerLock, OwnerLockNamespace, owner.LockKey())
 
 	started := time.Now()
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
@@ -264,11 +369,23 @@ func TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction(t *testing.T) {
 	if _, err := tx.Exec(ctx, `update issues set title = 'Held' where key = $1`, owner.Key); err != nil {
 		t.Fatalf("write under the held owner: %v", err)
 	}
+	write := heldWriteIdentity(t, ctx, tx, owner)
 	age := transactionAge(t, ctx, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the held transaction: %v", err)
 	}
 	samples := stop()
+	t.Logf("pg_locks: %d samples; waiting requests %+v; the committed update's locks %+v", samples.reads, samples.waiting, write)
+	if err := samples.separateWrite(write); err != nil {
+		t.Error(err)
+	}
+	var title string
+	if err := s.Pool.QueryRow(ctx, `select title from issues where key = $1`, owner.Key).Scan(&title); err != nil {
+		t.Fatalf("read back the protected update: %v", err)
+	}
+	if title != "Held" {
+		t.Errorf("the committed title is %q, want Held", title)
+	}
 	t.Logf("waited %v outside the transaction; longest try open %v; transaction open %v before its commit (longest sampled %v)",
 		waited, samples.longestTry, age, samples.longestOther)
 

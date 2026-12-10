@@ -1208,6 +1208,13 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
+	return store.RetryHeld(ctx, pool, func() (bool, error) {
+		return indexOwedItemBlocksOnce(ctx, pool, item, origins)
+	})
+}
+
+// indexOwedItemBlocksOnce releases its transaction before a legacy-row retry.
+func indexOwedItemBlocksOnce(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
 	tables, err := item.Kind.tables()
 	if err != nil {
 		return false, err
@@ -1304,6 +1311,21 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 		return true, nil
 	}
 	return true, store.LockOwner(ctx, tx, *owner)
+}
+
+// ItemOwnerHold is the hold of the owner lock LockItemOwner takes for comment, message or ask
+// itemID, for a transaction whose first lock that is and which its caller begins itself
+// (store.Pool.BeginHolding) - BeginUnderSourceOwner's hold, for a caller that bounds its begin with
+// a deadline of its own. It is read on q before the transaction begins, as LockItemOwner reads it
+// again inside, since no item moves between owners. An item gone, or one with no owner (a direct
+// message), holds nothing: the zero step, with which the begin is a plain one. A read that fails
+// answers its error.
+func ItemOwnerHold(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (store.HoldStep, error) {
+	owner, found, err := sourceOwner(ctx, q, string(kind), itemID)
+	if err != nil || !found || owner == nil {
+		return store.HoldStep{}, err
+	}
+	return store.HoldOwners(*owner), nil
 }
 
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
@@ -1403,7 +1425,9 @@ func ReadItemWindowSource(ctx context.Context, q store.Queryer, kind ItemKind, i
 }
 
 // CheckItemWindows takes the item's owner lock and re-checks the input token read before its
-// windows were prepared. A changed or removed item stops the split write, leaving it owed.
+// windows were prepared. A changed or removed item stops the split write, leaving it owed. The
+// window arm holds that owner before each of its transactions begins (ItemOwnerHold), so the lock
+// taken here is granted at once.
 // aligned says the preparatory text paired with its indexed blocks; if not, a still-current
 // source is marked owed a block index, as WriteItemWindows marks it. The caller commits that
 // mark even when this returns false.

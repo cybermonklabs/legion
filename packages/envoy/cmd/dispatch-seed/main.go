@@ -3,7 +3,9 @@
 // --scale at any other. The expert-press profile uses a recent production census for six route
 // traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
-// holds (renderVersion), so two runs of one profile at one scale write the same rows.
+// holds (renderVersion), so two runs of one profile at one scale write the same rows. Each
+// document's history is that render's tree of its latest version, encoded as the server encodes a
+// new document (documentHistory), so a room loads the document with the seed's block ids.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
@@ -27,6 +29,14 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--embedded-fraction <f>] [--embedding-model <identity>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] --repair-document-history
+//	go run ./cmd/dispatch-seed --database-url <url> --check-document-history
+//
+// --repair-document-history writes the history the seed writes of each document (writeDocument)
+// to every document of a database a seed of that profile and scale filled before the seed wrote
+// histories, and nothing else (repairDocumentHistories). --check-document-history writes nothing:
+// it loads every document of the database from its history and refuses the database where one
+// does not load as its latest version (checkHistoriesLoad).
 package main
 
 import (
@@ -57,9 +67,10 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run parses the command's arguments, seeds the database they name and reports what it wrote on
-// stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
-// reads the status and a person reads the reason.
+// run parses the command's arguments, seeds the database they name, repairs its documents'
+// histories with --repair-document-history or checks them with --check-document-history, and
+// reports what it wrote or read on stdout. Every refusal is written to stderr and answers a
+// non-zero status, so a caller script reads the status and a person reads the reason.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
 	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
@@ -72,6 +83,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	embeddedFraction := flags.String("embedded-fraction", "", "give a vector to this fraction of the issues and of every window row (above 0 and at most 1); omitted, the seed's own rule: every other issue and the first window of every other document, ask, comment and message")
 	embeddingModel := flags.String("embedding-model", "", "write every vector under this model identity, such as the embedder identity of the server that will serve the database; omitted, "+defaultEmbeddingModel)
+	repairHistory := flags.Bool("repair-document-history", false, "write the document history the seed writes to each document of a database a seed of this profile and scale filled without one, and change nothing else; the database is not migrated")
+	checkHistory := flags.Bool("check-document-history", false, "write nothing: load every document of the database from its history, and fail where one does not load as its latest version")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -107,6 +120,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !validProfile(*profile) {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
+	}
+	if *checkHistory {
+		// The check reads the database alone, whatever filled it, so a flag that names what to
+		// write is refused rather than taken to mean anything.
+		for _, name := range []string{"profile", "scale", "no-migrate", "embedded-fraction", "embedding-model", "repair-document-history"} {
+			if flagGiven(flags, name) {
+				fmt.Fprintf(stderr, "dispatch-seed: --check-document-history takes --database-url alone, and writes nothing; omit --%s\n", name)
+				return 2
+			}
+		}
+		if err := checkDocumentHistory(ctx, *databaseURL, stdout); err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if *repairHistory {
+		// The repair writes what the profile and the scale plan of each document and reads no
+		// other flag, so a flag of the seed's own is refused rather than taken to mean anything.
+		for _, name := range []string{"no-migrate", "embedded-fraction", "embedding-model"} {
+			if flagGiven(flags, name) {
+				fmt.Fprintf(stderr, "dispatch-seed: --repair-document-history takes --database-url, --profile and --scale alone, and never migrates; omit --%s\n", name)
+				return 2
+			}
+		}
+		if err := repairDocumentHistory(ctx, *databaseURL, profileSizes(*profile, *scale), stdout); err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
 	}
 	var fraction float64
 	if flagGiven(flags, "embedded-fraction") {
@@ -224,12 +267,7 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("the embedded fraction %w", err)
 		}
 	}
-	var s sizes
-	if options.Profile == expertPressProfile {
-		s = newExpertPressSizes(options.Scale)
-	} else {
-		s = newSizes(options.Scale)
-	}
+	s := profileSizes(options.Profile, options.Scale)
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -249,6 +287,14 @@ func Seed(ctx context.Context, options Options) error {
 	}
 	_, err = seed(ctx, database, s, share, cmp.Or(options.EmbeddingModel, defaultEmbeddingModel), out)
 	return err
+}
+
+// profileSizes is the data set of profile at scale: the expert-press corpus, or the default one.
+func profileSizes(profile string, scale float64) sizes {
+	if profile == expertPressProfile {
+		return newExpertPressSizes(scale)
+	}
+	return newSizes(scale)
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the

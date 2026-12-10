@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // holdDocumentRoom takes the room lock of document artifactID in a transaction of the test's own,
@@ -57,6 +58,51 @@ func TestARemovalBehindARoomHeldPastItsBoundAnswersAsItsLockTimeoutDid(t *testin
 	}
 	if held := readDocument(t, handler, document.ID); held.ID != document.ID {
 		t.Fatalf("the document after the removal that timed out = %#v, want %s", held, document.ID)
+	}
+}
+
+// A removal released before its unchanged room-wait deadline commits the actual delete.
+// Its waiting request and protected delete have different virtualtransactions on the same
+// backend. The long-holder refusal above remains a separate control.
+func TestARemovalBehindAContendedRoomWritesInAnotherTransaction(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "RMVS", "A removable document behind a held room", "Spec")
+	document := emptyDocument(t, handler, issue.Key, "Untouched notes")
+	removalHandler, pid := oneConnectionHandler(t, deps)
+	stop := storetest.SampleHeldWait(t, database, pid)
+	response, identity := storetest.ContendedWrite(t, database,
+		storetest.HeldKey(store.RoomKey(document.ID)).Writing("artifacts"),
+		func() *httptest.ResponseRecorder { return removeDocument(t, removalHandler, document.ID) })
+	samples := stop()
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("remove the document after its room was released: status=%d body=%s, want 204",
+			response.Code, response.Body.String())
+	}
+	if identity.PID != pid {
+		t.Fatalf("witnessed backend %d, want removal backend %d", identity.PID, pid)
+	}
+	identity.RequireSeparate(t)
+	t.Logf("the successful removal's longest sampled transaction was %v (%d samples)", samples.Longest, samples.Samples)
+	if samples.Longest >= storetest.HeldWaitTransactionBound {
+		t.Errorf("the successful removal's transaction was open %v, want under %v", samples.Longest, storetest.HeldWaitTransactionBound)
+	}
+	var left bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from artifacts where id = $1)`, document.ID).Scan(&left); err != nil {
+		t.Fatalf("read whether the removed document is left: %v", err)
+	}
+	if left {
+		t.Fatal("the document is still there after its removal answered 204")
+	}
+	var locks int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from pg_locks where pid = $1 and locktype = 'advisory'
+		  and database = (select oid from pg_database where datname = current_database())`, pid).Scan(&locks); err != nil {
+		t.Fatalf("read the removal backend's advisory locks: %v", err)
+	}
+	if locks != 0 {
+		t.Errorf("the removal's backend holds %d advisory locks after its answer, want none", locks)
 	}
 }
 

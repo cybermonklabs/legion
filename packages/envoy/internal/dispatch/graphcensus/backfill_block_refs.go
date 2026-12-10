@@ -178,29 +178,27 @@ func blockNodeStands(alias string) string {
 // and so be the newest word on the link: the store would answer a mention no row holds. The
 // batch is therefore held to the revision fence as writeBlockBatch is: before it writes anything
 // it takes the locks a version write holds while it writes a document's references
-// (lockBlockDocuments), reads the batch's rows again under them (heldBlockRefRows), and writes
-// only the rows left.
+// (lockBlockDocuments), the documents' owners held before its transaction begins
+// (beginHeldBatch), reads the batch's rows again under them (heldBlockRefRows), and writes only the
+// rows left.
 //
 // The same read again leaves out every row of a document that is retired by then
 // (HeldBlockRefRowsStatement), and that read is the one that decides: a retired document keeps
 // its rows as they stood, and the batch appends no tuple and names no node for any of them.
-// docs' RetireDocument takes the document's owner lock too (lockArtifactOwner), the lock
-// lockBlockDocuments holds by then, so a retirement that committed while the batch waited for that
-// lock is read there, and none commits until this transaction ends. The batch's own read, before
-// the locks, decides nothing (BlockRefRowsStatement).
+// docs' RetireDocument takes the document's owner lock too (lockArtifactOwner), the lock the batch
+// holds by then, so a retirement that committed while the batch waited for that lock is read
+// there, and none commits until this transaction ends. The batch's own read, before the locks,
+// decides nothing (BlockRefRowsStatement).
 func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin the block reference batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
 	documents := make([]string, 0, len(batch))
 	for _, row := range batch {
 		documents = append(documents, row.artifactID)
 	}
-	if err := lockBlockDocuments(ctx, tx, documents); err != nil {
-		return 0, err
+	tx, err := beginHeldBatch(ctx, database, blockDocumentOwners(documents), heldBlockDocuments(documents))
+	if err != nil {
+		return 0, fmt.Errorf("begin the block reference batch: %w", err)
 	}
+	defer tx.Rollback(ctx)
 	held, err := heldBlockRefRows(ctx, tx, batch)
 	if err != nil {
 		return 0, err

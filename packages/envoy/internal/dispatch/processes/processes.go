@@ -92,6 +92,20 @@ const heartbeatTimeout = 2 * time.Second
 // files/backfill.go), and the two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
+// registryKey is registryLock as a registry transaction holds it before it begins
+// (store.Pool.BeginHolding): waited for at session level, in tries on the registry pool's one
+// connection, and taken over into the transaction as its first lock, so a wait behind another
+// process's registration or heartbeat holds no transaction open. Its Session statement names
+// itself registry_hold, so a reader of pg_stat_activity tells that wait from another. An earlier
+// build takes Xact inside its transaction; the two levels of one key exclude each other.
+var registryKey = store.AdvisoryKey{
+	What:    "the server process registry",
+	Session: `select pg_advisory_lock($1) as registry_hold`,
+	Xact:    `select pg_advisory_xact_lock($1)`,
+	Unlock:  `select pg_advisory_unlock($1)`,
+	Args:    []any{registryLock},
+}
+
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
 const pruneLease = "server-processes"
@@ -351,8 +365,10 @@ type Registration struct {
 	mu       sync.Mutex
 	instance Instance
 	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
-	// (Register says why it is not the shared pool).
+	// (Register says why it is not the shared pool), and held the same pool as the store wraps it,
+	// which the heartbeat's transaction begins on once it holds registryKey (renew).
 	pool    *pgxpool.Pool
+	held    *store.Pool
 	stop    context.CancelFunc
 	stopped chan struct{}
 	// lost carries the heartbeat's refusal (Lost); it holds one value and is sent at most once.
@@ -379,9 +395,10 @@ type Registration struct {
 // ctx ending ends the wait with ctx's error.
 //
 // Each admission is one transaction under registryLock (admit), so two processes booting at once
-// are serialised: the second reads the first's row and is refused if the two do not share. A row
-// whose heartbeat is older than LiveWindow is a process gone, and refuses nothing; should that
-// process resume, its heartbeat checks its keys against this one before it counts as live again
+// are serialised: the second reads the first's row and is refused if the two do not share. The
+// admission waits for the lock before its transaction begins (registryKey). A row whose heartbeat
+// is older than LiveWindow is a process gone, and refuses nothing; should that process resume,
+// its heartbeat checks its keys against this one before it counts as live again
 // (Registration.renew).
 //
 // The registry's statements, the heartbeat above all, run on a pool of one connection of its own,
@@ -405,12 +422,13 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 	}
 	id := uuid.NewString()
 	clk := cmp.Or[clock.Clock](instance.Clock, clock.Real())
-	if err := waitForAdmission(ctx, clk, own, id, instance); err != nil {
+	held := store.NewPool(own)
+	if err := waitForAdmission(ctx, clk, held, id, instance); err != nil {
 		own.Close()
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
-	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
+	registration := &Registration{ID: id, instance: instance, pool: own, held: held, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
 	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
@@ -430,7 +448,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // that fails once ctx has ended returns an error wrapping both ctx's error and the try's: a caller
 // tells a stop from a failure by ctx's error - cmd/dispatch logs a SIGTERM during the wait as a
 // clean stop - and the log still reads what the statement hit.
-func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance) error {
+func waitForAdmission(ctx context.Context, clk clock.Clock, pool *store.Pool, id string, instance Instance) error {
 	var giveUp time.Time
 	logged := ""
 	for {
@@ -465,9 +483,11 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 }
 
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
-// refusal, nil once the row is written, and an error when no decision was reached.
-func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
-	tx, err := pool.Begin(ctx)
+// refusal, nil once the row is written, and an error when no decision was reached. It waits for
+// the lock before the transaction begins, for as long as ctx lasts (registryKey), and the
+// transaction takes it as its first lock.
+func tryRegister(ctx context.Context, pool *store.Pool, id string, instance Instance) (refusal error, err error) {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(registryKey))
 	if err != nil {
 		return nil, err
 	}
@@ -478,9 +498,6 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	// database that does not answer: once that context has ended, pgx closes the connection, and
 	// Postgres rolls back the transaction of a connection that is gone.
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
-		return nil, err
-	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
 		return refusal, err
 	}
@@ -599,11 +616,11 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
-// beat is one heartbeat, bounded by heartbeatTimeout. It returns the refusal renew reports, and
-// nil otherwise. A failure is logged and the next tick tries again; a process whose heartbeats
-// keep failing for LiveWindow drops out of Live while it still serves, which is the cost of a
-// registry measured on the database's clock, and renew checks its keys again before it counts as
-// live once more.
+// beat is one heartbeat, bounded by heartbeatTimeout, its wait for registryKey before renew's
+// transaction begins included. It returns the refusal renew reports, and nil otherwise. A failure
+// is logged and the next tick tries again; a process whose heartbeats keep failing for LiveWindow
+// drops out of Live while it still serves, which is the cost of a registry measured on the
+// database's clock, and renew checks its keys again before it counts as live once more.
 func (r *Registration) beat(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
 	defer cancel()
@@ -632,11 +649,12 @@ func (r *Registration) beat(ctx context.Context) error {
 // registrant counted as gone is one this transaction counts as lapsed too: a process never stamps
 // itself live again past a registrant that did not check its keys against it.
 //
-// It takes the registry pool's one connection, for its transaction, and then r.mu, to read the
-// instance it rejoins with. That is the one order the two are taken in, and RefreshSchema takes
-// them in it as well.
+// It takes the registry pool's one connection, for its transaction, then registryKey, which it
+// waits for on that connection before the transaction begins for as long as ctx lasts, and then
+// r.mu, to read the instance it rejoins with. That is the one order the connection and r.mu are
+// taken in, and RefreshSchema takes them in it as well.
 func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := r.held.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(registryKey))
 	if err != nil {
 		return nil, err
 	}
@@ -645,9 +663,6 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	// the database does not answer: once that context has ended, pgx closes the connection, and
 	// Postgres rolls back the transaction of a connection that is gone.
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
-		return nil, err
-	}
 	var live bool
 	err = tx.QueryRow(ctx, `
 		select heartbeat_at > clock_timestamp() - make_interval(secs => $2)

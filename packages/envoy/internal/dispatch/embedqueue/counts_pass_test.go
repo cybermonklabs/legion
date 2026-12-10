@@ -201,7 +201,7 @@ func TestARecountRunsItsRecountWorkersTransactionsAtOnceAndNoMore(t *testing.T) 
 }
 
 // TestAPartWaitsForItsOwnLockAloneAndReplacesWhatItsHolderCommitted holds the transaction lock of
-// one window part (partLock) from another transaction, as another process's repair of that part
+// one window part (partKey) from another transaction, as another process's repair of that part
 // holds it, and replaces that part's ledger with a wrong count under it. A recount waits for that
 // part's lock while it repairs the next part, then repairs the part once the holder commits: its
 // statement's snapshot follows the holder's commit, so it replaces the wrong count rather than
@@ -222,7 +222,8 @@ func TestAPartWaitsForItsOwnLockAloneAndReplacesWhatItsHolderCommitted(t *testin
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	mustExec(t, holder, partLock(windowPartsLedger, "document_block", held))
+	heldPart := partKey(windowPartsLedger, "document_block", held)
+	mustExec(t, holder, heldPart.Xact, heldPart.Args...)
 	mustExec(t, holder, `delete from search_coverage_window_parts where kind = 'document_block' and part = $1`, held)
 	mustExec(t, holder, `insert into search_coverage_window_parts (kind, part, model, matched, dead, items)
 		values ('document_block', $1, '', false, false, 1000)`, held)

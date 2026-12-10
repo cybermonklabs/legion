@@ -672,13 +672,13 @@ func clearSessionGroups(t *testing.T, pool *store.Pool, names ...string) {
 
 // TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock: a session group's create runs every
 // read that decides it, the title rule's read of every pull request's sessions among them, under
-// the session groups' own lock and before it takes the change log's lock, so it holds the change
-// log's lock for its writes alone. The test holds delivery_pull_requests in access exclusive mode,
-// which the title rule's read waits for: while the create waits there, it holds the session
-// groups' lock, and the change log's lock is free to another transaction. Let on, the create lands;
-// each hold of the change log's lock the samples saw from the release on is logged, with the
-// statement its backend ran last, and asserted nowhere: the wall clock is the build farm's measure
-// (k20).
+// the session groups' own lock and before it waits for the change log's lock (writeSessionGroup),
+// so it holds the change log's lock for its transaction alone. The test holds
+// delivery_pull_requests in access exclusive mode, which the title rule's read waits for: while
+// the create waits there, it holds the session groups' lock, and the change log's lock is free to
+// another transaction. Let on, the create lands; each hold of the change log's lock the samples
+// saw from the release on is logged, with the statement its backend ran last, and asserted
+// nowhere: the wall clock is the build farm's measure (k20).
 func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
@@ -696,10 +696,8 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 		t.Fatalf("hold the pull requests from every read: %v", err)
 	}
 	create := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := CreateSessionGroup(ctx, tx, "Reading crew", []string{"reading-s1"}, actor)
-			return err
-		})
+		_, err := CreateSessionGroup(ctx, pool, "Reading crew", []string{"reading-s1"}, actor)
+		return err
 	})
 	// The group's create reads the pull requests' sessions.
 	storetest.WaitForLockWaiters(t, gate, 1)
@@ -738,11 +736,12 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 
 // TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows: a session group's update, sent while the
 // change log's lock is held elsewhere, waits for it holding the session groups' own lock and no row
-// of the group tables, since it takes the change log's lock after its reads and before its first
-// write: the group tables' one position for the lock. A run write of the intake (a one-statement
-// write, its row's lock and then the change log's) waits behind the lock, and a second group's
-// create behind the session groups' lock. Let go, all three land, none a deadlock; the time from
-// the release to the update's answer, which bounds its hold of the lock from above, is logged.
+// of the group tables, since it waits for the change log's lock after its reads and before its
+// transaction begins, and takes it again there before its first write: the group tables' one
+// position for the lock. A run write of the intake (a one-statement write, its row's lock and then
+// the change log's) waits behind the lock, and a second group's create behind the session groups'
+// lock. Let go, all three land, none a deadlock; the time from the release to the update's answer,
+// which bounds its hold of the lock from above, is logged.
 func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
@@ -751,21 +750,15 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	names := []string{"Outbox crew", "Outbox night crew"}
 	clearSessionGroups(t, pool, names...)
 	actor := model.Actor{Kind: "system", ID: "delivery-test"}
-	var crew SessionGroup
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var err error
-		crew, err = CreateSessionGroup(ctx, tx, names[0], []string{"outbox-s1"}, actor)
-		return err
-	}); err != nil {
+	crew, err := CreateSessionGroup(ctx, pool, names[0], []string{"outbox-s1"}, actor)
+	if err != nil {
 		t.Fatalf("create the group: %v", err)
 	}
 
 	gate := takeChangeLock(t, ctx, pool)
 	update := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := UpdateSessionGroup(ctx, tx, crew.ID, SessionGroupUpdate{Add: []string{"outbox-s2"}, Remove: []string{"outbox-s1"}}, actor)
-			return err
-		})
+		_, err := UpdateSessionGroup(ctx, pool, crew.ID, SessionGroupUpdate{Add: []string{"outbox-s2"}, Remove: []string{"outbox-s1"}}, actor)
+		return err
 	})
 	// The group's update waits for the change log's lock.
 	storetest.WaitForLockWaiters(t, gate, 1)
@@ -785,10 +778,8 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	run := goTimed(func() error { return UpsertRun(ctx, pool, changeTestRun(812, DeliveryRunKindDeploy, started, started)) })
 	second := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
-			return err
-		})
+		_, err := CreateSessionGroup(ctx, pool, names[1], []string{"outbox-s3"}, actor)
+		return err
 	})
 	// The run write and the second create both wait, behind the change log's lock or the update.
 	storetest.WaitForLockWaiters(t, gate, 3)
@@ -834,12 +825,8 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	pool := wideTestPool(t, shared)
 	clearSessionGroups(t, pool, "Steady crew")
 	author := model.Actor{Kind: "system", ID: "delivery-test"}
-	var crew SessionGroup
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var err error
-		crew, err = CreateSessionGroup(ctx, tx, "Steady crew", []string{"steady-s1", "steady-s2"}, author)
-		return err
-	}); err != nil {
+	crew, err := CreateSessionGroup(ctx, pool, "Steady crew", []string{"steady-s1", "steady-s2"}, author)
+	if err != nil {
 		t.Fatalf("create the group: %v", err)
 	}
 	seq := latestChange(t, ctx, pool)
@@ -848,13 +835,11 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	name := crew.Name
 	var answered SessionGroup
 	edit := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			var err error
-			answered, err = UpdateSessionGroup(ctx, tx, crew.ID, SessionGroupUpdate{
-				Name: &name, Add: []string{"steady-s1"}, Remove: []string{"steady-absent"},
-			}, model.Actor{Kind: "user", ID: "another-editor"})
-			return err
-		})
+		var err error
+		answered, err = UpdateSessionGroup(ctx, pool, crew.ID, SessionGroupUpdate{
+			Name: &name, Add: []string{"steady-s1"}, Remove: []string{"steady-absent"},
+		}, model.Actor{Kind: "user", ID: "another-editor"})
+		return err
 	})
 	if answer := testwait.Receive(t, "the unchanged edit to answer while the change log's lock is held", edit).err; answer != nil {
 		t.Fatalf("the edit that changes nothing: %v", answer)
@@ -1021,6 +1006,7 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		jobs   = "TestARunsJobsWriteTakesTheChangeLogLockLast"
 		pr     = "TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite"
 		groups = "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows"
+		reads  = "TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock"
 	)
 	remaining := map[string]string{
 		"function delivery_change_log":                                                  direct,
@@ -1036,9 +1022,10 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		"trigger delivery_settings.delivery_settings_changed":                           direct,
 		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
 		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
-		"Go changes.go:queueLockChanges -> lockChangesStatement":                        groups,
-		"Go groups.go:writeSessionGroup -> queueLockChanges":                            groups,
-		"Go groups.go:DeleteSessionGroup -> queueLockChanges":                           groups,
+		"Go changes.go:ChangeLogKey -> lockChangesStatement":                            groups,
+		"Go changes.go:queueLockChanges -> ChangeLogKey":                                groups,
+		"Go groups.go:beginSessionGroupWrite -> ChangeLogKey":                           reads,
+		"Go groups.go:queueSessionGroupLocks -> queueLockChanges":                       groups,
 	}
 	seen := map[string]bool{}
 	check := func(taker string) {
@@ -1084,7 +1071,7 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 			}
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				id, ok := node.(*ast.Ident)
-				if ok && (id.Name == "queueLockChanges" || id.Name == "lockChangesStatement") {
+				if ok && (id.Name == "queueLockChanges" || id.Name == "lockChangesStatement" || id.Name == "ChangeLogKey") {
 					check(fmt.Sprintf("Go %s:%s -> %s", path, fn.Name.Name, id.Name))
 				}
 				return true

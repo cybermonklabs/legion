@@ -130,6 +130,15 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 // this row off while the quote is resolved - the owner lock above it is - and it does not stand
 // in for that lock.
 func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
+	result, err := store.RetryHeld(ctx, s.store.Pool, func() ([2]bool, error) {
+		written, skipped, err := s.backfillAnchorBlockOnce(ctx, table, kind, id)
+		return [2]bool{written, skipped}, err
+	})
+	return result[0], result[1], err
+}
+
+// backfillAnchorBlockOnce releases its transaction before a legacy-row retry.
+func (s *Service) backfillAnchorBlockOnce(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
 	tx, err := refs.BeginUnderSourceOwner(ctx, s.store.Pool, string(kind), id)
 	if err != nil {
 		return false, false, fmt.Errorf("begin the %s anchor %s backfill: %w", table, id, err)

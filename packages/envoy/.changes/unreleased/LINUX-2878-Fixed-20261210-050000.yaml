@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  dispatch-seed now stores each document's history: the tree whose markdown and block, table-row
+  and cell ids it indexes, encoded with the server's own encoder as one doc_updates row that the
+  latest version records. A room therefore loads every seeded document, a text read answers its
+  latest version, and the unfiltered backfill-block-ids exits 0 with no id stamped; before, a
+  room loaded an empty document the Proof schema refused. `--repair-document-history` writes that
+  history to the documents of a database seeded before this change, from their stored latest
+  versions, and changes nothing else; it refuses, naming it, a document whose rebuilt tree does
+  not match its stored blocks. `--check-document-history` loads every document from its history
+  and fails where one does not load as its latest version.
+time: 2026-12-10T05:00:00Z
+custom:
+    Issue: LINUX-2878

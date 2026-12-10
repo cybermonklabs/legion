@@ -133,6 +133,48 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	}
 }
 
+// TestAnAttributionMoveWaitsForItsIssuesOutsideItsTransaction holds the issue a head write moves a
+// pull request to, in another session, for storetest.HeldWaitSpan once the write's backend queues
+// behind it (UpsertPullRequestHead), under each owner lock protocol (requireHeldDeliveryRunOutside):
+// this build's owner lock, or, beside an earlier build, that build's writer's hold of the issue's
+// row. The write tries both issues of the move inside its transaction (store.TryOwnerLocks), rolls
+// back on finding that one held, and waits for that one outside any transaction: on the hold's
+// statement with no transaction older than storetest.HeldWaitTransactionBound, its wait and its
+// event append in different virtualtransactions. Once the lock is given back it writes again and
+// records the move on the issue it reached.
+func TestAnAttributionMoveWaitsForItsIssuesOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
+	for _, protocol := range heldOwnerProtocols {
+		t.Run(protocol.name, func(t *testing.T) { requireHeldDeliveryRunOutside(t, protocol, readyHeldHeadMove) })
+	}
+}
+
+// readyHeldHeadMove is a head row credited to one issue and the head write that moves it to
+// another (UpsertPullRequestHead). The write upserts its head row before it tries the owners: the
+// write the reached issue's owner guards is the move's event append.
+func readyHeldHeadMove(t *testing.T) heldDeliveryRun {
+	t.Helper()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	left := seedHeadIssue(t, ctx, pool, 74)
+	reached := seedHeadIssue(t, ctx, pool, 75)
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(174, &left, sourceTitleBody)); err != nil {
+		t.Fatalf("store the head attributed to %s: %v", left, err)
+	}
+	return heldDeliveryRun{
+		database: database,
+		owner:    store.IssueOwner(reached),
+		writes:   "events",
+		run: func(ctx context.Context) error {
+			return UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(174, &reached, sourceBranch))
+		},
+		wrote: func(t *testing.T) bool {
+			return len(attributionEvents(t, context.Background(), pool, reached)) == 1
+		},
+	}
+}
+
 // TestAnAttributionThatStaysIsRecordedNowhere: a write that stores the issue the row already
 // holds appends nothing, and neither does a write that carries no issue at all. Every
 // `pull_request` event of a pull request writes its row, and the reconcile reads each row a write

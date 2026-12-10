@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -181,5 +182,42 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	}
 	if resolutions := log.count("repo_chain"); resolutions != 2 {
 		t.Fatalf("the fan-out resolved repositories in %d statements for %d issues, want 2: one for each batch", resolutions, issues)
+	}
+}
+
+// TestTheFanOutWaitsForItsIssuesOutsideItsTransaction holds the owner of the one issue a recorded
+// deploy owes an event, in another session, for storetest.HeldWaitSpan once the fan-out's backend
+// queues behind it (fanOutBatch), under each owner lock protocol (requireHeldDeliveryRunOutside).
+// The fan-out waits on the hold's statement with no transaction older than
+// storetest.HeldWaitTransactionBound, its wait and its write in different virtualtransactions, and
+// once the lock is given back announces the deploy on the issue.
+func TestTheFanOutWaitsForItsIssuesOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
+	for _, protocol := range heldOwnerProtocols {
+		t.Run(protocol.name, func(t *testing.T) { requireHeldDeliveryRunOutside(t, protocol, readyHeldFanOut) })
+	}
+}
+
+// readyHeldFanOut is a recorded deploy that owes one issue its event, and the fan-out that appends
+// it (FanOutDeploys), which takes that issue's owner first.
+func readyHeldFanOut(t *testing.T) heldDeliveryRun {
+	t.Helper()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	issue := seedLiveCheck(t, ctx, pool, 1000, "")
+	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+		t.Fatal(err)
+	}
+	return heldDeliveryRun{
+		database: database,
+		owner:    store.IssueOwner(issue),
+		run: func(ctx context.Context) error {
+			appended, err := FanOutDeploys(ctx, pool, events.NewBroker())
+			if err == nil && appended != 1 {
+				err = fmt.Errorf("the fan-out appended %d events, want the deploy announced on %s", appended, issue)
+			}
+			return err
+		},
+		wrote: func(t *testing.T) bool { return deployEventsOf(t, context.Background(), pool)[issue] == 1 },
 	}
 }

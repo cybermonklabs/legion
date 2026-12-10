@@ -135,6 +135,9 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	assertEveryAskHasItsOpeningEvent(t, database)
 	assertEventCountersMatch(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	t.Run("all document histories load and the unfiltered block-id backfill changes nothing", func(t *testing.T) {
+		assertSeededDocumentsLoadAndNeedNoBlockIDs(t, database)
+	})
 
 	t.Run("closed issue is excluded from comment subjects", func(t *testing.T) {
 		ctx := t.Context()

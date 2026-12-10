@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
@@ -68,10 +71,28 @@ import (
 // lockDeploymentIssueDependencies), none of them this one.
 const repoRenameLockNamespace int32 = 0x524E414D
 
-// repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
-// of a line that another process is writing, or a row that a request holds. A line that waits
-// longer fails and is logged, and the next boot writes it.
-const repoRenameLockTimeout = `set local lock_timeout = '5s'`
+// repoRenameLockTimeout is how long a statement of the pass waits for a lock: a row that a request
+// holds. A line that waits longer fails and is logged, and the next boot writes it.
+// repoRenameLockWait is the same five seconds for the line's advisory lock, which another process
+// writing the same line holds: the line waits for it before its transaction begins, in
+// session-level tries on the connection the transaction then runs on (repoRenameKey,
+// Pool.BeginHolding), and a wait past it fails as the statement's lock_timeout failed it
+// (SQLSTATE 55P03).
+const (
+	repoRenameLockTimeout = `set local lock_timeout = '5s'`
+	repoRenameLockWait    = 5 * time.Second
+)
+
+// repoRenameKey is a line's advisory lock as the line holds it before its transaction begins. An
+// earlier build takes Xact inside its transaction, under its lock_timeout; the two levels of one
+// key exclude each other.
+var repoRenameKey = AdvisoryKey{
+	What:    "the repository rename pass",
+	Session: `select pg_advisory_lock($1, 0)`,
+	Xact:    `select pg_advisory_xact_lock($1, 0)`,
+	Unlock:  `select pg_advisory_unlock($1, 0)`,
+	Args:    []any{repoRenameLockNamespace},
+}
 
 // repoRenamesLeftTimeout bounds each count of the rows left on an old name, the one before the
 // lines and the one after them. The count has a bound of its own, which the end of the pass's
@@ -182,20 +203,48 @@ func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repo
 // A line that holds its rows (hold) gives each statement after hold the keys of the rows it holds
 // as $1 (heldRow): the rows hold locked, and each row a statement of the line has written since,
 // under the key the write left it with.
+//
+// The line waits for no lock it takes itself inside its transaction. Its advisory lock is held
+// before the transaction begins (repoRenameKey), and its rows (hold, lockRows) are taken where they
+// always stood, in their order, without waiting (repoRenameRows.try). Where a row is held, the
+// transaction rolls back, waits for the rows outside any transaction (waitForRepoRenameRows) and
+// begins again from the start. Every one of those waits, across every try of the line, spends one
+// budget of repoRenameLockWait, and a wait past it fails as the statement's lock_timeout failed it
+// (SQLSTATE 55P03).
 func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine, renames []repoRename) (int64, int64, error) {
 	// A line is a transaction like any other, so it is marked like any other: nothing it runs may
 	// take a second pooled connection while it is open.
 	ctx = WithTransactionTracking(ctx)
-	tx, err := pool.Begin(ctx)
+	deadline := time.Now().Add(repoRenameLockWait)
+	for {
+		rows, deleted, busy, err := rewriteRepoRenameLineOnce(ctx, pool, line, renames, deadline)
+		if busy == nil {
+			return rows, deleted, err
+		}
+		if err := waitForRepoRenameRows(ctx, pool, *busy, deadline); err != nil {
+			return 0, 0, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
+		}
+	}
+}
+
+// repoRenameBusy is the rows a try of a line found held (rewriteRepoRenameLineOnce), with the keys
+// of the rows the line held then, which their statement reads (repoRenameRows.heldArgs).
+type repoRenameBusy struct {
+	rows repoRenameRows
+	held []string
+}
+
+// rewriteRepoRenameLineOnce is one try of rewriteRepoRenameLine, under what is left of its lock
+// budget before deadline. Where its row locks find a row held it answers which (busy), having
+// rolled its transaction back.
+func rewriteRepoRenameLineOnce(ctx context.Context, pool *Pool, line repoRenameLine, renames []repoRename, deadline time.Time) (int64, int64, *repoRenameBusy, error) {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(repoRenameKey).Within(max(time.Until(deadline), time.Millisecond)))
 	if err != nil {
-		return 0, 0, fmt.Errorf("begin: %w", err)
+		return 0, 0, nil, fmt.Errorf("take the pass's lock and begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, repoRenameLockTimeout); err != nil {
-		return 0, 0, fmt.Errorf("set the lock timeout: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
-		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
+		return 0, 0, nil, fmt.Errorf("set the lock timeout: %w", err)
 	}
 	var held []string
 	holding := map[string]bool{}
@@ -214,18 +263,25 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 		return []any{held}
 	}
 	if line.hold != nil {
-		keys, err := returnedKeys(ctx, tx, line.hold(renames))
+		rows := line.hold(renames)
+		keys, err := returnedKeys(ctx, tx, rows.try())
+		if isLockNotAvailable(err) {
+			return 0, 0, &repoRenameBusy{rows: rows}, nil
+		}
 		if err != nil {
-			return 0, 0, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
+			return 0, 0, nil, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
 		}
 		keep(keys...)
 	}
 	// Lock every pair's rows before the first write. A trigger for an earlier pair must not
 	// take the change log's lock ahead of a later pair's rows.
 	if line.lockRows != nil {
-		for _, statement := range line.lockRows(renames) {
-			if _, err := tx.Exec(ctx, statement, args()...); err != nil {
-				return 0, 0, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
+		for _, rows := range line.lockRows(renames) {
+			if _, err := tx.Exec(ctx, rows.try(), args()...); err != nil {
+				if isLockNotAvailable(err) {
+					return 0, 0, &repoRenameBusy{rows: rows, held: slices.Clone(held)}, nil
+				}
+				return 0, 0, nil, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
 			}
 		}
 	}
@@ -249,7 +305,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 		copies := line.copies(renames)
 		copied, err := tx.Query(ctx, copies.sql, args()...)
 		if err != nil {
-			return 0, 0, fmt.Errorf("copy the rows of %s under the new names: %w", copies.table, err)
+			return 0, 0, nil, fmt.Errorf("copy the rows of %s under the new names: %w", copies.table, err)
 		}
 		var inserted, key *string
 		var pair *int
@@ -261,7 +317,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 			}
 			return nil
 		}); err != nil {
-			return 0, 0, fmt.Errorf("copy the rows of %s under the new names: %w", copies.table, err)
+			return 0, 0, nil, fmt.Errorf("copy the rows of %s under the new names: %w", copies.table, err)
 		}
 	}
 	for _, r := range renames {
@@ -269,7 +325,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 			if step.deletes {
 				keys, err := returnedKeys(ctx, tx, step.sql, args()...)
 				if err != nil {
-					return 0, 0, fmt.Errorf("delete the rows of %s whose key the new name %s holds: %w", step.table, r.To, err)
+					return 0, 0, nil, fmt.Errorf("delete the rows of %s whose key the new name %s holds: %w", step.table, r.To, err)
 				}
 				for _, key := range keys {
 					deletions = append(deletions, deletion{step.table, key, r})
@@ -281,14 +337,14 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 				// The write returns the key of each row it wrote, as the write left it.
 				keys, err := returnedKeys(ctx, tx, step.sql, args()...)
 				if err != nil {
-					return 0, 0, fmt.Errorf("write %s in place of %s: %w", r.To, r.From, err)
+					return 0, 0, nil, fmt.Errorf("write %s in place of %s: %w", r.To, r.From, err)
 				}
 				keep(keys...)
 				count = int64(len(keys))
 			} else {
 				tag, err := tx.Exec(ctx, step.sql)
 				if err != nil {
-					return 0, 0, fmt.Errorf("write %s in place of %s: %w", r.To, r.From, err)
+					return 0, 0, nil, fmt.Errorf("write %s in place of %s: %w", r.To, r.From, err)
 				}
 				count = tag.RowsAffected()
 			}
@@ -299,7 +355,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, fmt.Errorf("commit: %w", err)
+		return 0, 0, nil, fmt.Errorf("commit: %w", err)
 	}
 	for _, d := range deletions {
 		slog.Warn("dispatch: deleted a row whose key the renamed repository's new name already holds",
@@ -308,7 +364,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	for _, w := range writes {
 		slog.Info("dispatch: rewrote a renamed repository's old name", "field", w.field, "from", w.From, "to", w.To, "rows", w.rows)
 	}
-	return rows, int64(len(deletions)), nil
+	return rows, int64(len(deletions)), nil, nil
 }
 
 // returnedKeys runs a statement that returns one key for each row it locked, wrote or deleted, as
@@ -320,6 +376,98 @@ func returnedKeys(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]st
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
+
+// repoRenameRows is a set of rows a line locks before it writes (hold, lockRows): the rows of table
+// where where holds, in the order order names (none where empty), each locked by clause (`for
+// update`, `for no key update`) and named as text by key (runKey and its like). heldArgs says where
+// reads the keys of the rows the line holds as $1 (heldRow).
+type repoRenameRows struct {
+	table, key, where, order, clause string
+	heldArgs                         bool
+}
+
+// try locks the rows inside the line's transaction, in their order, without waiting for one another
+// writer holds (NOWAIT, SQLSTATE 55P03 where one is held), and returns each one's key.
+func (r repoRenameRows) try() string {
+	return r.list() + ` ` + r.clause + ` nowait`
+}
+
+// list reads the keys of the rows, in their order, with no row lock.
+func (r repoRenameRows) list() string {
+	sql := `select ` + r.key + ` from ` + r.table + ` where ` + r.where
+	if r.order != "" {
+		sql += ` order by ` + r.order
+	}
+	return sql
+}
+
+// one locks the one row of the set whose key is the statement's last argument, after the held keys
+// where where reads them.
+func (r repoRenameRows) one() string {
+	param := `$1`
+	if r.heldArgs {
+		param = `$2`
+	}
+	return `select 1 from ` + r.table + ` where (` + r.where + `) and ` + r.key + ` = ` + param + ` ` + r.clause
+}
+
+// waitForRepoRenameRows waits, outside any transaction, for the rows busy names, as a try of a line
+// that found one of them held without waiting does before it begins again. It reads their keys, in
+// their order, with no lock, and then locks each alone, in that order, in an implicit transaction
+// of its own that gives the row back as it ends, so it never holds one row while it waits for
+// another. A try waits for its row at most SessionLockTry, or what is left before deadline where
+// that is less (its lock_timeout), and runs at most SessionLockTry in all (its statement_timeout).
+// A try that ends at either before deadline is followed by the next; the try that ends at deadline
+// answers its own error, a lock timeout's SQLSTATE 55P03 as the statement inside the transaction
+// answered at its lock_timeout. Every other error, or the end of ctx, ends the wait.
+func waitForRepoRenameRows(ctx context.Context, pool *Pool, busy repoRenameBusy, deadline time.Time) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	var held []any
+	if busy.rows.heldArgs {
+		held = []any{busy.held}
+	}
+	listed, err := conn.Query(ctx, busy.rows.list(), held...)
+	if err != nil {
+		return err
+	}
+	keys, err := pgx.CollectRows(listed, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	statementTimeout := strconv.FormatInt(SessionLockTry.Milliseconds(), 10)
+	for _, key := range keys {
+		for {
+			wait := min(SessionLockTry, max(time.Until(deadline), time.Millisecond))
+			try := &pgx.Batch{}
+			try.Queue(repoRenameRowTryBound, strconv.FormatInt(wait.Milliseconds(), 10), statementTimeout)
+			try.Queue(busy.rows.one(), append(slices.Clone(held), key)...)
+			err := conn.SendBatch(ctx, try).Close()
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var pgErr *pgconn.PgError
+			if !isLockNotAvailable(err) && !(errors.As(err, &pgErr) && pgErr.Code == "57014") {
+				return err
+			}
+			if !time.Now().Before(deadline) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// repoRenameRowTryBound bounds the row try sent with it in one batch (waitForRepoRenameRows): its
+// lock_timeout ($1) and its statement_timeout ($2), local to the batch's implicit transaction, so
+// the connection goes back to its pool as it came.
+const repoRenameRowTryBound = `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`
 
 // countRepoRenamesLeft counts the rows that name an old name in a field of a line, in one
 // statement over every line and pair. It reads them from the line's steps for the pair: a row of a
@@ -408,9 +556,9 @@ type repoRenameLine struct {
 	// left it with, so each write step of such a line is heldOnly's. A row another writer stores
 	// under an old name after the line's locks stays there for the next pass, and no statement of
 	// the line waits on it.
-	hold func([]repoRename) string
+	hold func([]repoRename) repoRenameRows
 	// lockRows names the rows a delivery line writes, in the order intake takes them, after hold.
-	lockRows func([]repoRename) []string
+	lockRows func([]repoRename) []repoRenameRows
 	// copies, where a line has it, is the statement that writes the line's rows under their new
 	// key, over every pair at once (repoRenameCopies). It runs after lockRows and before the
 	// steps, so it is the line's first statement that fires a change trigger.
@@ -460,6 +608,7 @@ type repoRenameCopies struct {
 // repository and number, and the delivery settings by their one row.
 const (
 	runKey         = `jsonb_build_array(repo, run_id)::text`
+	runJobKey      = `jsonb_build_array(repo, run_id, name)::text`
 	pullRequestKey = `jsonb_build_array(repo, number)::text`
 	settingsKey    = `singleton::text`
 )
@@ -820,11 +969,11 @@ var repoRenameLines = []repoRenameLine{
 		// first and its copies of them: a pull request another writer stores naming an old name
 		// after the line's locks stays as it is for the next pass.
 		fields: "delivery_pull_requests.repo, .url, .attribution_cited_issues",
-		hold: func(renames []repoRename) string {
+		hold: func(renames []repoRename) repoRenameRows {
 			where := anyRepoRename(renames, func(r repoRename) string {
 				return r.named("repo") + " or " + r.urlNamed("url") + " or " + citedNamed(r)
 			})
-			return `select ` + pullRequestKey + ` from delivery_pull_requests where ` + where + ` order by repo, number for update`
+			return repoRenameRows{table: "delivery_pull_requests", key: pullRequestKey, where: where, order: "repo, number", clause: "for update"}
 		},
 		copies: copyPullRequests,
 		steps: func(r repoRename) []repoRenameStep {
@@ -862,18 +1011,18 @@ var repoRenameLines = []repoRenameLine{
 		fields: "delivery_runs.repo, .url with delivery_run_jobs.repo",
 		// Copying a run logs a change before its jobs move. Lock runs before jobs as intake
 		// does, with the stronger lock needed to delete runs and move job keys.
-		hold: func(renames []repoRename) string {
+		hold: func(renames []repoRename) repoRenameRows {
 			runs := anyRepoRename(renames, func(r repoRename) string {
 				return r.named("repo") + " or " + r.urlNamed("url")
 			})
-			return `select ` + runKey + ` from delivery_runs where ` + runs + ` order by repo, run_id for update`
+			return repoRenameRows{table: "delivery_runs", key: runKey, where: runs, order: "repo, run_id", clause: "for update"}
 		},
-		lockRows: func(renames []repoRename) []string {
+		lockRows: func(renames []repoRename) []repoRenameRows {
 			jobs := anyRepoRename(renames, func(r repoRename) string { return r.named("repo") })
-			return []string{
-				`select 1 from delivery_run_jobs where (` + jobs + `) and ` + heldRow(runKey) +
-					` order by repo, run_id, name collate "C" for update`,
-			}
+			return []repoRenameRows{{
+				table: "delivery_run_jobs", key: runJobKey, where: `(` + jobs + `) and ` + heldRow(runKey),
+				order: `repo, run_id, name collate "C"`, clause: "for update", heldArgs: true,
+			}}
 		},
 		copies: copyRuns,
 		steps: func(r repoRename) []repoRenameStep {
@@ -902,16 +1051,17 @@ var repoRenameLines = []repoRenameLine{
 		// searchProgressScope writes from the settings stays the scope the line after this one
 		// writes into the stored progress. The line writes the settings only where it holds them
 		// (hold): settings another writer first stores after the line's lock stay for the next
-		// pass. The hold's `for no key update` waits for a settings write in progress, while the
-		// line holds no change log lock. The settings' key is their one row, which no write
-		// changes, so the line writes no row under a new key, and no statement after the hold
-		// waits on another writer's row: the line writes only the one row it holds.
+		// pass. The hold's `for no key update` finds a settings write in progress, and the line
+		// waits for it outside its transaction (waitForRepoRenameRows) while it holds nothing. The
+		// settings' key is their one row, which no write changes, so the line writes no row under a
+		// new key, and no statement after the hold waits on another writer's row: the line writes
+		// only the one row it holds.
 		fields: "delivery_settings.deploy_repo, .excluded_repos",
-		hold: func(renames []repoRename) string {
+		hold: func(renames []repoRename) repoRenameRows {
 			where := anyRepoRename(renames, func(r repoRename) string {
 				return r.named("deploy_repo") + " or " + excludedNamed(r)
 			})
-			return `select ` + settingsKey + ` from delivery_settings where ` + where + ` for no key update`
+			return repoRenameRows{table: "delivery_settings", key: settingsKey, where: where, clause: "for no key update"}
 		},
 		steps: func(r repoRename) []repoRenameStep {
 			where := excludedNamed(r)

@@ -2,14 +2,18 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // OwnerLockNamespace is the first key of every owner lock ("OWNR"). Postgres keeps the two-key
@@ -416,7 +420,14 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 //
 // Inside a held transaction (Pool.BeginHolding) a lock that waits is first checked against the
 // hold (heldOwners.admit), and one that would make the hold no prefix of the transaction's lock
-// calls is refused with ErrHoldIncomplete before it sends anything.
+// calls is refused with ErrHoldIncomplete before it sends anything. Beside an earlier build, a held
+// transaction of a context the pool tracks takes the owners' rows here too, at the owner call's own
+// place in its lock order, but only tries them (tryOwnerRows) and never waits: where another
+// transaction holds one, the call answers a HoldRowsBusy naming those rows, recorded on the
+// context's tracker (BusyOf), and its caller rolls the whole attempt back and waits for them
+// outside any transaction (RetryHeld). A transaction no hold began, and a held one of a context the
+// pool does not track, which no caller can tell its own busy from another's, take the rows as
+// before, waiting (lockOwnerRows).
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, bool, error) {
 	if err := admitHeld(ctx, level, owners); err != nil {
 		return nil, false, level.failed(owners, err)
@@ -455,6 +466,28 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 				return nil, legacy, err
 			}
 		}
+		if tracker := heldOwnerTransaction(ctx); !level.skips && tracker != nil {
+			_, busy, err := tryOwnerRows(ctx, q, held, level == ownerLockShared)
+			if err != nil {
+				return nil, legacy, err
+			}
+			if len(busy) > 0 {
+				refusal := &HoldRowsBusy{}
+				if level == ownerLockShared {
+					refusal.shared = busy
+				} else {
+					refusal.exclusive = busy
+				}
+				tracker.busy.Store(refusal)
+				return nil, legacy, refusal
+			}
+			if read != nil {
+				batch := &pgx.Batch{}
+				batch.Queue(read.sql, read.args...)
+				err = read.scan(q.SendBatch(ctx, batch))
+			}
+			return held, legacy, err
+		}
 		held, err = lockOwnerRows(ctx, q, level, held, read)
 		return held, legacy, err
 	}
@@ -462,6 +495,18 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		err = read.scan(results)
 	}
 	return held, legacy, err
+}
+
+// heldOwnerTransaction is ctx's tracker while ctx's caller is inside a held transaction
+// (BeginHolding stores its hold's owners there from its begin to its end, a hold of keys alone
+// included), and nil otherwise: a transaction no hold began, or a context the pool does not track.
+// A savepoint of the held transaction carries the same context, and so the same answer.
+func heldOwnerTransaction(ctx context.Context) *holding {
+	tracker := trackerOf(ctx)
+	if tracker == nil || tracker.owners.Load() == nil {
+		return nil
+	}
+	return tracker
 }
 
 // LockOwnerAndRead takes owner's lock (LockOwner) and then runs read with args, the statement the
@@ -687,4 +732,242 @@ func TryLockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) ([]Owner
 	}
 	taken, _, err := lockOwnersAt(ctx, q, ownerLockTry, owners, nil)
 	return taken, err
+}
+
+// OwnerTry is what TryOwnerLocks answers of the owners it tried, each in one of three lists, in
+// owners' order: Taken, the owners this transaction now holds as LockOwners would hold them;
+// Locked, those whose advisory lock another transaction holds; and Rows, those whose advisory lock
+// it took but whose row, beside an earlier build, another transaction holds.
+type OwnerTry struct {
+	Taken, Locked, Rows []Owner
+}
+
+// TryOwnerLocks is TryLockOwners for a writer that waits for a held owner outside its transaction
+// and then writes again: it never waits, and answers why each owner it did not take is held. It
+// tries the owners' exclusive advisory locks and the owner lock gate in the one statement
+// TryLockOwners runs, and beside an earlier build then tries their rows, `for no key update skip
+// locked`. An owner whose advisory lock another transaction holds is Locked, which a hold of the
+// owner waits for outside any transaction (Pool.BeginHolding). An owner whose row it could not
+// take is Rows where the row stands - a writer of that build holds it, which WaitForOwnerRows
+// waits for outside any transaction - and Taken where no row stands, which leaves that build's
+// writers nothing to hold and LockOwners nothing to wait for. Every lock it took, the advisory
+// locks of Rows among them, stays held to the end of the transaction. A writer that took every
+// owner then locks them as LockOwners does, which they already are: it waits for nothing.
+func TryOwnerLocks(ctx context.Context, q OwnerLocker, owners ...Owner) (OwnerTry, error) {
+	if len(owners) == 0 {
+		return OwnerTry{}, nil
+	}
+	keys := lockKeys(owners)
+	rows, err := q.Query(ctx, ownerLockTry.statement, ownerLockArgs(keys)...)
+	if err != nil {
+		return OwnerTry{}, ownerLockTry.failed(owners, err)
+	}
+	advisory, legacy, err := ownerLockTry.scan(rows, owners, keys)
+	if err != nil {
+		return OwnerTry{}, ownerLockTry.failed(owners, err)
+	}
+	var try OwnerTry
+	for _, owner := range owners {
+		if !slices.Contains(advisory, owner) {
+			try.Locked = append(try.Locked, owner)
+		}
+	}
+	if !legacy || len(advisory) == 0 {
+		try.Taken = advisory
+		return try, nil
+	}
+	taken, rowsHeld, err := tryOwnerRows(ctx, q, advisory, false)
+	if err != nil {
+		return OwnerTry{}, err
+	}
+	try.Taken, try.Rows = taken, rowsHeld
+	return try, nil
+}
+
+// ownerLockSharedTry is the level a held transaction tries the rows of owners it holds shared at
+// (tryOwnerRows): `for share skip locked`, the row lock LockOwnersShared takes beside an earlier
+// build, without waiting.
+var ownerLockSharedTry = &ownerLockLevel{
+	rowLocks: map[OwnerKind]string{
+		OwnerArtifact: ownerRowsArtifacts + " for share skip locked",
+		OwnerIssue:    ownerRowsIssues + " for share skip locked",
+		OwnerProject:  ownerRowsProjects + " for share skip locked",
+	},
+	skips: true,
+	named: " for share without waiting",
+}
+
+// tryOwnerRows tries the rows of owners, whose advisory locks q's transaction holds, beside an
+// earlier build, as LockOwners takes them (`for no key update`) or, shared, as LockOwnersShared
+// does (`for share`), without waiting, and answers, in owners' order, the owners whose row it now
+// holds or which no row stands for (taken), and those whose row another transaction holds (held).
+// A row another transaction is deleting still stands until that delete commits, so it is held.
+func tryOwnerRows(ctx context.Context, q OwnerLocker, owners []Owner, shared bool) (taken, held []Owner, err error) {
+	level := ownerLockTry
+	if shared {
+		level = ownerLockSharedTry
+	}
+	rowsTaken, err := lockOwnerRows(ctx, q, level, owners, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var skipped []Owner
+	for _, owner := range owners {
+		if !slices.Contains(rowsTaken, owner) {
+			skipped = append(skipped, owner)
+		}
+	}
+	if len(skipped) == 0 {
+		return owners, nil, nil
+	}
+	standing, err := ownerRowsStanding(ctx, q, skipped)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, owner := range owners {
+		if key, ok := owner.rowKey(); ok && standing[Owner{Kind: owner.Kind, Key: key}] {
+			held = append(held, owner)
+		} else {
+			taken = append(taken, owner)
+		}
+	}
+	return taken, held, nil
+}
+
+// ownerRowHeads is each kind's row read without a lock clause, the head of every row lock of the
+// kind (ownerLockLevel.rowLocks).
+var ownerRowHeads = map[OwnerKind]string{
+	OwnerArtifact: ownerRowsArtifacts,
+	OwnerIssue:    ownerRowsIssues,
+	OwnerProject:  ownerRowsProjects,
+}
+
+// ownerRowsStanding is which of owners' rows stand, read with no lock, by kind and row key.
+func ownerRowsStanding(ctx context.Context, q OwnerLocker, owners []Owner) (map[Owner]bool, error) {
+	standing := make(map[Owner]bool, len(owners))
+	for _, lock := range ownerRowLocks(owners, ownerLockTry) {
+		rows, err := q.Query(ctx, ownerRowHeads[lock.kind], lock.keys)
+		if err != nil {
+			return nil, fmt.Errorf("read %s rows %v: %w", lock.kind, lock.keys, err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read %s rows %v: %w", lock.kind, lock.keys, err)
+		}
+		for _, key := range keys {
+			standing[Owner{Kind: lock.kind, Key: key}] = true
+		}
+	}
+	return standing, nil
+}
+
+// WaitForOwnerRows waits, outside any transaction of the caller's, for the row of each of owners
+// that another transaction holds, as TryOwnerLocks answers them (OwnerTry.Rows): it locks each row
+// as LockOwners locks it beside an earlier build, `for no key update`, which waits for that
+// build's writers and its Inbox's `for share` alike. Each row is waited for in tries, each one
+// implicit transaction of its own that locks that one row and gives it back when it ends, so the
+// wait never holds a row while it waits for another (ownerRowWaits), and the rows are waited for
+// in the order a transaction takes them. Each try is bounded whole by its own statement_timeout of
+// SessionLockTry, or less where the caller's deadline is nearer (waitForOwnerRow). A writer that
+// found a row held thus waits for its holder holding nothing, and writes again. It takes a
+// connection of the pool only once the caller's transaction has ended (Pool.guard refuses a context
+// marked as holding one), and under WithHoldApplicationName the tries show that name.
+func WaitForOwnerRows(ctx context.Context, pool *Pool, owners ...Owner) error {
+	return waitForOwnerRows(ctx, pool, ownerLockExclusive, owners)
+}
+
+// waitForOwnerRows is WaitForOwnerRows at level's row lock: exclusive, `for no key update`, or
+// shared, `for share`, the lock a held transaction's shared owner takes beside an earlier build,
+// which waits for that build's writers alone. The guard comes first, so a caller whose transaction
+// has not ended is refused whatever its owners are.
+func waitForOwnerRows(ctx context.Context, pool *Pool, level *ownerLockLevel, owners []Owner) error {
+	if err := pool.guard(ctx); err != nil {
+		return err
+	}
+	rows := ownerRowWaits(owners, level)
+	if len(rows) == 0 {
+		return nil
+	}
+	conn, err := pool.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	name, _ := ctx.Value(holdNameKey{}).(string)
+	for _, row := range rows {
+		if err := waitForOwnerRow(ctx, conn, name, row); err != nil {
+			return row.failed(err)
+		}
+	}
+	return nil
+}
+
+// ownerRowWaits is the row locks of owners at level one row each, in the order a transaction takes
+// them (ownerRowLocks): kind by kind in ownerRowKinds' order, and each kind's keys in byte order,
+// the order of each row lock's `order by` (a key collated "C", an artifact's canonical id, whose
+// text sorts as its uuid does). A statement of one row never locks a row while it waits for the
+// next, as a statement of several does, and a try that ends gives back the row it took.
+func ownerRowWaits(owners []Owner, level *ownerLockLevel) []ownerRowLock {
+	var rows []ownerRowLock
+	for _, lock := range ownerRowLocks(owners, level) {
+		slices.Sort(lock.keys)
+		for _, key := range lock.keys {
+			rows = append(rows, ownerRowLock{kind: lock.kind, statement: lock.statement, keys: []string{key}})
+		}
+	}
+	return rows
+}
+
+// ownerRowTryStatementBound bounds an owner row try's row statement whole (waitForOwnerRow), set
+// local to the try's implicit transaction as sessionLockTryBound sets its lock_timeout, so the
+// session's own setting is back once the try ends. A row statement can wait on several locks in
+// turn - the table, the tuple behind an earlier waiter, then each transaction it finds holding the
+// row, one after another - and lock_timeout bounds each of those waits apart, starting again at
+// each; statement_timeout runs from the statement's start to its end.
+const ownerRowTryStatementBound = `select set_config('statement_timeout', $1, true)`
+
+// waitForOwnerRow waits on conn for row, one owner's row, in tries. Each try is one batch and so
+// one implicit transaction: its lock_timeout and its statement_timeout, both set local to it, then
+// the row statement, whose lock the try's end gives back. Both bounds are SessionLockTry, or what
+// is left before ctx's deadline where that is less (at least a millisecond, since 0 turns a bound
+// off), so a try ends at its own bound, never at ctx's, which would close the connection. A try
+// that ends at either bound (55P03, 57014; a pg_cancel_backend of the try answers 57014 too) took
+// nothing, and the next try begins at once, from the back of the row's queue, while ctx lasts. It
+// answers nil once a try has taken the row, ctx's own error once ctx has ended, and any other
+// error as it is.
+func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row ownerRowLock) error {
+	deadline, bounded := ctx.Deadline()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bound := SessionLockTry
+		if bounded {
+			left := time.Until(deadline)
+			if left <= 0 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			bound = min(bound, left)
+		}
+		timeout := strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10)
+		batch := &pgx.Batch{}
+		batch.Queue(sessionLockTryBound, timeout)
+		batch.Queue(ownerRowTryStatementBound, timeout)
+		if name != "" {
+			batch.Queue(sessionLockTryName, name)
+		}
+		batch.Queue(row.statement, row.keys)
+		err := conn.SendBatch(ctx, batch).Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || (pgErr.Code != "55P03" && pgErr.Code != "57014") {
+			return err
+		}
+	}
 }

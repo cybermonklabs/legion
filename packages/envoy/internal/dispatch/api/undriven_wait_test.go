@@ -575,11 +575,17 @@ func testHeldParentStatusFix(t *testing.T) {
 		locked bool
 		err    error
 	}
-	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(child.Key), store.OwnerHashHoldStatement), func() answer {
+	// This site plans under the child's owner and rolls back: its witness is its SELECT of issues in
+	// another virtualtransaction than its waits, with no write (storetest.HeldWaitLock.ReadingOnly).
+	held := storetest.HeldOwner(store.IssueOwner(child.Key), store.OwnerHashHoldStatement).ReadingOnly("api.planParentStatusFixUnderLocks")
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, held, func() answer {
 		steps, locked, err := call.planParentStatusFixUnderLocks(ctx, steps)
 		return answer{steps, locked, err}
 	})
 	samples.RequireOutside(t, store.OwnerHashHoldStatement)
+	if read := samples.Transactions; read == nil || !strings.Contains(read.ReadQuery, "select key, status, parent_key from issues") {
+		t.Fatalf("the fix's read witness = %+v, want its SELECT of the issues it plans for", read)
+	}
 	if got.err != nil || !got.locked || len(got.steps) != 1 || got.steps[0].key != child.Key || !got.steps[0].reparent {
 		t.Fatalf("fix's locked plan = %+v", got)
 	}

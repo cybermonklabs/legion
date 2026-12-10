@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,21 +20,32 @@ import (
 // writePointer), and a create naming a GitHub issue Dispatch already holds, answered with that
 // issue (respondWithExistingExternalIssue). Each route waits on the hold's statement with no
 // transaction of its own older than storetest.HeldWaitTransactionBound, and once the lock is given
-// back answers as it does with no holder.
+// back answers as it does with no holder. The create only reads under the issue's owner, and its
+// witness is that read: its SELECT of issues in another virtualtransaction than its waits, ended
+// by its commit, with no write in it (storetest.HeldWaitLock.ReadingOnly); the related check it
+// records after that commit is no witness.
 func TestRouteOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over
 	// a hold longer than 5 s.
 	for _, row := range []struct {
 		name  string
 		ready func(*testing.T) lockedItemWrite
+		read  string
 	}{
-		{"pointers/writePointer", readyHeldPointerRetarget},
-		{"issue-create/respondWithExistingExternalIssue", readyHeldExistingExternalIssue},
+		{"pointers/writePointer", readyHeldPointerRetarget, ""},
+		{"issue-create/respondWithExistingExternalIssue", readyHeldExistingExternalIssue, "api.respondWithExistingExternalIssue"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			write := row.ready(t)
-			_, samples := storetest.HoldPastTries(t, write.database, write.pid, storetest.HeldOwner(write.owner, store.OwnerHoldStatement), write.call)
+			lock := storetest.HeldOwner(write.owner, store.OwnerHoldStatement)
+			if row.read != "" {
+				lock = lock.ReadingOnly(row.read)
+			}
+			_, samples := storetest.HoldPastTries(t, write.database, write.pid, lock, write.call)
 			samples.RequireOutside(t, store.OwnerHoldStatement)
+			if read := samples.Transactions; row.read != "" && (read == nil || !strings.Contains(read.ReadQuery, "select status from issues where key")) {
+				t.Fatalf("the create's read witness = %+v, want its SELECT of the existing issue's status", read)
+			}
 			write.wrote(t)
 		})
 	}

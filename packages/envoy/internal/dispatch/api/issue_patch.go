@@ -248,14 +248,29 @@ type issueWriteResult struct {
 // Only a change of a document between a write's preparation and its transaction's read of it makes
 // another, so ctx's end is the one bound. Every caller of writeIssue writes through this. The
 // documents a close or a reopen writes are prepared before the first write (statusDocuments).
+//
+// It writes again too where the transaction finds its hold no longer whole (patchHold): a key the
+// write names became an issue (errDependencyHoldMoved), or an issue under the written one that the
+// hold did not hold now takes its priority from it (store.ErrHoldIncomplete). Each such attempt
+// rolled back before any wait, and it answers the last of dependencyHoldAttempts.
 func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	var written issueWriteResult
-	err := s.deps.Docs.WithPrepared(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
-		var err error
-		written, err = s.writeIssue(ctx, call)
-		return err
+	pool, err := s.readyPool()
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	return store.RetryHeld(ctx, pool, func() (issueWriteResult, error) {
+		var written issueWriteResult
+		for attempt := 1; ; attempt++ {
+			err := s.deps.Docs.WithPrepared(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
+				var err error
+				written, err = s.writeIssue(ctx, call)
+				return err
+			})
+			if attempt == dependencyHoldAttempts || !(errors.Is(err, errDependencyHoldMoved) || errors.Is(err, store.ErrHoldIncomplete)) {
+				return written, err
+			}
+		}
 	})
-	return written, err
 }
 
 // statusDocuments is the documents call's write prepares before its transaction: the issue's
@@ -459,27 +474,41 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
 	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
-	// The write's first locks are held before its transaction begins (patchHold), and a parent
-	// that moved between the read of it and its hold is read and held again, as
-	// lockPatchOwnersAndParent reads it again inside a transaction that waited for it. Under the
-	// test hooks the hold's waits carry the write's name, as its transaction does below.
+	// The write's first locks are held before its transaction begins (patchHold), so it waits for
+	// none of them inside. A parent that moved between the read of it and its hold is read and held
+	// again, as lockPatchOwnersAndParent reads it again inside a transaction that waited for it, at
+	// most parentLockAttempts times in all; any other read of the hold that moved meanwhile is read
+	// and held again, at most dependencyHoldAttempts times. Under the test hooks the hold's waits
+	// carry the write's name, as its transaction does below.
 	holdCtx := ctx
 	if s.deps.TestHooksEnabled {
 		holdCtx = store.WithHoldApplicationName(ctx, IssuePatchApplicationName)
 	}
 	var tx pgx.Tx
-	for attempt := 1; ; attempt++ {
-		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, s.patchHold(ctx, pool, call, blockers, parentKey, dependencyWrite)...)
-		if !errors.Is(err, store.ErrHoldStale) {
+	var hold patchHolding
+	for parentMoves, moves := 0, 0; ; {
+		if hold, err = s.patchHold(ctx, pool, call, blockers, parentKey, p0, dependencyWrite); err != nil {
+			return issueWriteResult{}, err
+		}
+		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, hold.steps...)
+		if err == nil {
 			break
 		}
-		if attempt == parentLockAttempts {
-			return issueWriteResult{}, parentContended(key)
+		hold.reserved.Release()
+		switch {
+		case errors.Is(err, errPatchParentMoved):
+			if parentMoves++; parentMoves == parentLockAttempts {
+				return issueWriteResult{}, parentContended(key)
+			}
+		case errors.Is(err, store.ErrHoldStale):
+			if moves++; moves == dependencyHoldAttempts {
+				return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
+			}
+		default:
+			return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 		}
 	}
-	if err != nil {
-		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
-	}
+	defer hold.reserved.Release()
 	defer tx.Rollback(ctx)
 	if s.deps.TestHooksEnabled {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
@@ -493,8 +522,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// order made, after the patch's own row writes, which stay off the ledger because their results
 	// steer it (a component or blocker refusal, a URL another issue took after the read phase read
 	// the links' owners) or the issue it reads back before the commit holds them (its external
-	// links, one batch of their own: writeExternalLinks).
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	// links, one batch of their own: writeExternalLinks). The documents' writer slots and rooms
+	// are the hold's (patchHold), which their operations find on the context.
+	documentCtx, ledger := s.deps.Docs.Join(hold.reserved.Context(ctx), tx)
 	defer ledger.Discard()
 
 	// The lock step below reads each target's and the parent's project again, and asks
@@ -506,7 +536,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey, hold.dependencies); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -1256,6 +1286,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err := ledger.Commit(ctx); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
+	// A retired document may have reserved a slot but taken no write. Release unused slots
+	// before the post-commit sweep reserves the issue's documents again.
+	hold.reserved.Release()
 	after.LastSeq = appendedIssueLastSeq(key, appended)
 	// A change of closed_at reaches the document rooms of every process, this one's included, from
 	// the commit itself: migration 20261101181500's trigger notifies, and each process closes its

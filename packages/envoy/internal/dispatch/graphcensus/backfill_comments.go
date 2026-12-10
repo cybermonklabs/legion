@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,9 +121,10 @@ var CommentRowsStatement = `
 //
 // The batch is read before this transaction, and another run can mark a row before this run
 // writes. So the transaction takes the owner lock of every comment of the batch first
-// (refs.LockCommentOwners), the lock every writer of a comments row takes, and reads the rows
-// again under it (refs.CommentsNamingNoNode), so a row a writer of the comment moved or named
-// meanwhile, or another run marked, is written as it now stands, or left alone.
+// (refs.CommentOwners, lockHeld), the lock every writer of a comments row takes, held before the
+// transaction begins (beginHeldBatch), and reads the rows again under it
+// (refs.CommentsNamingNoNode), so a row a writer of the comment moved or named meanwhile, or
+// another run marked, is written as it now stands, or left alone.
 // Then it runs its writes back to back in one batch, holding a transaction id for those statements
 // alone: every node of the batch goes in its one store write, the comments' and their authors',
 // so the transaction takes every node row in ascending (kind, id) before it appends its first
@@ -133,14 +137,21 @@ var CommentRowsStatement = `
 // project-visible, live and carrying no attribute. The batch restates that node too, so a state
 // or a visibility another write gave it stays.
 func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (int64, int64, int64, error) {
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := beginHeldBatch(ctx, database,
+		func(ctx context.Context, q store.Queryer) (events.OwnerRows, error) {
+			return commentOwners(ctx, q, ids)
+		},
+		func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
+			owners, err := commentOwners(ctx, tx, ids)
+			if err != nil {
+				return err
+			}
+			return lockHeld(ctx, tx, held, owners)
+		})
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("begin the comment batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
-		return 0, 0, 0, err
-	}
 	write, err := refs.CommentsNamingNoNode(ctx, tx, ids, causes)
 	if err != nil {
 		return 0, 0, 0, err
@@ -158,4 +169,22 @@ func writeCommentBatch(ctx context.Context, database *store.Store, ids []string,
 		return 0, 0, 0, fmt.Errorf("commit a comment batch: %w", err)
 	}
 	return int64(write.Comments()), int64(len(write.Nodes)), int64(len(write.Tuples)) + write.BaseAttributes(), nil
+}
+
+// commentOwners is the owner row of every comment of ids a row holds (refs.CommentOwners), read on
+// q: its issue's, or the document's that owns a comment on a document no issue owns.
+func commentOwners(ctx context.Context, q store.Queryer, ids []string) (events.OwnerRows, error) {
+	owners, err := refs.CommentOwners(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	rows := events.OwnerRows{}
+	for _, owner := range owners {
+		if owner.Kind == store.OwnerIssue {
+			rows.Add(owner.Key, "")
+		} else {
+			rows.Add("", owner.Key)
+		}
+	}
+	return rows, nil
 }

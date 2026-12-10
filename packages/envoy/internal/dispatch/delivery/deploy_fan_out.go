@@ -69,8 +69,81 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 // fanOutBatch announces the oldest deploy that owes events on its next batch of issues, after its
 // cursor, and moves the cursor in the same transaction, or marks the deploy fanned out once a batch
 // reads fewer than DeployFanOutBatch issues. worked is false when no deploy owes events.
+//
+// The batch's issue owner locks are held before its transaction begins (fanOutBatchHolding), so it
+// waits for no writer of those issues inside it. The batch - the deploy, its cursor and the issues
+// after it - is read first on the pool (readFanOutBatch), as the transaction read it before the
+// owner locks it took: no lock guards that list, and the transaction then locks the deploy's row
+// and finds it still the oldest that owes events, at the cursor read. A deploy that moved between
+// the two - fanned out or locked by another worker, or its cursor moved - ends the transaction
+// before it locks any issue, with nothing written, and the batch is read and held again: each such
+// move is another writer's progress, so the fan-out reads on as long as ctx lets it, as it waited.
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
-	tx, err := pool.Begin(ctx)
+	for {
+		batch, found, err := readFanOutBatch(ctx, pool)
+		if err != nil || !found {
+			return 0, false, err
+		}
+		appended, worked, err := fanOutBatchHolding(ctx, pool, broker, batch)
+		if busy, ok := store.BusyOf(ctx, err); ok {
+			if err := busy.Wait(ctx, pool); err != nil {
+				return 0, false, err
+			}
+			continue
+		}
+		if !errors.Is(err, errFanOutMoved) {
+			return appended, worked, err
+		}
+	}
+}
+
+// errFanOutMoved is a fan-out transaction finding, under the deploy's row lock, that the oldest
+// deploy owing events, or its cursor, is not the one its batch was read from.
+var errFanOutMoved = errors.New("the deploy the fan-out batch was read from moved before its transaction locked it")
+
+// fanOutRead is one fan-out batch as read before its transaction: the oldest deploy that owes
+// events, its cursor, and the issues after that cursor (liveCheckIssues).
+type fanOutRead struct {
+	deploy model.Deploy
+	cursor *string
+	issues []string
+}
+
+// readFanOutBatch reads on pool the batch fanOutBatchHolding announces, and answers false where no
+// deploy owes events but those another worker's transaction holds, which it skips as that
+// transaction's own read does.
+func readFanOutBatch(ctx context.Context, pool *store.Pool) (fanOutRead, bool, error) {
+	var batch fanOutRead
+	deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
+		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &batch.cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fanOutRead{}, false, nil
+	}
+	if err != nil {
+		return fanOutRead{}, false, err
+	}
+	batch.deploy = deploy
+	after := ""
+	if batch.cursor != nil {
+		after = *batch.cursor
+	}
+	if batch.issues, err = liveCheckIssues(ctx, pool, deploy.Repo, deploy.Program, after, DeployFanOutBatch); err != nil {
+		return fanOutRead{}, false, err
+	}
+	return batch, true, nil
+}
+
+// fanOutBatchHolding is fanOutBatch's transaction, which holds the owner locks of batch's issues
+// before it begins (store.Pool.BeginHolding, in owner_lock's order), takes the row of the oldest
+// deploy owing events, and announces batch's deploy on batch's issues where that row is batch's
+// deploy at batch's cursor, its own LockOwners granted at once; otherwise it answers
+// errFanOutMoved, having locked no issue, or no work where no deploy owes events.
+func fanOutBatchHolding(ctx context.Context, pool *store.Pool, broker *events.Broker, batch fanOutRead) (appended int, worked bool, err error) {
+	hold := make([]store.Owner, len(batch.issues))
+	for index, issue := range batch.issues {
+		hold[index] = store.IssueOwner(issue)
+	}
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(hold...))
 	if err != nil {
 		return 0, false, err
 	}
@@ -86,14 +159,10 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err != nil {
 		return 0, false, err
 	}
-	after := ""
-	if cursor != nil {
-		after = *cursor
+	if deploy.ID != batch.deploy.ID || !equalCursors(cursor, batch.cursor) {
+		return 0, false, errFanOutMoved
 	}
-	issues, err := liveCheckIssues(ctx, tx, deploy.Repo, deploy.Program, after, DeployFanOutBatch)
-	if err != nil {
-		return 0, false, err
-	}
+	issues := batch.issues
 	owners := make([]model.Event, len(issues))
 	for index := range issues {
 		owners[index].IssueKey = &issues[index]
@@ -132,6 +201,11 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 		broker.Publish(event)
 	}
 	return len(recorded), true, nil
+}
+
+// equalCursors reports whether two fan-out cursors name the same issue, or are both none.
+func equalCursors(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
 // liveCheckIssues reads stored result attributes, never a document: the open issues, after the key
