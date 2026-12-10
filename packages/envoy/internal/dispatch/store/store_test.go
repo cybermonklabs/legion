@@ -596,6 +596,24 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	}
 }
 
+// The runner's first lock of every real migration, applied in order to an empty database, takes
+// each existing table the migration locks in a mode an autovacuum blocks
+// (pgmigratetest.CheckFirstLocksAgainstLocks): a statement form the patterns miss fails here,
+// which no reading of names alone can catch.
+func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlocks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The migrations that move meaning search onto windows of blocks take one table's ACCESS
 // EXCLUSIVE lock each, as 0073-0077 took one each to add the triggers they drop: a migration
 // that dropped two tables' triggers would hold the first table's lock while it waited for the
@@ -626,6 +644,107 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 	for name := range locks {
 		t.Errorf("the set holds no migration named %s", name)
 	}
+}
+
+// The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
+// blocks, through a statement form touched.go's patterns do not read, and its refusal names the
+// migration and the table: reindex table takes SHARE, create policy ACCESS EXCLUSIVE, and comment
+// on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit counts.
+func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
+	t.Parallel()
+	for name, second := range map[string]string{
+		"reindex table":    "reindex table things",
+		"create policy":    "create policy things_visible on things using (true)",
+		"comment on table": "comment on table things is 'what a thing is'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := auditTwoMigrations(t, "create table things (id integer, kind text)", second)
+			const want = "migration 0002_second.up.sql locks things in "
+			if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "touched.go") {
+				t.Fatalf("CheckFirstLocksAgainstLocks = %v, want an error starting %q that points at touched.go", err, want)
+			}
+		})
+	}
+}
+
+// The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
+// a table the migration alters; the table behind an index it drops or alters, which no statement
+// of it names; the table a dropped table's foreign key references, which DROP TABLE locks ACCESS
+// EXCLUSIVE as it drops the key; a table the migration creates and indexes, which no autovacuum
+// can hold before the migration runs; and the tables a migration only writes rows to or checks
+// rows against (ROW EXCLUSIVE and ROW SHARE), which the first lock leaves out on purpose. The
+// parents fixture seeds rows, since on an empty table a foreign key locks nothing: child and
+// follower take ROW EXCLUSIVE from a deleted parent row (a cascade and a set null), grandchild the
+// cascade from child's row, and watcher ROW SHARE, the check that no row of it still references
+// that parent; each row child gains or changes is checked against parent, ROW SHARE on parent.
+func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
+	t.Parallel()
+	const things = "create table things (id integer, kind text); create index things_kind on things (kind)"
+	const parents = `create table parent (id integer primary key);
+		create table child (id integer primary key, parent_id integer references parent on delete cascade);
+		create table grandchild (id integer primary key, child_id integer references child on delete cascade);
+		create table watcher (id integer primary key, parent_id integer references parent);
+		create table follower (id integer primary key, parent_id integer references parent on delete set null);
+		insert into parent values (1), (2);
+		insert into child values (1, 1);
+		insert into grandchild values (1, 1);
+		insert into follower values (1, 1);`
+	for name, tc := range map[string]struct{ first, second string }{
+		"a table the migration alters": {
+			first:  things,
+			second: "alter table things add column note text",
+		},
+		"an index the migration drops": {
+			first:  things,
+			second: "drop index things_kind",
+		},
+		"an index the migration alters": {
+			first:  things,
+			second: "alter index things_kind set (fillfactor = 70)",
+		},
+		"the table a dropped table's foreign key references": {
+			first:  parents,
+			second: "drop table grandchild",
+		},
+		"a table the migration creates and indexes": {
+			first:  things,
+			second: "create table others (id integer); create index others_id on others (id)",
+		},
+		"the tables a deleted row's foreign keys reach": {
+			first:  parents,
+			second: "delete from parent where id = 1",
+		},
+		"the table an inserted or updated row's foreign key checks": {
+			first:  parents,
+			second: "update child set parent_id = 2; insert into child values (2, 1)",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := auditTwoMigrations(t, tc.first, tc.second); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// auditTwoMigrations runs the first-lock audit over a set of first and second on a database of its
+// own.
+func auditTwoMigrations(t *testing.T, first, second string) error {
+	t.Helper()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	set := fstest.MapFS{
+		"migrations/0001_first.up.sql":  {Data: []byte(first)},
+		"migrations/0002_second.up.sql": {Data: []byte(second)},
+	}
+	return pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
 }
 
 func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {

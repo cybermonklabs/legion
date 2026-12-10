@@ -35,7 +35,7 @@ import (
 const LockTimeout = 5 * time.Second
 
 // FirstLockTimeout bounds the runner's SHARE UPDATE EXCLUSIVE first lock on each existing table a
-// transactional migration locks in a mode an autovacuum blocks (firstLockTables), which
+// transactional migration locks in a mode an autovacuum blocks (FirstLockTables), which
 // Locking.Exec takes before the migration's own statements run, under its Locking's
 // firstLockTimeout, min(Locking.Timeout, FirstLockTimeout): 2 s in production, shorter only under a
 // test's shorter Timeout. Two seconds is longer than production's deadlock_timeout (1 s), so
@@ -876,7 +876,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // first statement.
 //
 // Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of firstLockTables, under l's firstLockTimeout. Why that wait
+// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Why that wait
 // outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
 // and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
 // and runs the migration's statements while a watch reads what tx's backend waits for, at the
@@ -928,23 +928,13 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 }
 
 // takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each
-// table of firstLockTables, in their order, in one LOCK TABLE, which Postgres takes table by table
-// in the order given, each wait bounded by lock_timeout on its own. It reads the catalog's foreign
-// keys only for a migration that drops a table, whose keys' tables firstLockNames adds. It waits
-// under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by watchExec as
-// the migration's own statements are, and sets tx's lock_timeout back to l's Timeout before
-// returning.
+// table FirstLockTables answers for the migration, read on tx, in their order, in one LOCK TABLE,
+// which Postgres takes table by table in the order given, each wait bounded by lock_timeout on its
+// own. It waits under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by
+// watchExec as the migration's own statements are, and sets tx's lock_timeout back to l's Timeout
+// before returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	code := readMigration(migration.SQL)
-	matches := matchedTouches(code)
-	var keys []foreignKey
-	if dropsTables(matches) {
-		var err error
-		if keys, err = foreignKeys(ctx, tx); err != nil {
-			return fmt.Errorf("migration %s: %w", migration.Name, err)
-		}
-	}
-	tables, err := firstLockTables(ctx, tx, code, matches, keys)
+	tables, err := FirstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

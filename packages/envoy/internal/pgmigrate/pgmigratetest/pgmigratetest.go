@@ -1,14 +1,19 @@
 // Package pgmigratetest holds the shared checks of Envoy's migration sets: embedding the whole
-// directory, numbering the broker's set, and recognizing the tables a migration touches.
+// directory, numbering the broker's set, recognizing the tables a migration touches, and holding
+// the runner's first lock to the locks each migration takes (CheckFirstLocksAgainstLocks).
 package pgmigratetest
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -100,7 +105,9 @@ var (
 // CheckTouchedTablesAreKnown reports an error unless every table pgmigrate.TouchedTables finds in
 // a migration is one the set creates in that migration or an earlier one. It reads file text
 // alone and needs no database, so a store's plain unit tests, run without a test database, still
-// catch a name the extractor misread. It does not catch a statement form the extractor misses.
+// catch a name the extractor misread. It does not catch a statement form the extractor misses;
+// CheckFirstLocksAgainstLocks catches one whose table the runner's first lock needs, where a
+// database is at hand.
 func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
@@ -121,4 +128,142 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 		}
 	}
 	return nil
+}
+
+// autovacuumBlockedModes are the table lock modes, as pg_locks names them, that conflict with the
+// SHARE UPDATE EXCLUSIVE an autovacuum holds on the table it works on: a statement that asks for
+// one of them waits for a routine autovacuum of that table, which the runner's first lock is
+// there to outwait (pgmigrate.FirstLockTimeout).
+var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
+
+// CheckFirstLocksAgainstLocks applies every migration of the set in fsys, in version order, on
+// conn's database, which holds none of the set's tables yet, and holds the runner's first lock to
+// what each transactional migration locks. The first lock is the tables pgmigrate.FirstLockTables
+// answers, which Locking.Exec takes SHARE UPDATE EXCLUSIVE on before a transactional migration's
+// own statements run. For each such migration the check reads that answer on the database as the
+// earlier migrations left it, applies the migration's text in a transaction of its own, and reads
+// the relation locks its backend holds before it commits, an index's lock counted as its table's.
+// It reports an error naming the migration and the table where a table that existed before the
+// migration is held in a mode an autovacuum blocks (autovacuumBlockedModes: SHARE UPDATE
+// EXCLUSIVE, SHARE, SHARE ROW EXCLUSIVE, EXCLUSIVE or ACCESS EXCLUSIVE) and is not in that answer.
+// Such a table is locked by a statement form touched.go's patterns do not read, so the runner
+// takes no first lock on it, and the statement can wait behind a routine autovacuum of it. A table
+// the migration creates is not held to this: no autovacuum can hold it before the migration runs,
+// and the first lock skips it too. The check applies the migration's text itself, not through
+// Locking.Exec, whose own first lock would show in pg_locks as the very lock the check looks for.
+//
+// A table the migration only writes rows to (ROW EXCLUSIVE: an insert, an update, a delete, and
+// the rows a foreign key cascades into), only checks rows against (ROW SHARE: a foreign key's
+// check) or only reads (ACCESS SHARE) is not required. No autovacuum blocks those modes, and
+// firstLockNames in touched.go leaves such a table out on purpose: a first lock on it would only
+// hold up a concurrent ANALYZE or index build of it. The check is one-sided: a table in the answer
+// that the migration takes no lock on passes. Such a table costs the runner a needless SHARE
+// UPDATE EXCLUSIVE wait, never a missed one, and a DO block's branch that the check's database
+// does not take leaves a table it names unlocked here, though the runner must first-lock that
+// table on a database whose rows take the branch. A name the patterns misread into no table at
+// all is CheckTouchedTablesAreKnown's to catch.
+//
+// A non-transactional migration (-- pgmigrate:non-transactional) is applied with
+// pgmigrate.ExecNonTransactional, so the later migrations see its schema, and nothing is checked
+// for it, since the runner takes no first lock for it: only Locking.Exec takes one, and it refuses
+// such a migration. A lock is held until the transaction that took it ends, and a concurrent
+// build or drop cannot run inside a transaction block.
+func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
+	migrations, err := pgmigrate.Load(fsys, dir)
+	if err != nil {
+		return err
+	}
+	for _, migration := range migrations {
+		if migration.NonTransactional {
+			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := auditFirstLocks(ctx, conn, migration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// auditFirstLocks applies the transactional migration on conn in a transaction of its own and
+// commits it once every table that existed before it and that it holds in a mode of
+// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it, read in that transaction
+// before its statements run (CheckFirstLocksAgainstLocks says why).
+func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
+	before, err := schemaTables(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
+	}
+	defer tx.Rollback(ctx)
+	firstLocks, err := pgmigrate.FirstLockTables(ctx, tx, migration.SQL)
+	if err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	firstLocked := make(map[uint32]bool, len(firstLocks))
+	for _, table := range firstLocks {
+		firstLocked[table.OID] = true
+	}
+	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
+	}
+	// An index's lock is read as its table's, through its pg_index row: an alter index locks the
+	// index alone, and the first lock takes the index's table for it. An index the migration
+	// dropped has no pg_index row left in its transaction, so its own lock names no table of the
+	// schema; a drop index locks the table itself too, and that lock is read.
+	rows, err := tx.Query(ctx, `
+		select distinct coalesce(i.indrelid, l.relation), l.mode
+		from pg_locks l left join pg_index i on i.indexrelid = l.relation
+		where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+			and l.database = (select oid from pg_database where datname = current_database())
+			and l.mode = any($1)
+		order by 1, 2`, autovacuumBlockedModes)
+	if err != nil {
+		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
+	}
+	missed := map[string][]string{}
+	var relation uint32
+	var mode string
+	if _, err := pgx.ForEachRow(rows, []any{&relation, &mode}, func() error {
+		if name, existed := before[relation]; existed && !firstLocked[relation] {
+			missed[name] = append(missed[name], mode)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
+	}
+	if len(missed) > 0 {
+		name := slices.Sorted(maps.Keys(missed))[0]
+		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not read %s from it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; add the statement's form to the patterns in touched.go and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse",
+			migration.Name, name, strings.Join(missed[name], " and "), name, name)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("migration %s: commit: %w", migration.Name, err)
+	}
+	return nil
+}
+
+// schemaTables maps each ordinary or partitioned table of the schema the connection creates
+// tables in (current_schema(): public for Dispatch's tests, a schema of its own for the broker's)
+// to its name.
+func schemaTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string, error) {
+	rows, err := conn.Query(ctx, "select oid, relname from pg_class where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')")
+	if err != nil {
+		return nil, err
+	}
+	tables := map[uint32]string{}
+	var oid uint32
+	var name string
+	if _, err := pgx.ForEachRow(rows, []any{&oid, &name}, func() error {
+		tables[oid] = name
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return tables, nil
 }

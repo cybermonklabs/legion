@@ -211,10 +211,10 @@ func readMigration(sql string) string {
 	return code.String()
 }
 
-// firstLockTable is one existing table a transactional migration's first lock acquires
-// SHARE UPDATE EXCLUSIVE on before the migration's own statements run (firstLockTables): its
+// FirstLockTable is one existing table a transactional migration's first lock acquires
+// SHARE UPDATE EXCLUSIVE on before the migration's own statements run (FirstLockTables): its
 // catalog OID, and its schema-qualified identifier for LOCK TABLE.
-type firstLockTable struct {
+type FirstLockTable struct {
 	OID       uint32
 	Qualified string
 }
@@ -272,17 +272,32 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 	return slices.Compact(names), nil
 }
 
-// firstLockTables returns, in firstLockNames' sorted order, every existing ordinary or partitioned
+// FirstLockTables returns, in firstLockNames' sorted order, every existing ordinary or partitioned
 // table (pg_class.relkind in ('r', 'p')) that Locking.Exec takes SHARE UPDATE EXCLUSIVE on before
-// a transactional migration's own statements run, given code, matches and keys as firstLockNames
-// takes them, resolved under q's search_path, with one catalog read for the tables and one for
-// each index the migration drops or alters.
+// the transactional migration whose text is sql runs its own statements, read through q, under
+// q's search_path, on the database as it stands before the migration applies. It reads the
+// statements the migration runs (readMigration) and their touches (matchedTouches), reads the
+// catalog's foreign keys only for a migration that drops a table, whose keys' tables
+// firstLockNames adds, and resolves firstLockNames' names with one catalog read for the tables and
+// one for each index the migration drops or alters.
 // A name is skipped where it resolves to no ordinary or partitioned table (a table the migration
 // itself creates, or a view), and where q's role holds none of UPDATE, DELETE or TRUNCATE on it,
 // which LOCK TABLE asks for that mode: such a table, which a runner that owns its tables never
 // meets, gets no first lock and waits under the statements' bound. Two names of one table give
 // it once, at the first.
-func firstLockTables(ctx context.Context, q Querier, code string, matches []touch, keys []foreignKey) ([]firstLockTable, error) {
+// It is the one reading of the first lock: takeFirstLocks locks what it answers on the migration's
+// own transaction, and pgmigratetest.CheckFirstLocksAgainstLocks holds what it answers to the
+// locks each migration of a store's set takes.
+func FirstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
+	code := readMigration(sql)
+	matches := matchedTouches(code)
+	var keys []foreignKey
+	if dropsTables(matches) {
+		var err error
+		if keys, err = foreignKeys(ctx, q); err != nil {
+			return nil, err
+		}
+	}
 	names, err := firstLockNames(ctx, q, code, matches, keys)
 	if err != nil {
 		return nil, err
@@ -300,14 +315,14 @@ func firstLockTables(ctx context.Context, q Querier, code string, matches []touc
 	if err != nil {
 		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
 	}
-	tables := make([]firstLockTable, 0, len(names))
+	tables := make([]FirstLockTable, 0, len(names))
 	seen := make(map[uint32]bool, len(names))
 	var oid uint32
 	var schema, relname string
 	_, err = pgx.ForEachRow(rows, []any{&oid, &schema, &relname}, func() error {
 		if !seen[oid] {
 			seen[oid] = true
-			tables = append(tables, firstLockTable{OID: oid, Qualified: pgx.Identifier{schema, relname}.Sanitize()})
+			tables = append(tables, FirstLockTable{OID: oid, Qualified: pgx.Identifier{schema, relname}.Sanitize()})
 		}
 		return nil
 	})

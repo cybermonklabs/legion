@@ -835,6 +835,47 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 	}
 }
 
+// A statement Postgres cancels for its statement_timeout is no lock timeout, and the runner does
+// not try the migration again: a migration that sets its own bound of 100 ms and then sleeps a
+// second, applied through a run's RetryLockTimeouts as Dispatch's store applies each migration,
+// fails after one attempt with SQLSTATE 57014 and Postgres's statement-timeout message, in an
+// error that holds no *LockTimeoutError. The lock watch's cancel of a wait past its attempt's cut
+// ends a statement with the same SQLSTATE (queryCanceled), and watchExec reads a 57014 as a cut
+// only where the watch sent that cancel and the message is not a statement timeout's
+// (isStatementTimeout). The Locking runs on the wall clock under a RetryBudget of threeAttempts,
+// which holds an attempt after the first pause of 2 s, so a runner that took the cancellation for
+// a lock timeout would try again and the count would read more than one. The migration names no
+// table, so it takes no first lock, and it waits on no lock.
+func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	runner := connect(t, ctx, testpg.URL(t))
+	migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '100ms'; select pg_sleep(1)"}
+	run := Locking{RetryBudget: threeAttempts}.ForRun()
+	attempts := 0
+	err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+		attempts++
+		return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+			return run.Exec(ctx, tx, migration, nil)
+		})
+	})
+	if attempts != 1 {
+		t.Errorf("RetryLockTimeouts ran its attempt %d times, want once: a statement timeout is no lock timeout to try again", attempts)
+	}
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		t.Fatalf("RetryLockTimeouts = %v, which holds a *LockTimeoutError; want Postgres's statement-timeout cancellation", err)
+	}
+	const message = "canceling statement due to statement timeout"
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled || pgErr.Message != message {
+		t.Fatalf("RetryLockTimeouts = %v, want SQLSTATE %s with the message %q", err, queryCanceled, message)
+	}
+	if !strings.Contains(err.Error(), migration.Name) {
+		t.Errorf("RetryLockTimeouts = %v, want it to name %s", err, migration.Name)
+	}
+}
+
 // A concurrent build takes the session's own maintenance_work_mem where it is larger than
 // IndexBuildMaintenanceWorkMem, so an operator's larger setting stands: under a session of 2GB the
 // build's event trigger reads 2GB, and the session reads 2GB again after it.
