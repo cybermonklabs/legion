@@ -290,7 +290,7 @@ var weights = func() string {
 // markdown document may send, and what a write may grow a stored document's rendering to. It is
 // the contract's bound (contracts.MarkdownDocumentMaxBytes), which `dispatch artifact` holds
 // inline text to before it sends.
-const MaxDocumentBytes = contracts.MarkdownDocumentMaxBytes
+const MaxDocumentBytes = contracts.MarkdownDocumentMaxBytes * 4
 
 type DocumentSize struct {
 	Bytes int
