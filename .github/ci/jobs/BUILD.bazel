@@ -973,10 +973,11 @@ job_steps_test(
 # formal-models: .github/workflows/ci-job-formal-models.yaml. Its unit is the selection's alone: no
 # step runs it with bazel test, and the models command runs every model, one leg each, once Bazel
 # reaches a target of the unit. So this target holds what that command reads beside the steps'
-# own files, each named in tests/models/manifest.json, the manifest itself among them: each path
-# the models command itself reads for a model, which its verb reads prints with its role, a Go
-# workspace module or a Go replacement path by its go.mod and go.sum (//:go_work holds them for
-# the workspace's modules) and every other path whole. The list holds:
+# own files, each named in tests/models/manifest.json, the manifest itself among them.
+# `go -C tools run ./models/cmd/models reads` prints each path the models command itself reads
+# for a model, with its role. This target holds each such path whole, except a Go workspace
+# module or a Go replacement path, which it holds by its go.mod and go.sum; //:go_work supplies
+# those files for the workspace's modules. The list holds:
 # - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
 #   patch included (//tests/models:tree);
 # - every file of the airlock model's directory, internal/cipher/proxyrules/lean, its Lean
