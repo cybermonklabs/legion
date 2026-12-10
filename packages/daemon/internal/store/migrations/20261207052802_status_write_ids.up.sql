@@ -41,8 +41,9 @@
 -- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
 -- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
 -- with no error. Run 20261205230000_launch_profile and then
--- 20261202161332_published_controller_notices first, then 20261208143936_step_commits, where the
--- rollback runs those newer releases' ways back, then this one.
+-- 20261202161332_published_controller_notices first, then 20261206031656_next_change_follows_repo
+-- and then 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits,
+-- where the rollback runs those newer releases' ways back, then this one.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')
 -- where kind = 'dispatch_status' and payload->>'kind' = 'next-change-todo'

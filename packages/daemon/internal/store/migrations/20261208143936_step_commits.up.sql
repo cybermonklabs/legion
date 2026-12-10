@@ -29,11 +29,14 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration
--- the store recorded and the target release does not hold, newest release first. Run this one
--- after those of 20261205230000_launch_profile and then 20261202161332_published_controller_notices,
--- where the rollback runs them, since their release reached main after this one whatever their
--- stamps, and before every other way back required for that target release. It touches only these
--- two columns, the keys startCommit and endCommit of each queued step_record row and of each kept
+-- the store recorded and the target release does not hold, newest release first. The ways back of
+-- each release after this one that the target release does not hold run first, newest release
+-- first, as each one's own rollback section orders them: those of 20261205230000_launch_profile,
+-- then 20261202161332_published_controller_notices, then 20261206031656_next_change_follows_repo
+-- and then 20261204192929_pull_requests_by_repository_and_number, where the rollback runs them,
+-- since their releases reached main after this one whatever their stamps. Then run this one,
+-- before every remaining way back required for that target release. It touches only these two
+-- columns, the keys startCommit and endCommit of each queued step_record row and of each kept
 -- start, and this migration's schema_version row, which no other way back reads or writes (each
 -- way back that strips a key of a queued row or a kept start strips its own), so it changes
 -- nothing any other way back depends on. The first update takes the two keys off each queued

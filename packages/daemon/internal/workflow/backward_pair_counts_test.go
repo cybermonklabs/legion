@@ -143,14 +143,14 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	}
 	standsIn(t, pool, phase.Reviewing, "needs_review")
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
-	var reads []string
+	var reads []PullRequestKey
 	reading := engine.cfg
-	reading.ReadMergeState = func(key string) { reads = append(reads, key) }
+	reading.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
 	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Claim: "review-claim", Summary: "technical review finished; the required ci cannot run on the conflicting head",
 		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
-	if !slices.Equal(reads, []string{"LEGION-208"}) {
-		t.Fatalf("the technical review at %s asked for reads of %v, want one read of LEGION-208", head, reads)
+	if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
+		t.Fatalf("the technical review at %s asked for reads of %v, want one read of sjawhar/legion#42", head, reads)
 	}
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded,

@@ -73,6 +73,8 @@
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Run the newer releases' ways back, whatever their
 -- stamps: 20261205230000_launch_profile, then 20261202161332_published_controller_notices, where
 -- the rollback runs them.
+-- Next run 20261206031656_next_change_follows_repo, then
+-- 20261204192929_pull_requests_by_repository_and_number, where the rollback runs them.
 -- Next run 20261208143936_step_commits, where the rollback runs it.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
