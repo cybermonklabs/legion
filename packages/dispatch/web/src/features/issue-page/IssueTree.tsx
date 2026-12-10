@@ -313,6 +313,7 @@ export function IssueTree({
   const principal = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const reader = principal?.login;
   const body = useRef<HTMLDivElement | null>(null);
+  const readersRowKeeper = useRef<ReadersRowKeeper | undefined>(undefined);
   const { paint, pending } = useRowPaint();
   // The row the reader is at keeps its place on screen for the tree's life, whatever the rows
   // above it do to their height (`keepTheReadersRow`). It is made before the paint's own keeper
@@ -321,7 +322,13 @@ export function IssueTree({
   // nothing.
   useEffect(() => {
     const tree = body.current;
-    if (tree !== null) return keepTheReadersRow(tree);
+    if (tree === null) return;
+    const keeper = keepTheReadersRow(tree);
+    readersRowKeeper.current = keeper;
+    return () => {
+      readersRowKeeper.current = undefined;
+      keeper.dispose();
+    };
   }, []);
   useEffect(() => {
     const tree = body.current;
@@ -1528,6 +1535,15 @@ export function IssueTree({
       document.removeEventListener("focusout", paint.readAgain, true);
     };
   }, [paint, pending]);
+  // A focus scroll can be told before the commit moves the open body and acts between rows.
+  // Their heights can cancel in the tree's total, so no size callback takes the new place.
+  // Retake after this commit's other layout effects, including `placeLanding`, have finished.
+  // For rows that place themselves, the child's `useRowOnScreen` has already read their layout;
+  // the opening's or zoom's unplaced row is not brought on screen here. Leaving the tree takes
+  // no new place: no child places a focused row then, and a read would force the blur's layout.
+  useLayoutEffect(() => {
+    if (focused !== undefined) readersRowKeeper.current?.afterFocus();
+  }, [focused]);
   const outline = (
     <div className="mb-3 flex min-w-0 flex-col">
       {/* Over the tree and never in it: an alert inside the tree would break its structure of
@@ -1824,8 +1840,7 @@ interface ReadersRow {
  * where no row's does. Read before the slice where the layout is laid out already, and read again
  * at a scroll or a focus change until the slice starts (`row-paint.ts`'s `aroundSlices` and
  * `readAgain`), its reads lay nothing out, and a scroll the reader made since the last slice is
- * in it, never undone. The tree's keeper reads it in the browser's frame, never in a press's own
- * task (`keepTheReadersRow`).
+ * in it, never undone. The tree's keeper shares this read (`keepTheReadersRow`).
  */
 function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
   if (tree === null) return undefined;
@@ -1908,11 +1923,17 @@ interface KeptRow {
   readonly treeTop: number;
 }
 
+/** A tree's place keeper: retake the place after a focus commit, or stop keeping it on unmount. */
+interface ReadersRowKeeper {
+  readonly afterFocus: () => void;
+  readonly dispose: () => void;
+}
+
 /**
  * Keeps the row the reader is at in `tree` (`readersRow`: the row that holds the focus, else the
  * first row on screen) on the same line of their screen for as long as the tree is drawn,
  * whatever the rows above it do to their height, while the paint draws them or long after it.
- * Returns the dispose.
+ * Returns the focus-commit callback and the dispose.
  *
  * What grows there is a row the browser skipped: the outline's rows stand at
  * `contain-intrinsic-block-size`'s 36 px until they near the viewport (`styles.css`), so a key's
@@ -1925,10 +1946,10 @@ interface KeptRow {
  * It answers in a `ResizeObserver` callback on the tree's box, whose height every row's height
  * makes, and which the browser runs after its layout and before it paints: the row is back in
  * place in the frame that would have shown it moved, and the boxes read there lay nothing out.
- * Nothing is read in a press's own task, where every act of this page has its budget: the place
- * is taken in that callback, after any correction; afresh at each scroll, which the browser tells
- * in its frame and not in the task that scrolled, as `keepTheReadersPlace` reads it
- * (`readers-place.ts`); and once the reader's own scroll is over, in the frame that tells it.
+ * The place is taken in that callback, after any correction; afresh at each scroll, which the
+ * browser tells in its frame, as `keepTheReadersPlace` reads it (`readers-place.ts`); and once
+ * the reader's own scroll is over, in the frame that tells it. A committed row focus also takes
+ * it afresh (the final layout effect in `IssueTree`, above).
  * That keeper is not run for the tree's life instead: its watch over every mutation of the page
  * reads boxes in a microtask of whatever task changed it, a press's included, which lays the page
  * out inside the press, once after each turn of it that changes the page; and it holds the first
@@ -1959,7 +1980,7 @@ interface KeptRow {
  * such a move left the reader is held through it, until a scroll of the box that carries the tree
  * that neither a move of the focus nor the page made says the reader is moving it themselves.
  */
-function keepTheReadersRow(tree: HTMLElement): () => void {
+function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
   let place: KeptRow | undefined;
   /** Whether `place` was taken where a move of the focus to its row left the reader, while their
    *  input still counts as their scroll (above). */
@@ -2042,12 +2063,19 @@ function keepTheReadersRow(tree: HTMLElement): () => void {
     placedByAMove = false;
     take();
   });
-  return () => {
-    sizes.disconnect();
-    window.removeEventListener("scroll", scrolled, true);
-    window.removeEventListener("click", pressed, true);
-    cancelAnimationFrame(pressFrame);
-    releaseTheirScroll();
+  return {
+    afterFocus: () => {
+      if (focusedRowIn(tree) === null) return;
+      placedByAMove = theReaderIsScrolling();
+      take();
+    },
+    dispose: () => {
+      sizes.disconnect();
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("click", pressed, true);
+      cancelAnimationFrame(pressFrame);
+      releaseTheirScroll();
+    },
   };
 }
 

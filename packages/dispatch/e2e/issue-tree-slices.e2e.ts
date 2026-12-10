@@ -251,6 +251,8 @@ test("the outline acknowledges its draw, fills across tasks without moving drawn
     await expect(page.locator("[data-row-paint-pending]")).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
+    // The draw has ended and its final frames have passed; read the recorded fill, not a state
+    // that waiting here could make true.
     const frames = await page.evaluate(() => window.__outlineFill ?? []);
     await testInfo.attach("outline-fill-frames", {
       body: JSON.stringify(frames, null, 2),
@@ -590,6 +592,8 @@ test("a row an address or a key places on screen stays at its place while the ro
         .toBe(id);
       await framesPass(page);
     }
+    // Every key's observation frames have passed; stop and read the recorded run once, so the
+    // checks retain every sampled failure instead of waiting for a later position to pass.
     const place = await page.evaluate(() => {
       const sampled = window.__outlinePlace;
       if (sampled === undefined) return null;
@@ -610,10 +614,10 @@ test("a row an address or a key places on screen stays at its place while the ro
     const { inView, landedTop, landing, shift, viewport } = landingOf(place, phone);
     expect(landedTop, "no frame of the landing drew the named row").toBeDefined();
     expect(
-      landing.filter(
-        ({ named: box }) =>
-          box === null || !inView(box) || Math.abs(box.top - (landedTop ?? 0)) > STILL
-      ),
+      landing.filter(({ named: box }) => {
+        // This predicate reads a recorded frame, not the live page; waiting cannot change its box.
+        return box === null || !inView(box) || Math.abs(box.top - (landedTop ?? 0)) > STILL;
+      }),
       "a frame that drew rows drew the named row nowhere, off screen, or away from its landing place"
     ).toEqual([]);
     // Nor does any other row on screen move from one frame of the landing to the next while

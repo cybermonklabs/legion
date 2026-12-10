@@ -14593,6 +14593,119 @@ for (const [title, input, at, scrolledTo, stands] of [
   });
 }
 
+// The browser's focus scroll can arrive before React moves the focused row's acts. The row
+// above then loses 52 px and the new row gains 52 px: its top moves from 350 to 298, but the
+// tree's height stays the same and tells no size observer. The keeper takes the committed place
+// after the new row's own placement, so a later growth below it does not restore the old top.
+// happy-dom lays nothing out: the boxes stand in for those heights, and a capturing focusin
+// listener sends the scroll before the tree's React focus handler commits its new focused row.
+test("a focus commit that moves the rows' acts without changing the tree's height resets the kept place before rows below grow", async () => {
+  setViewport(1440);
+  let offset = 12_272;
+  let below = 0;
+  const boxes = htmlBoxes(function (this: HTMLElement) {
+    if (this.hasAttribute("data-row-paint-tree")) {
+      return new DOMRect(0, 142 - offset, 800, 15_412 + below);
+    }
+    if (!this.hasAttribute("data-node-row")) return new DOMRect();
+    const acts = this.querySelector("[data-row-acts]") === null ? 0 : 52;
+    if (this.dataset.nodeId === "above") {
+      return new DOMRect(0, 12_370 - offset, 800, 200 + acts);
+    }
+    if (this.dataset.nodeId === "target") {
+      const aboveActs = this.previousElementSibling?.querySelector("[data-row-acts]") ?? null;
+      return new DOMRect(0, 12_570 + (aboveActs === null ? 0 : 52) - offset, 800, 436 + acts);
+    }
+    return new DOMRect(0, 13_058 - offset, 800, 200 + below);
+  });
+  const sizes = sizesByHand();
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    offset += y;
+  }) as typeof window.scrollBy);
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  const clientHeight = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => offset });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    value: 900,
+  });
+  const beforeCommit: number[] = [];
+  const scrolledBeforeCommit = (event: FocusEvent) => {
+    const row = event.target;
+    if (!(row instanceof HTMLElement) || row.dataset.nodeId !== "target") return;
+    beforeCommit.push(row.getBoundingClientRect().top);
+    document.dispatchEvent(new Event("scroll"));
+  };
+  const view = renderTree(
+    issueOf([
+      addressedComment("above", "The entry the page opened on."),
+      addressedComment("target", "The entry the key moves to."),
+      addressedComment("below", "The skipped rows below the viewport."),
+    ])
+  );
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("above"));
+    await waitForRows(view.container);
+    const tree = view.getByRole("tree");
+    const aboveRow = rowsFor(view.container, "above")[0];
+    const targetRow = rowsFor(view.container, "target")[0];
+    if (aboveRow === undefined || targetRow === undefined) {
+      throw new Error("the rows were not drawn");
+    }
+    expect(aboveRow.getBoundingClientRect().height).toBe(252);
+    expect(targetRow.getBoundingClientRect().height).toBe(436);
+    expect(tree.getBoundingClientRect().height).toBe(15_412);
+    await sizes.resized(tree);
+    frames = framesByHand();
+    document.addEventListener("focusin", scrolledBeforeCommit, true);
+
+    await pressOnFocus("j");
+    expect(beforeCommit, "the focus scroll did not read the target before the commit").toEqual([
+      350,
+    ]);
+    expect(focusedRow(view.container)).toBe("target");
+    expect(aboveRow.getBoundingClientRect().height).toBe(200);
+    expect(targetRow.getBoundingClientRect().height).toBe(488);
+    expect(targetRow.getBoundingClientRect().top).toBe(298);
+    expect(tree.getBoundingClientRect().height, "the focus commit changed the tree's height").toBe(
+      15_412
+    );
+
+    // Only the rows below grow: the target stays at document Y 12,570 and the tree's top is fixed.
+    below = 2000;
+    await sizes.resized(tree);
+    expect(
+      scrolled,
+      "a resize below restored the target's stale pre-commit top"
+    ).not.toHaveBeenCalled();
+    expect(offset).toBe(12_272);
+    expect(targetRow.getBoundingClientRect().top).toBe(298);
+    expect(tree.getBoundingClientRect().top).toBe(-12_130);
+  } finally {
+    document.removeEventListener("focusin", scrolledBeforeCommit, true);
+    try {
+      view.unmount();
+    } finally {
+      frames?.restore();
+      sizes.restore();
+      boxes.mockRestore();
+      scrolled.mockRestore();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      if (innerHeight === undefined) Reflect.deleteProperty(window, "innerHeight");
+      else Object.defineProperty(window, "innerHeight", innerHeight);
+      if (clientHeight === undefined) {
+        Reflect.deleteProperty(document.documentElement, "clientHeight");
+      } else {
+        Object.defineProperty(document.documentElement, "clientHeight", clientHeight);
+      }
+    }
+  }
+});
+
 // No slice of the outline's rows starts by laying the page out. The browser lays the page out at
 // the first read of a box after a write, and a slice follows the task before it with no frame
 // between them, so a read at its start would lay out, inside the slice's task, whatever the task
