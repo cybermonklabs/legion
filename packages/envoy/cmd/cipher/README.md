@@ -615,14 +615,16 @@ agent-secrets grant revoke <grant_id>
 agent-secrets-helper sessions
 ```
 
-`machine list` shows your machines' logins and your pods' logins, `grant list` the live grants of
-your sessions and those you approved, and `agent-secrets-helper sessions` the sessions this
+`machine list` shows your machines' logins and your pods' logins, `grant list` your live grants
+(each grant, on any session, whose recorded approver is you or a group that lists you, and each
+grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
-`grant revoke` ends a grant: from your own shell it is the operator's revoke of any of these
-grants, and from inside a session it ends a grant given to the broker identity (enrollment) the
-session signs as; a grant of another enrollment is refused `was given to another broker identity
-(enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that one
-enrollment, and so its grants.
+`grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
+the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live
+grants** page, and from inside a session it ends a grant given to the broker identity (enrollment)
+the session signs as; a grant of another enrollment is refused `was given to another broker
+identity (enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that
+one enrollment, and so its grants.
 
 Owners manage the secrets themselves, with no helper, under the credential of the first source
 the command finds: on AWS, the AWS SDK's own order, in the broker's account (access keys in
