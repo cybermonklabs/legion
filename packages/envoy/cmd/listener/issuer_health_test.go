@@ -20,7 +20,9 @@ import (
 // added to as it was: a pair that is not configured is null, a configured one is false until its
 // issuer is read, and the status code and every other field are the answer's own, a 503 included,
 // so the fields never decide the status. The test reads starting, waiting for a bucket, degraded
-// after a bucket is deleted, and unhealthy answers, all written by writeHealth.
+// after a bucket is deleted, and unhealthy answers, and a dependency's degraded answer with extra
+// fields (dependencyHealthWith), as the cutover marker's stall answer carries, all written by
+// writeHealth.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
@@ -65,7 +67,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		{
 			name: "the starting answer",
 			answer: func(w http.ResponseWriter) {
-				healthzHandler(&starting, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				healthzHandler(&starting, nil, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
 			status: http.StatusOK,
 			fields: map[string]string{"status": `"starting"`},
@@ -73,7 +75,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		{
 			name: "the waiting answer",
 			answer: func(w http.ResponseWriter) {
-				healthzHandler(&starting, waiting, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				healthzHandler(&starting, waiting, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
 			status: http.StatusServiceUnavailable,
 			fields: map[string]string{"status": `"waiting"`, "error": string(waitingError), "missing_buckets": `["` + bus.InterestBucket + `"]`},
@@ -81,7 +83,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		{
 			name: "the degraded answer for a missing bucket",
 			answer: func(w http.ResponseWriter) {
-				healthzHandler(&running, gone, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				healthzHandler(&running, gone, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
 			status: http.StatusOK,
 			fields: map[string]string{"status": `"degraded"`, "error": string(degradedError), "missing_buckets": `["` + bus.RoleClaimBucket + `"]`},
@@ -94,6 +96,17 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 			},
 			status: http.StatusServiceUnavailable,
 			fields: map[string]string{"status": `"unhealthy"`, "error": `"session kv unavailable: probe failed"`},
+		},
+		{
+			name: "a degraded dependency with extra fields",
+			answer: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				writeHealth(w, dependencyHealthWith("cutover marker read", errors.New("read failed"), false,
+					listenerwire.Health{Bucket: "envoy_sessions", Key: "envoy.bucket"}), issuers)
+			},
+			status: http.StatusOK,
+			fields: map[string]string{"status": `"degraded"`, "error": `"cutover marker read unavailable: read failed"`,
+				"bucket": `"envoy_sessions"`, "key": `"envoy.bucket"`},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -24,8 +24,8 @@ go_test(
         "listener_test.go",
         "metricfilters_test.go",
     ],
+    embed = [":rendering"],
     deps = [
-        ":rendering",
         "//packages/envoy/infra/core",
         "@com_github_stretchr_testify//require",
     ],
