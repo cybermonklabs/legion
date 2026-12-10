@@ -59,10 +59,14 @@ type conn struct {
 	// server's bytes are dropped from then on, where a frozen connection holds them until Move.
 	stalled    bool
 	dropServer bool
-	// parked is closed once the reader has stopped at the gate Stall set, so it reads nothing more.
+	// parked is closed once the reader has stopped at the gate Stall set, or has ended, so it reads
+	// nothing more.
 	parked    chan struct{}
 	parkOnce  *sync.Once
 	readSince bytes.Buffer
+	// readerEnded is set once the reader (toServer) has returned: no reader is left to stop at a
+	// gate, and the relay reads the client's socket no more.
+	readerEnded bool
 	// ended is closed once the client's side has ended and the server has closed its side after it,
 	// so the server has read and handled every byte the relay forwarded.
 	ended chan struct{}
@@ -124,6 +128,9 @@ func (r *Relay) stall(dropServer bool) {
 	for _, c := range r.conns {
 		if c.gate == nil {
 			c.gate, c.parked, c.parkOnce = make(chan struct{}), make(chan struct{}), new(sync.Once)
+			if c.readerEnded {
+				c.parkOnce.Do(func() { close(c.parked) })
+			}
 		}
 		c.stalled = true
 		c.dropServer = dropServer
@@ -134,8 +141,8 @@ func (r *Relay) stall(dropServer bool) {
 type Stalled struct {
 	// Client is the address of the connection's client.
 	Client net.Addr
-	// Parked is closed once the relay's reader of the connection has stopped at its stall
-	// (AwaitParked).
+	// Parked is closed once the relay's reader of the connection has stopped at its stall, or has
+	// ended (AwaitParked).
 	Parked <-chan struct{}
 	// Ended is closed once the connection has ended at both ends (AwaitEnded).
 	Ended <-chan struct{}
@@ -159,7 +166,8 @@ func (r *Relay) Stalled() []Stalled {
 // returns an error naming the connection whose reader had not when ctx ended. A reader waiting
 // inside a read as the stall began reads what its client sends next, at most stallReadBuffer bytes,
 // forwards the operations those bytes end and keeps the rest (toServer), and stops after it; a
-// client that sends nothing keeps it there.
+// client that sends nothing keeps it there. A reader that has ended, as its client's side ended,
+// counts as stopped.
 func (r *Relay) AwaitParked(ctx context.Context) error {
 	stalled := r.Stalled()
 	for i, c := range stalled {
@@ -174,19 +182,25 @@ func (r *Relay) AwaitParked(ctx context.Context) error {
 // ReadByRelay is what the relay read from stalled connections' clients after their stall began,
 // forwarded or kept as the part of an operation whose end has not come (toServer), and what their
 // sockets' kernel receive queues hold now, which the relay has acknowledged and not read (peeked,
-// so the relay still reads it after Move). A client's byte in neither is in its own kernel's send
-// queue, or still in its process.
+// so the relay still reads it after Move); a connection whose reader has ended has no queue the
+// relay reads. A client's byte in neither is in its own kernel's send queue, or still in its process.
 func (r *Relay) ReadByRelay() ([]byte, error) {
 	var read bytes.Buffer
+	peek := make([]byte, 1<<20)
 	for _, c := range r.stalledConns() {
 		r.mu.Lock()
 		read.Write(c.readSince.Bytes())
+		ended := c.readerEnded
 		r.mu.Unlock()
+		if ended {
+			// Its reader read the socket to its end, or gave it up: the relay reads it no more, and
+			// toClient closes it once the server closes its side, so a peek would fail on it.
+			continue
+		}
 		raw, err := c.client.(*net.TCPConn).SyscallConn()
 		if err != nil {
 			return nil, fmt.Errorf("reach a stalled connection's socket: %w", err)
 		}
-		peek := make([]byte, 1<<20)
 		var n int
 		var peekErr error
 		if err := raw.Control(func(fd uintptr) {
@@ -345,6 +359,15 @@ func (r *Relay) toServer(c *conn) {
 		if err != nil {
 			break
 		}
+	}
+	// No reader is left to stop at a gate: a stall's parked closes now if a gate is up, and at the
+	// stall's start for a later one (stall).
+	r.mu.Lock()
+	c.readerEnded = true
+	gate, parkOnce, parked := c.gate, c.parkOnce, c.parked
+	r.mu.Unlock()
+	if gate != nil {
+		parkOnce.Do(func() { close(parked) })
 	}
 	// What kept holds now is dropped: part of an operation the client's side ended inside, since
 	// each operation is forwarded once it is whole, or, when a write to the server failed, what that
@@ -549,20 +572,10 @@ func messageSize(line []byte) (int, error) {
 	return size, nil
 }
 
-// isOperation reports whether field, a control line's first field, is the operation name, in
-// upper case, which the server reads in any case.
+// isOperation reports whether field, a control line's first field, is the operation name in any
+// case, as the server reads it.
 func isOperation(field []byte, name string) bool {
-	if len(field) != len(name) {
-		return false
-	}
-	for i := range field {
-		// Clearing bit 0x20 turns a lower-case ASCII letter into its upper case, and turns no
-		// other byte into one of the letters a name holds.
-		if field[i]&^0x20 != name[i] {
-			return false
-		}
-	}
-	return true
+	return bytes.EqualFold(field, []byte(name))
 }
 
 // sizeField reads field, a size of a message line, as nats-server reads a client's (parseSize,

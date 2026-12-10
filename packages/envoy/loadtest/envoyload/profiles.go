@@ -25,6 +25,12 @@ import (
 //go:embed profiles.yaml
 var committedProfilesYAML []byte
 
+// profileRecipientKinds are the recipient kinds of recipients_per_message_by_kind, the values of
+// recipients.go's RecipientSession, RecipientRole and RecipientServiceDurable. profiles.go names
+// nothing declared in another file of the package: TestHarnessControlsApplyBeforeTheHarnessBuild
+// builds it alone, the h-v-profiles control's copy.
+var profileRecipientKinds = [...]string{"session", "role", "service_durable"}
+
 // ProfilesFile holds the shared scaling rules and every measured profile version.
 type ProfilesFile struct {
 	Schema   int              `yaml:"schema" json:"schema"`
@@ -108,11 +114,15 @@ type TopicBucket struct {
 	Share  float64 `yaml:"share" json:"share"`
 }
 
-var profileAxisNames = [...]string{
-	"live_sessions", "session_starts_and_ends_per_min", "stored_per_s_by_family",
-	"recipients_per_message_by_kind", "registrations_per_s", "topics_per_session",
-	"roles_held", "role_sends_per_s", "webhook_deliveries_per_s", "burst", "question_map_per_s",
-}
+// profileAxisNames is each axis's name, in the order of ProfileAxes.fields.
+var profileAxisNames = func() []string {
+	fields := (&ProfileAxes{}).fields()
+	names := make([]string, len(fields))
+	for i, field := range fields {
+		names[i] = field.name
+	}
+	return names
+}()
 
 // profileAxisField gives validation and scaling one exhaustive view of the typed axes.
 type profileAxisField struct {
@@ -156,11 +166,29 @@ func validateProfileShares(values, shares []float64, allowZero bool) error {
 	return nil
 }
 
+// recipientShares is the recipient count and the share of each of buckets, in their order.
+func recipientShares(buckets []RecipientBucket) (values, shares []float64) {
+	values, shares = make([]float64, len(buckets)), make([]float64, len(buckets))
+	for i, bucket := range buckets {
+		values[i], shares[i] = bucket.Recipients, bucket.Share
+	}
+	return values, shares
+}
+
+// topicShares is the topic count and the share of each of buckets, in their order.
+func topicShares(buckets []TopicBucket) (values, shares []float64) {
+	values, shares = make([]float64, len(buckets)), make([]float64, len(buckets))
+	for i, bucket := range buckets {
+		values[i], shares[i] = bucket.Topics, bucket.Share
+	}
+	return values, shares
+}
+
 func validateProfileMap(values map[string]float64) error {
 	if len(values) == 0 {
 		return errors.New("value must hold a non-empty map")
 	}
-	for _, key := range sortedProfileKeys(values) {
+	for _, key := range slices.Sorted(maps.Keys(values)) {
 		if strings.TrimSpace(key) == "" || !positiveProfileNumber(values[key]) {
 			return fmt.Errorf("value[%q] must have a name and a finite positive value", key)
 		}
@@ -183,34 +211,28 @@ func (a *ProfileAxes) validate() error {
 		case map[string]float64:
 			err = validateProfileMap(value)
 		case map[string][]RecipientBucket:
-			for _, kind := range []string{"session", "role", "service_durable"} {
+			for _, kind := range profileRecipientKinds {
 				if len(value[kind]) == 0 {
 					err = errors.Join(err, fmt.Errorf("missing recipient kind %s", kind))
 				}
 			}
-			for _, kind := range sortedProfileKeys(value) {
-				if !slices.Contains([]string{"session", "role", "service_durable"}, kind) {
+			for _, kind := range slices.Sorted(maps.Keys(value)) {
+				if !slices.Contains(profileRecipientKinds[:], kind) {
 					err = errors.Join(err, fmt.Errorf("unknown recipient kind %q", kind))
 				}
-				values, shares := make([]float64, len(value[kind])), make([]float64, len(value[kind]))
-				for i, bucket := range value[kind] {
-					values[i], shares[i] = bucket.Recipients, bucket.Share
-				}
+				values, shares := recipientShares(value[kind])
 				if e := validateProfileShares(values, shares, true); e != nil {
 					err = errors.Join(err, fmt.Errorf("%s: %w", kind, e))
 				}
 			}
 		case []TopicBucket:
-			values, shares := make([]float64, len(value)), make([]float64, len(value))
-			for i, bucket := range value {
-				values[i], shares[i] = bucket.Topics, bucket.Share
-			}
+			values, shares := topicShares(value)
 			err = validateProfileShares(values, shares, false)
 		case map[string]map[string]float64:
 			if len(value) == 0 {
 				err = errors.New("value must hold a non-empty route map")
 			}
-			for _, route := range sortedProfileKeys(value) {
+			for _, route := range slices.Sorted(maps.Keys(value)) {
 				if strings.TrimSpace(route) == "" {
 					err = errors.Join(err, errors.New("route name is empty"))
 				}
@@ -234,7 +256,7 @@ func (a *ProfileAxes) UnmarshalYAML(node *yaml.Node) error {
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		name, axis := node.Content[i].Value, node.Content[i+1]
-		if !slices.Contains(profileAxisNames[:], name) {
+		if !slices.Contains(profileAxisNames, name) {
 			return fmt.Errorf("profiles: unknown axis %q", name)
 		}
 		if axis.Kind != yaml.MappingNode {
@@ -326,14 +348,14 @@ func LoadProfiles(data []byte) (*ProfilesFile, error) {
 	}
 	kept := make(map[string]bool)
 	for _, axis := range pf.Rules.TenTimes.Keep {
-		if !slices.Contains(profileAxisNames[:], axis) || kept[axis] {
+		if !slices.Contains(profileAxisNames, axis) || kept[axis] {
 			return nil, fmt.Errorf("profiles: unknown or repeated ten_times keep axis %q", axis)
 		}
 		kept[axis] = true
 	}
 	for _, name := range []string{"fanout", "topics"} {
 		rule, ok := pf.Rules.Stress[name]
-		if !ok || !slices.Contains(profileAxisNames[:], rule.Axis) || !positiveProfileNumber(rule.Multiplier) {
+		if !ok || !slices.Contains(profileAxisNames, rule.Axis) || !positiveProfileNumber(rule.Multiplier) {
 			return nil, fmt.Errorf("profiles: stress %s requires a known axis and a finite positive multiplier", name)
 		}
 	}
@@ -392,8 +414,8 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 	if err != nil || !positiveProfileNumber(multiplier) || (isStress && scale != "fanout" && scale != "topics") {
 		return ResolvedProfile{}, fmt.Errorf("profiles: unknown scale %q (want 1, 10, fanout, topics, or a positive number)", scale)
 	}
-	for _, axis := range sortedProfileKeys(axisMultipliers) {
-		if !slices.Contains(profileAxisNames[:], axis) {
+	for _, axis := range slices.Sorted(maps.Keys(axisMultipliers)) {
+		if !slices.Contains(profileAxisNames, axis) {
 			return ResolvedProfile{}, fmt.Errorf("profiles: unknown axis %q", axis)
 		}
 		if !positiveProfileNumber(axisMultipliers[axis]) {
@@ -452,15 +474,6 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 		return ResolvedProfile{}, err
 	}
 	return resolved, nil
-}
-
-func sortedProfileKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // Schedule is an executable offered-load record, not a copy of its target measures.
@@ -582,10 +595,7 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	if n < 1 || roles < 1 || interval < 1 {
 		return Schedule{}, errors.New("profiles schedule: sessions, roles, and registration interval must be representable")
 	}
-	values, shares := make([]float64, len(a.TopicsPerSession.Value)), make([]float64, len(a.TopicsPerSession.Value))
-	for i, bucket := range a.TopicsPerSession.Value {
-		values[i], shares[i] = bucket.Topics, bucket.Share
-	}
+	values, shares := topicShares(a.TopicsPerSession.Value)
 	topics := profileBucketDraws(values, shares, n, profileRNG(seed, "session-topics"))
 	answers := [...]string{"received", "progress", "done", "nak"}
 	answerRNG := profileRNG(seed, "answers")
@@ -622,7 +632,7 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 		s.Registrations[i].Topics = registrationTopics[i]
 	}
 	var families []string
-	for _, family := range sortedProfileKeys(a.StoredPerSByFamily.Value) {
+	for _, family := range slices.Sorted(maps.Keys(a.StoredPerSByFamily.Value)) {
 		count := int(math.Round(a.StoredPerSByFamily.Value[family] * duration.Seconds()))
 		for range count {
 			families = append(families, family)
@@ -662,17 +672,15 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 			s.Messages = append(s.Messages, ProfileMessage{At: start + at, Family: families[len(s.Messages)]})
 		}
 	}
-	kinds := sortedProfileKeys(a.RecipientsPerMessageByKind.Value)
+	kinds := slices.Sorted(maps.Keys(a.RecipientsPerMessageByKind.Value))
 	for i := range s.Messages {
 		s.Messages[i].Recipients = make([]ProfileRecipients, len(kinds))
 	}
 	for k, kind := range kinds {
-		buckets := a.RecipientsPerMessageByKind.Value[kind]
-		values, shares := make([]float64, len(buckets)), make([]float64, len(buckets))
+		values, shares := recipientShares(a.RecipientsPerMessageByKind.Value[kind])
 		universe := 1
-		for i, bucket := range buckets {
-			values[i], shares[i] = bucket.Recipients, bucket.Share
-			universe = max(universe, int(math.Ceil(bucket.Recipients)))
+		for _, v := range values {
+			universe = max(universe, int(math.Ceil(v)))
 		}
 		if kind == "session" {
 			universe = n
@@ -698,8 +706,8 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	for _, at := range profileTimes(int(math.Round(a.RoleSendsPerS.Value*duration.Seconds())), duration, roleSendRNG) {
 		s.RoleSends = append(s.RoleSends, ProfileRoleSend{at, roleSendRNG.IntN(roles)})
 	}
-	for _, route := range sortedProfileKeys(a.WebhookDeliveriesPerS.Value) {
-		for _, event := range sortedProfileKeys(a.WebhookDeliveriesPerS.Value[route]) {
+	for _, route := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value)) {
+		for _, event := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value[route])) {
 			rng := profileRNG(seed, "webhooks/"+route+"/"+event)
 			for _, at := range profileTimes(int(math.Round(a.WebhookDeliveriesPerS.Value[route][event]*duration.Seconds())), duration, rng) {
 				s.Webhooks = append(s.Webhooks, ProfileWebhook{at, route, event})
@@ -879,20 +887,12 @@ func profileStatistics(a *ProfileAxes) map[string]map[string]float64 {
 			values = maps.Clone(value)
 		case map[string][]RecipientBucket:
 			for kind, buckets := range value {
-				v, shares := make([]float64, len(buckets)), make([]float64, len(buckets))
-				for i, b := range buckets {
-					v[i], shares[i] = b.Recipients, b.Share
-				}
-				for statistic, number := range profileDistributionStatistics(v, shares) {
+				for statistic, number := range profileDistributionStatistics(recipientShares(buckets)) {
 					values[kind+"/"+statistic] = number
 				}
 			}
 		case []TopicBucket:
-			v, shares := make([]float64, len(value)), make([]float64, len(value))
-			for i, b := range value {
-				v[i], shares[i] = b.Topics, b.Share
-			}
-			values = profileDistributionStatistics(v, shares)
+			values = profileDistributionStatistics(topicShares(value))
 		case map[string]map[string]float64:
 			for route, events := range value {
 				for event, number := range events {
@@ -932,17 +932,13 @@ func trafficDistribution(value any, recipients bool) (map[string]float64, error)
 		if err := json.Unmarshal(data, &buckets); err != nil {
 			return nil, err
 		}
-		for _, b := range buckets {
-			values, shares = append(values, b.Recipients), append(shares, b.Share)
-		}
+		values, shares = recipientShares(buckets)
 	} else {
 		var buckets []TopicBucket
 		if err := json.Unmarshal(data, &buckets); err != nil {
 			return nil, err
 		}
-		for _, b := range buckets {
-			values, shares = append(values, b.Topics), append(shares, b.Share)
-		}
+		values, shares = topicShares(buckets)
 	}
 	if err := validateProfileShares(values, shares, recipients); err != nil {
 		return nil, err
@@ -983,9 +979,10 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 			if window != "peak_hour" && window != "distribution" {
 				continue
 			}
+			maximum := statistic == "max" || statistic == "maximum" || statistic == "peak_hour_maximum"
 			switch q.ID {
 			case "T5":
-				if statistic != "max" && statistic != "maximum" && statistic != "peak_hour_maximum" {
+				if !maximum {
 					continue
 				}
 				axis = "live_sessions"
@@ -1000,7 +997,7 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 			case "T7":
 				axis, key = "topics_per_session", statistic
 			case "T8":
-				if statistic != "max" && statistic != "maximum" && statistic != "peak_hour_maximum" {
+				if !maximum {
 					continue
 				}
 				axis = "roles_held"
@@ -1030,12 +1027,12 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 					return nil, err
 				}
 			}
-			for _, kind := range sortedProfileKeys(byKind) {
+			for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 				stats, err := trafficDistribution(byKind[kind], q.ID == "T3")
 				if err != nil {
 					return nil, fmt.Errorf("traffic %s %s: %w", q.ID, kind, err)
 				}
-				for _, name := range sortedProfileKeys(stats) {
+				for _, name := range slices.Sorted(maps.Keys(stats)) {
 					key := name
 					if q.ID == "T3" {
 						key = kind + "/" + name
@@ -1065,7 +1062,7 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 		// Distribution readings may report a subset of mean/quantiles/max; compare
 		// every statistic supplied, but require each recipient kind to be represented.
 		if axis == "recipients_per_message_by_kind" {
-			for _, kind := range sortedProfileKeys(resolved.Axes.RecipientsPerMessageByKind.Value) {
+			for _, kind := range slices.Sorted(maps.Keys(resolved.Axes.RecipientsPerMessageByKind.Value)) {
 				found := false
 				for statistic := range actual {
 					found = found || strings.HasPrefix(statistic, kind+"/")
@@ -1081,7 +1078,7 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 				}
 			}
 		}
-		for _, statistic := range sortedProfileKeys(actual) {
+		for _, statistic := range slices.Sorted(maps.Keys(actual)) {
 			baseline := want[axis][statistic]
 			comparison.Profile[statistic] = baseline
 			difference := 0.0
@@ -1166,7 +1163,7 @@ func runProfilesCommand(args []string, output io.Writer) error {
 		if _, err := fmt.Fprintf(output, "%s: %s\n", comparison.Axis, status); err != nil {
 			return err
 		}
-		for _, statistic := range sortedProfileKeys(comparison.RelativeDifferences) {
+		for _, statistic := range slices.Sorted(maps.Keys(comparison.RelativeDifferences)) {
 			if _, err := fmt.Fprintf(output, "  %s profile=%g traffic=%g difference=%+.2f%%\n", statistic, comparison.Profile[statistic], comparison.Traffic[statistic], comparison.RelativeDifferences[statistic]*100); err != nil {
 				return err
 			}

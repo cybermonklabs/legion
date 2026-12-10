@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -367,6 +368,61 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 	}
 }
 
+// The reading proxy stalls no connection whose client's side ended before the stall, as no byte of
+// that client can come after it: AwaitParked returns once the live client's bytes after the stall
+// are read, rather than wait its whole bound on the ended connection, and Clients names the live
+// client alone.
+func TestTheReadingProxyStallsNoConnectionThatEndedBeforeTheStall(t *testing.T) {
+	t.Parallel()
+	server := startHandbackServer(t)
+	proxy, err := startReadingProxy("nats://" + server.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	through, err := url.Parse(proxy.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := net.Dial("tcp", through.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := net.Dial("tcp", through.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = live.Close() })
+	testwait.Until(t, "the proxy to relay both clients", func() (int, bool) {
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		return len(proxy.conns), len(proxy.conns) == 2
+	})
+	_ = ended.Close()
+	testwait.Until(t, "the proxy to read the end of the ended client's side", func() (bool, bool) {
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		for _, c := range proxy.conns {
+			if c.client.RemoteAddr().String() == ended.LocalAddr().String() {
+				return c.ended, c.ended
+			}
+		}
+		return false, false
+	})
+	proxy.Stall()
+	if _, err := live.Write([]byte("PING\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := proxy.AwaitParked(ctx); err != nil {
+		t.Fatalf("AwaitParked did not return once the live client's bytes were read: %v", err)
+	}
+	if got, want := proxy.Clients(), []string{live.LocalAddr().String()}; !slices.Equal(got, want) {
+		t.Fatalf("the stalled clients are %q, want the live client %q alone", got, want)
+	}
+}
+
 // listenerLines writes lines as the listener's logger does: log/slog's JSON handler, with the
 // machine id (internal/logging).
 func listenerLines(write func(*slog.Logger)) []byte {
@@ -554,6 +610,24 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 	for _, drive := range []string{"two_failed_requests", "takeover_stalled_handback", "no_such_drive"} {
 		if _, err := ParseDriveLog(drive, nil); err == nil {
 			t.Errorf("%s parses a log", drive)
+		}
+	}
+}
+
+// A drive waiting for a line parses only the complete lines its program's log gained since its last
+// read, and a last line with no newline yet again with what follows it: each read of a growing log
+// answers the lines a parse of the whole log answers, numbered alike, a blank line counted.
+func TestADriveReadsItsGrowingLogAsAWholeParseReadsIt(t *testing.T) {
+	t.Parallel()
+	written := append([]byte("\n"), listenerLines(func(l *slog.Logger) {
+		l.Info(takeoverCopyLine, slog.Int("copied", 1))
+		l.Info("between", slog.String("note", "a line between"))
+		l.Info(takeoverCopyLine, slog.Int("copied", 2))
+	})...)
+	var lines driveLogLines
+	for end := range len(written) + 1 {
+		if got, want := lines.read(written[:end]), parseDriveLogLines(written[:end]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the read of the log's first %d bytes answers %+v, want %+v", end, got, want)
 		}
 	}
 }

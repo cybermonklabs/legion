@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -375,5 +376,80 @@ func TestTheWorkloadAndTheEventsRunOnAFakeSessionsDriver(t *testing.T) {
 	refused, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_nats_server", Params: map[string]any{"server": "nats-2", "down_for": "1s"}})
 	if err == nil || refused.Outcome != "refused" {
 		t.Fatalf("observer kill was allowed: %+v %v", refused, err)
+	}
+}
+
+// An event's evidence fields hold the registrations and frames of its own sessions alone, from the
+// step's start, those before the event too: an event over two of three sessions and a move of two
+// of four sessions record only those two sessions' records. A reconnect_all acts on every session,
+// so it records all three.
+func TestAnEventRecordsTheTranscriptsOfItsOwnSessionsFromTheStepsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		event      ScheduledEvent
+		population int
+		want       []string
+		moveKinds  bool
+	}{
+		{event: ScheduledEvent{Name: "new_delivery_epoch", Params: map[string]any{"sessions": 2}}, population: 3, want: []string{"s0", "s1"}},
+		{event: ScheduledEvent{Name: "kill_delivering_replica", Params: map[string]any{"machine_id": "m0", "messages_after_move": 2}}, population: 4, want: []string{"s0", "s3"}, moveKinds: true},
+		{event: ScheduledEvent{Name: "reconnect_all"}, population: 3, want: []string{"s0", "s1", "s2"}},
+	} {
+		t.Run(row.event.Name, func(t *testing.T) {
+			t.Parallel()
+			e, s, _ := newEventTestContext(t, row.population)
+			stepStart := e.now()
+			for i, spec := range e.SessionSpecs {
+				s.frames = append(s.frames, FrameTranscript{SessionID: spec.ID, ListenerInstance: spec.Listener, StreamSeq: uint64(100 + i), StoredAt: stepStart, ReceivedAt: stepStart})
+			}
+			if err := e.sleep(context.Background(), time.Second); err != nil {
+				t.Fatal(err)
+			}
+			record, err := RunEvent(context.Background(), e, row.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds := []string{"registration_transcripts", "recipient_transcripts"}
+			if row.moveKinds {
+				kinds = append(kinds, "moved_registration_transcripts", "post_move_recipient_transcripts")
+			}
+			for _, kind := range kinds {
+				i := slices.IndexFunc(record.Evidence, func(ev EventEvidence) bool { return ev.Kind == kind })
+				if i < 0 {
+					t.Fatalf("the record holds no %s evidence", kind)
+				}
+				earliest := map[string]time.Time{}
+				note := func(id string, at time.Time) {
+					if first, ok := earliest[id]; !ok || at.Before(first) {
+						earliest[id] = at
+					}
+				}
+				if strings.HasSuffix(kind, "registration_transcripts") {
+					var answers []RegistrationTranscript
+					if err := json.Unmarshal([]byte(record.Evidence[i].Detail), &answers); err != nil {
+						t.Fatalf("%s: %v", kind, err)
+					}
+					for _, answer := range answers {
+						note(answer.SessionID, answer.At)
+					}
+				} else {
+					var frames []FrameTranscript
+					if err := json.Unmarshal([]byte(record.Evidence[i].Detail), &frames); err != nil {
+						t.Fatalf("%s: %v", kind, err)
+					}
+					for _, frame := range frames {
+						note(frame.SessionID, frame.ReceivedAt)
+					}
+				}
+				if got := slices.Sorted(maps.Keys(earliest)); !slices.Equal(got, row.want) {
+					t.Errorf("%s holds the records of sessions %v, want %v", kind, got, row.want)
+				}
+				for id, first := range earliest {
+					if !first.Equal(stepStart) {
+						t.Errorf("%s keeps session %s's records from %s, want from the step's start %s", kind, id, first, stepStart)
+					}
+				}
+			}
+		})
 	}
 }

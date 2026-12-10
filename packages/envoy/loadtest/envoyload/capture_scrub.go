@@ -35,9 +35,8 @@ package envoyload
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,7 +48,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -70,7 +68,7 @@ func Capture(args []string, stdout io.Writer) error {
 	if len(args) == 0 || args[0] != "scrub" {
 		return errors.New(captureUsage)
 	}
-	fl := flag.NewFlagSet("envoy-capture scrub", flag.ExitOnError)
+	fl := flag.NewFlagSet("envoy-capture scrub", flag.ContinueOnError)
 	in := fl.String("in", "", "the raw capture directory, as the spike Job's capture.tgz unpacks")
 	out := fl.String("out", "", "the directory to write; it must not exist, and its parent must")
 	rulesPath := fl.String("rules", "", `the private values: one "<kind> <value>" a line, kind host, bucket, domain or identity`)
@@ -221,7 +219,7 @@ func newScrubber(declared []*privateValue) *scrubber {
 		s.byFirst[v.lower[0]] = append(s.byFirst[v.lower[0]], v)
 	}
 	for i := range s.byFirst {
-		sort.SliceStable(s.byFirst[i], func(a, b int) bool { return len(s.byFirst[i][a].lower) > len(s.byFirst[i][b].lower) })
+		slices.SortStableFunc(s.byFirst[i], func(a, b *privateValue) int { return cmp.Compare(len(b.lower), len(a.lower)) })
 	}
 	return s
 }
@@ -255,7 +253,7 @@ func (s *scrubber) substitute(data []byte, counts map[string]int) []byte {
 func (s *scrubber) matchAt(data []byte, i int) *privateValue {
 	for _, v := range s.byFirst[asciiLowerByte(data[i])] {
 		end := i + len(v.lower)
-		if end > len(data) || !equalFoldASCII(data[i:end], v.lower) {
+		if end > len(data) || !bytes.EqualFold(data[i:end], v.lower) {
 			continue
 		}
 		if tokenStart(data, i) && tokenEdge(data, end) {
@@ -304,15 +302,6 @@ func asciiLower(b []byte) []byte {
 	return b
 }
 
-func equalFoldASCII(a, lower []byte) bool {
-	for i := range a {
-		if asciiLowerByte(a[i]) != lower[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // credentialRule finds one form of credential; group is the submatch that holds the credential
 // itself, which the scrub replaces, never the name before it.
 type credentialRule struct {
@@ -343,31 +332,38 @@ var credentialRules = []credentialRule{
 	{"a private key", regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)`), 1},
 }
 
+// spans are the credentials r finds in data, each as its start and end offset, in order. A value
+// that is already <removed>, or empty, is none.
+func (r credentialRule) spans(data []byte) [][2]int {
+	var spans [][2]int
+	for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
+		start, end := m[2*r.group], m[2*r.group+1]
+		if start < 0 || start == end || string(data[start:end]) == removed {
+			continue
+		}
+		spans = append(spans, [2]int{start, end})
+	}
+	return spans
+}
+
 // removeCredentials replaces each credential of credentialRules in data with <removed>, and
 // returns the result and how many it replaced. A value that is already <removed>, or empty, is
 // left as it is.
 func removeCredentials(data []byte) ([]byte, int) {
 	n := 0
 	for _, r := range credentialRules {
-		matches := r.re.FindAllSubmatchIndex(data, -1)
-		if len(matches) == 0 {
+		spans := r.spans(data)
+		if len(spans) == 0 {
 			continue
 		}
 		var out bytes.Buffer
 		last := 0
-		for _, m := range matches {
-			start, end := m[2*r.group], m[2*r.group+1]
-			if start < 0 || start == end || string(data[start:end]) == removed {
-				continue
-			}
-			out.Write(data[last:start])
+		for _, span := range spans {
+			out.Write(data[last:span[0]])
 			out.WriteString(removed)
-			last = end
-			n++
+			last = span[1]
 		}
-		if last == 0 {
-			continue
-		}
+		n += len(spans)
 		out.Write(data[last:])
 		data = out.Bytes()
 	}
@@ -417,8 +413,13 @@ type finding struct {
 // labelKeyRules. exact says the file is copied byte for byte, which the reasons say.
 func (s *scrubber) residue(file string, data []byte, exact bool) []finding {
 	var found []finding
-	lines := newLineIndex(data)
+	// The line index is built at the first finding: most data has none.
+	var lines lineIndex
+	indexed := false
 	add := func(offset int, reason string) {
+		if !indexed {
+			lines, indexed = newLineIndex(data), true
+		}
 		found = append(found, finding{file: file, line: lines.at(offset), reason: reason})
 	}
 	lower := asciiLower(data)
@@ -437,15 +438,11 @@ func (s *scrubber) residue(file string, data []byte, exact bool) []finding {
 		}
 	}
 	for _, r := range credentialRules {
-		for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
-			start, end := m[2*r.group], m[2*r.group+1]
-			if start < 0 || start == end || string(data[start:end]) == removed {
-				continue
-			}
+		for _, span := range r.spans(data) {
 			if exact {
-				add(start, "holds "+r.name+" in a byte-exact file, which the scrub cannot remove without changing its bytes")
+				add(span[0], "holds "+r.name+" in a byte-exact file, which the scrub cannot remove without changing its bytes")
 			} else {
-				add(start, "still holds "+r.name)
+				add(span[0], "still holds "+r.name)
 			}
 		}
 	}
@@ -478,7 +475,8 @@ func newLineIndex(data []byte) lineIndex {
 }
 
 func (l lineIndex) at(offset int) int {
-	return sort.SearchInts(l, offset) + 1
+	i, _ := slices.BinarySearch(l, offset)
+	return i + 1
 }
 
 // scrubManifest is the scrub-manifest.json the scrub writes at the root of its output.
@@ -546,7 +544,7 @@ func scrubTree(in, out string, declared []*privateValue) (scrubManifest, error) 
 	if err != nil {
 		return scrubManifest{}, err
 	}
-	sort.Strings(rels)
+	slices.Sort(rels)
 	tmp, err := os.MkdirTemp(filepath.Dir(out), "."+filepath.Base(out)+".scrub-")
 	if err != nil {
 		return scrubManifest{}, err
@@ -597,8 +595,7 @@ func scrubTree(in, out string, declared []*privateValue) (scrubManifest, error) 
 			f.Replacements = nil
 		}
 		m.CredentialsRemoved += f.CredentialsRemoved
-		sum := sha256.Sum256(written)
-		f.Bytes, f.SHA256 = len(written), hex.EncodeToString(sum[:])
+		f.Bytes, f.SHA256 = len(written), sha256Hex(written)
 		m.Files = append(m.Files, f)
 		if len(found) > 0 {
 			continue
@@ -710,10 +707,7 @@ func textMode(data []byte) string {
 // order, at most maxFindings of them.
 func refusal(found []finding) error {
 	slices.SortStableFunc(found, func(a, b finding) int {
-		if c := strings.Compare(a.file, b.file); c != 0 {
-			return c
-		}
-		return a.line - b.line
+		return cmp.Or(strings.Compare(a.file, b.file), cmp.Compare(a.line, b.line))
 	})
 	const maxFindings = 200
 	var b strings.Builder

@@ -286,15 +286,9 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 	}
 	sess.mu.Lock()
 	rec.At = s.now()
-	var refusal *listenerclient.Refusal
+	rec.Status, rec.Err = listenerAnswer(err)
 	switch {
-	case errors.As(err, &refusal):
-		rec.Status, rec.Err = refusal.Status, err.Error()
-		sess.lastRegistered = time.Now()
-	case err != nil:
-		rec.Err = err.Error()
-	default:
-		rec.Status = http.StatusOK
+	case err == nil:
 		if answer != nil && answer.Delivery != nil {
 			d := answer.Delivery
 			rec.GapAnswer = d.Gap != nil && *d.Gap
@@ -307,6 +301,9 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 			}
 		}
 		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
+		sess.lastRegistered = time.Now()
+	case rec.Status != 0:
+		// A refusal, the one error with a status, is an answer as well.
 		sess.lastRegistered = time.Now()
 	}
 	sess.mu.Unlock()
@@ -603,16 +600,22 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 // stopAnswer is the answer of a stop's call that began at began and ended with err.
 func (s *ListenerSessions) stopAnswer(began time.Time, err error) StopAnswer {
 	answer := StopAnswer{AnsweredAt: s.now(), TookMS: float64(time.Since(began)) / float64(time.Millisecond)}
+	answer.Status, answer.Err = listenerAnswer(err)
+	return answer
+}
+
+// listenerAnswer is the status and the error text of a listener call that ended with err: a
+// refusal's status and its text, no status and the text of any other error, and 200 for none.
+func listenerAnswer(err error) (status int, text string) {
 	var refusal *listenerclient.Refusal
 	switch {
 	case errors.As(err, &refusal):
-		answer.Status, answer.Err = refusal.Status, err.Error()
+		return refusal.Status, err.Error()
 	case err != nil:
-		answer.Err = err.Error()
+		return 0, err.Error()
 	default:
-		answer.Status = http.StatusOK
+		return http.StatusOK, ""
 	}
-	return answer
 }
 
 // keepNotices adds the gap notices sess read in the record period to those of the stopped
@@ -776,13 +779,8 @@ func (s *ListenerSessions) ResetRecords() {
 
 // Close stops every running session as StopSession does and refuses any later start.
 func (s *ListenerSessions) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	running := slices.Collect(maps.Values(s.sessions))
-	clear(s.sessions)
-	s.mu.Unlock()
 	var errs []error
-	for _, sess := range running {
+	for _, sess := range s.closeRunning() {
 		errs = append(errs, s.stop(context.Background(), sess))
 	}
 	s.cancel()
@@ -795,12 +793,7 @@ func (s *ListenerSessions) Close() error {
 // no session. A run's end uses it: the cluster ends with the run's Job, so a stop would serve
 // nothing, and each one costs the listener a write to its session bucket and a consumer's delete.
 func (s *ListenerSessions) Abandon() {
-	s.mu.Lock()
-	s.closed = true
-	running := slices.Collect(maps.Values(s.sessions))
-	clear(s.sessions)
-	s.mu.Unlock()
-	for _, sess := range running {
+	for _, sess := range s.closeRunning() {
 		sess.cancel()
 		<-sess.done
 		// A frame that comes after this reads nothing, so the wait below has no read left to add.
@@ -812,4 +805,15 @@ func (s *ListenerSessions) Abandon() {
 		s.keepNotices(sess)
 	}
 	s.cancel()
+}
+
+// closeRunning refuses any later start, and takes every running session out of the driver and
+// answers them.
+func (s *ListenerSessions) closeRunning() []*listenerSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	running := slices.Collect(maps.Values(s.sessions))
+	clear(s.sessions)
+	return running
 }

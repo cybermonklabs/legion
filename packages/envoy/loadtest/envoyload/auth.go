@@ -131,17 +131,7 @@ func NewListenerGenerationUser(instanceID, machineID, password string) (AuthUser
 	if err := checkGeneration(ProgramListener, instanceID, machineID); err != nil {
 		return AuthUserSpec{}, err
 	}
-	return AuthUserSpec{
-		Name:        ProgramListener + "-" + instanceID,
-		Password:    password,
-		Account:     AccountENVOY,
-		Permissions: natsgrant.Listener(machineID),
-		Program:     ProgramListener,
-		InstanceID:  instanceID,
-		MachineID:   machineID,
-		InboxPrefix: defaultInboxPrefix,
-		Measured:    true,
-	}, nil
+	return generationUser(ProgramListener, instanceID, machineID, password, defaultInboxPrefix, natsgrant.Listener(machineID)), nil
 }
 
 // NewWebhookListenerGenerationUser is the user of one generation, instanceID, of an
@@ -151,17 +141,7 @@ func NewWebhookListenerGenerationUser(instanceID, machineID, password string) (A
 	if err := checkGeneration(ProgramListener, instanceID, machineID); err != nil {
 		return AuthUserSpec{}, err
 	}
-	return AuthUserSpec{
-		Name:        ProgramListener + "-" + instanceID,
-		Password:    password,
-		Account:     AccountENVOY,
-		Permissions: natsgrant.WebhookListener(machineID),
-		Program:     ProgramListener,
-		InstanceID:  instanceID,
-		MachineID:   machineID,
-		InboxPrefix: defaultInboxPrefix,
-		Measured:    true,
-	}, nil
+	return generationUser(ProgramListener, instanceID, machineID, password, defaultInboxPrefix, natsgrant.WebhookListener(machineID)), nil
 }
 
 // NewEdgeGenerationUser is the user of one generation, instanceID, of the edge listener as machine
@@ -176,17 +156,7 @@ func NewEdgeGenerationUser(instanceID, machineID string, projects []string, pass
 	if err != nil {
 		return AuthUserSpec{}, fmt.Errorf("envoyload: edge generation %s: %w", instanceID, err)
 	}
-	return AuthUserSpec{
-		Name:        ProgramEdge + "-" + instanceID,
-		Password:    password,
-		Account:     AccountENVOY,
-		Permissions: grant,
-		Program:     ProgramEdge,
-		InstanceID:  instanceID,
-		MachineID:   machineID,
-		InboxPrefix: natsgrant.EdgeInboxPrefix(machineID),
-		Measured:    true,
-	}, nil
+	return generationUser(ProgramEdge, instanceID, machineID, password, natsgrant.EdgeInboxPrefix(machineID), grant), nil
 }
 
 // NewDispatchGenerationUser is the user of one generation, instanceID, of envoy-dispatch and the
@@ -195,17 +165,24 @@ func NewDispatchGenerationUser(instanceID, machineID, password string) (AuthUser
 	if err := checkGeneration(ProgramDispatch, instanceID, machineID); err != nil {
 		return AuthUserSpec{}, err
 	}
+	return generationUser(ProgramDispatch, instanceID, machineID, password, defaultInboxPrefix, natsgrant.Dispatch(machineID)), nil
+}
+
+// generationUser is the measured user of one generation, instanceID, of program as machine
+// machineID, in ENVOY: it holds grant, and its connections take inboxPrefix. The caller has checked
+// the generation (checkGeneration).
+func generationUser(program, instanceID, machineID, password, inboxPrefix string, grant natsgrant.Permissions) AuthUserSpec {
 	return AuthUserSpec{
-		Name:        ProgramDispatch + "-" + instanceID,
+		Name:        program + "-" + instanceID,
 		Password:    password,
 		Account:     AccountENVOY,
-		Permissions: natsgrant.Dispatch(machineID),
-		Program:     ProgramDispatch,
+		Permissions: grant,
+		Program:     program,
 		InstanceID:  instanceID,
 		MachineID:   machineID,
-		InboxPrefix: defaultInboxPrefix,
+		InboxPrefix: inboxPrefix,
 		Measured:    true,
-	}, nil
+	}
 }
 
 // NewSessionUser is the user of the simulated session sessionID: natsgrant.Session, in ENVOY, as
@@ -486,7 +463,7 @@ func DenyPublishSubjects(spec AuthClusterSpec, name string, subjects ...string) 
 		return AuthClusterSpec{}, errors.New("envoyload: a deny names at least one subject")
 	}
 	for _, subject := range subjects {
-		if !authSubject(subject) || strings.Contains(subject, " ") {
+		if !authWord(subject) {
 			return AuthClusterSpec{}, fmt.Errorf("envoyload: %q is no publish subject a deny can name", subject)
 		}
 	}

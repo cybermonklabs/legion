@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -224,7 +225,7 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 		}
 	}
 	own, direct := agentSubjectSession(msg.Subject)
-	for _, id := range sortedProfileKeys(l.sessions) {
+	for _, id := range slices.Sorted(maps.Keys(l.sessions)) {
 		r := l.sessions[id]
 		if !(direct && own == id) && !slices.ContainsFunc(r.Topics, func(topic string) bool { return subjectMatches(topic, msg.Subject) }) {
 			continue
@@ -288,7 +289,7 @@ func (l *RecipientLedger) holdsRole(session string) bool {
 
 // durableRecipients adds msg's service-durable recipients and exclusions to result. Under mu.
 func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleResult) {
-	for _, name := range sortedProfileKeys(l.durables) {
+	for _, name := range slices.Sorted(maps.Keys(l.durables)) {
 		d := l.durables[name]
 		if len(d.FilterSubjects) > 0 && !slices.ContainsFunc(d.FilterSubjects, func(filter string) bool { return subjectMatches(filter, msg.Subject) }) {
 			continue

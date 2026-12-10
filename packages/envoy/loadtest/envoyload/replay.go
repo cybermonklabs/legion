@@ -129,7 +129,7 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		cfg.Now = time.Now
 	}
 	if cfg.Sleep == nil {
-		cfg.Sleep = sleepReplay
+		cfg.Sleep = sleepContext
 	}
 	client := *httpClientOr(cfg.Client)
 	// A webhook redirect must not send this run's signature to another address.
@@ -233,7 +233,9 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 	return finish(nil)
 }
 
-func sleepReplay(ctx context.Context, wait time.Duration) error {
+// sleepContext waits wait, or until ctx ends, when it answers ctx's error; a wait of 0 or less, on a
+// ctx not yet ended, answers at once.
+func sleepContext(ctx context.Context, wait time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

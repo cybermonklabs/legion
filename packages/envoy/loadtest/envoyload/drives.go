@@ -9,6 +9,7 @@ package envoyload
 // line its fix's build logs and its control's build does not.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -276,6 +277,7 @@ func (d *driveRun) logStart(ctx context.Context) (int, error) {
 func (d *driveRun) awaitLog(ctx context.Context, from int, done func(DriveLogMatch) bool) (DriveLogMatch, error) {
 	program := driveLogRules[d.event.Name].program
 	deadline := d.e.now().Add(d.e.bound())
+	var logged driveLogLines
 	for {
 		data, err := d.hooks.Log(ctx, program)
 		if err != nil {
@@ -284,7 +286,7 @@ func (d *driveRun) awaitLog(ctx context.Context, from int, done func(DriveLogMat
 		if len(data) < from {
 			return DriveLogMatch{}, fmt.Errorf("%s: the %s log holds %d bytes, fewer than the %d it held as the drive began", d.event.Name, program, len(data), from)
 		}
-		match, err := ParseDriveLog(d.event.Name, data[from:])
+		match, err := judgeDriveLog(d.event.Name, logged.read(data[from:]))
 		if err != nil {
 			return match, err
 		}
@@ -296,6 +298,28 @@ func (d *driveRun) awaitLog(ctx context.Context, from int, done func(DriveLogMat
 			return match, err
 		}
 	}
+}
+
+// driveLogLines is a drive's parse of its program's log from the drive's start on, kept across the
+// reads of awaitLog: the log only grows, so each read parses only the complete lines it gained.
+type driveLogLines struct {
+	// lines are the parsed lines of the first parsed bytes, which hold number lines, blank ones
+	// among them, each ended by its newline.
+	lines  []DriveLogLine
+	parsed int
+	number int
+}
+
+// read answers the lines of log, what the program logged from the drive's start on: the complete
+// lines it parsed before, those log gained, and the last line where it has no newline yet, which a
+// later read parses again with what follows it.
+func (p *driveLogLines) read(log []byte) []DriveLogLine {
+	gained := log[p.parsed:]
+	complete := bytes.LastIndexByte(gained, '\n') + 1
+	p.lines, p.number = appendDriveLogLines(p.lines, p.number, gained[:complete])
+	p.parsed += complete
+	lines, _ := appendDriveLogLines(p.lines[:len(p.lines):len(p.lines)], p.number, gained[complete:])
+	return lines
 }
 
 // logged waits for the drive's pass read in its program's log (awaitLog) and records the parse as
@@ -329,20 +353,21 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 	for _, step := range []struct {
 		read string
 		act  func(context.Context) (DriveAnswer, error)
+		// awaitsReaper: the removed record's chunks go at the reaper's next pass, which logs
+		// chunks_collected, so the keys are read after it.
+		awaitsReaper bool
 	}{
-		{"interest_keys_after_register", func(ctx context.Context) (DriveAnswer, error) { return h.Register(ctx, topics, totalBytes) }},
-		{"interest_keys_after_heartbeat", h.Heartbeat},
-		{"interest_keys_after_deregister", h.RemoveInterest},
+		{read: "interest_keys_after_register", act: func(ctx context.Context) (DriveAnswer, error) { return h.Register(ctx, topics, totalBytes) }},
+		{read: "interest_keys_after_heartbeat", act: h.Heartbeat},
+		// The read after the interest removal keeps the name the judge reads it by.
+		{read: "interest_keys_after_deregister", act: h.RemoveInterest, awaitsReaper: true},
 	} {
 		answer, err := step.act(ctx)
 		if err != nil {
 			return fmt.Errorf("interest_registration before %s: %w", step.read, err)
 		}
 		d.e.evidence(d.record, "answer", answer)
-		if step.read == "interest_keys_after_deregister" {
-			// The removed record's chunks go at the reaper's next pass, which logs
-			// chunks_collected: the keys are read after it. The read keeps the name the judge
-			// reads it by.
+		if step.awaitsReaper {
 			if _, err := d.logged(ctx, from); err != nil {
 				return err
 			}
@@ -441,12 +466,17 @@ func (d *driveRun) takeoverStalledHandback(ctx context.Context) (err error) {
 		if err != nil {
 			return fmt.Errorf("takeover_stalled_handback: read /proc/net/tcp: %w", err)
 		}
+		entries, err := ParseProcNetTCP(data)
+		if err != nil {
+			return fmt.Errorf("takeover_stalled_handback: %w", err)
+		}
 		var queued uint64
 		for _, client := range clients {
-			n, found, err := ReadClientSendQueueBytes(data, client)
+			addr, err := clientAddrPort(client)
 			if err != nil {
 				return fmt.Errorf("takeover_stalled_handback: %w", err)
 			}
+			n, found := clientSendQueueBytes(entries, addr)
 			if !found {
 				return fmt.Errorf("takeover_stalled_handback: /proc/net/tcp holds no socket of the hold's client %s", client)
 			}
@@ -675,15 +705,32 @@ func unreadableRoleFrame(eventID string) ([]byte, error) {
 // process wrote that its peer has not acknowledged. It takes an established socket before another
 // of the same address in another state, and reports false when no socket has that address.
 func ReadClientSendQueueBytes(procNetTCP []byte, localAddr string) (uint64, bool, error) {
-	addr, err := netip.ParseAddrPort(localAddr)
+	addr, err := clientAddrPort(localAddr)
 	if err != nil {
-		return 0, false, fmt.Errorf("the client's address %q: %w", localAddr, err)
+		return 0, false, err
 	}
-	addr = netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 	entries, err := ParseProcNetTCP(procNetTCP)
 	if err != nil {
 		return 0, false, err
 	}
+	queued, found := clientSendQueueBytes(entries, addr)
+	return queued, found, nil
+}
+
+// clientAddrPort reads localAddr, the local address of a client's socket, as /proc/net/tcp writes an
+// IPv4 address: not mapped into IPv6.
+func clientAddrPort(localAddr string) (netip.AddrPort, error) {
+	addr, err := netip.ParseAddrPort(localAddr)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("the client's address %q: %w", localAddr, err)
+	}
+	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port()), nil
+}
+
+// clientSendQueueBytes is the tx_queue of the socket of entries (ParseProcNetTCP) whose local
+// address is addr, an established socket before another, and whether entries hold one
+// (ReadClientSendQueueBytes).
+func clientSendQueueBytes(entries []ProcNetTCPEntry, addr netip.AddrPort) (uint64, bool) {
 	var match *ProcNetTCPEntry
 	for i := range entries {
 		if entries[i].Local != addr {
@@ -694,9 +741,9 @@ func ReadClientSendQueueBytes(procNetTCP []byte, localAddr string) (uint64, bool
 		}
 	}
 	if match == nil {
-		return 0, false, nil
+		return 0, false
 	}
-	return match.TxQueue, true, nil
+	return match.TxQueue, true
 }
 
 // HandbackProxy is the proxy the hold's client of takeover_stalled_handback reaches NATS through:
@@ -762,8 +809,11 @@ type readingProxy struct {
 // readingConn is one connection the reading proxy relays.
 type readingConn struct {
 	client, server net.Conn
-	// stalled is set by Stall; held is what the proxy read of the client after it.
+	// stalled is set by Stall; held is what the proxy read of the client after it. ended is set
+	// once the client's side has ended: Stall leaves such a connection unstalled, since its client
+	// sends nothing more for the proxy to read.
 	stalled bool
+	ended   bool
 	held    []byte
 	// took is closed once the proxy has read a byte of the client after the stall.
 	took     chan struct{}
@@ -814,6 +864,11 @@ func (p *readingProxy) serve() {
 // toServer reads the client until its side ends, forwarding what it reads until the stall and
 // holding what it reads after it.
 func (p *readingProxy) toServer(c *readingConn) {
+	defer func() {
+		p.mu.Lock()
+		c.ended = true
+		p.mu.Unlock()
+	}()
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := c.client.Read(buffer)
@@ -836,11 +891,15 @@ func (p *readingProxy) toServer(c *readingConn) {
 	}
 }
 
+// Stall stalls each connection whose client's side has not ended: a connection that ended before
+// the stall never takes a byte after it, so AwaitParked would wait its whole bound on it.
 func (p *readingProxy) Stall() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, c := range p.conns {
-		c.stalled = true
+		if !c.ended {
+			c.stalled = true
+		}
 	}
 }
 
@@ -1159,19 +1218,30 @@ func logDuration(value string) (time.Duration, bool) {
 // the lines of the drive's pass read, the lines it forbids and whether the log shows it. A drive
 // whose reads are no log lines is an error.
 func ParseDriveLog(driveName string, logBytes []byte) (DriveLogMatch, error) {
+	return judgeDriveLog(driveName, parseDriveLogLines(logBytes))
+}
+
+// judgeDriveLog reads lines, the parsed lines of what the drive's program logged while the drive
+// ran, by the drive's pass read (ParseDriveLog).
+func judgeDriveLog(driveName string, lines []DriveLogLine) (DriveLogMatch, error) {
 	rule, ok := driveLogRules[driveName]
 	if !ok {
 		return DriveLogMatch{}, fmt.Errorf("drive %q parses no log", driveName)
 	}
 	m := DriveLogMatch{Drive: driveName, Lines: map[string][]DriveLogLine{}, Refused: []DriveLogRefusal{}, Missing: []string{}}
-	rule.judge(&m, parseDriveLogLines(logBytes))
+	rule.judge(&m, lines)
 	m.Shown = len(m.Missing) == 0 && len(m.Refused) == 0
 	return m, nil
 }
 
 func parseDriveLogLines(data []byte) []DriveLogLine {
-	var lines []DriveLogLine
-	number := 0
+	lines, _ := appendDriveLogLines(nil, 0, data)
+	return lines
+}
+
+// appendDriveLogLines appends to lines each line of data that is not blank, numbering data's lines
+// on from number, and answers them with the number of data's last line.
+func appendDriveLogLines(lines []DriveLogLine, number int, data []byte) ([]DriveLogLine, int) {
 	for text := range strings.Lines(string(data)) {
 		number++
 		text = strings.TrimRight(text, "\r\n")
@@ -1180,7 +1250,7 @@ func parseDriveLogLines(data []byte) []DriveLogLine {
 		}
 		lines = append(lines, parseDriveLogLine(number, text))
 	}
-	return lines
+	return lines, number
 }
 
 // stdLogPrefix is the date and time the standard log package's default flags write before a line.
@@ -1261,21 +1331,15 @@ func textLogFields(text string) (map[string]string, bool) {
 		key := text[i : i+eq]
 		i += eq + 1
 		if i < len(text) && text[i] == '"' {
-			end := i + 1
-			for end < len(text) && text[end] != '"' {
-				if text[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			if end >= len(text) {
-				return nil, false
-			}
-			value, err := strconv.Unquote(text[i : end+1])
+			quoted, err := strconv.QuotedPrefix(text[i:])
 			if err != nil {
 				return nil, false
 			}
-			fields[key], i = value, end+1
+			value, err := strconv.Unquote(quoted)
+			if err != nil {
+				return nil, false
+			}
+			fields[key], i = value, i+len(quoted)
 			continue
 		}
 		end := strings.IndexByte(text[i:], ' ')
