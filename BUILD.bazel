@@ -16,7 +16,7 @@ load("@gazelle//:def.bzl", "gazelle")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,envoy_observation_test,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,envoy_observation_test,envoyharnessfault,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -843,6 +843,7 @@ filegroup(
         "//packages/envoy/internal/bus/bustest:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
+        "//packages/envoy/internal/censusstate:all_files",
         "//packages/envoy/internal/cipher/answer:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
@@ -1056,6 +1057,7 @@ filegroup(
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
         "//packages/envoy/internal/integration:all_files",
+        "//packages/envoy/internal/jsapitap:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
@@ -1092,6 +1094,7 @@ filegroup(
         "//packages/envoy/internal/smoke:all_files",
         "//packages/envoy/internal/smoke/systemroots:all_files",
         "//packages/envoy/internal/stacktest:all_files",
+        "//packages/envoy/internal/stallrelay:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
@@ -1121,6 +1124,7 @@ filegroup(
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
+        "//packages/envoy/loadtest/envoyload:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
@@ -1139,6 +1143,7 @@ filegroup(
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
+        "//packages/envoy/servicedurables:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",

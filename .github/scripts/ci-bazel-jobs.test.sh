@@ -1126,6 +1126,11 @@ STEP_TRANSITIVE_READS = [
 # no selected target runs their reader. Query srcs rather than search BUILD text: a comment can
 # name a file without holding it, and a glob or select can hold one without spelling its name.
 TAGGED_GO_EXEMPT = {
+    "packages/envoy/loadtest/envoyload/spike/slow.go":
+        "The external capture Job (spike/job.yaml.tmpl) runs spike.sh driver, whose tools-build "
+        "builds this file by name with packages/envoy's nats.go; //go:build ignore keeps it out of "
+        "package builds. No selected Bazel target runs that capture driver: the selected observer "
+        "tests run only the embedded spike/observe.py, not spike.sh or tools-build",
     "scripts/e2e/lib/live-rig-grants.go":
         "//scripts/e2e/lib:bun_test holds it and live-rig.sh (its data's glob of **) and runs functions of "
         "live-rig.sh by name (`scripts/e2e/lib/live-rig.test.ts#harness`), none of which reads this file: only "

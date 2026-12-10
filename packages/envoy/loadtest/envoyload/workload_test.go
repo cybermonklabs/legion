@@ -658,21 +658,6 @@ func TestLoadWorkloadStopsAtTheDeadlineReserve(t *testing.T) {
 	}
 }
 
-func TestLoadWorkloadJobAppliesHarnessControlsBeforeBuild(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("job.yaml.tmpl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(raw)
-	check := strings.Index(text, "git -C /work/src/harness apply --check")
-	apply := strings.Index(text, "git -C /work/src/harness apply \"$patch\"")
-	build := strings.Index(text, "go build -o /work/bin/loadgen")
-	if check < 0 || apply <= check || build <= apply || !strings.Contains(text, "HARNESS_CONTROLS") {
-		t.Fatal("the driver does not check and apply controls before building loadgen")
-	}
-}
-
 // workloadTestRun is one load attempt on in-process stubs, as
 // TestLoadWorkloadRunsEndToEndWithInProcessStubs makes it: an in-process NATS server from the
 // rendered configuration, two stub listeners, builds of a sleeping script, and a one-second

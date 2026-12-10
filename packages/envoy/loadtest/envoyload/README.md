@@ -166,6 +166,8 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    go run ./loadtest envoy-job render -run loadtest/envoyload/runs/<file>.yaml \
      -results-folder <folder> -bucket <bucket> -label-domain <label-domain> \
      -harness-commit <commit> -session "$OMP_SESSION_ID" -title '<session title>' \
+     -owner <owner> -project <project> -image '<registry>/<worker>@sha256:<digest>' \
+     -repo https://git.example/owner/legion.git \
      -out "$TMPDIR/<run>.yaml"
    ```
 

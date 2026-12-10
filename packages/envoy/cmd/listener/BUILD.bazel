@@ -23,6 +23,7 @@ go_library(
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
+        "fault_count_at_send.go",
         "fault_count_at_send_prod.go",
         "floor_checkpoint.go",
         "floor_count.go",

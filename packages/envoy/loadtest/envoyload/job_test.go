@@ -208,11 +208,50 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		t.Errorf("containers %v, want %v", names, want)
 	}
 	env := driverEnv(t, job)
-	if env["BUCKET"] != "example-bucket" || env["EXECUTOR"] != ExecutorLoad || env["POD_DEADLINE_SECONDS"] != strconv.Itoa(wantPod) || env["OBSERVERS"] != "" {
+	if env["BUCKET"] != "example-bucket" || env["EXECUTOR"] != ExecutorLoad || env["POD_DEADLINE_SECONDS"] != strconv.Itoa(wantPod) || env["OBSERVERS"] != "" || env["HARNESS_CONTROLS"] != "[]" {
 		t.Errorf("driver env %v", env)
 	}
 	if run, err := base64.StdEncoding.DecodeString(env["RUN_FILE_B64"].(string)); err != nil || string(run) != jobTestLoadRun || env["RUN_FILE_SHA256"] != sha256Hex([]byte(jobTestLoadRun)) {
 		t.Errorf("the Job's run file %q (%v)", run, err)
+	}
+
+	for _, row := range []struct {
+		name     string
+		harness  string
+		controls string
+	}{
+		{
+			name:     "empty controls",
+			harness:  "harness: {controls: []}\n",
+			controls: "[]",
+		},
+		{
+			name:     "commented block controls",
+			harness:  "harness: # controls before the harness build\n  controls:\n    - controls/second.patch\n    - controls/first.patch # keep this order\n",
+			controls: `["controls/second.patch","controls/first.patch"]`,
+		},
+		{
+			name:     "flow controls",
+			harness:  "harness: {controls: [controls/second.patch, controls/first.patch]}\n",
+			controls: `["controls/second.patch","controls/first.patch"]`,
+		},
+		{
+			name:     "multiline flow controls",
+			harness:  "harness:\n  controls: [\n    controls/second.patch,\n    controls/first.patch]\n",
+			controls: `["controls/second.patch","controls/first.patch"]`,
+		},
+		{
+			name:     "quoted control paths",
+			harness:  "harness: {controls: ['controls/with space.patch', \"controls/first.patch\\ncontrols/second.patch\"]}\n",
+			controls: `["controls/with space.patch","controls/first.patch\ncontrols/second.patch"]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			job := renderJobForTest(t, jobTestOptions(row.harness+jobTestLoadRun))
+			if got := driverEnv(t, job)["HARNESS_CONTROLS"]; got != row.controls {
+				t.Errorf("harness controls %q, want %q", got, row.controls)
+			}
+		})
 	}
 
 	// An external test's deadline is its max_duration and the reserve.
