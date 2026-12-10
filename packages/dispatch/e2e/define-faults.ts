@@ -3,6 +3,7 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
 import { setLiveSessions } from "./agents";
 import { baseUrl } from "./api";
 import {
@@ -38,9 +39,6 @@ const RELEASE_BY_MS = WATCH_MS + 60_000;
 export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + 60_000;
 const AFTER_ANSWER_MS = 30_000;
 const AGAIN_MS = 35_000;
-/** How long the page waits for an answer to one Define send before it sends again under the same
- *  key: the web app's `KEYED_SEND_ATTEMPT_MS`. */
-const PAGE_TRY_MS = 15_000;
 const POLL_MS = 250;
 const SCHEMA = "define_fault";
 // Even a broken page retrying once a second fits the entire 210-second observation.
@@ -50,8 +48,11 @@ const NOW_MS = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
 type Fields = Record<string, unknown>;
 export type DefineCase = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i";
 /** How long the stand-in waits before it answers a Define, in the cases whose fault is a slow
- *  model: (i)'s 20 seconds outlast the page's 15-second try. */
-const MODEL_DELAY_MS: Partial<Record<DefineCase, number>> = { a: 40_000, i: 20_000 };
+ *  model: (i)'s outlasts the page's try on one send (`KEYED_SEND_ATTEMPT_MS`) by 5 seconds. */
+const MODEL_DELAY_MS: Partial<Record<DefineCase, number>> = {
+  a: 40_000,
+  i: KEYED_SEND_ATTEMPT_MS + 5_000,
+};
 
 interface Entry {
   readonly at: number;
@@ -729,8 +730,8 @@ export async function checkDefineEnds(
       const sends = network.sends.filter((send) => send.key === firstSend?.key);
       expect(
         (firstSend?.answeredAt ?? Infinity) - (firstSend?.at ?? 0),
-        `(i) the page's first send got no answer within its ${PAGE_TRY_MS / 1_000}-second try`
-      ).toBeGreaterThan(PAGE_TRY_MS);
+        `(i) the page's first send got no answer within its ${KEYED_SEND_ATTEMPT_MS / 1_000}-second try`
+      ).toBeGreaterThan(KEYED_SEND_ATTEMPT_MS);
       expect(sends.length, "(i) so the page sent again under the same key").toBeGreaterThanOrEqual(
         2
       );
