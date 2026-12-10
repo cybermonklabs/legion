@@ -5189,6 +5189,16 @@ asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-min
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
 
+After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the
+read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone. A start of the listener or of
+`envoy-dispatch` that moves the role lanes off a stream an older listener created with them lists
+the stream's consumers with it, page by page, before it reads and updates each one; a grant
+without it refuses that start at its first page. It reads names alone, no consumer's
+configuration. `HostPermissions`, `SessionPermissions` and the auth service's session grant hold
+none of it, and `EdgePermissions` takes it out, since an edge listener owns no stream.
+
 After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
 `legion_tasks`, which holds each Legion
@@ -5304,7 +5314,8 @@ built on the listener grant does, since an edge listener publishes neither. Its 
 neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
 the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+bucket `envoy_last_seen`, nor the read of the stream's consumer names
+(`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`), all of which `ListenerPermissions` holds.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -5532,7 +5543,9 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
 agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+messages and their replies under the same prefix, and, last, the read of the stream's consumer
+names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, which its start's migration of a stream that
+still carries the role lanes lists the consumers with. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
@@ -6123,10 +6136,14 @@ a later release.
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes. The set grants none of those
-calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
-Dispatch's start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch`
-calls too), and its grant adds none of those calls, so the server refuses it the same way.
+consumers, reads and updates every one, and purges the role lanes. The set grants the list
+(`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the
+read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`, so on such a stream,
+as on a hub given a backup of one, the server refuses the migration at its purge. Dispatch's
+start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch` calls
+too): its grant holds the list but reads no consumer but its own durables and its listener's, so
+the server refuses it the read of the first other consumer the list names, and the start returns
+that refusal, naming the consumer.
 
 ## Changing the module
 

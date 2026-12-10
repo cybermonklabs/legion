@@ -112,15 +112,16 @@ func withRoomSubjects(dispatch set) set {
 // are the listener state and last-seen buckets' subjects (withStateBuckets) and the
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
 // the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added to the Dispatch
-// set alone, the Legion daemons' task bucket and the census bucket: the listener's two sets end
-// their publish list with the task bucket's reads (listenerTaskBucketReads) and then the census
-// bucket's calls (listenerCensusCalls), while Host, Dispatch, the session's set and the daemon's
-// gain nothing of either. So every row compares the full list.
+// set alone, the read of the stream's consumer names (migrationNamesRead), the Legion daemons'
+// task bucket and the census bucket: the listener's two sets end their publish list with the read
+// of the names, the task bucket's reads (listenerTaskBucketReads) and then the census bucket's
+// calls (listenerCensusCalls), and Dispatch's with the read of the names alone, while Host, the
+// session's set and the daemon's gain nothing of them. So every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
 	require.Equal(t, []string{"example-host-a", "example-dispatch", "example-hub"}, base.MachineIDs)
-	listenerAdditions := slices.Concat(listenerTaskBucketReads, listenerCensusCalls)
+	listenerAdditions := slices.Concat([]string{migrationNamesRead}, listenerTaskBucketReads, listenerCensusCalls)
 	for _, id := range base.MachineIDs {
 		for name, pair := range map[string]struct {
 			want set
@@ -128,7 +129,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withPublish(withStateBuckets(t, base.Listener[id], id), listenerAdditions), natsgrant.Listener(id)},
 			"ListenerHost": {withPublish(withStateBuckets(t, base.ListenerHost[id], id), listenerAdditions), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withPublish(withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), []string{migrationNamesRead}), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -655,9 +656,10 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
-// none of the task bucket's reads (listenerTaskBucketReads) and none of the census bucket's calls,
-// its purge included (listenerCensusCalls), all of which Listener holds and the edge's grant never
-// does. In subscribe: its own machine's inbox prefix in
+// none of the task bucket's reads (listenerTaskBucketReads), none of the census bucket's calls,
+// its purge included (listenerCensusCalls), and no read of the stream's consumer names
+// (migrationNamesRead), all of which Listener holds and the edge's grant never does. In subscribe:
+// its own machine's inbox prefix in
 // place of every reply inbox, every session's relay subject and its own machine's relay receipts,
 // and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
 // reaches Edge, and the golden above says that it did.
@@ -670,9 +672,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return slices.Contains(listenerCensusCalls, entry) || strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || slices.Contains(listenerTaskBucketReads, entry)
+				return entry == migrationNamesRead || slices.Contains(listenerCensusCalls, entry) || strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || slices.Contains(listenerTaskBucketReads, entry)
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-len(listenerTaskBucketReads)-len(listenerCensusCalls), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the task bucket's reads and the census bucket's calls", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-len(listenerTaskBucketReads)-len(listenerCensusCalls)-1, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the task bucket's reads, the census bucket's calls and the read of the stream's consumer names", id)
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")

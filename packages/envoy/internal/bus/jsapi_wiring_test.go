@@ -497,6 +497,11 @@ func TestEveryLibraryMethodThatSendsAnAPIRequestIsCounted(t *testing.T) {
 			t.Fatalf("list the consumers: %v", err)
 		}
 	})
+	rig.row(t, "a start's migration lists the consumer names a raw page at a time", countsOf(rawAnswered("CONSUMER.NAMES", "stream_subjects", "none", 1), operation("stream_subjects", "api", "success", "none", 1)), func(t *testing.T) {
+		if names, err := listConsumerNames(ctx, consumerNamesOn(rig.client, rig.client.Connection())); err != nil || len(names) == 0 {
+			t.Fatalf("list the stream's consumer names: %v, %v", names, err)
+		}
+	})
 	var pull *CensusPull
 	rig.row(t, "OpenCensus reads the census durable through a typed context", sdkAnswered("CONSUMER.INFO", "none", 1), func(t *testing.T) {
 		var err error

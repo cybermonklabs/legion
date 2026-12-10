@@ -22,6 +22,7 @@ go_test(
     name = "natsgrant_test",
     srcs = [
         "census_grant_test.go",
+        "consumer_names_grant_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",

@@ -104,7 +104,7 @@ func TestOnlyTheCensusCarriesTheListenersOwnLanes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the legacy-filter consumer: %v", err)
 	}
-	if err := migrateLegacyConsumerFilters(owner.JS(), StreamCarriedSubjects()); err != nil {
+	if err := migrateLegacyConsumerFilters(ctx, owner.JS(), consumerNamesOn(owner, owner.Connection()), StreamCarriedSubjects()); err != nil {
 		t.Fatalf("migrate the legacy filters: %v", err)
 	}
 
