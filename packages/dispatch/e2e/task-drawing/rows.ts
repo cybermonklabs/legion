@@ -371,21 +371,28 @@ export async function searchHit(
   return hit;
 }
 
-/** The tree of an ask hit's latest answer, which `AskHitStatus` draws under the excerpt, labelled
- *  for `expectConsumed`; none for a hit with no answer tree. */
+/** The trees of an ask hit's latest answer, which `AskHitStatus` draws under the excerpt, labelled
+ *  for `expectConsumed`: the answer's text, and each chosen option's label, drawn from its own tree
+ *  at its index in `selected_trees`. None for a hit with no answer. */
 export function answerTrees(name: string, hit: SearchHit): Carried[] {
   const ask = hit.ask;
   const answer =
     ask !== null && typeof ask === "object" && "answer" in ask
-      ? (ask.answer as unknown)
+      ? (ask.answer as { text_tree?: unknown; selected_trees?: unknown } | null | undefined)
       : undefined;
-  const tree =
-    answer !== null && typeof answer === "object" && answer !== undefined && "text_tree" in answer
-      ? answer.text_tree
-      : undefined;
-  return tree !== null && typeof tree === "object"
-    ? [{ label: `${name}: answer`, tree: tree as DocumentJSON }]
-    : [];
+  if (answer === null || typeof answer !== "object") return [];
+  const trees: Carried[] = [];
+  if (answer.text_tree !== null && typeof answer.text_tree === "object") {
+    trees.push({ label: `${name}: answer`, tree: answer.text_tree as DocumentJSON });
+  }
+  if (Array.isArray(answer.selected_trees)) {
+    answer.selected_trees.forEach((tree: unknown, index: number) => {
+      if (tree !== null && typeof tree === "object") {
+        trees.push({ label: `${name}: chosen option ${index}`, tree: tree as DocumentJSON });
+      }
+    });
+  }
+  return trees;
 }
 
 /** Asserts a hit keeps the cut pinned main answered for its case, byte for byte: its raw snippet

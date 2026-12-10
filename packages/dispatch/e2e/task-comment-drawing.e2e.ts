@@ -120,7 +120,7 @@ import {
 } from "./task-drawing/trees";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-import { readStored, sameStored, type StoredState, storedForRecord } from "./witness/shadow";
+import { readStored, type StoredState, sameStored, storedForRecord } from "./witness/shadow";
 
 /** A context signed in as alice whose pages report each tree the probed functions are handed,
  *  keeping those that hold one of `words`. */
