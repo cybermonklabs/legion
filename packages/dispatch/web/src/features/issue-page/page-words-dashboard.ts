@@ -119,7 +119,13 @@ export const ROLE_STATE_WORDS = freeze({
 // the box shows it only after the press, `inbox/AskAnswerArea.tsx`). The rest of each table is
 // what its part draws wherever it is drawn.
 const { unsent_answer, ...cardWords } = ASK_CARD_WORDS;
-const { diff_failed, diff_loading, edited, ...approvalWords } = ASK_APPROVAL_WORDS;
+const {
+  diff_failed,
+  diff_loading,
+  edited,
+  stopped: approvalStopped,
+  ...approvalWords
+} = ASK_APPROVAL_WORDS;
 const {
   answering,
   changed,
@@ -164,7 +170,7 @@ export const ASK_BODY_WORDS = freeze({
 
 /** The ask body's words that answer the reader's own act, and that it never draws on load. */
 export const ASK_BODY_ANSWERS = freeze({
-  approval: { diff_failed, diff_loading, edited },
+  approval: { diff_failed, diff_loading, edited, stopped: approvalStopped },
   card: { unsent_answer },
   decline: { again: declineAgain, declining, failed: declineFailed, stopped: declineStopped },
   form: {
