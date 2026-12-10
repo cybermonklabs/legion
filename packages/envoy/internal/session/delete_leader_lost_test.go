@@ -146,7 +146,9 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 		return err
 	})
 
-	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryDeleted {
+	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
+	defer cancel()
+	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryDeleted {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
 	}
 	requireDeleted(t, registry, sessionID)
