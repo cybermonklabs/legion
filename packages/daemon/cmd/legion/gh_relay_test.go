@@ -541,8 +541,8 @@ type ghRelayH2Stream struct {
 }
 
 // ghRelayH2Upstream is an HTTP/2 upstream over TLS that writes its frames itself
-// (golang.org/x/net/http2's Framer), so that it can refuse a stream as GitHub's server may and
-// net/http's server never does: it resets each of its first refused request streams with
+// (golang.org/x/net/http2's Framer), so a test can request a refusal net/http's server does not
+// expose: it resets each of its first refused request streams with
 // RST_STREAM REFUSED_STREAM once it has read that stream's whole body, and answers every later
 // stream 200 with answer. Its TLS offers h2 alone, and net/http's server hands it each connection
 // (TLSNextProto). streams answers every request stream it read, in order.

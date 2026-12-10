@@ -319,8 +319,8 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 }
 
-// 1 MiB holds every GraphQL query and mutation gh sends, and every body GitHub caps at 65,536 characters
-// (at most 393,216 bytes of 6-byte JSON escapes) through either API. A larger body (an upload) streams.
+// 1 MiB holds a 65,536-character text body even after JSON escaping. Larger bodies, including
+// uploads and caller-supplied GraphQL requests, stream without replay.
 const ghRelayReplayBound = 1 << 20
 
 // ghRelayReplayable reads a body of up to ghRelayReplayBound bytes whole and sets GetBody, so that
