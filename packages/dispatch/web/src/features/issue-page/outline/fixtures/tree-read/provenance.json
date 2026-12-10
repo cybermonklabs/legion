@@ -30,6 +30,14 @@
       "tests": [
         "TestNodeReadRollout"
       ]
+    },
+    {
+      "commit": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "tree": "7bfd15580677b0548431744abde7aa4fa077a847",
+      "binary_sha256": "0cad9af5a6eb00cb311c8284895ce4ddbe484caee5e43cd0e998f883b8237515",
+      "baseline": null,
+      "tests": [],
+      "capture": "capture-supplement.py"
     }
   ],
   "rollout_producer": {
@@ -43,8 +51,256 @@
     {
       "path": "README.md",
       "class": "metadata",
-      "sha256": "e5d5cffa9fd0f367d0afd22e995f29965b4d358af7016b1ebe3ac2119813fe9d",
+      "sha256": "a61b4de46a4e6905a234bfb999d1916d761d14b809b30c1e5ff61a2bf55a1574",
       "kind": "catalog"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "unknown-key",
+      "sequence": 4,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-13"
+      ],
+      "path": "answers/legacy-supplement/0004-unknown-key.http",
+      "sha256": "46475535e545d44ec69bda867aa358cc072afa143bb96795b364c0e9f3b512af",
+      "kind": "response",
+      "body_sha256": "59d3d0e9fa5465bbc949e7acb09de2fb9356a5198b30d468bf0c7d58c2470d25"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "unknown-key",
+      "sequence": 4,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-13"
+      ],
+      "path": "answers/legacy-supplement/0004-unknown-key.request.http",
+      "sha256": "924664aec75d23674ba0317bd767660bbfb7effaaf06197fd5a9a5dac34ef1f6",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "no-identity",
+      "sequence": 5,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-13"
+      ],
+      "path": "answers/legacy-supplement/0005-no-identity.http",
+      "sha256": "8a6016f72794e8bd28e15dab1f9fa31a1586f598e5279329be9789c852f75183",
+      "kind": "response",
+      "body_sha256": "9d54fa93019c88e0f72b3b1e3d925f347af455c220943fee0350a1976e076fbd"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "no-identity",
+      "sequence": 5,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-13"
+      ],
+      "path": "answers/legacy-supplement/0005-no-identity.request.http",
+      "sha256": "322aa6aa49484cb63e2436a92cdda7a34147a3075b0609b77b08816c3ce30ffa",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "settled-0",
+      "sequence": 8,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-14"
+      ],
+      "path": "answers/legacy-supplement/0008-settled-0.http",
+      "sha256": "d4ca29917fd52d4c070d3c4b290d701de66145cf96b40233d96312e41c052139",
+      "kind": "response",
+      "body_sha256": "52a5dbc5516ac6a3b764127b81fcfbb94aee157a64b165ec22323acd63864d72"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "settled-0",
+      "sequence": 8,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-14"
+      ],
+      "path": "answers/legacy-supplement/0008-settled-0.request.http",
+      "sha256": "23f8761b5d7718546de4bdf94cf936c83598cee25a49b5d588053c2dec5ad303",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "overtaken-0",
+      "sequence": 10,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-14"
+      ],
+      "path": "answers/legacy-supplement/0010-overtaken-0.http",
+      "sha256": "526b3f33f3777fe97811ac1bb03def2daf73ee5d11a60a6cdc9965b228bc394a",
+      "kind": "response",
+      "body_sha256": "0eac72bdace6482531dd5ec938cb0871c990909056ce6a073ae3332f524ea1d2"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "overtaken-0",
+      "sequence": 10,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-14"
+      ],
+      "path": "answers/legacy-supplement/0010-overtaken-0.request.http",
+      "sha256": "23f8761b5d7718546de4bdf94cf936c83598cee25a49b5d588053c2dec5ad303",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "kept-0",
+      "sequence": 14,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-15"
+      ],
+      "path": "answers/legacy-supplement/0014-kept-0.http",
+      "sha256": "e721352aae58a44c3109c523cf5e7f96286190cb4c818b3e003f416a7462c8c3",
+      "kind": "response",
+      "body_sha256": "0ce62ea381a693ba41c9b6ffeb8cc3965d0487a518aeed2dc1bf78fbd847c039"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "kept-0",
+      "sequence": 14,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-15"
+      ],
+      "path": "answers/legacy-supplement/0014-kept-0.request.http",
+      "sha256": "4d353096a528f312cfccf60159da7f44423e1fb45c020b4d1be348c575ce9621",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "restating-0",
+      "sequence": 18,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-17"
+      ],
+      "path": "answers/legacy-supplement/0018-restating-0.http",
+      "sha256": "769f02f6c6ba559f3a6c34e4bd1e4655360bfd878a9379c5ac918a1345550161",
+      "kind": "response",
+      "body_sha256": "ec573e7219b875d33bf77dc66ce71bb0918124b9064596ec3cf8dfe789940844"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "restating-0",
+      "sequence": 18,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "W-17"
+      ],
+      "path": "answers/legacy-supplement/0018-restating-0.request.http",
+      "sha256": "4d353096a528f312cfccf60159da7f44423e1fb45c020b4d1be348c575ce9621",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "author-visible-0",
+      "sequence": 19,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-18"
+      ],
+      "path": "answers/legacy-supplement/0019-author-visible-0.http",
+      "sha256": "2758e8ab0481c4ec2920f7c205c073dcfb2cee865f0aa1a35eb55294750e81f3",
+      "kind": "response",
+      "body_sha256": "655d38f79369d99743b47566f33fc6f792049b2504f81d710b38a5002a6d3ce6"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "author-visible-0",
+      "sequence": 19,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-18"
+      ],
+      "path": "answers/legacy-supplement/0019-author-visible-0.request.http",
+      "sha256": "e10285868b3c611700809697dda5e423eea5f9b24cabbf2c5611f883573cd0d8",
+      "kind": "request"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "author-hidden-0",
+      "sequence": 20,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-18"
+      ],
+      "path": "answers/legacy-supplement/0020-author-hidden-0.http",
+      "sha256": "20db5e07b54715ddfea699f6c11f95aebc97211bd2902d19733b4d449c9fc3bf",
+      "kind": "response",
+      "body_sha256": "df14a3d483c5e2d33f9e64db3bdc5cd0234e45f7be5195909a12e23117ef7ef5"
+    },
+    {
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "author-hidden-0",
+      "sequence": 20,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "W-18"
+      ],
+      "path": "answers/legacy-supplement/0020-author-hidden-0.request.http",
+      "sha256": "23f8761b5d7718546de4bdf94cf936c83598cee25a49b5d588053c2dec5ad303",
+      "kind": "request"
     },
     {
       "head": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
@@ -2410,6 +2666,34 @@
       "kind": "request",
       "path": "answers/ru2-tree/0761-head.request.http",
       "sha256": "67d6fc2bd09468f6ae181f84982cfa1a9fd261749703c6b180c977397622e205"
+    },
+    {
+      "path": "oracles/legacy-supplement/seed-oracle.json",
+      "sha256": "93e4d0cd7bbe8aa91e794e6ba1dd766a9b803c140450932ce4f0000b3cba25aa",
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "seed-oracle",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "seed-oracle.json"
+    },
+    {
+      "path": "oracles/legacy-supplement/visibility-write.json",
+      "sha256": "56fac8de4f89fd9c346fc8c8e2858b62301e349a0139ee6e2fa1f710e1e9635d",
+      "head": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+      "capture": "legacy-supplement",
+      "run": "visibility-write",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "store-seeded",
+      "rows": [],
+      "kind": "json",
+      "source_name": "visibility-write.json"
     },
     {
       "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",

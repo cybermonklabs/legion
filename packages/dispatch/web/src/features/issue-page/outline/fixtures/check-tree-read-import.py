@@ -79,6 +79,8 @@ class Sources:
         ]
         self.client_dir = str(PurePosixPath(self.client_forms[0]["http_file"]).parent)
         self.client = self.ru2.json(self.client_dir + "/manifest.json")
+        self.supplement = Archive(stack, args.supplement_evidence) if args.supplement_evidence else None
+        self.supplement_manifest = self.supplement.json("evidence/supplement/manifest.json") if self.supplement else None
         self.health_seen = set()
 
     def original(self, entry):
@@ -105,10 +107,20 @@ class Sources:
             health_path = health["http_file"]
             if entry["build_role"] != "head":
                 raise ValueError("client capture has no baseline build")
+        elif capture == "legacy-supplement":
+            if self.supplement is None:
+                raise ValueError("--supplement-evidence is required for the supplement files")
+            directory, archive = "evidence/supplement", self.supplement
+            build = self.supplement_manifest
+            forms = build["responses"]
+            health = next(item for item in forms if item["path"] == "/healthz")
+            health_path = directory + "/" + health["http_file"]
+            if entry["build_role"] != "head":
+                raise ValueError("supplement capture has no baseline build")
         else:
             raise ValueError("unknown capture")
 
-        health_key = (entry["capture"], entry["run"] if capture != "ru2-client" else entry["phase"], entry["build_role"])
+        health_key = (entry["capture"], health_path, entry["build_role"])
         if health_key not in self.health_seen:
             raw_health = http_body(archive.read(health_path))
             if sha256(raw_health) != health["body_sha256"]:
@@ -134,7 +146,14 @@ class Sources:
             raise ValueError("answer commit differs from its provenance head")
         if capture == "ru2-client" and (form["label"] != entry["run"] or form["phase"] != entry["phase"]):
             raise ValueError("client step differs from its captured label or phase")
-        source_path = form["http_file"] if capture == "ru2-client" else directory + "/" + form["file"]
+        if capture == "legacy-supplement" and (form["label"] != entry["run"] or form["seeding"] != entry["seeding"]):
+            raise ValueError("supplement label or seeding differs from its run record")
+        if capture == "ru2-client":
+            source_path = form["http_file"]
+        elif capture == "legacy-supplement":
+            source_path = directory + "/" + form["http_file"]
+        else:
+            source_path = directory + "/" + form["file"]
         if capture == "ru2-provider":
             indexed = next(
                 item for item in self.index["forms"]
@@ -213,9 +232,10 @@ def check(root, sources):
     representatives = sum(entry.get("kind") == "response" and entry["class"] == "fixture" for entry in entries)
     oracles = sum(entry.get("kind") in ("response", "json") and entry["class"] == "oracle" for entry in entries)
     catalog = (root / "README.md").read_text()
-    captured_rows = re.findall(r"^\| (C-\d+) \|", catalog, re.MULTILINE)
-    waiting_rows = re.findall(r"^\| (W-\d+) \|", catalog, re.MULTILINE)
-    print(f"PASS: {representatives} representative answers, {oracles} oracles; catalog has {len(captured_rows)} captured and {len(waiting_rows)} waiting rows")
+    catalog_rows = re.findall(r"^\| ([CW]-\d+) \| (.*)$", catalog, re.MULTILINE)
+    captured_rows = sum("`answers/" in contents for _, contents in catalog_rows)
+    waiting_rows = len(catalog_rows) - captured_rows
+    print(f"PASS: {representatives} representative answers, {oracles} oracles; catalog has {captured_rows} captured and {waiting_rows} waiting rows")
     return []
 
 
@@ -250,6 +270,7 @@ def main():
     parser.add_argument("--ru2-evidence", type=Path, required=True)
     parser.add_argument("--ru2-index", type=Path, required=True)
     parser.add_argument("--ru1-evidence", type=Path, required=True)
+    parser.add_argument("--supplement-evidence", type=Path)
     parser.add_argument("--control", action="store_true")
     args = parser.parse_args()
     try:

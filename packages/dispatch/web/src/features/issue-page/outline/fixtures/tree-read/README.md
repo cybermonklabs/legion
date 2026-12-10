@@ -6,8 +6,8 @@ Do not write, edit, format or merge an answer by hand: capture it again at its p
 
 - **Format:** complete recorded HTTP responses and their matching `.request.http` files, including the captured headers and unchanged body bytes.
 - **Compression:** only `answers/ru2-tree/0220-head.http.gz` and `answers/ru2-tree/0221-head.http.gz` are compressed; their requests and every other file are raw.
-- **Selection:** 73 representative tree responses: 72 from the RU2 capture and one no-route response from the earlier rollout capture.
-  There are also 15 provider fixture manifests, two client oracles and three whole results/coverage oracle responses with their requests.
+- **Selection:** 81 representative tree responses: the 73-response base selection (72 from the RU2 capture and one earlier no-route response), plus eight independent legacy-supplement responses.
+  There are also 15 provider fixture manifests, two original client oracles, two supplement oracles and three whole results/coverage oracle responses with their requests.
 - **Ownership mode:** every captured owner is legacy (`converted:false`), with no storage-mode flag set.
   No answer is a native-mode capture or case X.
 - **Provenance:** `provenance.json` records the public source/build identities, uncompressed file hashes, body hashes, producer runs, sequence numbers, build roles and seeding methods.
@@ -18,7 +18,7 @@ Do not write, edit, format or merge an answer by hand: capture it again at its p
 ## How they were captured
 
 The provider ran the real `envoy-dispatch` against PostgreSQL, with `EVIDENCE_DIR` set.
-Commands below run from `packages/envoy`; they describe the captured runs, not checks to rerun for this import.
+Provider commands below run from `packages/envoy`; they describe the captured runs, not checks to rerun for this import.
 The binary's health read recorded each response-producing commit.
 
 | Capture | Producer and command | Commit and role | Files |
@@ -27,6 +27,7 @@ The binary's health read recorded each response-producing commit.
 | D | `TestNodeReadTreeDefaultMatchesRU1`, in the same command | `47c4815299d1bc7a5828dbde03ce914e2ce0fe32`, baseline; `fd237c4a806b49afba5ce24b111e9b3f50aaab24`, head | `answers/ru2-default/`; the suffix records the build role. |
 | S | The separate synthetic HTTP client's completed second attempt; each filename gives the step label and sequence, and each request file gives its exact method, path and headers | `fd237c4a806b49afba5ce24b111e9b3f50aaab24`, head | `answers/ru2-client/` and `oracles/ru2-client/`; page-chain steps ran with cap 5. |
 | R | `TestNodeReadRollout`; `go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestNodeReadRollout$' -count=1 -v` | Producer `c9a2cc0337d5b0c33b3f7392c2433fed837e33ab`; the selected no-route response is from baseline `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, not the producer head | `answers/ru1-rollout/0036-baseline.http`. |
+| L | `capture-supplement.py`; the required-input command is below, and each filename records the request's sequence and step label | `3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63`, head | `answers/legacy-supplement/` and `oracles/legacy-supplement/`. |
 
 RU2's head tree is `80e6c6f4133502fa1902460c9fb26052db99a347` and its binary SHA-256 is `506eadba8eb679cddf957143f0767f4dd77510e432ed111355c10d9d2f14658b`.
 The baseline comparison uses tree `a6bbe464f62b38cca884aadc004764eb4a9605cf` and binary SHA-256 `0360ea20ad6ff7e7f7d4fe15e8de8dff6990a092678c3ddc85382f260ff26af5`.
@@ -44,6 +45,26 @@ The hidden-parent fixture changes a block's legacy visibility directly; the desc
 C-05, C-27 and C-28 are marked `store-seeded` and prove neither a native writer nor a state transition.
 The client instead wrote its standing nodes through supported routes; its seed/store oracles describe the resulting synthetic `WIRE` records.
 The test logins are `alice` and `bob`, with synthetic test sessions and projects.
+
+The independent legacy supplement uses tree `7bfd15580677b0548431744abde7aa4fa077a847`.
+Its health answer records the full head above, and `provenance.json` records its binary digest.
+It supplies no repaired-scope, node-mode or browser proof and changes none of C-01–C-28's source identities.
+The client reuses `SeedTreeViewFixture`'s spec, question, answer and agent-decision requests, the supported state and Keep routes, and the decision-node example's `from_ask` reference.
+Only the last step writes the store directly: the provider's visibility update makes the existing non-memo block author-only for `bob`, then the client reads as `bob` and `alice`.
+No SQL writes state.
+
+Run the supplement only in the external build Job, with an isolated synthetic database and a real binary built from the supplied checkout:
+
+```sh
+python3 ../capture-supplement.py --source-root <checkout> --binary <server-binary> \
+  --database-url <isolated-database-url> --output <new-capture-directory> \
+  --postgres-bin <postgres-bin-directory> --head <full-source-commit> --tree <source-tree>
+```
+
+The client records the unknown-key and no-identity statuses without asserting either.
+It asserts the state and settle routes' declared 200 statuses and records Keep's actual status.
+The restating observation uses returned relationships: `from_ask` reaches an answered ask, and every node the decision shaped is one the ask shaped.
+Words and their line breaks do not decide that relationship.
 
 ## Captured forms
 
@@ -156,14 +177,14 @@ The corresponding request files retain each exact cursor.
 | `0064-paged-results-0.http` | `paged-results-0` | 5 | `1` |
 | `0065-paged-results-1.http` | `paged-results-1` | 1 | `null` |
 
-## Forms still waiting
+## Supplement forms and pending capabilities
 
-Each W row names its required capture and clauses, and no answer file.
+Each W row names answer files or the capture it waits for, never both; its identifier stays fixed when a capture replaces a wait.
 A recorded refusal does not supply the requested successful form.
 Supplier status alone cannot resolve a row; the carrying commit's capture must show it.
 A gap-evidence file resolves no row.
 
-| Row | Form | Clauses | Waits for |
+| Row | Form | Clauses | Answer files or waits for |
 | --- | --- | --- | --- |
 | W-01 | Explicit Conversation and Graph scope answers and matching view echoes. | R16.1, R16.11, R16.19 | Task 29's green-run capture. |
 | W-02 | Explicit `memo:true` mark. | R16.12 | Task 29's capture. |
@@ -177,12 +198,12 @@ A gap-evidence file resolves no row.
 | W-10 | Complete Graph scope including a non-memo callout. | R16.11, R12.2, R12.4 | W-01's capture. |
 | W-11 | Retracted results, results against older words and a grandchild-recorded result. | R5.5, R15.8 | Task 29's `descendant-result-states` capture. |
 | W-12 | Visible issue below a hidden issue. | R18.25 | Task 29 missing piece 5 and its capture. |
-| W-13 | Unknown issue key and authentication refusal. | R16.26 | The legacy-form supplement's unknown-key and no-identity reads; record their actual statuses. |
-| W-14 | Settled and overtaken states. | R18.7, R18.10–12, R18.14–16 | The supplement's settle/state writes and subsequent reads. |
-| W-15 | Keep with non-null `kept`. | R19.17–19 | The supplement's supported Keep and subsequent read. |
+| W-13 | Unknown issue key (`404 NOT_FOUND`) and no-identity refusal (`401 NO_IDENTITY`), as actually recorded. | R16.26 | L steps `unknown-key`, `no-identity`: `answers/legacy-supplement/0004-unknown-key.http`, `answers/legacy-supplement/0005-no-identity.http`. |
+| W-14 | Settled and overtaken states, read after the supported settle/state writes. | R18.7, R18.10–12, R18.14–16 | L steps `settled-0`, `overtaken-0`: `answers/legacy-supplement/0008-settled-0.http`, `answers/legacy-supplement/0010-overtaken-0.http`. |
+| W-15 | Keep with non-null `kept`, `kept_by:"alice"` and `waiting_review:false`, after Keep received the read's text digest. | R19.17–19 | L step `kept-0`: `answers/legacy-supplement/0014-kept-0.http`. |
 | W-16 | Case X: produced item returned under exchange A while its words name B. | R16.6–7, R3.1, R3.5 | Task 27's node-mode preview copy after capability-ledger rows 1, 3 and 5, then the same-shape synthetic real-server capture. |
-| W-17 | Decision with `from_ask` that restates an answer. | R19.3–5 | The supplement's attempt; it stays waiting if the returned form is absent. |
-| W-18 | Legacy author-only visibility, present for its author and absent for another reader. | R18.21–24 | The supplement's store-seeded visibility write and both readers' captures; no native-writer proof. |
+| W-17 | Decision with `from_ask` to an answered ask; the decision and ask both have no shaped nodes. This supplies the restating input, not proof of its exclusion from a view. | R19.3–5 | L step `restating-0`: `answers/legacy-supplement/0018-restating-0.http`. |
+| W-18 | Legacy author-only block, returned with `visibility:"author"` for `bob` and absent for `alice`. Store-seeded visibility; no native-writer proof. | R18.21–24 | L steps `author-visible-0`, `author-hidden-0`: `answers/legacy-supplement/0019-author-visible-0.http`, `answers/legacy-supplement/0020-author-hidden-0.http`. |
 | W-19 | Converted owner and node-mode `placement_seq`. | R7.5, R7.8, R12.10 | Capability-ledger row 3 (row 2 for `If-Match`) and its capture. |
 | W-20 | Author-only node made through the native writer, read by its author. | R18.21–24 | Capability-ledger rows 2 and 3 and their native capture. |
 | W-21 | First `frame=1` filter page with the marked memo (member in Spec, context in the other three filters) and four totals. | R16.12, R16.16, R17.16 | Task 29's `memo-on-a-cold-filter`; the Plan stage then needs RU3's carrying head. |
@@ -215,6 +236,8 @@ The client seed and store oracles are under `oracles/ru2-client/`, along with th
 | `oracles/ru2-tree/legacy-views-fixture.json` | `TestNodeReadTree` seed observation |
 | `oracles/ru2-tree/legacy-views-human-text-thread-fixture.json` | `TestNodeReadTree` seed observation |
 | `oracles/ru2-tree/legacy-wide-fixture.json` | `TestNodeReadTree` seed observation |
+| `oracles/legacy-supplement/seed-oracle.json` | L: source requests and their synthetic write-receipt identities, before the store-seeded visibility step. |
+| `oracles/legacy-supplement/visibility-write.json` | L: the final store-seeded visibility update's returned node, visibility and author. |
 
 ## Import-time check
 
@@ -223,7 +246,7 @@ Run `../check-tree-read-import.py` manually for an import, with required paths t
 ```sh
 python3 ../check-tree-read-import.py --fixtures . \
   --ru2-evidence <ru2-evidence-archive> --ru2-index <ru2-compact-index> \
-  --ru1-evidence <ru1-evidence-archive>
+  --ru1-evidence <ru1-evidence-archive> --supplement-evidence <legacy-supplement-archive>
 ```
 
 The script compares whole uncompressed files with the captured originals, body hashes with the response index or run record, and each captured head with the run's recorded health answer.

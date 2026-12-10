@@ -1,0 +1,19 @@
+{
+  "source_commit": "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63",
+  "issue": "WIRE-1",
+  "spec_artifact_id": "624b3fbe-786e-48ff-afa0-53bb4fb33c51",
+  "spec_key": "WIRE-1/spec",
+  "settled_node": "WIRE-1/spec#r1",
+  "overtaken_node": "WIRE-1/spec#r2",
+  "author_only_node": "WIRE-1/spec#not-memo",
+  "seed_sources": [
+    "api/apitest/tree_views.go:91-123",
+    "api/apitest/tree_views.go:148-168",
+    "api/decision_keep_test.go:51-80",
+    "api/decision_node_test.go:319-322",
+    "cmd/dispatch/node_read_tree_test.go:180-187"
+  ],
+  "kept_node": "WIRE-1/titled-md#t1",
+  "answered_ask": "9fb73315-7266-464d-a09f-1940fc4dbd2b",
+  "restating_node": "WIRE-1/restating-md#restated"
+}

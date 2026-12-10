@@ -1,0 +1,5 @@
+{
+  "seeding": "store-seeded",
+  "node": "WIRE-1/spec#not-memo",
+  "returned": "block|WIRE-1/spec#not-memo|author|{\"id\": \"bob\", \"kind\": \"user\"}\nUPDATE 1"
+}
