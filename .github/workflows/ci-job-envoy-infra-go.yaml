@@ -109,6 +109,14 @@ jobs:
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
         //.github/ci/jobs:envoy-infra-go_steps
+      # The writer-hold packages run as host-Go race tests over Postgres in the step below,
+      # outside the database-free envoy-infra-build Bazel unit. Declaring them as a second unit
+      # of this job holds writerhold_test, holdnative_test and buckets_test in the Bazel graph
+      # (ci-bazel-jobs.test.sh every-test-target-in-a-unit) without running them under bazel-test.
+      BAZEL_UNIT_2: envoy-infra-go/writer-hold
+      BAZEL_TARGETS_2: >-
+        //packages/envoy/infra/writerhold/...
+        //packages/envoy/infra/buckets/...
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -196,7 +204,17 @@ jobs:
       - name: Writer hold locked proof (c-writer-hold-ci)
         run: |
           printf '%s\n' 'cf23c81dcb4af09034bc0f95652fd65b57f5e50476fa47c4fc98a6848ee7b0bc  packages/envoy/infra/scripts/writer-hold-check.sh' | sha256sum -c --quiet
-          bash packages/envoy/infra/scripts/writer-hold-check.sh
+          hold_tmp=$(mktemp -d)
+          copy_logs() {
+            mkdir -p "$RUNNER_TEMP/go-test-events"
+            for log in linked.log 2153.log; do
+              f=$(find "$hold_tmp" -maxdepth 2 -type f -name "$log" | head -n 1 || true)
+              [ -n "$f" ] && cp "$f" "$RUNNER_TEMP/go-test-events/writer-hold-${log%.log}.jsonl"
+            done
+            rm -rf -- "$hold_tmp"
+          }
+          trap copy_logs EXIT
+          TMPDIR="$hold_tmp" bash packages/envoy/infra/scripts/writer-hold-check.sh
       # The operator-made streams proof (c-streams-operator-made-ci): six envoy rows, ten infra rows
       # and the linked census-barrier row, verified by exact (package, test) pairs from go test -json
       # with missing, duplicate, skipped, failed and unexpected pair refusals.

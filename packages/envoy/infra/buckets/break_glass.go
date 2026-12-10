@@ -123,7 +123,7 @@ func breakGlassUser(natsURL string, nc *bus.Client) string {
 	if parsed, err := url.Parse(server); err == nil && parsed.User != nil {
 		if _, hasPassword := parsed.User.Password(); hasPassword {
 			if name := parsed.User.Username(); name != "" {
-				return "as URL user " + name
+				return fmt.Sprintf("as URL user %q", name)
 			}
 			return "as the --nats URL's auth token"
 		}
