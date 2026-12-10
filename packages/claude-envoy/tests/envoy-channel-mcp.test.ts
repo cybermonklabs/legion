@@ -461,8 +461,12 @@ test(
         "the session's subscriptions to reach NATS",
         state,
       )
-      expect(await whoami()).toContain("Envoy channel server is still starting")
-      expect(await whoami()).not.toContain("could not connect")
+      expect(
+        await settled("the tool's answer once NATS has the subscriptions", whoami()),
+      ).toContain("Envoy channel server is still starting")
+      expect(
+        await settled("the tool's next answer before the session's start is released", whoami()),
+      ).not.toContain("could not connect")
 
       held.resolve()
       await waitFor(
