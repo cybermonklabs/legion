@@ -301,8 +301,12 @@ func writeWorkOperation(w http.ResponseWriter, operation workgraph.WorkOperation
 }
 
 func (s *server) replayWorkOperation(w http.ResponseWriter, r *http.Request, point workRecovery, _ []byte) {
-	viewer, err := s.workOperationAccess(r, s.deps.Store.Pool, point.Operation)
+	caller, human, err := s.optionalActor(r)
 	operation := point.Operation
+	var viewer model.Viewer
+	if err == nil {
+		viewer, err = workOperationAccess(r.Context(), s.deps.Store.Pool, caller, human, operation)
+	}
 	if err == nil {
 		operation, err = visibleWorkOperation(r.Context(), s.deps.Store.Pool, viewer, operation)
 	}
@@ -314,7 +318,12 @@ func (s *server) replayWorkOperation(w http.ResponseWriter, r *http.Request, poi
 }
 
 func (s *server) getWorkOperation(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	// The caller is resolved before the transaction opens: resolving a person's sign-in records
+	// them through the pool, which refuses a second connection to a request whose transaction
+	// holds one.
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	pool, err := s.readyPool()
@@ -331,7 +340,7 @@ func (s *server) getWorkOperation(w http.ResponseWriter, r *http.Request) {
 	operation, err := workgraph.GetOperation(r.Context(), tx, r.PathValue("operation"))
 	var viewer model.Viewer
 	if err == nil {
-		viewer, err = s.workOperationAccess(r, tx, operation)
+		viewer, err = workOperationAccess(r.Context(), tx, caller, human, operation)
 	}
 	if err == nil {
 		operation, err = visibleWorkOperation(r.Context(), tx, viewer, operation)
@@ -343,14 +352,11 @@ func (s *server) getWorkOperation(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, operation)
 }
 
-// workOperationAccess lets the caller of r read operation, as its actor or as a session whose
-// consent it requires, once that caller sees every issue and work it names, and answers the
-// caller's viewer.
-func (s *server) workOperationAccess(r *http.Request, q queryer, operation workgraph.WorkOperationReceipt) (model.Viewer, error) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		return model.Viewer{}, err
-	}
+// workOperationAccess lets caller, with human as optionalActor resolved them, read operation, as
+// its actor or as a session whose consent it requires, once caller sees every issue and work it
+// names, and answers caller's viewer. It reads through q alone, so its handler resolves caller
+// before it takes a connection.
+func workOperationAccess(ctx context.Context, q queryer, caller model.Actor, human bool, operation workgraph.WorkOperationReceipt) (model.Viewer, error) {
 	participant := requestKeyLogin(caller, human) == operation.ActorLogin
 	if caller.Credential != nil && caller.Credential.Session != "" && caller.Credential.Session == caller.ID {
 		for _, required := range operation.Required {
@@ -362,12 +368,12 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation workg
 	if !participant {
 		return model.Viewer{}, workgraph.ErrUnauthorized
 	}
-	viewer, err := access.Resolve(r.Context(), q, caller)
+	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return model.Viewer{}, err
 	}
 	for _, issue := range operation.ScopeIssues {
-		if err := canonicalIssueAccess(r.Context(), q, viewer, issue); err != nil {
+		if err := canonicalIssueAccess(ctx, q, viewer, issue); err != nil {
 			return model.Viewer{}, err
 		}
 	}
@@ -378,7 +384,7 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation workg
 		if participant.ClaimIssue == "" {
 			return model.Viewer{}, workgraph.ErrUnauthorized
 		}
-		if err := canonicalIssueAccess(r.Context(), q, viewer, participant.ClaimIssue); err != nil {
+		if err := canonicalIssueAccess(ctx, q, viewer, participant.ClaimIssue); err != nil {
 			return model.Viewer{}, err
 		}
 	}
@@ -388,7 +394,7 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation workg
 	}
 	// The binding's view is immutable, even when its manager changes.
 	for _, id := range operation.WorkIDs {
-		dependency, err := readCanonicalDependency(r.Context(), q, id, registrations)
+		dependency, err := readCanonicalDependency(ctx, q, id, registrations)
 		if errors.Is(err, workgraph.ErrNotFound) && operation.Status == workgraph.StatusRefused {
 			continue
 		}
@@ -399,7 +405,7 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation workg
 		if dependency.Binding != nil {
 			bindings = []workgraph.WorkBindingRecord{*dependency.Binding}
 		}
-		if err := canonicalRecordsAccess(r.Context(), q, viewer, []workgraph.WorkRecord{dependency.Work}, bindings, dependency.Reservations); err != nil {
+		if err := canonicalRecordsAccess(ctx, q, viewer, []workgraph.WorkRecord{dependency.Work}, bindings, dependency.Reservations); err != nil {
 			return model.Viewer{}, err
 		}
 	}
@@ -809,7 +815,7 @@ func (s *server) writeLockedCanonical(w http.ResponseWriter, r *http.Request, ki
 	}, workgraph.ErrRevisionConflict)
 	if err != nil && refused != nil && kind != "" {
 		if errors.Is(err, workgraph.ErrRevisionConflict) || errors.Is(err, workgraph.ErrReservationConflict) || errors.Is(err, workgraph.ErrBindingConflict) {
-			if receipt, kept, keepErr := s.keepCanonicalRefusal(r, *refused, kind, err); keepErr != nil {
+			if receipt, kept, keepErr := s.keepCanonicalRefusal(r, caller, actor, *refused, kind, err); keepErr != nil {
 				err = keepErr
 			} else if kept {
 				operation, err = receipt, nil
@@ -900,7 +906,9 @@ func planDefinition(plan *workflowstore.Plan) (string, int) {
 	return plan.Document.ArtifactID, plan.Document.Version
 }
 
-func (s *server) keepCanonicalRefusal(r *http.Request, resolved canonicalResolution, kind string, cause error) (workgraph.WorkOperationReceipt, bool, error) {
+// keepCanonicalRefusal records cause as the refused decision of resolved's intent, under the owner
+// locks, for caller and actor as writeLockedCanonical resolved them before any transaction opened.
+func (s *server) keepCanonicalRefusal(r *http.Request, caller model.Actor, actor workgraph.Actor, resolved canonicalResolution, kind string, cause error) (workgraph.WorkOperationReceipt, bool, error) {
 	if _, err := workgraph.Intent(resolved.Built.Input); err != nil {
 		return workgraph.WorkOperationReceipt{}, false, nil
 	}
@@ -910,10 +918,6 @@ func (s *server) keepCanonicalRefusal(r *http.Request, resolved canonicalResolut
 	}
 	defer tx.Rollback(r.Context())
 	if err := store.LockOwners(r.Context(), tx, resolved.Owners...); err != nil {
-		return workgraph.WorkOperationReceipt{}, false, err
-	}
-	caller, actor, err := s.canonicalCaller(r)
-	if err != nil {
 		return workgraph.WorkOperationReceipt{}, false, err
 	}
 	current, err := s.canonicalResolution(r.Context(), r, tx, resolved.Built, caller, actor)
