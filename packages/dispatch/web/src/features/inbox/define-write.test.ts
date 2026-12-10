@@ -134,9 +134,7 @@ for (const [failure, error] of [
   test(`${failure} is resent under the Define's same key`, async () => {
     await onFakeClock(async () => {
       const answer = definitionOf();
-      const send = spyOn(api, "defineWords")
-        .mockRejectedValueOnce(error)
-        .mockResolvedValue(answer);
+      const send = spyOn(api, "defineWords").mockRejectedValueOnce(error).mockResolvedValue(answer);
       restores.push(send);
       const requested = runningDefine(signedIn(), { ask_id: "ask-1" }, "lease");
       await settle();

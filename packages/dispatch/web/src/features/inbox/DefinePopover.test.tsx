@@ -161,7 +161,8 @@ test("the popover visibly says which words are being defined until Dispatch answ
 
 for (const tooltips of [true, false]) {
   test(`a record failure's reason is visible text with tooltips ${tooltips ? "on" : "off"}`, async () => {
-    const reason = "the model gave no definition: the model's provider answered 429 Too Many Requests";
+    const reason =
+      "the model gave no definition: the model's provider answered 429 Too Many Requests";
     restores.push(
       spyOn(api, "defineWords").mockResolvedValue({
         ...definitionOf("lease", ""),
