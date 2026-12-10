@@ -208,7 +208,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			t.Cleanup(client.Close)
 			// Bound the registry handle's MaxWait the same way, and disable expiry so a slow run cannot
 			// expire the record before the checks run.
-			r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+			r := openBindingRegistry(t, client, WithSessionTTL(0))
 			ctx := testwait.Context(t)
 			const victim, mark = "ses_edge_launder", "mark-chosen-by-the-writer"
 			if err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}); err != nil {
