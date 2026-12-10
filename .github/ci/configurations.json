@@ -122,10 +122,7 @@
         {
           "from": "dispatch-ui/dispatch-ui-harness",
           "quality": true,
-          "patterns": [
-            "//packages/dispatch:typecheck",
-            "//packages/dispatch:check_programs"
-          ]
+          "patterns": ["//packages/dispatch:typecheck", "//packages/dispatch:check_programs"]
         },
         {
           "from": "envoy-client/envoy-client",
@@ -140,10 +137,7 @@
         },
         {
           "from": "envoy-client/envoy-client",
-          "patterns": [
-            "//packages/envoy-client:bun_test",
-            "//packages/envoy-client:bun_test_long"
-          ]
+          "patterns": ["//packages/envoy-client:bun_test", "//packages/envoy-client:bun_test_long"]
         },
         {
           "from": "envoy-e2e-local/envoy-e2e-local",
@@ -155,22 +149,16 @@
         {
           "from": "envoy-e2e-local/envoy-e2e-local",
           "quality": true,
-          "patterns": [
-            "//.github/ci/jobs:envoy-e2e-local_steps"
-          ]
+          "patterns": ["//.github/ci/jobs:envoy-e2e-local_steps"]
         },
         {
           "from": "envoy-refill/envoy-refill",
-          "patterns": [
-            "//packages/envoy/scripts:e2e_refill"
-          ]
+          "patterns": ["//packages/envoy/scripts:e2e_refill"]
         },
         {
           "from": "envoy-refill/envoy-refill",
           "quality": true,
-          "patterns": [
-            "//.github/ci/jobs:envoy-refill_steps"
-          ]
+          "patterns": ["//.github/ci/jobs:envoy-refill_steps"]
         },
         {
           "from": "pi-legion-build/pi-legion-build",
@@ -186,10 +174,7 @@
         {
           "from": "pi-shared/pi-shared",
           "quality": true,
-          "patterns": [
-            "//packages/pi-shared:typecheck",
-            "//.github/ci/jobs:pi-shared_steps"
-          ]
+          "patterns": ["//packages/pi-shared:typecheck", "//.github/ci/jobs:pi-shared_steps"]
         },
         {
           "from": "pi-shared/pi-shared",
@@ -251,10 +236,7 @@
         {
           "from": "test/test",
           "quality": true,
-          "patterns": [
-            "//.github/scripts:check_go_work_sum",
-            "//.github/ci/jobs:test_steps"
-          ]
+          "patterns": ["//.github/scripts:check_go_work_sum", "//.github/ci/jobs:test_steps"]
         },
         {
           "from": "test-fixtures/test-fixtures",
@@ -441,10 +423,7 @@
         {
           "from": "formal-models/formal-models",
           "quality": true,
-          "patterns": [
-            "//tests/models:validate_test",
-            "//.github/ci/jobs:formal-models_steps"
-          ]
+          "patterns": ["//tests/models:validate_test", "//.github/ci/jobs:formal-models_steps"]
         },
         {
           "from": "formal-models/formal-models",
@@ -870,10 +849,7 @@
         {
           "from": "docs/docs",
           "quality": true,
-          "patterns": [
-            "//docs/site:typecheck",
-            "//.github/ci/jobs:docs_steps"
-          ]
+          "patterns": ["//docs/site:typecheck", "//.github/ci/jobs:docs_steps"]
         },
         {
           "from": "docs/docs",
