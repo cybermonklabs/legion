@@ -1,0 +1,60 @@
+Stream CAPTURE_SOURCED was created
+
+Information for Stream CAPTURE_SOURCED created 2026-12-09 23:58:24
+
+                     Replicas: 3
+                      Storage: Memory
+
+Options:
+
+                    Retention: Limits
+              Acknowledgments: true
+               Discard Policy: Old
+             Duplicate Window: 2m0s
+                   Direct Get: true
+  Allows Atomic Batch Publish: false
+    Allows Fast Batch Publish: false
+              Allows Counters: false
+            Allows Msg Delete: true
+       Allows Per-Message TTL: false
+                 Allows Purge: true
+             Allows Schedules: false
+               Allows Rollups: false
+
+Limits:
+
+             Maximum Messages: unlimited
+          Maximum Per Subject: unlimited
+                Maximum Bytes: unlimited
+                  Maximum Age: unlimited
+         Maximum Message Size: unlimited
+            Maximum Consumers: unlimited
+
+Replication:
+
+                      Sources: ENVOY_NOTIFICATIONS
+
+Cluster Information:
+
+                         Name: envoy-spike
+      Cluster Traffic Account: System Account
+                Cluster Group: S-R3M-f8utKxIk
+                       Leader: nats-2 (78µs)
+                      Replica: nats-0, current, seen 15µs ago
+                      Replica: nats-1, current, seen 95µs ago
+
+Source Information:
+
+                  Stream Name: ENVOY_NOTIFICATIONS
+                          Lag: 0
+                    Last Seen: never
+
+State:
+
+                 Host Version: 2.15.3
+           Required API Level: 0 hosted at level 5
+                     Messages: 0
+                        Bytes: 0 B
+               First Sequence: 0
+                Last Sequence: 0
+             Active Consumers: 0

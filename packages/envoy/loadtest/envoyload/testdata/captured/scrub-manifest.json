@@ -1,0 +1,439 @@
+{
+  "schema": 1,
+  "placeholders": [
+    {
+      "kind": "bucket",
+      "placeholder": "bucket-1",
+      "replacements": 17
+    },
+    {
+      "kind": "domain",
+      "placeholder": "domain-1",
+      "replacements": 39
+    },
+    {
+      "kind": "host",
+      "placeholder": "host-1.example",
+      "replacements": 15
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-1",
+      "replacements": 15
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-2",
+      "replacements": 0
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-3",
+      "replacements": 0
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-4",
+      "replacements": 0
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-5",
+      "replacements": 0
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-6",
+      "replacements": 9
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-7",
+      "replacements": 20
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-8",
+      "replacements": 1
+    }
+  ],
+  "credentials_removed": 3,
+  "files": [
+    {
+      "path": "9c715778/dispatch.prom",
+      "mode": "text",
+      "bytes": 2807,
+      "sha256": "2616c1d9b5a04e70cbcf707dc1472043fd708201d6a3348136eae3b65674ae4e"
+    },
+    {
+      "path": "9c715778/image-files.txt",
+      "mode": "text",
+      "bytes": 197634,
+      "sha256": "13348bf3b557916c751426eebff11d6e81b94018f3a8c1916d3f9e783c5789ee"
+    },
+    {
+      "path": "9c715778/listener.prom",
+      "mode": "text",
+      "bytes": 6014,
+      "sha256": "f068cee76756c2d52f987a10f332a1f5d4de99204782b302c26ea479f9a0ad00"
+    },
+    {
+      "path": "audit/audit-advisories.wire",
+      "mode": "exact",
+      "bytes": 5784634,
+      "sha256": "1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315"
+    },
+    {
+      "path": "audit/busy-varz.json",
+      "mode": "json",
+      "bytes": 3604,
+      "sha256": "8f1ba1a3d980cebbd7fda6833f5c67933d526a532d27791f140c814d37344b97"
+    },
+    {
+      "path": "audit/quiet-varz.json",
+      "mode": "json",
+      "bytes": 3463,
+      "sha256": "08910d6e29425ecaa8cad21d953dc4029dd1ee874124c2b6bda6a92be702b099"
+    },
+    {
+      "path": "audit/slow-consumer.jsonl",
+      "mode": "jsonl",
+      "bytes": 997,
+      "sha256": "c9d089146c067172fb72e4fe6636c94891489767b7922d5be732e58146c6fd07"
+    },
+    {
+      "path": "audit/stream-add-sourced.txt",
+      "mode": "text",
+      "bytes": 1721,
+      "sha256": "4578e71b568ba4c89c461717bc7bd43a2215ba9cf045a58aaed331f7051567c8"
+    },
+    {
+      "path": "audit/subsz-AUDIT-after.json",
+      "mode": "json",
+      "bytes": 508,
+      "sha256": "8112fdba5300431e1432170ff1e270bfee8a3d8fd50a4c9da3e0f4c0e2d26903"
+    },
+    {
+      "path": "audit/subsz-AUDIT-before.json",
+      "mode": "json",
+      "bytes": 331,
+      "sha256": "a972c976f652b2eb84a15b478e57e8a574e93b8af7ef3737c68e771dd17081cf"
+    },
+    {
+      "path": "audit/subsz-ENVOY-after.json",
+      "mode": "json",
+      "bytes": 523,
+      "sha256": "5a0195ea54532263ada9b2f5e06b0e2634da13a546fa063cb54e538d2f442254"
+    },
+    {
+      "path": "audit/subsz-ENVOY-before.json",
+      "mode": "json",
+      "bytes": 331,
+      "sha256": "2fc0423513159d79a3276c0d8472e8416d0cd3dec0b4584d86e4e354178b806b"
+    },
+    {
+      "path": "audit/subsz-NOJS-after.json",
+      "mode": "json",
+      "bytes": 524,
+      "sha256": "f7b7e00854e773c735a4925d38a77b8751c183f4e164d022ceb7e8acff86636b"
+    },
+    {
+      "path": "audit/subsz-NOJS-before.json",
+      "mode": "json",
+      "bytes": 331,
+      "sha256": "e47d2ae0c09f83f5b2c71dddbc0702c7cf0f8687016594cb6cda6581a5f5e045"
+    },
+    {
+      "path": "audit/subsz-SYS-after.json",
+      "mode": "json",
+      "bytes": 565,
+      "sha256": "24646a656b0d64860de6b809cb9c5d6d32a70d6ce015c6f5d2051b4e1c4a567d"
+    },
+    {
+      "path": "audit/subsz-SYS-before.json",
+      "mode": "json",
+      "bytes": 355,
+      "sha256": "b26d90c554448e05d2d4fa56dedf5671ad66147ed54d5805d62810087695d7ec"
+    },
+    {
+      "path": "audit/sys-varz.txt",
+      "mode": "json",
+      "bytes": 2999,
+      "sha256": "caa4ed704f015d85e14b59509f4bde663d025f6e0331cefded0f380a61e775f0"
+    },
+    {
+      "path": "audit/sys-varz.wire",
+      "mode": "exact",
+      "bytes": 3551,
+      "sha256": "9dbacd119fe02e9654bdd37b2bab74382857dfeae6d0ccd9faf969eb7efa4079"
+    },
+    {
+      "path": "manager/active.json",
+      "mode": "json",
+      "bytes": 24428,
+      "sha256": "96fc5d0a08cc7872c4b1c09ed3b63f688169093599ccf07e74587c928382a84f",
+      "replacements": {
+        "bucket-1": 1,
+        "domain-1": 13,
+        "host-1.example": 5,
+        "identity-1": 5,
+        "identity-6": 3,
+        "identity-7": 2
+      },
+      "credentials_removed": 1
+    },
+    {
+      "path": "manager/complete.json",
+      "mode": "json",
+      "bytes": 25165,
+      "sha256": "343d1171f39293bbd1d8e335af89747e909d3aa410ce6b2adab78ebd8707871f",
+      "replacements": {
+        "bucket-1": 1,
+        "domain-1": 13,
+        "host-1.example": 5,
+        "identity-1": 5,
+        "identity-6": 3,
+        "identity-7": 2
+      },
+      "credentials_removed": 1
+    },
+    {
+      "path": "manager/failed.json",
+      "mode": "json",
+      "bytes": 25160,
+      "sha256": "94095aa0bd94b24f530d94671f014f4e412b1447c10e3d1965ae24a09cdd82dc",
+      "replacements": {
+        "bucket-1": 1,
+        "domain-1": 13,
+        "host-1.example": 5,
+        "identity-1": 5,
+        "identity-6": 3,
+        "identity-7": 2
+      },
+      "credentials_removed": 1
+    },
+    {
+      "path": "nats/heap-debug1.txt",
+      "mode": "text",
+      "bytes": 44962,
+      "sha256": "705c63da8452636a378aa38ac5545a1b00c82afb75457b1333ddc434ec9e710e"
+    },
+    {
+      "path": "nats/heap.pb.gz",
+      "mode": "exact",
+      "bytes": 8374,
+      "sha256": "e37487c6a53453fcca07fb2c49af3b4a4979801faa21997e6945bfc33059e9ab"
+    },
+    {
+      "path": "nats/jsz-page-0.json",
+      "mode": "json",
+      "bytes": 16747,
+      "sha256": "b06cf4af4da4f3246c6df8db28d9275597e4d2c41f0cf0ecbd3a17f265bee396"
+    },
+    {
+      "path": "nats/jsz-page-1.json",
+      "mode": "json",
+      "bytes": 1289,
+      "sha256": "48b3b2a6995242a6ab9d0143113f847ecbd2e79922ae94cc5c6249ef71dea975"
+    },
+    {
+      "path": "nats/raftz.json",
+      "mode": "json",
+      "bytes": 1104,
+      "sha256": "5578aaa92f8f8f231c5c9949942d9ce28bd028bcfdda462c080446f33752d672"
+    },
+    {
+      "path": "nats/varz.json",
+      "mode": "json",
+      "bytes": 3571,
+      "sha256": "3189ea98dd4513757b07cf5164f2c18edc27c58fb495750d451ef8c2c0baacdf"
+    },
+    {
+      "path": "natscli/backup.txt",
+      "mode": "text",
+      "bytes": 188,
+      "sha256": "708d554797f5142714678b93a27533a74e8f51ccd89636bedff7acfaf6e2e805"
+    },
+    {
+      "path": "natscli/backup.txt.stderr",
+      "mode": "text",
+      "bytes": 119,
+      "sha256": "b9433b1061e7e6782732cf306899d35b85dbc303b166d29df0e74f4876f5a226"
+    },
+    {
+      "path": "natscli/restore.txt",
+      "mode": "text",
+      "bytes": 1710,
+      "sha256": "80ac5f18cac551432d6b8646541c5926a268aac37ce3f5bd87d393f51d871766"
+    },
+    {
+      "path": "natscli/restore.txt.stderr",
+      "mode": "text",
+      "bytes": 128,
+      "sha256": "ce7fda960f33792d3b26b204c2aa960bbab4c76759eb5221e840ed6dad64438c"
+    },
+    {
+      "path": "node/cgroup-fs-type.txt",
+      "mode": "text",
+      "bytes": 10,
+      "sha256": "3727f9bdcf8ea5e37c3b6fd37e69aaebd29e059a08fc2765daa462ea6c3c63b4"
+    },
+    {
+      "path": "node/io.stat",
+      "mode": "text",
+      "bytes": 66,
+      "sha256": "a9fa8204cb9dfedbb28b969e82a64639410f629682a4d626801f1a049f695851"
+    },
+    {
+      "path": "node/memory.current",
+      "mode": "json",
+      "bytes": 9,
+      "sha256": "940f8fd1ac9e808e9880b836fdd56d9990f997470342a3acfed4ae2d8f0ba50c"
+    },
+    {
+      "path": "node/memory.stat",
+      "mode": "text",
+      "bytes": 1083,
+      "sha256": "cb07215052017adc1e0121281450bcdb2c86c98c226d798353e1c31fc0f204d7"
+    },
+    {
+      "path": "node/proc-io",
+      "mode": "text",
+      "bytes": 127,
+      "sha256": "67b852cf05b0348273d2041b44d23abd67b44a47cf1124d1aec3fb8b40332cda"
+    },
+    {
+      "path": "node/proc-net-tcp",
+      "mode": "text",
+      "bytes": 21000,
+      "sha256": "83c349ac518ac9ce8ec1ce056c194c860b75c59ab9fbbcef9f28926cdf010afc"
+    },
+    {
+      "path": "node/proc-stat",
+      "mode": "text",
+      "bytes": 293,
+      "sha256": "4eae1739468f26fcc0fbd71ef925ba1b3b0f3639a7627e5723a1a60fcf9f8833"
+    },
+    {
+      "path": "node/proc-status",
+      "mode": "text",
+      "bytes": 1175,
+      "sha256": "432a7f642471d0f6d10b4ddded0a452105532e691f8bc257745d352df5c1893a"
+    },
+    {
+      "path": "postgres.txt",
+      "mode": "text",
+      "bytes": 2020,
+      "sha256": "9855737650b0f0059a0ea6995e74b231c855ddac1b62d2787efe8b6018831e58"
+    },
+    {
+      "path": "prometheus/alerts.json",
+      "mode": "json",
+      "bytes": 308,
+      "sha256": "b650923e26e2736e77d00ad4866b437bd2022569a5f118370404d57a45f9f0cf"
+    },
+    {
+      "path": "prometheus/identity.json",
+      "mode": "json",
+      "bytes": 574,
+      "sha256": "63da014ce79347aa8fd2adc33f5d16a8104a2fdb9d77ce8df343c1524790a752",
+      "replacements": {
+        "identity-8": 1
+      }
+    },
+    {
+      "path": "prometheus/rules.json",
+      "mode": "json",
+      "bytes": 1224,
+      "sha256": "59fc7d44f81c7d7d0309c0840ebd0f4ba5dfc80c312b14a3f37d1bc81d067462"
+    },
+    {
+      "path": "prometheus/targets.json",
+      "mode": "json",
+      "bytes": 756,
+      "sha256": "1a271658367566e084e35924142bd51903d41dedcc3d19ce8cb7953a114d0d6f"
+    },
+    {
+      "path": "prometheus/version.txt",
+      "mode": "text",
+      "bytes": 271,
+      "sha256": "761dba05f486b28ae47624517539583879074e6b62086abe315ec54ad23d22fa"
+    },
+    {
+      "path": "storage/get.json",
+      "mode": "json",
+      "bytes": 1204,
+      "sha256": "25ed287821d40a1cb346aebb505062f1d948dc687e193467ba95cf873a1defd6",
+      "replacements": {
+        "bucket-1": 4,
+        "identity-7": 4
+      }
+    },
+    {
+      "path": "storage/get.status",
+      "mode": "json",
+      "bytes": 4,
+      "sha256": "c11e3f4837efde2441e23a7b9da02131f53bf59fddeb7147c4ab81afe400460f"
+    },
+    {
+      "path": "storage/insert.json",
+      "mode": "json",
+      "bytes": 1204,
+      "sha256": "25ed287821d40a1cb346aebb505062f1d948dc687e193467ba95cf873a1defd6",
+      "replacements": {
+        "bucket-1": 4,
+        "identity-7": 4
+      }
+    },
+    {
+      "path": "storage/insert.status",
+      "mode": "json",
+      "bytes": 4,
+      "sha256": "c11e3f4837efde2441e23a7b9da02131f53bf59fddeb7147c4ab81afe400460f"
+    },
+    {
+      "path": "storage/list.json",
+      "mode": "json",
+      "bytes": 1334,
+      "sha256": "3849c1e06fb9f96b48a3fab884b076ff8233ba41172627ce6cb21ed3e0f99666",
+      "replacements": {
+        "bucket-1": 4,
+        "identity-7": 4
+      }
+    },
+    {
+      "path": "storage/list.status",
+      "mode": "json",
+      "bytes": 4,
+      "sha256": "c11e3f4837efde2441e23a7b9da02131f53bf59fddeb7147c4ab81afe400460f"
+    },
+    {
+      "path": "storage/missing-generation.json",
+      "mode": "json",
+      "bytes": 455,
+      "sha256": "dff1a263caf34e36feb7f91d9c3f8783a86a0e4f63875feb464f00a0482eba4a",
+      "replacements": {
+        "bucket-1": 2,
+        "identity-7": 2
+      }
+    },
+    {
+      "path": "storage/missing-generation.status",
+      "mode": "json",
+      "bytes": 4,
+      "sha256": "f8bf41177a5f5e808a7ccb648b51080b031f15ca8018d91a576263d6cc626eb6"
+    },
+    {
+      "path": "storage/precondition-failed.json",
+      "mode": "json",
+      "bytes": 372,
+      "sha256": "1c1304b20ea0f3ce3745faa6016d4d4b4659bc534e4c201e6cfb8dadf32b4921"
+    },
+    {
+      "path": "storage/precondition-failed.status",
+      "mode": "json",
+      "bytes": 4,
+      "sha256": "daac118eb32e8b601372264b7267bfcb587bd62ee3d1ea2bb2fa5844dbb1ac53"
+    }
+  ]
+}

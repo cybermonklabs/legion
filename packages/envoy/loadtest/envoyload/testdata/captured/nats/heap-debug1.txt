@@ -1,0 +1,437 @@
+heap profile: 7: 793776 [37: 888176] @ heap/1048576
+0: 0 [1: 1024] @ 0x489493 0x420a65 0xad84b6 0xadbf12 0x8526a8 0x851ef8 0x851eca 0xa8d9db 0x84a88a 0xb9cde5 0xb9cf92 0x492ca1
+#	0xad84b5	github.com/nats-io/nats-server/v2/server.(*client).sendRouteSubOrUnSubProtos+0x55	github.com/nats-io/nats-server/v2/server/route.go:1932
+#	0xadbf11	github.com/nats-io/nats-server/v2/server.(*Server).updateRouteSubscriptionMap+0xab1	github.com/nats-io/nats-server/v2/server/route.go:2734
+#	0x8526a7	github.com/nats-io/nats-server/v2/server.(*client).processSubEx+0x6c7			github.com/nats-io/nats-server/v2/server/client.go:3242
+#	0x851ef7	github.com/nats-io/nats-server/v2/server.(*client).processSub+0x337			github.com/nats-io/nats-server/v2/server/client.go:3133
+#	0x851ec9	github.com/nats-io/nats-server/v2/server.(*client).parseSub+0x309			github.com/nats-io/nats-server/v2/server/client.go:3128
+#	0xa8d9da	github.com/nats-io/nats-server/v2/server.(*client).parse+0x2a3a				github.com/nats-io/nats-server/v2/server/parser.go:689
+#	0x84a889	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0x1409			github.com/nats-io/nats-server/v2/server/client.go:1627
+#	0xb9cde4	github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func1+0x24		github.com/nats-io/nats-server/v2/server/server.go:3637
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31		github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 24] @ 0x84b313 0x849030 0xb9cd97 0xb9cf92 0x492ca1
+#	0x84b312	github.com/nats-io/nats-server/v2/server.(*client).flushOutbound+0x6b2		github.com/nats-io/nats-server/v2/server/client.go:1896
+#	0x84902f	github.com/nats-io/nats-server/v2/server.(*client).writeLoop+0xcf		github.com/nats-io/nats-server/v2/server/client.go:1465
+#	0xb9cd96	github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func2+0x16	github.com/nats-io/nats-server/v2/server/server.go:3640
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [0: 0] @ 0x4893cf 0x48e5a7 0x84f3c8 0x857f7d 0x86209c 0x85a828 0x89a7f0 0x492ca1
+#	0x84f3c7	github.com/nats-io/nats-server/v2/server.(*client).queueOutbound+0x2c7			github.com/nats-io/nats-server/v2/server/client.go:2684
+#	0x857f7c	github.com/nats-io/nats-server/v2/server.(*client).deliverMsg+0x10dc			github.com/nats-io/nats-server/v2/server/client.go:4110
+#	0x86209b	github.com/nats-io/nats-server/v2/server.(*client).processMsgResults+0x24fb		github.com/nats-io/nats-server/v2/server/client.go:6011
+#	0x85a827	github.com/nats-io/nats-server/v2/server.(*client).processInboundClientMsg+0xb07	github.com/nats-io/nats-server/v2/server/client.go:4709
+#	0x89a7ef	github.com/nats-io/nats-server/v2/server.(*Server).internalSendLoop+0x112f		github.com/nats-io/nats-server/v2/server/events.go:644
+
+0: 0 [0: 0] @ 0x4893eb 0xaa8db0 0xaa8d8e 0x857a13 0x8607aa 0xacfd08 0x859b90 0xa8d2e5 0x84a88a 0xb9a7bd 0xb9cf92 0x492ca1
+#	0xaa8daf	github.com/nats-io/nats-server/v2/server.copyBytes+0x4f					github.com/nats-io/nats-server/v2/server/util.go:351
+#	0xaa8d8d	github.com/nats-io/nats-server/v2/server.(*raft).handleAppendEntry+0x2d			github.com/nats-io/nats-server/v2/server/raft.go:4608
+#	0x857a12	github.com/nats-io/nats-server/v2/server.(*client).deliverMsg+0xb72			github.com/nats-io/nats-server/v2/server/client.go:4045
+#	0x8607a9	github.com/nats-io/nats-server/v2/server.(*client).processMsgResults+0xc09		github.com/nats-io/nats-server/v2/server/client.go:5682
+#	0xacfd07	github.com/nats-io/nats-server/v2/server.(*client).processInboundRoutedMsg+0x1e7	github.com/nats-io/nats-server/v2/server/route.go:504
+#	0x859b8f	github.com/nats-io/nats-server/v2/server.(*client).processInboundMsg+0x2f		github.com/nats-io/nats-server/v2/server/client.go:4531
+#	0xa8d2e4	github.com/nats-io/nats-server/v2/server.(*client).parse+0x2344				github.com/nats-io/nats-server/v2/server/parser.go:535
+#	0x84a889	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0x1409			github.com/nats-io/nats-server/v2/server/client.go:1627
+#	0xb9a7bc	github.com/nats-io/nats-server/v2/server.(*Server).createRoute.func1+0x1c		github.com/nats-io/nats-server/v2/server/route.go:2082
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31		github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [0: 0] @ 0x489493 0x420a65 0x85fdd6 0x85a828 0xae2415 0xb9cf92 0x492ca1
+#	0x85fdd5	github.com/nats-io/nats-server/v2/server.(*client).processMsgResults+0x235		github.com/nats-io/nats-server/v2/server/client.go:5533
+#	0x85a827	github.com/nats-io/nats-server/v2/server.(*client).processInboundClientMsg+0xb07	github.com/nats-io/nats-server/v2/server/client.go:4709
+#	0xae2414	github.com/nats-io/nats-server/v2/server.(*sendq).internalLoop+0x9b4			github.com/nats-io/nats-server/v2/server/sendq.go:92
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31		github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [0: 0] @ 0x489485 0x4895c5 0x4b9a1d 0x73eae7 0x7484d0 0x73fa2b 0x73fa2b 0x72b596 0x72b279 0x8a25ff 0x8a2601 0x899655 0x492ca1
+#	0x4895c4	reflect.unsafe_New+0x24								runtime/malloc.go:2162
+#	0x4b9a1c	reflect.New+0x5c								reflect/value.go:3205
+#	0x73eae6	encoding/json/v2.makePointerArshaler.func3+0x206				encoding/json/v2/arshal_default.go:1776
+#	0x7484cf	encoding/json/v2.makeSliceArshaler.func3+0x56f					encoding/json/v2/arshal_default.go:1589
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x72b595	encoding/json/v2.unmarshalDecode+0x1f5						encoding/json/v2/arshal.go:471
+#	0x72b278	encoding/json/v2.Unmarshal+0x98							encoding/json/v2/arshal.go:390
+#	0x8a25fe	encoding/json.Unmarshal+0x9e							encoding/json/v2_decode.go:111
+#	0x8a2600	github.com/nats-io/nats-server/v2/server.(*Server).remoteServerUpdate+0xa0	github.com/nats-io/nats-server/v2/server/events.go:1754
+#	0x899654	github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop+0x1d4	github.com/nats-io/nats-server/v2/server/events.go:487
+
+0: 0 [0: 0] @ 0x48948c 0x48e009 0x515e77 0x79eebe 0x89bb14 0x89bd0c 0x89d78d 0x492ca1
+#	0x515e76	bytes.Fields+0x76								bytes/bytes.go:468
+#	0x79eebd	github.com/nats-io/nats-server/v2/server/pse.ProcUsage+0x3d			github.com/nats-io/nats-server/v2/server/pse/pse_linux.go:96
+#	0x89bb13	github.com/nats-io/nats-server/v2/server.(*Server).updateServerUsage+0x33	github.com/nats-io/nats-server/v2/server/events.go:855
+#	0x89bd0b	github.com/nats-io/nats-server/v2/server.(*Server).sendStatsz+0x6b		github.com/nats-io/nats-server/v2/server/events.go:898
+#	0x89d78c	github.com/nats-io/nats-server/v2/server.(*Server).sendStatszUpdate+0x6c	github.com/nats-io/nats-server/v2/server/events.go:1150
+
+0: 0 [1: 704] @ 0x48948c 0x48e5a7 0x6ebdd8 0x6ebe1f 0x6eb496 0x6eb287 0x6e9f56 0x6fd277 0x6fdd8c 0x6fdd80 0x815dcd 0x460375 0x451a90 0x451a67 0x492ca1
+#	0x6ebdd7	regexp/syntax.(*compiler).inst+0x97			regexp/syntax/compile.go:164
+#	0x6ebe1e	regexp/syntax.(*compiler).rune+0xde			regexp/syntax/compile.go:273
+#	0x6eb495	regexp/syntax.(*compiler).compile+0x13b5		regexp/syntax/compile.go:101
+#	0x6eb286	regexp/syntax.(*compiler).compile+0x11a6		regexp/syntax/compile.go:147
+#	0x6e9f55	regexp/syntax.Compile+0x135				regexp/syntax/compile.go:74
+#	0x6fd276	regexp.compile+0x76					regexp/regexp.go:175
+#	0x6fdd8b	regexp.Compile+0x2b					regexp/regexp.go:130
+#	0x6fdd7f	regexp.MustCompile+0x1f					regexp/regexp.go:310
+#	0x815dcc	github.com/nats-io/nats-server/v2/server.init+0x180c	github.com/nats-io/nats-server/v2/server/subject_transform.go:34
+#	0x460374	runtime.doInit1+0xd4					runtime/proc.go:8154
+#	0x451a8f	runtime.doInit+0x3af					runtime/proc.go:8121
+#	0x451a66	runtime.main+0x386					runtime/proc.go:269
+
+0: 0 [1: 416] @ 0x489485 0x420a65 0x8a4b7b 0x899655 0x492ca1
+#	0x8a4b7a	github.com/nats-io/nats-server/v2/server.(*Server).remoteConnsUpdate+0x3a	github.com/nats-io/nats-server/v2/server/events.go:2342
+#	0x899654	github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop+0x1d4	github.com/nats-io/nats-server/v2/server/events.go:487
+
+0: 0 [1: 128] @ 0x489485 0x420a65 0xb58b9a 0x49e531 0xaa0b6b 0xab0845 0xab0804 0xab0617 0xaa3a6e 0xaa3a5b 0xa9f93b 0xb9cf92 0x492ca1
+#	0xb58b99	github.com/nats-io/nats-server/v2/server.init.func16+0x19			github.com/nats-io/nats-server/v2/server/raft.go:3256
+#	0x49e530	sync.(*Pool).Get+0xb0								sync/pool.go:156
+#	0xaa0b6a	github.com/nats-io/nats-server/v2/server.newAppendEntry+0x4a			github.com/nats-io/nats-server/v2/server/raft.go:3277
+#	0xab0844	github.com/nats-io/nats-server/v2/server.(*raft).buildAppendEntry+0x1c4		github.com/nats-io/nats-server/v2/server/raft.go:5683
+#	0xab0803	github.com/nats-io/nats-server/v2/server.(*raft).sendAppendEntryLocked+0x183	github.com/nats-io/nats-server/v2/server/raft.go:5772
+#	0xab0616	github.com/nats-io/nats-server/v2/server.(*raft).sendAppendEntry+0x76		github.com/nats-io/nats-server/v2/server/raft.go:5749
+#	0xaa3a6d	github.com/nats-io/nats-server/v2/server.(*raft).sendHeartbeat+0x64d		github.com/nats-io/nats-server/v2/server/raft.go:5992
+#	0xaa3a5a	github.com/nats-io/nats-server/v2/server.(*raft).runAsLeader+0x63a		github.com/nats-io/nats-server/v2/server/raft.go:3818
+#	0xa9f93a	github.com/nats-io/nats-server/v2/server.(*raft).run+0x3ba			github.com/nats-io/nats-server/v2/server/raft.go:3000
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 128] @ 0x489493 0x420a65 0x85fdd6 0xacfd08 0x859b90 0xa8d2e5 0x84a88a 0xb9a7bd 0xb9cf92 0x492ca1
+#	0x85fdd5	github.com/nats-io/nats-server/v2/server.(*client).processMsgResults+0x235		github.com/nats-io/nats-server/v2/server/client.go:5533
+#	0xacfd07	github.com/nats-io/nats-server/v2/server.(*client).processInboundRoutedMsg+0x1e7	github.com/nats-io/nats-server/v2/server/route.go:504
+#	0x859b8f	github.com/nats-io/nats-server/v2/server.(*client).processInboundMsg+0x2f		github.com/nats-io/nats-server/v2/server/client.go:4531
+#	0xa8d2e4	github.com/nats-io/nats-server/v2/server.(*client).parse+0x2344				github.com/nats-io/nats-server/v2/server/parser.go:535
+#	0x84a889	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0x1409			github.com/nats-io/nats-server/v2/server/client.go:1627
+#	0xb9a7bc	github.com/nats-io/nats-server/v2/server.(*Server).createRoute.func1+0x1c		github.com/nats-io/nats-server/v2/server/route.go:2082
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31		github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 64] @ 0x4893cf 0x48e5a7 0x48e7c7 0x4b8d3a 0x4b8bee 0x7483a8 0x73fa2b 0x73fa2b 0x72b596 0x72b279 0x8a25ff 0x8a2601 0x899655 0x492ca1
+#	0x48e7c6	reflect.growslice+0x46								runtime/slice.go:373
+#	0x4b8d39	reflect.Value.grow+0x99								reflect/value.go:2760
+#	0x4b8bed	reflect.Value.Grow+0x6d								reflect/value.go:2747
+#	0x7483a7	encoding/json/v2.makeSliceArshaler.func3+0x447					encoding/json/v2/arshal_default.go:1579
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x72b595	encoding/json/v2.unmarshalDecode+0x1f5						encoding/json/v2/arshal.go:471
+#	0x72b278	encoding/json/v2.Unmarshal+0x98							encoding/json/v2/arshal.go:390
+#	0x8a25fe	encoding/json.Unmarshal+0x9e							encoding/json/v2_decode.go:111
+#	0x8a2600	github.com/nats-io/nats-server/v2/server.(*Server).remoteServerUpdate+0xa0	github.com/nats-io/nats-server/v2/server/events.go:1754
+#	0x899654	github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop+0x1d4	github.com/nats-io/nats-server/v2/server/events.go:487
+
+0: 0 [1: 2048] @ 0x489493 0x48e009 0x849f85 0xb9a7bd 0xb9cf92 0x492ca1
+#	0x849f84	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0xb04		github.com/nats-io/nats-server/v2/server/client.go:1716
+#	0xb9a7bc	github.com/nats-io/nats-server/v2/server.(*Server).createRoute.func1+0x1c	github.com/nats-io/nats-server/v2/server/route.go:2082
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 16] @ 0x4893f6 0x48e613 0x72a7ad 0x72a765 0x8ac171 0x8ac135 0x74c597 0x740b8a 0x740b8a 0x72b0ef 0x72a6c5 0x91df31 0x91df02 0x97da5f 0x9799b1 0x965695 0x95a965 0xb7b2e7 0xb9cf92 0x492ca1
+#	0x72a7ac	bytes.Clone+0x1ac									bytes/bytes.go:1395
+#	0x72a764	encoding/json/v2.Marshal+0x164								encoding/json/v2/arshal.go:172
+#	0x8ac170	encoding/json.Marshal+0x70								encoding/json/v2_encode.go:186
+#	0x8ac134	github.com/nats-io/nats-server/v2/server.StoreCompression.MarshalJSON+0x34		github.com/nats-io/nats-server/v2/server/filestore.go:140
+#	0x74c596	encoding/json/v2.makeMethodArshaler.func3+0xd6						encoding/json/v2/arshal_methods.go:239
+#	0x740b89	encoding/json/v2.makeStructArshaler.func2+0xb29						encoding/json/v2/arshal_default.go:1231
+#	0x740b89	encoding/json/v2.makeStructArshaler.func2+0xb29						encoding/json/v2/arshal_default.go:1231
+#	0x72b0ee	encoding/json/v2.marshalEncode+0x1ee							encoding/json/v2/arshal.go:248
+#	0x72a6c4	encoding/json/v2.Marshal+0xc4								encoding/json/v2/arshal.go:168
+#	0x91df30	encoding/json.Marshal+0x50								encoding/json/v2_encode.go:186
+#	0x91df01	github.com/nats-io/nats-server/v2/server.(*Server).jsonResponse+0x21			github.com/nats-io/nats-server/v2/server/jetstream_api.go:1515
+#	0x97da5e	github.com/nats-io/nats-server/v2/server.(*jetStream).processClusterCreateStream+0xe5e	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:7207
+#	0x9799b0	github.com/nats-io/nats-server/v2/server.(*jetStream).processStreamAssignment+0x810	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:6781
+#	0x965694	github.com/nats-io/nats-server/v2/server.(*jetStream).applyMetaEntries+0x5b4		github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:3891
+#	0x95a964	github.com/nats-io/nats-server/v2/server.(*jetStream).monitorCluster+0xca4		github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:2537
+#	0xb7b2e6	github.com/nats-io/nats-server/v2/server.(*jetStream).setupMetaGroup.func1+0x26		github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:1508
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31		github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 320] @ 0x489485 0x420a65 0x7619f7 0x7619d4 0xbbec85 0x9ad575 0x9ad485 0x9659c5 0x95a965 0xb7b2e7 0xb9cf92 0x492ca1
+#	0x7619f6	encoding/json/jsontext.NewDecoder+0xb6						encoding/json/jsontext/decode.go:123
+#	0x7619d3	encoding/json.NewDecoder+0x93							encoding/json/v2_stream.go:48
+#	0xbbec84	github.com/nats-io/nats-server/v2/server.decodeConfig[...]+0xc4			github.com/nats-io/nats-server/v2/server/jetstream_versioning.go:61
+#	0x9ad574	github.com/nats-io/nats-server/v2/server.decodeConsumerAssignmentConfig+0x94	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:13323
+#	0x9ad484	github.com/nats-io/nats-server/v2/server.decodeConsumerAssignment+0x84		github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:13316
+#	0x9659c4	github.com/nats-io/nats-server/v2/server.(*jetStream).applyMetaEntries+0x8e4	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:3942
+#	0x95a964	github.com/nats-io/nats-server/v2/server.(*jetStream).monitorCluster+0xca4	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:2537
+#	0xb7b2e6	github.com/nats-io/nats-server/v2/server.(*jetStream).setupMetaGroup.func1+0x26	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:1508
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 80] @ 0x4893eb 0x4895c5 0x4b9a1d 0x73eae7 0x73fa2b 0x73eb43 0x73fa2b 0x73fa2b 0x72b596 0x72b279 0x8a25ff 0x8a2601 0x899655 0x492ca1
+#	0x4895c4	reflect.unsafe_New+0x24								runtime/malloc.go:2162
+#	0x4b9a1c	reflect.New+0x5c								reflect/value.go:3205
+#	0x73eae6	encoding/json/v2.makePointerArshaler.func3+0x206				encoding/json/v2/arshal_default.go:1776
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x73eb42	encoding/json/v2.makePointerArshaler.func3+0x262				encoding/json/v2/arshal_default.go:1779
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x73fa2a	encoding/json/v2.makeStructArshaler.func3+0x86a					encoding/json/v2/arshal_default.go:1404
+#	0x72b595	encoding/json/v2.unmarshalDecode+0x1f5						encoding/json/v2/arshal.go:471
+#	0x72b278	encoding/json/v2.Unmarshal+0x98							encoding/json/v2/arshal.go:390
+#	0x8a25fe	encoding/json.Unmarshal+0x9e							encoding/json/v2_decode.go:111
+#	0x8a2600	github.com/nats-io/nats-server/v2/server.(*Server).remoteServerUpdate+0xa0	github.com/nats-io/nats-server/v2/server/events.go:1754
+#	0x899654	github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop+0x1d4	github.com/nats-io/nats-server/v2/server/events.go:487
+
+0: 0 [1: 1024] @ 0x489493 0x420a65 0xab0856 0xab0617 0xaa3a6e 0xaa3a5b 0xa9f93b 0xb9cf92 0x492ca1
+#	0xab0855	github.com/nats-io/nats-server/v2/server.(*raft).sendAppendEntryLocked+0x1d5	github.com/nats-io/nats-server/v2/server/raft.go:5775
+#	0xab0616	github.com/nats-io/nats-server/v2/server.(*raft).sendAppendEntry+0x76		github.com/nats-io/nats-server/v2/server/raft.go:5749
+#	0xaa3a6d	github.com/nats-io/nats-server/v2/server.(*raft).sendHeartbeat+0x64d		github.com/nats-io/nats-server/v2/server/raft.go:5992
+#	0xaa3a5a	github.com/nats-io/nats-server/v2/server.(*raft).runAsLeader+0x63a		github.com/nats-io/nats-server/v2/server/raft.go:3818
+#	0xa9f93a	github.com/nats-io/nats-server/v2/server.(*raft).run+0x3ba			github.com/nats-io/nats-server/v2/server/raft.go:3000
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 112] @ 0x489485 0x420a65 0x48fd7c 0x4d5235 0x864228 0x863fea 0x492ca1
+#	0x48fd7b	time.newTimer+0x3b								runtime/time.go:395
+#	0x4d5234	time.AfterFunc+0x34								time/sleep.go:178
+#	0x864227	github.com/nats-io/nats-server/v2/server.(*client).setPingTimer+0x127		github.com/nats-io/nats-server/v2/server/client.go:6249
+#	0x863fe9	github.com/nats-io/nats-server/v2/server.(*client).processPingTimer+0x4c9	github.com/nats-io/nats-server/v2/server/client.go:6192
+
+0: 0 [0: 0] @ 0x48949a 0x420a65 0x67128e 0x671268 0x7c4628 0x7c4d36 0x7cd10a 0x7c237f 0x7c2025 0x7c03c9 0x7f4c34 0x7f567c 0x6c3449 0x6c4fcf 0x6e2a4e 0x6c191c 0x492ca1
+#	0x67128d	compress/flate.NewWriter+0x28d			compress/flate/deflate.go:827
+#	0x671267	compress/gzip.(*Writer).Write+0x267		compress/gzip/gzip.go:199
+#	0x7c4627	runtime/pprof.(*profileBuilder).flush+0x47	runtime/pprof/proto.go:146
+#	0x7c4d35	runtime/pprof.(*profileBuilder).pbSample+0xb5	runtime/pprof/proto.go:168
+#	0x7cd109	runtime/pprof.writeHeapProto+0x4a9		runtime/pprof/protomem.go:56
+#	0x7c237e	runtime/pprof.writeHeapInternal+0x2be		runtime/pprof/pprof.go:660
+#	0x7c2024	runtime/pprof.writeHeap+0x24			runtime/pprof/pprof.go:619
+#	0x7c03c8	runtime/pprof.(*Profile).WriteTo+0x148		runtime/pprof/pprof.go:405
+#	0x7f4c33	net/http/pprof.handler.ServeHTTP+0x553		net/http/pprof/pprof.go:272
+#	0x7f567b	net/http/pprof.Index+0xdb			net/http/pprof/pprof.go:391
+#	0x6c3448	net/http.HandlerFunc.ServeHTTP+0x28		net/http/server.go:2362
+#	0x6c4fce	net/http.(*ServeMux).ServeHTTP+0x1ce		net/http/server.go:2927
+#	0x6e2a4d	net/http.serverHandler.ServeHTTP+0x8d		net/http/server.go:3440
+#	0x6c191b	net/http.(*conn).serve+0x6db			net/http/server.go:2161
+
+0: 0 [1: 16] @ 0x4893f6 0x48e009 0x8ef40a 0x9af242 0x9af119 0xb80b68 0x96a247 0xb830c5 0xb9cf92 0x492ca1
+#	0x8ef409	github.com/nats-io/nats-server/v2/server.(*fileStore).EncodedStreamState+0x469			github.com/nats-io/nats-server/v2/server/filestore.go:13241
+#	0x9af241	github.com/nats-io/nats-server/v2/server.(*stream).stateSnapshotLocked+0xc1			github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:13586
+#	0x9af118	github.com/nats-io/nats-server/v2/server.(*stream).stateSnapshot+0x78				github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:13574
+#	0xb80b67	github.com/nats-io/nats-server/v2/server.(*jetStream).monitorStream.func4+0x407			github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:4485
+#	0x96a246	github.com/nats-io/nats-server/v2/server.(*jetStream).monitorStream+0x1f06			github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:4925
+#	0xb830c4	github.com/nats-io/nats-server/v2/server.(*jetStream).processClusterCreateStream.func1+0x24	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:7323
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31			github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 24] @ 0xaa0585 0xaa0925 0xa9f92c 0xb9cf92 0x492ca1
+#	0xaa0584	github.com/nats-io/nats-server/v2/server.(*raft).processAppendEntries+0xc4	github.com/nats-io/nats-server/v2/server/raft.go:3134
+#	0xaa0924	github.com/nats-io/nats-server/v2/server.(*raft).runAsFollower+0x2c4		github.com/nats-io/nats-server/v2/server/raft.go:3152
+#	0xa9f92b	github.com/nats-io/nats-server/v2/server.(*raft).run+0x3ab			github.com/nats-io/nats-server/v2/server/raft.go:2996
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [4: 5120] @ 0x48948c 0x48e009 0x515e77 0x79ec37 0x492ca1
+#	0x515e76	bytes.Fields+0x76						bytes/bytes.go:468
+#	0x79ec36	github.com/nats-io/nats-server/v2/server/pse.periodic+0x36	github.com/nats-io/nats-server/v2/server/pse/pse_linux.go:56
+
+0: 0 [1: 64] @ 0x4893eb 0x46cf3e 0x46cf32 0x46c4c5 0x46c6cf 0x5888ef 0x4fd602 0x4fddc9 0x5008cc 0x4fa81a 0x63ad0c 0x63a2e8 0x7b9b71 0x7b9af8 0xba9b7a 0x9e55dd 0xaddde8 0xaddd11 0xb9aa2d 0xb9cf92 0x492ca1
+#	0x5888ee	net.(*OpError).Error+0x14e							net/net.go:520
+#	0x4fd601	fmt.(*pp).handleMethods+0x401							fmt/print.go:660
+#	0x4fddc8	fmt.(*pp).printArg+0x4c8							fmt/print.go:746
+#	0x5008cb	fmt.(*pp).doPrintf+0x3cb							fmt/print.go:1062
+#	0x4fa819	fmt.Appendf+0x79								fmt/print.go:241
+#	0x63ad0b	log.(*Logger).Printf.func1+0x2b							log/log.go:268
+#	0x63a2e7	log.(*Logger).output+0x327							log/log.go:237
+#	0x7b9b70	log.(*Logger).Printf+0xb0							log/log.go:267
+#	0x7b9af7	github.com/nats-io/nats-server/v2/logger.(*Logger).Errorf+0x37			github.com/nats-io/nats-server/v2/logger/log.go:385
+#	0xba9b79	github.com/nats-io/nats-server/v2/server.(*Server).Errorf.func1+0x39		github.com/nats-io/nats-server/v2/server/log.go:193
+#	0x9e55dc	github.com/nats-io/nats-server/v2/server.(*Server).executeLogCall+0xfc		github.com/nats-io/nats-server/v2/server/log.go:297
+#	0xaddde7	github.com/nats-io/nats-server/v2/server.(*Server).Errorf+0x587			github.com/nats-io/nats-server/v2/server/log.go:192
+#	0xaddd10	github.com/nats-io/nats-server/v2/server.(*Server).connectToRoute+0x4b0		github.com/nats-io/nats-server/v2/server/route.go:2990
+#	0xb9aa2c	github.com/nats-io/nats-server/v2/server.(*Server).solicitRoutes.func1+0x2c	github.com/nats-io/nats-server/v2/server/route.go:3054
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 128] @ 0x489485 0x48e009 0x49ed3d 0x49e445 0x84436a 0x84b69a 0x849030 0xb9a777 0xb9cf92 0x492ca1
+#	0x49ed3c	sync.(*poolChain).pushHead+0x5c							sync/poolqueue.go:226
+#	0x49e444	sync.(*Pool).Put+0x84								sync/pool.go:116
+#	0x844369	github.com/nats-io/nats-server/v2/server.nbPoolPut+0x89				github.com/nats-io/nats-server/v2/server/client.go:415
+#	0x84b699	github.com/nats-io/nats-server/v2/server.(*client).flushOutbound+0xa39		github.com/nats-io/nats-server/v2/server/client.go:1953
+#	0x84902f	github.com/nats-io/nats-server/v2/server.(*client).writeLoop+0xcf		github.com/nats-io/nats-server/v2/server/client.go:1465
+#	0xb9a776	github.com/nats-io/nats-server/v2/server.(*Server).createRoute.func2+0x16	github.com/nats-io/nats-server/v2/server/route.go:2085
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 4096] @ 0x489493 0x420a65 0xb587da 0x49e531 0x844214 0x84f331 0x857f7d 0x86209c 0x85a828 0x89a7f0 0x492ca1
+#	0xb587d9	github.com/nats-io/nats-server/v2/server.init.func2+0x19				github.com/nats-io/nats-server/v2/server/client.go:381
+#	0x49e530	sync.(*Pool).Get+0xb0									sync/pool.go:156
+#	0x844213	github.com/nats-io/nats-server/v2/server.nbPoolGet+0x33					github.com/nats-io/nats-server/v2/server/client.go:401
+#	0x84f330	github.com/nats-io/nats-server/v2/server.(*client).queueOutbound+0x230			github.com/nats-io/nats-server/v2/server/client.go:2682
+#	0x857f7c	github.com/nats-io/nats-server/v2/server.(*client).deliverMsg+0x10dc			github.com/nats-io/nats-server/v2/server/client.go:4110
+#	0x86209b	github.com/nats-io/nats-server/v2/server.(*client).processMsgResults+0x24fb		github.com/nats-io/nats-server/v2/server/client.go:6011
+#	0x85a827	github.com/nats-io/nats-server/v2/server.(*client).processInboundClientMsg+0xb07	github.com/nats-io/nats-server/v2/server/client.go:4709
+#	0x89a7ef	github.com/nats-io/nats-server/v2/server.(*Server).internalSendLoop+0x112f		github.com/nats-io/nats-server/v2/server/events.go:644
+
+0: 0 [0: 0] @ 0x48949a 0x48e009 0x65e98a 0x665930 0x65db4e 0x65e6aa 0x67147a 0x67146a 0x7c7bcd 0x7cd24f 0x7c237f 0x7c2025 0x7c03c9 0x7f4c34 0x7f567c 0x6c3449 0x6c4fcf 0x6e2a4e 0x6c191c 0x492ca1
+#	0x65e989	compress/flate.(*fastGen).addBlock+0x109	compress/flate/deflatefast.go:90
+#	0x66592f	compress/flate.(*fastEncL1).encode+0xcf		compress/flate/level1.go:41
+#	0x65db4d	compress/flate.(*compressor).deflateFast+0x1ad	compress/flate/deflate.go:664
+#	0x65e6a9	compress/flate.(*compressor).close+0x69		compress/flate/deflate.go:794
+#	0x671479	compress/flate.(*Writer).Close+0x79		compress/flate/deflate.go:885
+#	0x671469	compress/gzip.(*Writer).Close+0x69		compress/gzip/gzip.go:250
+#	0x7c7bcc	runtime/pprof.(*profileBuilder).build+0x54c	runtime/pprof/proto.go:394
+#	0x7cd24e	runtime/pprof.writeHeapProto+0x5ee		runtime/pprof/protomem.go:60
+#	0x7c237e	runtime/pprof.writeHeapInternal+0x2be		runtime/pprof/pprof.go:660
+#	0x7c2024	runtime/pprof.writeHeap+0x24			runtime/pprof/pprof.go:619
+#	0x7c03c8	runtime/pprof.(*Profile).WriteTo+0x148		runtime/pprof/pprof.go:405
+#	0x7f4c33	net/http/pprof.handler.ServeHTTP+0x553		net/http/pprof/pprof.go:272
+#	0x7f567b	net/http/pprof.Index+0xdb			net/http/pprof/pprof.go:391
+#	0x6c3448	net/http.HandlerFunc.ServeHTTP+0x28		net/http/server.go:2362
+#	0x6c4fce	net/http.(*ServeMux).ServeHTTP+0x1ce		net/http/server.go:2927
+#	0x6e2a4d	net/http.serverHandler.ServeHTTP+0x8d		net/http/server.go:3440
+#	0x6c191b	net/http.(*conn).serve+0x6db			net/http/server.go:2161
+
+0: 0 [1: 416] @ 0x489485 0x420a65 0x8a57df 0x8a619b 0x8224dc 0x8658b7 0x84a3cc 0xb9cde5 0xb9cf92 0x492ca1
+#	0x8a57de	github.com/nats-io/nats-server/v2/server.(*Server).sendAccConnsUpdate+0xde	github.com/nats-io/nats-server/v2/server/events.go:2474
+#	0x8a619a	github.com/nats-io/nats-server/v2/server.(*Server).accConnsUpdate+0x1ba		github.com/nats-io/nats-server/v2/server/events.go:2567
+#	0x8224db	github.com/nats-io/nats-server/v2/server.(*Account).removeClient+0x1db		github.com/nats-io/nats-server/v2/server/accounts.go:1200
+#	0x8658b6	github.com/nats-io/nats-server/v2/server.(*client).closeConnection+0x216	github.com/nats-io/nats-server/v2/server/client.go:6559
+#	0x84a3cb	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0xf4b		github.com/nats-io/nats-server/v2/server/client.go:1585
+#	0xb9cde4	github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func1+0x24	github.com/nats-io/nats-server/v2/server/server.go:3637
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 48] @ 0x4893cf 0x420a65 0x48975a 0x48976f 0x84491f 0xaf0f2a 0xb9c94c 0xb9c939 0xb9ca36 0xb9cf92 0x492ca1
+#	0x84491e	github.com/nats-io/nats-server/v2/server.(*client).initClient+0x27e		github.com/nats-io/nats-server/v2/server/client.go:781
+#	0xaf0f29	github.com/nats-io/nats-server/v2/server.(*Server).createClientEx+0x749		github.com/nats-io/nats-server/v2/server/server.go:3383
+#	0xb9c94b	github.com/nats-io/nats-server/v2/server.(*Server).createClient+0x2b		github.com/nats-io/nats-server/v2/server/server.go:3312
+#	0xb9c938	github.com/nats-io/nats-server/v2/server.(*Server).AcceptLoop.func2+0x18	github.com/nats-io/nats-server/v2/server/server.go:2908
+#	0xb9ca35	github.com/nats-io/nats-server/v2/server.(*Server).acceptConnections.func1+0x75	github.com/nats-io/nats-server/v2/server/server.go:2972
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 896] @ 0x489493 0x48e613 0x72a7ad 0x72a765 0x899fa6 0x899f74 0x492ca1
+#	0x72a7ac	bytes.Clone+0x1ac								bytes/bytes.go:1395
+#	0x72a764	encoding/json/v2.Marshal+0x164							encoding/json/v2/arshal.go:172
+#	0x899fa5	encoding/json.Marshal+0x8e5							encoding/json/v2_encode.go:186
+#	0x899f73	github.com/nats-io/nats-server/v2/server.(*Server).internalSendLoop+0x8b3	github.com/nats-io/nats-server/v2/server/events.go:562
+
+0: 0 [1: 192] @ 0x489485 0x420a65 0x846d5c 0x845b6c 0x83dde5 0x83b194 0x83b0b6 0x84de14 0xa8bc6a 0x84a88a 0xb9cde5 0xb9cf92 0x492ca1
+#	0x846d5b	github.com/nats-io/nats-server/v2/server.(*client).setPermissions+0x79b				github.com/nats-io/nats-server/v2/server/client.go:1216
+#	0x845b6b	github.com/nats-io/nats-server/v2/server.(*client).registerUser+0xcb				github.com/nats-io/nats-server/v2/server/client.go:1034
+#	0x83dde4	github.com/nats-io/nats-server/v2/server.(*Server).processClientOrLeafAuthentication+0x2304	github.com/nats-io/nats-server/v2/server/auth.go:1249
+#	0x83b193	github.com/nats-io/nats-server/v2/server.(*Server).isClientAuthorized+0x73			github.com/nats-io/nats-server/v2/server/auth.go:444
+#	0x83b0b5	github.com/nats-io/nats-server/v2/server.(*Server).checkAuthentication+0x35			github.com/nats-io/nats-server/v2/server/auth.go:420
+#	0x84de13	github.com/nats-io/nats-server/v2/server.(*client).processConnect+0x513				github.com/nats-io/nats-server/v2/server/client.go:2458
+#	0xa8bc69	github.com/nats-io/nats-server/v2/server.(*client).parse+0xcc9					github.com/nats-io/nats-server/v2/server/parser.go:970
+#	0x84a889	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0x1409				github.com/nats-io/nats-server/v2/server/client.go:1627
+#	0xb9cde4	github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func1+0x24			github.com/nats-io/nats-server/v2/server/server.go:3637
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31			github.com/nats-io/nats-server/v2/server/server.go:4174
+
+0: 0 [1: 4864] @ 0x489493 0x48e613 0x762fb5 0x760771 0x760028 0x9fdc77 0x6c3449 0x6c4fcf 0x6e2a4e 0x6c191c 0x492ca1
+#	0x762fb4	encoding/json/jsontext.AppendFormat[...]+0x234				encoding/json/jsontext/value.go:52
+#	0x760770	encoding/json.appendIndent+0x310					encoding/json/v2_indent.go:114
+#	0x760027	encoding/json.MarshalIndent+0xa7					encoding/json/v2_encode.go:197
+#	0x9fdc76	github.com/nats-io/nats-server/v2/server.(*Server).HandleRoutez+0xd6	github.com/nats-io/nats-server/v2/server/monitor.go:952
+#	0x6c3448	net/http.HandlerFunc.ServeHTTP+0x28					net/http/server.go:2362
+#	0x6c4fce	net/http.(*ServeMux).ServeHTTP+0x1ce					net/http/server.go:2927
+#	0x6e2a4d	net/http.serverHandler.ServeHTTP+0x8d					net/http/server.go:3440
+#	0x6c191b	net/http.(*conn).serve+0x6db						net/http/server.go:2161
+
+0: 0 [2: 65536] @ 0x48949a 0x420a65 0x9fe329 0x9fea58 0x6c3449 0x6c4fcf 0x6e2a4e 0x6c191c 0x492ca1
+#	0x9fe328	github.com/nats-io/nats-server/v2/server.(*Server).Subsz+0x368		github.com/nats-io/nats-server/v2/server/monitor.go:1072
+#	0x9fea57	github.com/nats-io/nats-server/v2/server.(*Server).HandleSubsz+0x237	github.com/nats-io/nats-server/v2/server/monitor.go:1154
+#	0x6c3448	net/http.HandlerFunc.ServeHTTP+0x28					net/http/server.go:2362
+#	0x6c4fce	net/http.(*ServeMux).ServeHTTP+0x1ce					net/http/server.go:2927
+#	0x6e2a4d	net/http.serverHandler.ServeHTTP+0x8d					net/http/server.go:3440
+#	0x6c191b	net/http.(*conn).serve+0x6db						net/http/server.go:2161
+
+0: 0 [1: 6912] @ 0x48948c 0x420a65 0xad88e9 0xade15f 0xb9a9ef 0xb9cf92 0x492ca1
+#	0xad88e8	github.com/nats-io/nats-server/v2/server.(*Server).createRoute+0xe8		github.com/nats-io/nats-server/v2/server/route.go:1974
+#	0xade15e	github.com/nats-io/nats-server/v2/server.(*Server).connectToRoute+0x8fe		github.com/nats-io/nats-server/v2/server/route.go:3025
+#	0xb9a9ee	github.com/nats-io/nats-server/v2/server.(*Server).solicitRoutes.func2+0x2e	github.com/nats-io/nats-server/v2/server/route.go:3060
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+1: 96 [1: 96] @ 0x489485 0x420a65 0x43837a 0x438a5f 0x492ca1
+#	0x489484	runtime.mallocgc+0x104			runtime/malloc.go:1131
+#	0x420a64	runtime.newobject+0x24			runtime/malloc.go:2141
+#	0x438379	runtime.(*scavengerState).init+0x59	runtime/mgcscavenge.go:363
+#	0x438a5e	runtime.bgscavenge+0x1e			runtime/mgcscavenge.go:650
+
+1: 144 [1: 144] @ 0x489485 0x48967e 0x489713 0x403b05 0x403af8 0x408b79 0xb486b1 0xad6c86 0xa8d8e5 0x84a88a 0xb9a7bd 0xb9cf92 0x492ca1
+#	0xb486b0	github.com/nats-io/nats-server/v2/server.(*Sublist).Insert+0x270		github.com/nats-io/nats-server/v2/server/sublist.go:427
+#	0xad6c85	github.com/nats-io/nats-server/v2/server.(*client).processRemoteSub+0xe25	github.com/nats-io/nats-server/v2/server/route.go:1717
+#	0xa8d8e4	github.com/nats-io/nats-server/v2/server.(*client).parse+0x2944			github.com/nats-io/nats-server/v2/server/parser.go:696
+#	0x84a889	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0x1409		github.com/nats-io/nats-server/v2/server/client.go:1627
+#	0xb9a7bc	github.com/nats-io/nats-server/v2/server.(*Server).createRoute.func1+0x1c	github.com/nats-io/nats-server/v2/server/route.go:2082
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+1: 192 [1: 192] @ 0x489485 0x420a65 0xad62e6 0xa8d8e5 0x84a88a 0xb9a7bd 0xb9cf92 0x492ca1
+#	0xad62e5	github.com/nats-io/nats-server/v2/server.(*client).processRemoteSub+0x485	github.com/nats-io/nats-server/v2/server/route.go:1576
+#	0xa8d8e4	github.com/nats-io/nats-server/v2/server.(*client).parse+0x2944			github.com/nats-io/nats-server/v2/server/parser.go:696
+#	0x84a889	github.com/nats-io/nats-server/v2/server.(*client).readLoop+0x1409		github.com/nats-io/nats-server/v2/server/client.go:1627
+#	0xb9a7bc	github.com/nats-io/nats-server/v2/server.(*Server).createRoute.func1+0x1c	github.com/nats-io/nats-server/v2/server/route.go:2082
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+1: 6912 [1: 6912] @ 0x48948c 0x420a65 0xad88e9 0xb9a897 0xb9ca36 0xb9cf92 0x492ca1
+#	0xad88e8	github.com/nats-io/nats-server/v2/server.(*Server).createRoute+0xe8			github.com/nats-io/nats-server/v2/server/route.go:1974
+#	0xb9a896	github.com/nats-io/nats-server/v2/server.(*Server).startRouteAcceptLoop.func1+0x36	github.com/nats-io/nats-server/v2/server/route.go:2867
+#	0xb9ca35	github.com/nats-io/nats-server/v2/server.(*Server).acceptConnections.func1+0x75		github.com/nats-io/nats-server/v2/server/server.go:2972
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31		github.com/nats-io/nats-server/v2/server/server.go:4174
+
+1: 262144 [1: 262144] @ 0x48949a 0x420a65 0xb5891a 0x49e531 0x8b0557 0x8d441c 0x8d4005 0x8d569b 0x8c8e4f 0x8ca68b 0xab015c 0xaacd11 0xaa0625 0xaa0925 0xa9f92c 0xb9cf92 0x492ca1
+#	0xb58919	github.com/nats-io/nats-server/v2/server.init.func7+0x19			github.com/nats-io/nats-server/v2/server/filestore.go:1078
+#	0x49e530	sync.(*Pool).Get+0xb0								sync/pool.go:156
+#	0x8b0556	github.com/nats-io/nats-server/v2/server.getMsgBlockBuf+0xf6			github.com/nats-io/nats-server/v2/server/filestore.go:1105
+#	0x8d441b	github.com/nats-io/nats-server/v2/server.(*msgBlock).writeMsgRecordLocked+0x35b	github.com/nats-io/nats-server/v2/server/filestore.go:7819
+#	0x8d4004	github.com/nats-io/nats-server/v2/server.(*msgBlock).writeMsgRecord+0x144	github.com/nats-io/nats-server/v2/server/filestore.go:7742
+#	0x8d569a	github.com/nats-io/nats-server/v2/server.(*fileStore).writeMsgRecord+0x15a	github.com/nats-io/nats-server/v2/server/filestore.go:8062
+#	0x8c8e4e	github.com/nats-io/nats-server/v2/server.(*fileStore).storeRawMsg+0x58e		github.com/nats-io/nats-server/v2/server/filestore.go:5408
+#	0x8ca68a	github.com/nats-io/nats-server/v2/server.(*fileStore).StoreMsg+0x14a		github.com/nats-io/nats-server/v2/server/filestore.go:5625
+#	0xab015b	github.com/nats-io/nats-server/v2/server.(*raft).storeToWAL+0x7b		github.com/nats-io/nats-server/v2/server/raft.go:5702
+#	0xaacd10	github.com/nats-io/nats-server/v2/server.(*raft).processAppendEntry+0x2ab0	github.com/nats-io/nats-server/v2/server/raft.go:5284
+#	0xaa0624	github.com/nats-io/nats-server/v2/server.(*raft).processAppendEntries+0x164	github.com/nats-io/nats-server/v2/server/raft.go:3137
+#	0xaa0924	github.com/nats-io/nats-server/v2/server.(*raft).runAsFollower+0x2c4		github.com/nats-io/nats-server/v2/server/raft.go:3152
+#	0xa9f92b	github.com/nats-io/nats-server/v2/server.(*raft).run+0x3ab			github.com/nats-io/nats-server/v2/server/raft.go:2996
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+1: 262144 [1: 262144] @ 0x48949a 0x420a65 0xb5891a 0x49e531 0x8b0557 0x8da3b7 0x8da833 0x8c7a6e 0x8d4358 0x8d4005 0x8d569b 0x8c8e4f 0x8ca3a5 0xb27503 0x976906 0x97687a 0x973905 0xb7fb09 0x96a0dc 0xb830c5 0xb9cf92 0x492ca1
+#	0xb58919	github.com/nats-io/nats-server/v2/server.init.func7+0x19					github.com/nats-io/nats-server/v2/server/filestore.go:1078
+#	0x49e530	sync.(*Pool).Get+0xb0										sync/pool.go:156
+#	0x8b0556	github.com/nats-io/nats-server/v2/server.getMsgBlockBuf+0xf6					github.com/nats-io/nats-server/v2/server/filestore.go:1105
+#	0x8da3b6	github.com/nats-io/nats-server/v2/server.(*msgBlock).loadBlock+0x156				github.com/nats-io/nats-server/v2/server/filestore.go:9048
+#	0x8da832	github.com/nats-io/nats-server/v2/server.(*msgBlock).loadMsgsWithLock+0x232			github.com/nats-io/nats-server/v2/server/filestore.go:9107
+#	0x8c7a6d	github.com/nats-io/nats-server/v2/server.(*msgBlock).setupWriteCache+0x1ed			github.com/nats-io/nats-server/v2/server/filestore.go:5184
+#	0x8d4357	github.com/nats-io/nats-server/v2/server.(*msgBlock).writeMsgRecordLocked+0x297			github.com/nats-io/nats-server/v2/server/filestore.go:7806
+#	0x8d4004	github.com/nats-io/nats-server/v2/server.(*msgBlock).writeMsgRecord+0x144			github.com/nats-io/nats-server/v2/server/filestore.go:7742
+#	0x8d569a	github.com/nats-io/nats-server/v2/server.(*fileStore).writeMsgRecord+0x15a			github.com/nats-io/nats-server/v2/server/filestore.go:8062
+#	0x8c8e4e	github.com/nats-io/nats-server/v2/server.(*fileStore).storeRawMsg+0x58e				github.com/nats-io/nats-server/v2/server/filestore.go:5408
+#	0x8ca3a4	github.com/nats-io/nats-server/v2/server.(*fileStore).StoreRawMsg+0x104				github.com/nats-io/nats-server/v2/server/filestore.go:5598
+#	0xb27502	github.com/nats-io/nats-server/v2/server.(*stream).processJetStreamMsgWithBatch+0x5122		github.com/nats-io/nats-server/v2/server/stream.go:7484
+#	0x976905	github.com/nats-io/nats-server/v2/server.(*stream).processJetStreamMsg+0x725			github.com/nats-io/nats-server/v2/server/stream.go:6605
+#	0x976879	github.com/nats-io/nats-server/v2/server.(*jetStream).applyStreamMsgOp+0x699			github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:6238
+#	0x973904	github.com/nats-io/nats-server/v2/server.(*jetStream).applyStreamEntries+0xc24			github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:5916
+#	0xb7fb08	github.com/nats-io/nats-server/v2/server.(*jetStream).monitorStream.func14+0x528		github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:4707
+#	0x96a0db	github.com/nats-io/nats-server/v2/server.(*jetStream).monitorStream+0x1d9b			github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:4814
+#	0xb830c4	github.com/nats-io/nats-server/v2/server.(*jetStream).processClusterCreateStream.func1+0x24	github.com/nats-io/nats-server/v2/server/jetstream_cluster.go:7323
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31			github.com/nats-io/nats-server/v2/server/server.go:4174
+
+1: 262144 [1: 262144] @ 0x48949a 0x420a65 0xb5891a 0x49e531 0x8b0557 0x8d441c 0x8d4005 0x8d569b 0x8c8e4f 0x8ca68b 0xab015c 0xab08f9 0xab2445 0xab5b31 0xaa8d1b 0xa9f919 0xb9cf92 0x492ca1
+#	0xb58919	github.com/nats-io/nats-server/v2/server.init.func7+0x19			github.com/nats-io/nats-server/v2/server/filestore.go:1078
+#	0x49e530	sync.(*Pool).Get+0xb0								sync/pool.go:156
+#	0x8b0556	github.com/nats-io/nats-server/v2/server.getMsgBlockBuf+0xf6			github.com/nats-io/nats-server/v2/server/filestore.go:1105
+#	0x8d441b	github.com/nats-io/nats-server/v2/server.(*msgBlock).writeMsgRecordLocked+0x35b	github.com/nats-io/nats-server/v2/server/filestore.go:7819
+#	0x8d4004	github.com/nats-io/nats-server/v2/server.(*msgBlock).writeMsgRecord+0x144	github.com/nats-io/nats-server/v2/server/filestore.go:7742
+#	0x8d569a	github.com/nats-io/nats-server/v2/server.(*fileStore).writeMsgRecord+0x15a	github.com/nats-io/nats-server/v2/server/filestore.go:8062
+#	0x8c8e4e	github.com/nats-io/nats-server/v2/server.(*fileStore).storeRawMsg+0x58e		github.com/nats-io/nats-server/v2/server/filestore.go:5408
+#	0x8ca68a	github.com/nats-io/nats-server/v2/server.(*fileStore).StoreMsg+0x14a		github.com/nats-io/nats-server/v2/server/filestore.go:5625
+#	0xab015b	github.com/nats-io/nats-server/v2/server.(*raft).storeToWAL+0x7b		github.com/nats-io/nats-server/v2/server/raft.go:5702
+#	0xab08f8	github.com/nats-io/nats-server/v2/server.(*raft).sendAppendEntryLocked+0x278	github.com/nats-io/nats-server/v2/server/raft.go:5784
+#	0xab2444	github.com/nats-io/nats-server/v2/server.(*raft).sendPeerState+0x3e4		github.com/nats-io/nats-server/v2/server/raft.go:5980
+#	0xab5b30	github.com/nats-io/nats-server/v2/server.(*raft).switchToLeader+0x110		github.com/nats-io/nats-server/v2/server/raft.go:6661
+#	0xaa8d1a	github.com/nats-io/nats-server/v2/server.(*raft).runAsCandidate+0x89a		github.com/nats-io/nats-server/v2/server/raft.go:4574
+#	0xa9f918	github.com/nats-io/nats-server/v2/server.(*raft).run+0x398			github.com/nats-io/nats-server/v2/server/raft.go:2998
+#	0xb9cf91	github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1+0x31	github.com/nats-io/nats-server/v2/server/server.go:4174
+
+
+# runtime.MemStats
+# Alloc = 6350000
+# TotalAlloc = 24374464
+# Sys = 22386952
+# Lookups = 0
+# Mallocs = 203631
+# Frees = 174057
+# HeapAlloc = 6350000
+# HeapSys = 15335424
+# HeapIdle = 7249920
+# HeapInuse = 8085504
+# HeapReleased = 6463488
+# HeapObjects = 29574
+# Stack = 1441792 / 1441792
+# MSpan = 98400 / 130560
+# MCache = 4592 / 16072
+# BuckHashSys = 1451874
+# GCSys = 3347184
+# OtherSys = 664046
+# NextGC = 7663930
+# LastGC = 1796860580554019689
+# PauseNs = [70005 23626 26229 25258 31037 79389 50096 59520 65487 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]
+# PauseEnd = [1796859919640897058 1796859934866682428 1796859971334420751 1796859996079369154 1796860116153993164 1796860220425003166 1796860340454112745 1796860460475510565 1796860580554019689 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]
+# NumGC = 9
+# NumForcedGC = 0
+# GCCPUFraction = 3.891039759946211e-06
+# DebugGC = false
+# MaxRSS = 22089728

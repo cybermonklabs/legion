@@ -258,11 +258,20 @@ func (s *scrubber) matchAt(data []byte, i int) *privateValue {
 		if end > len(data) || !equalFoldASCII(data[i:end], v.lower) {
 			continue
 		}
-		if tokenEdge(data, i-1) && tokenEdge(data, end) {
+		if tokenStart(data, i) && tokenEdge(data, end) {
 			return v
 		}
 	}
 	return nil
+}
+
+// tokenStart reports whether data[i] starts a token: its left neighbour is a token edge or a
+// percent-encoded slash (%2F), as Cloud Storage's selfLink and mediaLink encode path separators.
+func tokenStart(data []byte, i int) bool {
+	if tokenEdge(data, i-1) {
+		return true
+	}
+	return i >= 3 && data[i-3] == '%' && data[i-2] == '2' && (data[i-1] == 'F' || data[i-1] == 'f')
 }
 
 // tokenEdge reports whether data[j] can border a token: it lies outside data or is no ASCII
@@ -385,7 +394,7 @@ var labelKeyRules = []*regexp.Regexp{
 // publicLabelDomains are the domains whose label and annotation keys a capture may hold: those of
 // Kubernetes, its Job and queue controllers and the cloud's own, and the reserved example names.
 // A key under any other domain is refused until its domain is declared or added here.
-var publicLabelDomains = []string{"kubernetes.io", "k8s.io", "gke.io", "google.com", "googleapis.com", "example", "example.com", "example.net", "example.org"}
+var publicLabelDomains = []string{"kubernetes.io", "k8s.io", "x-k8s.io", "gke.io", "google.com", "googleapis.com", "example", "example.com", "example.net", "example.org"}
 
 func publicLabelDomain(domain string) bool {
 	for _, d := range publicLabelDomains {

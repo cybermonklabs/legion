@@ -1,0 +1,6 @@
+{"at":"2026-12-09T23:57:38.045573708Z","event":"subscribed","pending_bytes_limit":-1,"pending_msgs_limit":1,"server_id":"NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL","subject":"\u003e"}
+{"at":"2026-12-09T23:57:40.271828771Z","dropped":16,"error":"nats: slow consumer, messages dropped","event":"async_error","slow_consumer":true,"subject":"\u003e"}
+{"at":"2026-12-09T23:57:40.281240138Z","dropped":597,"error":"nats: slow consumer, messages dropped","event":"async_error","slow_consumer":true,"subject":"\u003e"}
+{"at":"2026-12-09T23:57:40.301429081Z","dropped":1255,"error":"nats: slow consumer, messages dropped","event":"async_error","slow_consumer":true,"subject":"\u003e"}
+{"at":"2026-12-09T23:57:40.313665586Z","dropped":2484,"error":"nats: slow consumer, messages dropped","event":"async_error","slow_consumer":true,"subject":"\u003e"}
+{"at":"2026-12-09T23:58:18.081508099Z","delivered":4,"dropped":2996,"event":"summary","pending_bytes":0,"pending_msgs":0,"subject":"\u003e"}
