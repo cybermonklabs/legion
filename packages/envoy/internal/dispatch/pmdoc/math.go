@@ -214,6 +214,16 @@ type UnheldError struct{ Holds string }
 
 func (e *UnheldError) Error() string { return "it holds " + e.Holds }
 
+// UnwrittenError is InputGrammarText's refusal of a text its stamp's grammar read that the writer
+// (RenderWritingMath) then refused to write, or panicked on (ErrPanic): Err is the writer's error,
+// which errors.Is and errors.As reach through it. The text was read, so the refusal is the
+// writer's and not the reader's, and a caller says so.
+type UnwrittenError struct{ Err error }
+
+func (e *UnwrittenError) Error() string { return "this build's writer refuses it: " + e.Err.Error() }
+
+func (e *UnwrittenError) Unwrap() error { return e.Err }
+
 // InputGrammarText is text, cut from a stored rendering whose stamp reads it in the grammar
 // stampMath names (StampReadsMath), written in this build's input grammar, the grammar this build
 // reads text with no stamp in (DisplayGrammarNow), so that it reads there as its stamp read it.
@@ -229,8 +239,9 @@ func (e *UnheldError) Error() string { return "it holds " + e.Holds }
 // math as code in either grammar, so where the input grammar reads that fence as a formula, a text
 // holding one has no spelling there either, whatever its stamp. Which fence the input grammar
 // reads as a formula is fenceFormula's rule (DisplayGrammar.fenceFormula), and text is read for
-// such a fence only where it may hold one (mayHoldMathFence). A refusal of the reader or of the
-// writer is answered as it is.
+// such a fence only where it may hold one (mayHoldMathFence). A refusal of the reader is answered
+// as it is, and one of the writer, which comes after the text was read, as an *UnwrittenError
+// wrapping it.
 func InputGrammarText(text string, stampMath bool) (string, error) {
 	now := DisplayGrammarNow()
 	apart := ReadsApart(text, stampMath, now.math)
@@ -251,7 +262,7 @@ func InputGrammarText(text string, stampMath bool) (string, error) {
 	}
 	written, wroteMath, err := RenderWritingMath(tree)
 	if err != nil {
-		return "", err
+		return "", &UnwrittenError{Err: err}
 	}
 	if wroteMath != now.math {
 		return "", &UnheldError{Holds: "a formula, which this build cannot write: it creates no math, " +

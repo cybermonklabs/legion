@@ -133,6 +133,22 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 			t.Errorf("the same document reads %v in the base grammar, want risk 11, a heading there, refused for want of its early warning", err)
 		}
 	})
+	t.Run("a risk heading whose number strconv.Atoi cannot hold numbers no risk", func(t *testing.T) {
+		const outOfRange = "999999999999999999999999999999999999"
+		for _, heading := range []struct{ cut, with string }{
+			{"## Risk 0,", "## Risk " + outOfRange + ","},
+			{`### 1\.`, "### " + outOfRange + `\.`},
+		} {
+			markdown := strings.Replace(capture.Document.Markdown, heading.cut, heading.with, 1)
+			for _, math := range []bool{false, true} {
+				_, err := parsePremortem(markdown, math)
+				if err == nil || !graphstoretest.NamesAsAWord(err.Error(), outOfRange, "numbers no risk") {
+					t.Errorf("the document whose heading %q reads %q is refused %v in the grammar math %t names, want the heading numbering no risk",
+						heading.cut, heading.with, err, math)
+				}
+			}
+		}
+	})
 }
 
 // premortemRig is the reasoning routes' issue (reasoningRig), its requirement r1 and its

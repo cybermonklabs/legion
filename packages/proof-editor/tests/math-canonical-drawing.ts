@@ -134,34 +134,33 @@ function withoutJoinedWhitespace(
   let commented = false;
   let read = "";
   let written = 0;
-  for (const [index, token] of tokens.entries()) {
+  for (const token of tokens) {
     const group = groups[groups.length - 1];
     if (token.kind === "comment") {
       commented ||= group.text;
       continue;
     }
-    if (commented && token.kind === "space") {
-      const exception =
-        before?.kind === "controlWord"
+    if (token.kind === "space") {
+      // A control space takes the spaces, tabs and CRs after its backslash, a line feed after
+      // them if one follows, and the spaces, tabs and CRs after that line feed, so whitespace
+      // right after it in a text group starts at a second line feed. In a text group with no
+      // comment open, `before` is the token right before this one: a comment there would have
+      // opened one, a space never follows a space, and a control space is never dropped.
+      const exception = commented
+        ? before?.kind === "controlWord"
           ? "commentControlWords"
           : before?.kind === "space" || before?.kind === "controlSpace"
             ? "commentSpaces"
-            : undefined;
+            : undefined
+        : group.text && before?.kind === "controlSpace"
+          ? "controlSpaceLines"
+          : undefined;
       if (exception !== undefined) {
         exceptions.add(exception);
         read += source.slice(written, token.start);
         written = token.end;
         continue;
       }
-    }
-    if (group.text && token.kind === "space" && tokens[index - 1]?.kind === "controlSpace") {
-      // A control space takes the spaces, tabs and CRs after its backslash, a line feed after
-      // them if one follows, and the spaces, tabs and CRs after that line feed, so whitespace
-      // right after it starts at a second line feed.
-      exceptions.add("controlSpaceLines");
-      read += source.slice(written, token.start);
-      written = token.end;
-      continue;
     }
     commented = false;
     before = token;

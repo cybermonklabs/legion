@@ -263,6 +263,20 @@ func TestReadsAlikeInEitherGrammarIsTheStoredReadWithoutADollar(t *testing.T) {
 	}
 }
 
+// InputGrammarText answers a cut its stamp's grammar cannot read on its own with the reader's
+// refusal as it is, never as the input grammar's (*UnheldError) or the writer's (*UnwrittenError),
+// so a caller names the cause the reader gave: a base-stamped cut whose typed block no line closes,
+// written on a build that creates math, is read again by its stamp, and that read refuses it.
+func TestInputGrammarTextKeepsTheReadersRefusal(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	var unheld *UnheldError
+	var unwritten *UnwrittenError
+	if _, err := InputGrammarText(":::decision{#d1}\nCosts $5.", false); err == nil || errors.As(err, &unheld) || errors.As(err, &unwritten) {
+		t.Fatalf("the base-stamped cut of an unclosed typed block, on a build that creates math, is refused %v, want the reader's own refusal", err)
+	}
+}
+
 // A paragraph holding a formula is written in the math grammar and keeps the paragraph writer's
 // escape of a line the browser editor's reading refuses as a directive
 // (refusedByTheBrowserReading): the colon that opens such a line past a no-break space is escaped,

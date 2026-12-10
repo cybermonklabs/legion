@@ -15,6 +15,7 @@ body: |-
   Deferred block dating, retained windows, decisions, task counts and spec extraction read each stored version in its own grammar.
   Live coverage, results, footnotes and display trees retain their rendering's grammar without enabling formula creation for fresh request input.
   Reference-graph text, search snippets, ambiguous block candidates and question maps retain their version's grammar; decision wording and rewrites retain their own rendering's grammar.
+  An unchanged ask question keeps its inner blocks only in the grammar the edit reads, so equal formula and literal-text bytes still replace the question.
   A document mention's stored excerpt moves to the version that records it when the excerpt holds a `$` and the two versions read in different grammars, so the references panel draws it as the version it stands for reads it.
   Document growth checks and renderer probes read formula source in the same grammar as the rendering they judge.
   A refused edit names a find in its place only where the build reads that find back to the same text, so a build that only reads math names none across a formula.

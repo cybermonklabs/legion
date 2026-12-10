@@ -238,15 +238,27 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 }
 
 // asksQuestion reports whether current already asks edit's question: its plain text, or, for a
-// markdown question, the markdown its paragraphs render to. A block whose paragraphs cannot be
-// rendered is taken as asking another.
+// markdown question, the markdown its paragraphs render to, written in the grammar the edit's
+// question is read in. That is the grammar questionMarkdownBlocks reads it in: the grammar its
+// render wrote for a rewrite (AskBlockEdit.QuestionRendered, AskBlockEdit.QuestionMath), and this
+// build's input grammar (pmdoc.WritesMath(nil)) for request input. Equal bytes in two grammars
+// are two questions: `Pay $y$.` is a formula in the math grammar and text in the base grammar, so
+// a block asking the formula does not ask the text, and the edit writes it. A block whose
+// paragraphs cannot be rendered is taken as asking another.
 func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	question := normalizeAskQuestion(*edit.Question)
 	if !edit.QuestionMarkdown {
 		return question == current.question
 	}
-	markdown, _, err := questionMarkdownOf(current.node)
-	return err == nil && question == markdown
+	markdown, math, err := questionMarkdownOf(current.node)
+	if err != nil || question != markdown {
+		return false
+	}
+	readMath := pmdoc.WritesMath(nil)
+	if edit.QuestionRendered {
+		readMath = edit.QuestionMath
+	}
+	return math == readMath
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it

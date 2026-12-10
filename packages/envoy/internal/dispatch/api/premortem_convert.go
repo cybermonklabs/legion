@@ -318,6 +318,9 @@ func markdownHeading(line string) (int, string) {
 //     version's grammar cannot read it (the base grammar's line scan parses no block, so it
 //     refuses no such version);
 //   - a section missing;
+//   - a risk heading whose number strconv.Atoi cannot hold, saying the heading numbers no risk:
+//     risk 0's level-2 heading or a numbered risk's level-3 one, such as
+//     `## Risk 999999999999999999999999999999999999, the price`;
 //   - a risk numbered twice;
 //   - a risk without its early warning or its prevention.
 func parsePremortem(markdown string, math bool) (premortem, error) {
@@ -494,7 +497,8 @@ func listItemText(lines []string, label string) (string, bool) {
 //     its own, wrapping the reader's refusal: where a heading line inside a typed block cuts a
 //     base-stamped section there, the cut `:::decision{#d1}\nCosts $5.` holds a typed block no
 //     line closes;
-//   - a cut the writer refuses, wrapping its refusal.
+//   - a cut its version's grammar reads that this build's writer then refuses, saying the cut was
+//     read and wrapping the writer's refusal (pmdoc.UnwrittenError).
 //
 // p is left part written where it answers an error, which refuses the whole conversion.
 func (p *premortem) inInputGrammar(stampMath bool) error {
@@ -516,9 +520,12 @@ func (p *premortem) inInputGrammar(stampMath bool) error {
 	for _, at := range sections {
 		written, err := pmdoc.InputGrammarText(*at.text, stampMath)
 		var unheld *pmdoc.UnheldError
+		var unwritten *pmdoc.UnwrittenError
 		switch {
 		case errors.As(err, &unheld):
 			return fmt.Errorf("%s holds %s", at.name, unheld.Holds)
+		case errors.As(err, &unwritten):
+			return fmt.Errorf("%s is read in its version's grammar, but %w", at.name, err)
 		case err != nil:
 			return fmt.Errorf("%s cannot be read on its own in its version's grammar: %w", at.name, err)
 		}

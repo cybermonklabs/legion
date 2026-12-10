@@ -218,6 +218,62 @@ func TestSetAskBlockTextReadsARewrittenQuestionInTheGrammarItsRenderWrote(t *tes
 	}
 }
 
+// A markdown question whose bytes equal the markdown the block's question renders to asks the
+// block's question only where the edit reads it in the grammar that render wrote (asksQuestion).
+// On a build that only reads math the block asks `Pay `, the formula `y` and `.`, which renders
+// `Pay $y$.` in the math grammar. A rewrite of a base-grammar render that sends those bytes, and
+// request input that sends them, read in this build's input grammar, which is the base grammar,
+// each ask the text `Pay $y$.`, so each writes that text over the formula. A retry of the
+// math-grammar render, the idempotent retry the comparison keeps, asks what the block asks, so it
+// leaves the block as it was, its inner block ids included.
+func TestSetAskBlockTextKeepsAQuestionOfEqualBytesOnlyInTheGrammarItsRenderWrote(t *testing.T) {
+	// Not parallel: seedHoldingMath calls pmdoc.CreateStagedForTest, which changes the process-wide
+	// creation policy.
+	actor := model.Actor{Kind: "system", ID: "dispatch-reviewer"}
+	// A row's question is the block's and the edit's, stored the question the row takes after the
+	// write, kept whether the document is then the one before it, block ids and all, and formulas
+	// how many formulas the block then holds.
+	for _, row := range []struct {
+		name, question, stored string
+		rendered, math, kept   bool
+		formulas               int
+	}{
+		{"a rewrite of a base-grammar render", "Pay $y$.", "Pay $y$.", true, false, false, 0},
+		{"request input, read in the base input grammar", "Pay $y$.", "Pay $y$.", false, false, false, 0},
+		{"a retry of the math-grammar render", "Pay $y$.", "Pay y.", true, true, true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID := seedHoldingMath(t, ":::ask{#price urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
+				row.question+"\n\n- Low: Pay less\n- High: Pay more\n:::\n")
+			before := liveTree(t, service, artifactID)
+			question := row.question
+			edit := AskBlockEdit{Question: &question, QuestionMarkdown: true, QuestionRendered: row.rendered, QuestionMath: row.math}
+			var stored AskBlockText
+			if err := joinedWrite(service, func(ctx context.Context) (err error) {
+				stored, err = service.SetAskBlockText(ctx, artifactID, "price", edit, actor)
+				return err
+			}); err != nil {
+				t.Fatalf("the write of %q: %v", question, err)
+			}
+			after := liveTree(t, service, artifactID)
+			formulas := 0
+			pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" {
+					formulas++
+				}
+				return true
+			})
+			if formulas != row.formulas || stored.Question != row.stored {
+				t.Fatalf("after %q the block holds %d formulas and the row takes %q, want %d and %q:\n%s",
+					question, formulas, stored.Question, row.formulas, row.stored, liveMarkdownOf(t, service, artifactID))
+			}
+			if kept := after.EqualWithBlockIDs(before); kept != row.kept {
+				t.Fatalf("after %q the document is the one before it, block ids and all: %t, want %t", question, kept, row.kept)
+			}
+		})
+	}
+}
+
 // An options edit reparses the merged list in its render's grammar without converting an
 // existing math-language code block into a formula or changing another option's formula.
 func TestAskOptionsEditKeepsExistingMathAndMathLanguageCode(t *testing.T) {
