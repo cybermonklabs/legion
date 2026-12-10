@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -50,7 +51,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
 	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
@@ -184,7 +185,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
 	// replacement binds within that of the old task's exit at the end rather than on the next 2 s
 	// poll; the row waits for the bind it reads, never for a span.
@@ -418,7 +419,7 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	bucket := func(name string, ttl time.Duration) natsgo.KeyValue {
 		t.Helper()
 		kv, err := client.JS().KeyValue(name)
@@ -665,8 +666,8 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
-	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	t.Cleanup(func() { bustest.Close(t, client) })
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -674,7 +675,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
 	registry.StopWatch()
-	client.Close()
+	bustest.Close(t, client)
 
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
 		append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
