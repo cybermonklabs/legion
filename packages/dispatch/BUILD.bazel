@@ -182,6 +182,51 @@ bun_script_test(
     script = "check:programs",
 )
 
+# The lint job's names census reads imports and the old package name in tracked files
+# throughout the repository. The whole-tree data and copied Git index keep those reads in
+# this target's copy, including files outside this package.
+bun_script_test(
+    name = "census_names",
+    bun_args = [
+        "--group",
+        "names",
+    ],
+    data = ["//:tree"],
+    git_index = True,
+    script = "census:structure",
+    tags = ["quality"],
+)
+
+# The lint job's AST editor-import check, from the repository root. all_files keeps tests,
+# dot paths and every supported JS/TS extension in the copy, not just today's TypeScript.
+bun_script_test(
+    name = "check_editor_imports",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-editor-imports.ts",
+    ],
+    data = [":all_files"],
+    directory = ".",
+    tags = ["quality"],
+)
+
+# The dispatch-ui job's guidance and scripts census, in that order: its tracked-file reads
+# reach README citations anywhere, both packages' scripts/tests/guides/BUILD files and the
+# workflows' shell-script calls. The same whole-tree copy supplies their complete inputs.
+bun_script_test(
+    name = "census_guidance_scripts",
+    bun_args = [
+        "--group",
+        "guidance",
+        "--group",
+        "scripts",
+    ],
+    data = ["//:tree"],
+    git_index = True,
+    script = "census:structure",
+    tags = ["quality"],
+)
+
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
 # scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
 # and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file
