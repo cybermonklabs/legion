@@ -1280,6 +1280,7 @@ jobs:
             .github
             bazel
           persist-credentials: false
+      - uses: ./.github/actions/cache-fixture
       - name: Delete this pull request's Bazel disk entries that its new ones supersede
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1290,3 +1291,7 @@ jobs:
           set -euo pipefail
           bazel/cache-fill.sh matrix | jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' |
             .github/scripts/cache-superseded.sh commit-batch bazel-disk-
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/cache-fixture
+        with:
+          after: 'true'

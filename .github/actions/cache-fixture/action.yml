@@ -1,0 +1,56 @@
+name: Controlled cache fixture
+description: >-
+  A controlled cache fixture of one proof run of ci.yaml's bazel-disk-superseded, reverted next.
+  Before the prune it saves two tiny entries under worker-image's matrix base, a job ci.yaml runs
+  only in the merge queue, so that no Bazel save of a pull request's run has their keys: the stale
+  one, under an earlier merge commit of this ref, first, and the current one, under this run's
+  commit, second.
+  It then lists this ref's Bazel disk entries. With `after`, it lists the fixture entries the
+  prune left and deletes the current one, the only fixture entry the prune keeps.
+inputs:
+  after:
+    description: "'true' after the prune: list the fixture entries and delete the current one."
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - if: inputs.after != 'true'
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/cache-fixture"
+        printf 'controlled cache fixture of run %s attempt %s, not a Bazel disk cache\n' \
+          "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >"$RUNNER_TEMP/cache-fixture/fixture.txt"
+    - if: inputs.after != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/cache-fixture
+        key: bazel-disk-Linux-X64-[worker-image]-fa561d9351ce1cfcc1e55b2f73b49181392243b1
+    - if: inputs.after != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/cache-fixture
+        key: bazel-disk-Linux-X64-[worker-image]-${{ github.sha }}
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+        REF: ${{ github.ref }}
+        AFTER: ${{ inputs.after }}
+      run: |
+        set -euo pipefail
+        base='bazel-disk-Linux-X64-[worker-image]'
+        echo "== this ref's Bazel disk entries (after the prune: $AFTER)"
+        gh cache list --ref "$REF" --key bazel-disk- --sort created_at --order desc --limit 1000 \
+          --json id,key,ref,createdAt,sizeInBytes
+        [ "$AFTER" = true ] || exit 0
+        ids=$(gh cache list --ref "$REF" --key "$base" --json id,key |
+          jq -r --arg key "$base-$SHA" '.[] | select(.key == $key) | .id')
+        for id in $ids; do
+          [[ $id =~ ^[0-9]+$ ]] || { echo "::error::not an id: $id"; exit 1; }
+          echo "deleting the current fixture entry $id ($base-$SHA)"
+          gh cache delete "$id"
+        done
+        echo "== the fixture entries left on this ref"
+        gh cache list --ref "$REF" --key "$base" --json id,key,ref,createdAt,sizeInBytes
