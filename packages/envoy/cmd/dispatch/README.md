@@ -6656,7 +6656,7 @@ Dispatch compares the job the sender's check run maps to with `selection-report`
 On a `pull_request_review` run of large-pr-lanes.yaml, whose check runs of ci.yaml's jobs start with the name of the job that calls ci.yaml and ` / `, the job mapper removes that prefix before it maps the name (`checkrunjob.CalledName`), so that call's relay and producer map to the same two jobs.
 Dispatch reads GitHub's `GET /repos/{owner}/{repo}/actions/jobs/{id}` using the producer's check-run id.
 Addressing a job by its check-run id relies on an equality GitHub does not document: the answer's `check_run_url` must name exactly the requested check run, or Dispatch refuses with no fallback.
-That job record must name the relay's verified run and attempt at its check-run head, and its name must map through the same job mapper as the relay's check run to ci.yaml's `changes` job.
+That job record must name the relay's verified run and attempt at its check-run head.
 The snapshot's own words for its producer's job, run and attempt are never authority.
 The selection report's `ci_selection_reports.header` stores the verified mapped job as `producer_job` and its check-run id as `producer_check_run_id`.
 Its `job`, `job_name` and `check_run_id` still identify the relay; `run_id` and `run_attempt` are shared by relay and producer after verification.

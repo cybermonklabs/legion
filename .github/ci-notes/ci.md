@@ -1008,7 +1008,7 @@ It passes the downloaded `selection.json` unchanged to `.github/actions/dispatch
 A re-run of only the failed jobs does not run again a `changes` that passed, so the relay it re-runs reads that earlier attempt's `selection_uploaded` and downloads that attempt's snapshot.
 Dispatch refuses that report on its attempt check, with `403 CHECK_RUN_NOT_THE_RUNS`, since the snapshot's producer ran in an earlier attempt than the relay, and stores nothing; a re-run of all jobs runs `changes` again, and its relay sends that attempt's snapshot.
 The report step is best effort (`continue-on-error: true`) and has a five-minute limit, which its `STEP_TIMEOUT_MINUTES` repeats.
-The action ends `ci-report` 15 seconds before that limit (`--deadline`), as it does a leg's report step, so a slow send ends with the reporter's line naming each configuration it did not send rather than the runner's cut.
+The reporter uses [the same deadline rule as a leg report](#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own).
 `TestEveryBazelTestInvocationReportsTargets` holds this step to that `STEP_TIMEOUT_MINUTES` as it holds each leg's report step.
 The job's nine-minute limit covers checkout (three), download (one) and reporting (five).
 It is outside ci-ok's accounting, because a report decides no merge.
