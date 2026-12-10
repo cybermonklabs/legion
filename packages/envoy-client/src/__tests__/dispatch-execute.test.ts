@@ -2039,9 +2039,7 @@ describe("executeDispatchTool", () => {
   });
 
   // The SEARCH_TIMEOUT fixture uses the current server's no-retry text. The SEARCH_BUSY fixture
-  // uses an older server's retry wording, which the client must strip. `dispatch search` and a
-  // GET through `dispatch api` ask once, keep the code, status and `Retry-After`, and tell the
-  // caller to continue without the results rather than retry.
+  // uses an older server's retry wording, which the client must strip.
   const notRun = [
     [
       "SEARCH_TIMEOUT",
