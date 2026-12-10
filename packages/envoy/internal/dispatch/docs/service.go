@@ -343,11 +343,6 @@ type Service struct {
 	// to write the mark only once the call has looked and missed, so the call can find it only
 	// through the update's wake.
 	afterMarkMiss func(room string)
-	// afterReadCopy runs once a read of a room has copied the room's document (holdLive) and
-	// before that copy is offered to the room's replica (startFromRead). Nil outside tests;
-	// tests use it to commit into the room, and to leave the room's replica recovered, in the
-	// one window where the copy no longer stands for the room.
-	afterReadCopy func(room string)
 	// afterCaptureAuthorsTake runs after a room-backed version capture has bounded the in-flight
 	// credits it lists and before it reads the room. Nil outside tests; tests use it to edit the
 	// room in that window.
@@ -434,16 +429,16 @@ type Service struct {
 	beforeSettleCommit func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
-	// classifying and crediting its own update and every other committed before it that no
-	// observer has reached yet. A repair's observer does not run it. Nil outside tests; tests use
-	// it to hold an observer before it classifies anything: the held update stays unclassified
-	// unless another transaction's observer, or an exact read (readPoint), reaches the log first,
-	// which classifies it in commit order (renderedReplica).
+	// delivering its own update and every other committed before it that no drainer has reached
+	// yet. A repair's observer does not run it. Nil outside tests; tests use it to hold an
+	// observer before it delivers anything: the held update stays undelivered unless another
+	// transaction's observer, or an exact read (readPoint), reaches the log first, which delivers
+	// it in commit order (roomRendering).
 	beforeObserveUpdate func(room string)
 	// afterCreditUpdate runs in a room's update observer once its drain of the update log has
-	// classified a content change, credited its authors and recorded each update's class, outside
-	// the replica's lock, and before it arms the room's settlement. Nil outside tests; tests use it
-	// to hold that window, in which the observer's own update is credited and pending
+	// delivered a content change, credited its authors and recorded each update's class, outside
+	// the room's deliver, and before it arms the room's settlement. Nil outside tests; tests use
+	// it to hold that window, in which the observer's own update is credited and pending
 	// (queueUpdateClass) but not handed to persistence, whose observer runs after this one.
 	afterCreditUpdate func(room string)
 	// afterLiveCommit runs once a transaction's writes to a document have committed and the
@@ -607,13 +602,16 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
-	// replicas holds, for each resident room document, a weak pointer to the replica its update
-	// observer keeps (weak.Pointer[renderedReplica]), which the document's reads walk (readLive),
-	// keyed by a weak pointer to that document (keepReplica).
-	replicas sync.Map
-	// renderPaths counts how the renderings the rooms' update observers and the document writes
-	// need were had (renderPathCounts); every replica counts on it (keepReplica).
+	// renderings holds, for each resident room document, a weak pointer to the rendering state its
+	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
+	// resident reads, keyed by a weak pointer to that document (keepRendering).
+	renderings sync.Map
+	// renderPaths counts how the renderings the rooms' commit notes and the document writes need
+	// were had (renderPathCounts); every room counts on it (keepRendering).
 	renderPaths renderPathCounts
+	// commitHooks are the test hooks of the rooms' commit notes, deliveries and queued classes
+	// (commitHooks); every room reads them (keepRendering).
+	commitHooks commitHooks
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts
@@ -2077,9 +2075,8 @@ type settlementRead struct {
 // readSettlementTree is a read of doc, the room instance a settlement holds, for that settlement:
 // the room's tree at an exact commit position (treePoint), every update of the instance through
 // which the settlement stores before it versions the read (Ledger.flushThrough), so the version
-// holds no update the store lacks at the head it records. The tree is the one the room's replica
-// holds, read under the replica's lock and owned by this read alone. It bounds first the
-// in-flight credits that version lists: an update observer credits a change only once the room
+// holds no update the store lacks at the head it records. The tree is read inside one live-document
+// read (crdt.Doc.View) and owned by this read alone. It bounds first the
 // holds it, so each credit observed before the read is for a change the read holds. afterTake
 // runs between that bound and the read. Holding state.mu across the read would block the update
 // observer that credits and broadcasts every peer's keystroke.
@@ -2739,7 +2736,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	var cursor *roomCursor
 	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
 		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(artifactID, doc)
+		read, err := s.liveTree(doc)
 		if err != nil {
 			return err
 		}
@@ -2789,6 +2786,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
 	if err != nil {

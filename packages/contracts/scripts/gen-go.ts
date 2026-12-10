@@ -24,6 +24,8 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_EVENT_TYPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
@@ -1096,6 +1098,17 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
+
+// DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
+// record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
+// forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document
+// is in no list of its owner's documents and takes no new text, and each version it saved stays
+// readable. The fact rides in a header, never in the strict JSON body a client of an earlier
+// release reads, and a refusal carries none. Generated from DISPATCH_DOCUMENT_RETIRED_HEADER and
+// DISPATCH_DOCUMENT_RETIRED_VALUE in packages/contracts so the server and every client name it
+// once.
+const DispatchDocumentRetiredHeader = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_HEADER)}
+const DispatchDocumentRetiredValue = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_VALUE)}
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
