@@ -132,8 +132,8 @@ ARG MISE_VERSION=v2026.8.12
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# A fork of jj, at a release built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7,
-# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
+# A fork of jj, at a release built from sjawhar/jj#15 on top of sjawhar/jj#9, sjawhar/jj#8,
+# sjawhar/jj#7, sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
@@ -149,10 +149,15 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
 # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
 # disk.
-# A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
-# role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
-# tree's checkout takes two to five times as long again.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
+# sjawhar/jj#15 makes `jj git push` show, when git succeeds or fails only on rejected refs, the
+# lines of git's standard error from its first error-looking line on, which it dropped: the lines
+# the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
+# prepush-check) are such lines.
+# A later pin must carry all eight, or one jj command on a large pack fills an issue pod again, a
+# role's merge silently reverts work, a fresh workspace's import takes about an hour, a large
+# tree's checkout takes two to five times as long again, or a push hides the lines the hook
+# printed last.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261207-211836
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -169,17 +174,19 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261209-063202 pin, jj's at its
-# 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# 0.46.0-sami.20261207-211836 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
 # <archive> --repo cli/cli` verified that archive against cli/cli's
 # deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
-# cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
+# cybermonklabs/oh-my-pi`); the jj release's archives verify the same way against the fork's
+# sami-build.yml workflow at refs/heads/sami (`gh attestation verify <archive> --repo
+# sjawhar/jj --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A
 # bump repeats those reads.
 ARG OMP_SHA256=24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1
-ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
+ARG JJ_SHA256=6d7d2b30032c3cf9535d2e7dab2d4a32db7edb117b7c1a2eaf67cd9871468190
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -1316,6 +1323,12 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # fails every installing launch. The entry buys nothing today — Debian's priority:required set
 # already brings util-linux into the base — and buys a build failure instead of a fleet-wide launch
 # failure the day a base drops it. Do not delete it as redundant.
+# procps (pkill, ps) and util-linux (setsid): the push step, /opt/legion/githooks/prepush-check,
+# runs its work in a session of its own with setsid, reads that session's id with ps, and kills
+# every process left in the session with pkill -s, so no check outlives the step's bound. procps
+# comes into the image today only as a dependency of other packages (ucf's, which postgresql-common
+# needs, and dconf-service's), so it is named for util-linux's reason: a build failure, not a push
+# step that leaves its processes behind, the day those dependencies change.
 # The WebKit list, the four gstreamer1.0- packages and every lib package on the line but libc6-dev:
 # the 56 packages Playwright's own `install-deps` names for WebKit on Debian 13 (its `debian13-x64`
 # table in playwright-core/lib/coreBundle.js, at the Playwright version packages/dispatch locks,
@@ -1472,8 +1485,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
       libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
-      postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
-      tmux unzip util-linux wget xz-utils zstd \
+      postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat \
+      sqlite3 tmux unzip util-linux wget xz-utils zstd \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
@@ -2325,6 +2338,11 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # command clears with no check a push that can only write to a path on this machine, and runs the
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
+# The push step beside the hook, root's in the same directory: for a push the leak check cleared
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
+# out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
+COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
 # it. The pod's launcher reads the pin from its own environment and names it to the daemon, and
@@ -2377,8 +2395,9 @@ ARG BAZEL_VERSION
 # repository under /tmp with a probe identity, LEGION_ROLE=tester and the Oh My Pi session
 # image-probe, must carry the lines `Omp-Session: image-probe` and `Legion-Role: tester`. That
 # runs the image's own git wrapper with the image's own `legion`, which no pod runs before the
-# image rolls out. The pre-push hook itself is root's, executable, and in the root-owned
-# directory checked above, so no role can edit it or put another in its place. flock is pinned
+# image rolls out. The pre-push hook and the push step's prepush-check beside it are root's,
+# executable, and in the root-owned directory checked above, so no role can edit either or put
+# another in its place. flock is pinned
 # the same way, and for a reason the other gates do not
 # cover: the installs Legion renders call it as /usr/bin/flock — the plugin pair's for an
 # installing launch (installBlock) and Claude Code's for every Claude launch (claudeCodeBlock), both
@@ -2511,6 +2530,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     jj="$(command -v jj)"; echo "jj: $jj"; test "$jj" = /opt/legion/bin/jj; /usr/local/bin/jj --version; \
     hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
+    prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
+    test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
     tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \

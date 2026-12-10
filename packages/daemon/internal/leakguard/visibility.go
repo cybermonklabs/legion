@@ -1219,33 +1219,43 @@ func RepoFromURL(url string) string {
 
 // afterHost is what a remote URL holds after github.com, in the three shapes a remote is written
 // in: a URL with a scheme (https://github.com/owner/name), scp syntax (git@github.com:owner/name)
-// and the same two with a user in front. The host is read from the URL's authority alone, and
-// only for one of git's network schemes (gitSchemes). The authority ends at the first "/", "?" or
-// "#" after the scheme, as git's credential code (`strcspn(cp, "/?#")`) and curl end it, and a
-// URL whose authority ends at a "?" or a "#" names no repository path here. scp syntax is read
-// only where its ":" comes before any "/", which is how git tells it from a local path. So a
-// path, a query or a fragment that holds "@github.com", on another host or on this machine, names
-// no host here.
+// and the same two with a user in front, each as SplitRemoteURL cuts it. The host is read from the
+// URL's authority alone, and only for one of git's network schemes (gitSchemes). So a path, a
+// query or a fragment that holds "@github.com", on another host or on this machine, names no host
+// here.
 func afterHost(url string) (string, bool) {
-	if scheme, rest, ok := strings.Cut(url, "://"); ok {
-		end := strings.IndexAny(rest, "/?#")
-		if end < 0 || rest[end] != '/' || !gitSchemes[strings.ToLower(scheme)] {
-			return "", false
-		}
-		authority, path := rest[:end], rest[end+1:]
-		if at := strings.LastIndex(authority, "@"); at >= 0 {
-			authority = authority[at+1:]
-		}
-		return path, isGitHub(authority)
-	}
-	host, path, ok := strings.Cut(url, ":")
-	if !ok || strings.Contains(host, "/") {
+	scheme, host, path, ok := SplitRemoteURL(url)
+	if !ok || (scheme != "" && !gitSchemes[strings.ToLower(scheme)]) {
 		return "", false
+	}
+	return path, isGitHub(host)
+}
+
+// SplitRemoteURL cuts a git remote URL into its scheme, its host and its path, and reports whether
+// url is in either of the two forms git reaches a host with. One is `<scheme>://<authority>/<path>`
+// with a scheme that is not empty: its authority ends at the first "/", "?" or "#" after the
+// scheme, as git's credential code (`strcspn(cp, "/?#")`) and curl end it, and a URL whose
+// authority ends at a "?" or a "#" names no repository path, so it is neither form. The other is
+// scp syntax, `<host>:<path>`, whose ":" comes before any "/", which is how git tells it from a
+// local path; its scheme is empty. The host is the authority less the user before its last "@",
+// and a port stays on it. Each caller holds the scheme to its own rule.
+func SplitRemoteURL(url string) (scheme, host, path string, ok bool) {
+	if before, rest, found := strings.Cut(url, "://"); found {
+		end := strings.IndexAny(rest, "/?#")
+		if before == "" || end < 0 || rest[end] != '/' {
+			return "", "", "", false
+		}
+		scheme, host, path = before, rest[:end], rest[end+1:]
+	} else {
+		host, path, found = strings.Cut(url, ":")
+		if !found || strings.Contains(host, "/") {
+			return "", "", "", false
+		}
 	}
 	if at := strings.LastIndex(host, "@"); at >= 0 {
 		host = host[at+1:]
 	}
-	return path, isGitHub(host)
+	return scheme, host, path, true
 }
 
 // gitSchemes are the schemes of the URLs git reaches a host over the network with (git's

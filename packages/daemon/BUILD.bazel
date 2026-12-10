@@ -507,15 +507,16 @@ exports_files(
 )
 
 # The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/runtime/sandbox,
-# internal/runtime/tmux and internal/stream build with the host go (bazel/go:srcs.bzl): none of
-# them runs a binary Bazel built, so their runs compile none of it.
+# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/leakguard,
+# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the host go
+# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",

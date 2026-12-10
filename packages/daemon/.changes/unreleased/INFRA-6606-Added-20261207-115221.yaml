@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `legion.yaml` takes `prepush_repositories`, the list of repository URLs a push from a
+  Kubernetes pod runs the push step for. A file that names no key, like `prepush_repositories:
+  []`, trusts no repository, so no push runs the step until the deployment lists one, and the
+  loader refuses an entry that is no repository URL at boot and in `legion config check`, naming
+  the key and the entry's index. Every role's Secret holds the list under `prepush-repositories`,
+  one URL a line and empty for none, written at each launch and rewritten by each refresh that
+  finds it stale, and its gh volume projects it read-only into the bundle's root as
+  `prepush-repositories.txt`, which `legion` reads at `/var/run/legion/gh` alone. A pod made before
+  this release projects no list, trusts no repository until its next pod, and is not replaced for
+  it.
+time: 2026-12-07T11:52:21Z
+custom:
+    Issue: INFRA-6606
