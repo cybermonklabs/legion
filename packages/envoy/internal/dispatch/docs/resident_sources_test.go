@@ -93,7 +93,7 @@ func TestAPlainReadReusesASpliceAndASourcesReadRendersItOnce(t *testing.T) {
 	peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Now ", nil) })
 
 	const first, second = "Now Before marked words after.", "Before marked words after."
-	markdown := first + "\n\n" + second
+	markdown := first + "\n\n" + second + "\n"
 	builds := residentReadBuildCounter(t, service)
 	before := builds()
 	renders := countRenders(t)
