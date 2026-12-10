@@ -1,9 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf16"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -88,12 +94,76 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
 	if left.Reason == mergebot.LeftConflict {
-		body += "Run: none (no commit was built)\nFiles: " + left.Test
+		body += "Run: none (no commit was built)\nFiles:\n"
 	} else {
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test: %s", left.Repo, left.Run, left.Test)
+		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}
+	suffix := ""
 	if mode == mergebot.ModeStage {
-		body += "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
+		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
 	}
-	return body, nil
+	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
+	return body + mergeBotTellEvidence(left.Test, room) + suffix, nil
+}
+
+// mergeBotTellEvidence fences the comma-joined paths, labels or work names the
+// staging recorded. Its fence is longer than every retained backtick run.
+// Keep only whole, single-line items, reserving room for the omission count.
+func mergeBotTellEvidence(text string, limit int) string {
+	var content bytes.Buffer
+	units, width, kept, omitted := 0, 3, 0, 0
+	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(text)+1))
+	for item := range strings.SplitSeq(text, ", ") {
+		if omitted > 0 {
+			omitted++
+			continue
+		}
+		start, itemUnits, itemWidth, run := content.Len(), 0, width, 0
+		if kept > 0 {
+			itemUnits++
+		}
+		if units+itemUnits+2*itemWidth+2+markerRoom > limit {
+			omitted++
+			continue
+		}
+		if kept > 0 {
+			content.WriteByte('\n')
+		}
+		for _, r := range item {
+			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+				continue
+			}
+			itemUnits += utf16.RuneLen(r)
+			if r == '`' {
+				run++
+				itemWidth = max(itemWidth, run+1)
+			} else {
+				run = 0
+			}
+			if units+itemUnits+2*itemWidth+2+markerRoom > limit {
+				omitted++
+				break
+			}
+			content.WriteRune(r)
+		}
+		if omitted > 0 {
+			content.Truncate(start)
+			continue
+		}
+		units += itemUnits
+		width = itemWidth
+		kept++
+	}
+	fence := strings.Repeat("`", width)
+	var out strings.Builder
+	out.Grow(content.Len() + 2*width + 2 + markerRoom)
+	out.WriteString(fence)
+	out.WriteByte('\n')
+	out.Write(content.Bytes())
+	out.WriteByte('\n')
+	out.WriteString(fence)
+	if omitted > 0 {
+		fmt.Fprintf(&out, "\n... %d items omitted", omitted)
+	}
+	return out.String()
 }
