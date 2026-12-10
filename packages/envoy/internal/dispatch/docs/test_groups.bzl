@@ -514,7 +514,7 @@ GROUPS = [
         "TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore",
         "TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom",
         "TestALoadNeverWaitsForTheDocumentLock",
-        "TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed",
+        "TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrFromASpool",
         "TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet",
         "TestALoadedDocumentIsTheLoadedStateDecoded",
         "TestALowerRulesDrainLeavesAHigherRulesMark",

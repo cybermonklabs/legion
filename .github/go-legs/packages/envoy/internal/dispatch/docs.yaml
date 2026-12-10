@@ -522,7 +522,7 @@
   - TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore  # 1.4 s
   - TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom  # 1.0 s
   - TestALoadNeverWaitsForTheDocumentLock  # 1.0 s
-  - TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed  # 54.5 s
+  - TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrFromASpool
   - TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet  # 1.4 s
   - TestALoadedDocumentIsTheLoadedStateDecoded  # 23.0 s
   - TestALowerRulesDrainLeavesAHigherRulesMark  # 1.1 s
