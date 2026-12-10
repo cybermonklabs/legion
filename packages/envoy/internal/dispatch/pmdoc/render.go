@@ -31,9 +31,11 @@ import (
 // a list item's paragraph and a list after it whose first line holds list markers alone
 // (firstLineHoldsMarkersAlone), which interrupts no paragraph and would read as its text; writes
 // the line a text's trailing line feed opens in a quote with the quote's markers
-// (writeInlineText), where an empty line would end the quote; and writes no break for a
-// paragraph's final run of hard breaks (childrenAsWritten), since CommonMark has no form for a hard
-// break at the end of a block: a backslash there reads back as text.
+// (writeInlineText), where an empty line would end the quote; and writes no break for the final
+// run of hard breaks of a paragraph or a heading (childrenAsWritten), since CommonMark has no form
+// for a hard break at the end of a block: a backslash there reads back as text, a heading of level
+// 1 or 2 that holds one is written setext, which then reads back as paragraphs, and one of level 3
+// to 6 writes it as a trailing space.
 //
 // Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
@@ -215,8 +217,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them,
-	// but a paragraph's final run of hard breaks, which no markdown ends a block with, is written as
-	// nothing, as the browser editor's writers write it.
+	// but the final run of hard breaks of a paragraph or a heading, which no markdown ends a block
+	// with, is written as nothing, as the browser editor's writers write it.
 	written := asWritten(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
@@ -580,8 +582,10 @@ func typedFence(n *Node, column int) int {
 	return max(3, closingColons(n, column)+1)
 }
 
-// heading writes heading n. An ATX heading is one line, so a heading holding a line break is
-// written setext, its lines as a paragraph's and an underline after them, as the browser editor
+// heading writes heading n as asWritten gives it, without its final run of hard breaks
+// (childrenAsWritten): a heading of hard breaks alone is an empty heading, and each hard break left
+// stands before another inline node. An ATX heading is one line, so a heading holding such a break
+// is written setext, its lines as a paragraph's and an underline after them, as the browser editor
 // writes it. Only levels one and two have that form; past them the break is written as a space, as
 // the browser editor also writes it.
 func (r *renderer) heading(n *Node, prefix string) {
@@ -1160,10 +1164,11 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does. For the same reason a paragraph's final run of hard breaks, those
-// after its last other inline node, is written as nothing, as the browser editor's writers write
-// it (childrenAsWritten): both parsers read back the paragraph's words alone, and a paragraph of
-// hard breaks alone as the empty paragraph it is then written as.
+// as trailing whitespace does. For the same reason the final run of hard breaks of a paragraph or a
+// heading, those after its last other inline node, is written as nothing, as the browser editor's
+// writers write it (childrenAsWritten): both parsers read back the block's words alone, a heading
+// at its level, and a paragraph or a heading of hard breaks alone as the empty one it is then
+// written as.
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a
@@ -1176,7 +1181,7 @@ func asWritten(doc *Node) *Node {
 // writtenTree is node as asWritten writes it but for the U+0000s under it, which nulsWrittenTree
 // writes after every merge is decided (childrenAsWritten); node itself where nothing under it is
 // written otherwise. lineBreaks is whether a paragraph or heading at or under node has its line
-// breaks written (writtenLineBreaks), and a paragraph its final run of hard breaks taken off
+// breaks written (writtenLineBreaks) and its final run of hard breaks taken off
 // (childrenAsWritten): not under a textblock or a code block, and under none of them for
 // StripAnchorMarks, which copies what it gives with lineBreaks false.
 func writtenTree(node *Node, lineBreaks bool) *Node {
@@ -1213,15 +1218,15 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // childrenAsWritten is node's children as asWritten writes them, and whether that is node's own
 // slice. Each child is written (writtenTree), and adjacent text runs whose written marks are equal
 // merge into one that keeps the first's attributes and children. A paragraph or heading's children
-// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite), and a
-// paragraph's then lose their final run of hard breaks, whether or not they held one to rewrite:
-// CommonMark has no form for a hard break at the end of a block, where a backslash reads back as
-// text, so the paragraph is written as its inline nodes before that run, and a paragraph of hard
-// breaks alone as an empty paragraph. Every hard break before the run is written as it is, and a
-// soft break is a space by then. A heading writes its hard breaks itself (heading). Nothing here
-// writes a U+0000, which nulsWrittenTree writes after every one of these decisions is taken, so
-// each is taken on the values as they are: two runs whose links differ only in a U+0000 and a
-// U+FFFD stay two runs.
+// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite), and
+// then lose their final run of hard breaks, whether or not they held one to rewrite: CommonMark has
+// no form for a hard break at the end of a block, where a backslash reads back as text, a heading
+// of level 1 or 2 that holds a break is written setext (heading) and one of level 3 to 6 writes it
+// as a trailing space, so the block is written as its inline nodes before that run, and one of hard
+// breaks alone as an empty one. Every hard break before the run is written as it is, a heading's by
+// heading, and a soft break is a space by then. Nothing here writes a U+0000, which nulsWrittenTree
+// writes after every one of these decisions is taken, so each is taken on the values as they are:
+// two runs whose links differ only in a U+0000 and a U+FFFD stay two runs.
 func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
@@ -1267,7 +1272,7 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	}
 	// Every hard break left here is a line break: holdsLineBreakToWrite names any soft break, which
 	// writtenLineBreaks writes as a space.
-	if textblock && node.Type == "paragraph" {
+	if textblock {
 		end := len(out)
 		for end > 0 && out[end-1].Type == "hardbreak" {
 			end--

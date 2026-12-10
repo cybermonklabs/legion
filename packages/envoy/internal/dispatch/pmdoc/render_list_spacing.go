@@ -300,10 +300,11 @@ func mergesIntoQuote(previous, child *Node) bool {
 
 // continuesTable reports whether block's first line, written on the line after a table's last row,
 // would continue the table rather than open block: a paragraph's text, or the text of a heading
-// written setext (a level-one or level-two heading holding a hard break), which both parsers read
-// as a row; another table's header row, a row too; an ordered list starting past one, which
-// cannot interrupt a paragraph and which Parse refuses there; and a list whose first item holds
-// only an empty paragraph, written as its marker alone, which cannot interrupt a paragraph either.
+// written setext (a level-one or level-two heading holding a hard break before another inline
+// node), which both parsers read as a row; another table's header row, a row too; an ordered list
+// starting past one, which cannot interrupt a paragraph and which Parse refuses there; and a list
+// whose first item holds only an empty paragraph, written as its marker alone, which cannot
+// interrupt a paragraph either.
 // Goldmark reads the table as a paragraph first, so Parse refuses an ordered marker alone there as
 // one more row, and a lone `-` where afterText - a paragraph holding text stands right before the
 // table, in the paragraph goldmark reads - as the setext underline of that text. With no such text

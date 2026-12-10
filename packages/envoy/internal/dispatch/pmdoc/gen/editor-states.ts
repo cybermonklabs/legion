@@ -3,10 +3,11 @@
 // transaction), under a name that says what the edit is.
 //
 // Markdown cannot hold some of the trees these edits leave, so no fixture holds them: a text's
-// trailing line feed, a paragraph's trailing hard break, an item's empty first paragraph before
-// another block, and the spread an edit leaves on a list. Each group below makes one of the shapes
-// whose writing compare-writers.ts lets the head change, in the places that decide how it is
-// written: a quote, a list's first line, the line right after a table.
+// trailing line feed, a paragraph's or a heading's trailing hard break, an item's empty first
+// paragraph before another block, a task's among them, and the spread an edit leaves on a list.
+// Each group below makes one of the shapes whose writing compare-writers.ts lets the head change,
+// a hard break that only whitespace follows among them, in the places that decide how it is
+// written: a quote, a list's first line, the line right after a table, a heading's level.
 //
 // compare-writers.ts reads each seed with the head's headless engine into a Y.Doc, opens the
 // head's live editor over it, makes the edit with `makeEdit` and takes the editor's document JSON
@@ -49,6 +50,8 @@ export type Edit =
       readonly deleteAfter: number;
       readonly empty: boolean;
     }
+  /** Shift+Enter right after `word`, then `text` typed after the break. */
+  | { readonly kind: "break-then-type"; readonly word: string; readonly text: string }
   /** `breaks` hard break nodes put in by a transaction right after `word`, or where it stood where
    *  `empty` deletes it first. */
   | {
@@ -160,6 +163,21 @@ for (const [name, seed] of [
   add(`X deleted (Backspace) from ${name}, in a quote`, quote(seed), deleted(["X"]));
 }
 
+// A task whose words are deleted, before a block: an empty first paragraph in a task, which no
+// Markdown reads back as a task, so each reads back as a plain item, every block inside it.
+for (const [name, seed] of [
+  ["a task before a code block, tight", "- [ ] X\n  ```\n  c\n  ```\n"],
+  ["a task before a code block, spread", "- [ ] X\n\n  ```\n  c\n  ```\n"],
+  ["a checked task before a code block", "- [x] X\n  ```\n  c\n  ```\n"],
+  ["a task before a quote", "- [ ] X\n  > q\n"],
+  ["a task before a table, spread", "- [ ] X\n\n  | a |\n  | - |\n  | b |\n"],
+  ["a task after a task, before a code block", "- [ ] A\n- [ ] X\n  ```\n  c\n  ```\n"],
+  ["a sub-task under words, before a quote", "- P\n  - [ ] X\n    > q\n"],
+  ["a task in a quote, before a code block", "> - [ ] X\n>   ```\n>   c\n>   ```\n"],
+  ["a task before a paragraph", "- [ ] X\n\n  y\n"],
+] as const)
+  add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
+
 // An item whose empty first paragraph a table or a code block follows, and then a list, as read
 // (spread) and made tight, at the top level and in a quote.
 for (const [name, seed] of [
@@ -239,6 +257,19 @@ add(
   breaks("Zed", 1, 1)
 );
 
+// Shift+Enter at the end of Zed and then a space typed: a hard break that only whitespace follows
+// in its paragraph, in a top-level paragraph, a list item and a quote.
+for (const [container, seed] of [
+  ["a top-level paragraph", "Zed\n"],
+  ["a list item's paragraph", "- Zed\n"],
+  ["a quote's paragraph", "> Zed\n"],
+] as const)
+  add(`Zed, Shift+Enter and a space: ${container}`, seed, {
+    kind: "break-then-type",
+    word: "Zed",
+    text: " ",
+  });
+
 // A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
 // paragraph of breaks alone, at the top level and in each container; and alone in an item's first
 // paragraph over another block of the item, which must stay in the item once that paragraph is
@@ -274,6 +305,21 @@ for (const [what, seed] of [
       breaks,
       empty: true,
     });
+
+// A heading that ends in a run of hard breaks: Shift+Enter at the end of Zed, and one or two breaks
+// put in as nodes, after Zed or in a heading of breaks alone, at levels 1 and 2, which a heading
+// holding a break is written setext at, and at level 3, written ATX.
+for (const level of [1, 2, 3]) {
+  const seed = `${"#".repeat(level)} Zed\n`;
+  add(`Shift+Enter at the end of Zed: a level-${level} heading`, seed, breaks("Zed", 1));
+  for (const count of [1, 2])
+    for (const empty of [false, true])
+      add(
+        `${hardBreaks(count)} as nodes ${empty ? "in a heading of breaks alone" : "after Zed"}: a level-${level} heading`,
+        seed,
+        { kind: "insert-breaks", word: "Zed", breaks: count, empty }
+      );
+}
 
 // A line feed typed at a paragraph's end, as one text input: a text that ends in a line feed, in
 // a quote, before another block of the quote and before what follows the quote, and outside one.
@@ -471,6 +517,12 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
         press(view, "Enter", { keyCode: 13, shiftKey: true });
       return;
     }
+    case "break-then-type":
+      placeCaret(wordPosition(view.state.doc, edit.word) + edit.word.length);
+      view.dom.focus();
+      press(view, "Enter", { keyCode: 13, shiftKey: true });
+      typeText(view, edit.text);
+      return;
     case "insert-breaks": {
       // A second Shift+Enter at a paragraph's end splits the paragraph, so the breaks go in by a
       // transaction, as an imported or a collaborator's document can hold them.

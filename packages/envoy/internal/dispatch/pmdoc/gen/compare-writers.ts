@@ -29,18 +29,20 @@
 //                            another block after it;
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
 //                            text ends in a line feed followed only by whitespace;
-//   end-break                a paragraph whose last inline nodes are one or more hard breaks;
+//   end-break                a paragraph or a heading whose last inline nodes are one or more hard
+//                            breaks, or a hard break and a text of whitespace alone;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block.
 // A document's neutralized copy has the shapes taken out everywhere in it, in three passes: first
-// each end break's hard breaks and each quote line's whitespace, line feed included (its text
-// dropped where nothing is left); then each empty first paragraph given the word `neutral`; then
-// each item that holds a block after a container made spread, and its list, so that every writer
-// writes a blank line between its blocks at base and head alike. A document holds the shapes the
-// passes find, each in the tree the passes before it left: a first paragraph of hard breaks alone
-// is an empty first paragraph once they are taken off. A block whose writing differs between base
-// and head is, for each writer:
+// each end break's hard breaks, with the text of whitespace alone a textblock's last break stands
+// before, and each quote line's whitespace, line feed included (its text dropped where nothing is
+// left); then each empty first paragraph given the word `neutral`, a task's among them; then each
+// item that holds a block after a container made spread, and its list, so that every writer writes
+// a blank line between its blocks at base and head alike. A document holds the shapes the passes
+// find, each in the tree the passes before it left: a first paragraph of hard breaks alone is an
+// empty first paragraph once they are taken off. A block whose writing differs between base and
+// head is, for each writer:
 //   <shapes>  when it holds one or more shapes and its neutralized copy is written alike at base
 //             and head: the names of the shapes it holds, joined with "+" in the order above;
 //   other     when it holds none, or its neutralized copy differs too, which is what the
@@ -329,6 +331,7 @@ function holdsBlockAfterContainer(item: DocumentJSON): boolean {
 }
 
 const trailingLineFeed = /\n\s*$/u;
+const whitespaceAlone = /^\s+$/u;
 
 /**
  * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
@@ -337,15 +340,17 @@ const trailingLineFeed = /\n\s*$/u;
  */
 function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
-  // End breaks and quote lines, in one pass: taking either off a paragraph's end can leave the
-  // other there.
+  // End breaks and quote lines, in one pass: taking any of them off a textblock's end can leave
+  // another there. A paragraph's or a heading's last hard breaks are an end break, and so are its
+  // last hard break and a text of whitespace alone after it, which are taken off together: the
+  // head's live editor writes that text as character references.
   let neutral = rewriteTree(doc, (node, quoted) => {
     const textblock = node.type === "paragraph" || node.type === "heading";
     const original = node.content ?? [];
     let content = original;
     for (;;) {
       const last = content.at(-1);
-      if (node.type === "paragraph" && last?.type === "hardbreak") {
+      if (textblock && last?.type === "hardbreak") {
         held.add("end-break");
         content = content.slice(0, -1);
       } else if (
@@ -357,6 +362,14 @@ function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } 
         held.add("quote-line");
         const text = (last.text ?? "").replace(trailingLineFeed, "");
         content = text === "" ? content.slice(0, -1) : [...content.slice(0, -1), { ...last, text }];
+      } else if (
+        textblock &&
+        last?.type === "text" &&
+        whitespaceAlone.test(last.text ?? "") &&
+        content.at(-2)?.type === "hardbreak"
+      ) {
+        held.add("end-break");
+        content = content.slice(0, -2);
       } else break;
     }
     return content === original ? node : withContent(node, content);

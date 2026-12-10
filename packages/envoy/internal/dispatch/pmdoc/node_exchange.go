@@ -51,10 +51,10 @@ import (
 // canonical rendering writes of it (asWritten), which is all ParseExchange reads back. Five
 // distinctions inside such a block do not survive it: a hard break marked isInline, written as a
 // space; a line feed inside a text node, written as a hard break, or as nothing where only white
-// space follows it in its block; a paragraph's final run of hard breaks, written as nothing;
-// adjacent text runs under the same marks, written as one run; and the anchor and record marks,
-// which the rendering does not write (renderedMarkTypes). A tree holding any of them reads back as
-// its projection, which is then written again to the same bytes.
+// space follows it in its block; a paragraph's or a heading's final run of hard breaks, written as
+// nothing; adjacent text runs under the same marks, written as one run; and the anchor and record
+// marks, which the rendering does not write (renderedMarkTypes). A tree holding any of them reads
+// back as its projection, which is then written again to the same bytes.
 //
 // Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
 // HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
