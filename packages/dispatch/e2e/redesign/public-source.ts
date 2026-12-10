@@ -1,16 +1,26 @@
+import type { components } from "@legion/contracts/dispatch-api";
 import type { Page, TestInfo } from "@playwright/test";
 import {
   answerAsk, createAsk, createComment, createIssueArtifact, editArtifact,
-  getIssueResults, listComments, listIssueAsks, recordCheckResult,
+  getIssueResults, listComments, listIssueArtifacts, listIssueAsks, recordCheckResult,
 } from "../api";
+import { seedAddressBounds } from "../fixtures/redesign/address-bound";
+import { seedDocuments } from "../fixtures/redesign/documents";
+import { seedLensChain } from "../fixtures/redesign/lens-chain";
+import { seedLongExchange } from "../fixtures/redesign/long-exchange";
 import { seedMissingEvidence } from "../fixtures/redesign/missing-evidence";
 import { seedOutlinePaging } from "../fixtures/redesign/outline-paging";
-import { seedLongExchange } from "../fixtures/redesign/long-exchange";
 import { seedPerformance } from "../fixtures/redesign/perf-seed";
 import { seedResultPaging } from "../fixtures/redesign/result-paging";
-import { asFixtureAgent, requirement, seedOwner, wordsAtLength } from "../fixtures/redesign/shape";
-import type { ExpectedNode, FixtureName, ScenarioFixture, ScenarioSource } from "./scenario-types";
-
+import {
+  asFixtureAgent, fixtureRequest, requirement, seedOwner, wordsAtLength,
+} from "../fixtures/redesign/shape";
+import { seedTaskGraph } from "../fixtures/redesign/task-graph";
+import { seedVersions } from "../fixtures/redesign/versions";
+import {
+  type ExpectedLens, type ExpectedNode, type FixtureName, PendingCapability,
+  type ScenarioFixture, type ScenarioSource,
+} from "./scenario-types";
 async function ordinary(): Promise<ScenarioFixture> {
   const statement = wordsAtLength(2_000, "Amber statement head", "Amber statement tail.");
   const owner = await seedOwner("TABS", requirement("r-one", statement) + requirement("r-two", "Birch statement has no recorded decision."));
@@ -64,6 +74,221 @@ async function refreshExpected(fixture: ScenarioFixture): Promise<ScenarioFixtur
   };
 }
 
+async function withPlan(fixture: ScenarioFixture): Promise<ScenarioFixture> {
+  const graph = await seedTaskGraph(fixture.key, "TABS", async (issue, reference) => {
+    await fixtureRequest(
+      `/api/v1/issues/${issue}/nodes/${encodeURIComponent(reference)}/state`,
+      { state: "overtaken" }
+    );
+  });
+  const id = (block: string) => `${graph.plan.slug}#b-${block}`;
+  const descendant = {
+    id: `${graph.descendant.slug}#b-t1`,
+    block: "t1",
+    kind: "plan_task",
+    words: "Synthetic descendant with a shared block id.",
+    issue: graph.child.key,
+    needs: [],
+    serves: fixture.statements.slice(0, 1).map((node) => node.id),
+  };
+  return {
+    ...fixture,
+    plan: {
+      artifact: { id: graph.plan.id, slug: graph.plan.slug },
+      tasks: graph.tasks.map((task) => ({
+        id: id(task.id),
+        block: task.id,
+        issue: fixture.key,
+        kind: "plan_task",
+        words: task.words,
+        needs: task.needs.map(id),
+        serves: fixture.statements.slice(0, 1).map((node) => node.id),
+        state: task.id === "t139" || task.id === "t140" ? "overtaken" : "live",
+      })),
+      chain: graph.chain.map((task) => id(task.id)),
+      cycle: graph.cycle.map(id),
+      descendant,
+      overtaken: [id("t139"), id("t140")],
+    },
+  };
+}
+
+async function withLenses(
+  fixture: ScenarioFixture,
+  chain: boolean
+): Promise<ScenarioFixture> {
+  const schema = await fixtureRequest<components["schemas"]["BlockSchemaRead"]>(
+    "/api/v1/schema/blocks"
+  );
+  const kind = schema.lens_kinds?.find((item) => item.id === "pre-mortem");
+  if (kind === undefined) throw new Error("the served catalogue has no pre-mortem kind");
+  const first = fixture.statements[0];
+  const comment = fixture.comments[0];
+  if (first === undefined || comment === undefined) throw new Error("lens fixture has no targets");
+  const targets = [
+    `dispatch://${fixture.key}/spec#b-r-one`,
+    `dispatch://${fixture.key}/comment/${comment.id}`,
+    `dispatch://${fixture.key}/artifact/${fixture.resource.slug}`,
+    `dispatch://${fixture.key}/comment/${fixture.anchored.id}`,
+  ];
+  const records: ExpectedLens[] = [];
+  for (const on of targets) {
+    for (let index = 0; index < 2; index += 1) {
+      const lens = await fixtureRequest<components["schemas"]["LensInvoked"]>(
+        `/api/v1/issues/${fixture.key}/lenses`,
+        {
+          on,
+          kind: kind.id,
+          findings: [`Synthetic finding ${index + 1}.`],
+          ...(index === 0 ? { verdict: "Synthetic examination verdict." } : {}),
+        }
+      );
+      records.push({
+        id: lens.id,
+        reference: lens.address,
+        kind: "lens",
+        words: lens.verdict ?? "No verdict yet",
+        on,
+        kindId: kind.id,
+        kindWords: kind.words,
+        verdict: lens.verdict,
+        author: lens.author?.id,
+        time: lens.created_at,
+        findings: (lens.findings ?? []).map((finding) => ({
+          id: finding.id,
+          kind: "lens_block",
+          words: finding.text,
+          parent: lens.id,
+        })),
+        triggeredBy: [],
+        triggered: [],
+      });
+    }
+  }
+  const lens = records[0];
+  const check = fixture.checks[0];
+  if (lens === undefined || check === undefined) throw new Error("risk fixture has no lens/check");
+  const risks = [];
+  for (const prevented of [true, false]) {
+    const result = await fixtureRequest<components["schemas"]["RiskWritten"]>(
+      `/api/v1/issues/${fixture.key}/risks`,
+      {
+        lens: lens.reference,
+        heading: `Synthetic ${prevented ? "covered" : "uncovered"} risk.`,
+        early_warning: "Amber early warning.",
+        prevention: "Birch prevention.",
+        ...(prevented ? { prevented_by: `dispatch://${fixture.key}/artifact/${check.id}` } : {}),
+      }
+    );
+    risks.push({
+      id: result.id,
+      kind: "risk",
+      words: result.heading,
+      lens: lens.id,
+      warning: result.early_warning,
+      prevention: result.prevention,
+      checks: prevented ? [check.id] : [],
+    });
+  }
+  const constraint = await fixtureRequest<components["schemas"]["ConstraintRead"]>(
+    `/api/v1/issues/${fixture.key}/constraints`,
+    { standard: "Synthetic external standard.", reference: "https://example.com/standard" }
+  );
+  await fixtureRequest(
+    `/api/v1/issues/${fixture.key}/nodes/${encodeURIComponent(targets[0] ?? "")}/pointers`,
+    { kind: "constrained_by", action: "append", to: constraint.address }
+  );
+  const onConstraint = await fixtureRequest<components["schemas"]["LensInvoked"]>(
+    `/api/v1/issues/${fixture.key}/lenses`,
+    { on: constraint.address, kind: kind.id, findings: ["Synthetic constraint finding."] }
+  );
+  records.push({
+    id: onConstraint.id,
+    reference: onConstraint.address,
+    kind: "lens",
+    words: onConstraint.verdict ?? "No verdict yet",
+    on: constraint.address,
+    kindId: kind.id,
+    kindWords: kind.words,
+    verdict: onConstraint.verdict,
+    author: onConstraint.author?.id,
+    time: onConstraint.created_at,
+    findings: (onConstraint.findings ?? []).map((finding) => ({
+      id: finding.id,
+      kind: "lens_block",
+      words: finding.text,
+      parent: onConstraint.id,
+    })),
+    triggeredBy: [],
+    triggered: [],
+  });
+  const constraints = [{
+    id: constraint.id,
+    kind: "constraint",
+    words: constraint.standard ?? "",
+    reference: constraint.address,
+    author: constraint.author?.id,
+    time: constraint.created_at,
+  }];
+  let wholeChain: ExpectedLens[] | undefined;
+  if (chain) {
+    const seeded = await seedLensChain(fixture.key, targets[0] ?? "", kind.id);
+    wholeChain = seeded.lenses.map((item, index) => ({
+      id: item.id,
+      kind: "lens",
+      words: item.verdict ?? "No verdict yet",
+      reference: item.address,
+      on: item.on,
+      kindId: kind.id,
+      kindWords: kind.words,
+      verdict: item.verdict,
+      findings: [],
+      triggeredBy: index === 0 ? [] : [seeded.lenses[index - 1]?.address ?? ""],
+      triggered: index === seeded.lenses.length - 1 ? [] : [seeded.lenses[index + 1]?.address ?? ""],
+    }));
+  }
+  return { ...fixture, lenses: { records, risks, constraints, chain: wholeChain } };
+}
+
+async function withCriteria(fixture: ScenarioFixture): Promise<ScenarioFixture> {
+  const reference = `dispatch://${fixture.key}/spec#b-r-one`;
+  await editArtifact(
+    fixture.spec.id,
+    {
+      ops: [{
+        after: "end",
+        op: "insert",
+        markdown:
+          `\n:::decision{#d-read shaped="${reference}" uncertainty="low" uncertainty_reason="Synthetic reading base."}\n` +
+          "Maple agent decision words.\n" +
+          ":::reading{#rd-one}\n" +
+          "Oak agent reading words.\n" +
+          ":::\n" +
+          ":::\n",
+      }],
+    },
+    asFixtureAgent
+  );
+  const decisionId = `${fixture.spec.slug}#b-d-read`;
+  const readingId = `${fixture.spec.slug}#b-rd-one`;
+  return {
+    ...fixture,
+    decisions: [
+      ...fixture.decisions,
+      { id: decisionId, kind: "decision", words: "Maple agent decision words.", author: "Synthetic writer" },
+    ],
+    readings: [
+      {
+        id: readingId,
+        kind: "reading",
+        words: "Oak agent reading words.",
+        parent: decisionId,
+        author: "Synthetic writer",
+      },
+    ],
+  };
+}
+
 export function publicSource(page: Page, info: TestInfo): ScenarioSource {
   const cache = new Map<FixtureName, Promise<ScenarioFixture>>();
   const source: ScenarioSource = {
@@ -79,6 +304,8 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
       const held = cache.get(name);
       if (held !== undefined) return held;
       const seeded = (async () => {
+        // The public build has no native owner loader. Only a real captured manifest supplies it.
+        if (name === "native") throw new PendingCapability(1);
         if (name === "performance") {
           const perf = await seedPerformance();
           return {
@@ -87,6 +314,38 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
           };
         }
         let fixture = await ordinary();
+        if (name === "plan") fixture = await withPlan(fixture);
+        if (name === "lenses" || name === "chain") {
+          fixture = await withLenses(fixture, name === "chain");
+        }
+        if (name === "criteria") fixture = await withCriteria(fixture);
+        if (name === "documents") {
+          const before = await listIssueArtifacts(fixture.key);
+          await seedDocuments(fixture.key, before.length);
+          const resources = await listIssueArtifacts(fixture.key);
+          fixture = {
+            ...fixture,
+            documents: {
+              total: resources.length,
+              resources: resources.map((resource) => ({
+                id: resource.id,
+                slug: resource.slug,
+                name: resource.name,
+                kind: resource.kind,
+                changedAt: resource.versions?.at(-1)?.created_at ?? resource.created_at,
+                versions: (resource.versions ?? []).map((version) => version.number),
+              })),
+            },
+          };
+        }
+        if (name === "versions") await seedVersions(fixture.resource.id);
+        if (name === "address") {
+          const boundary = await seedAddressBounds(fixture.key);
+          const at = boundary.resources[0];
+          const over = boundary.resources[1];
+          if (at === undefined || over === undefined) throw new Error("missing address boundaries");
+          fixture = { ...fixture, boundary: { at: at.id, over: over.id, long: boundary.longKeyResource.id } };
+        }
         if (name === "paging") {
           const paging = await seedOutlinePaging(fixture.key, "TABS");
           const exchange = await seedLongExchange(fixture.key);

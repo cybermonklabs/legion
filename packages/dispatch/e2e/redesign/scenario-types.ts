@@ -2,7 +2,103 @@ import type { Page } from "@playwright/test";
 
 export type View = "conversation" | "spec" | "verification" | "plan" | "decisions" | "graph" | "documents";
 export const VIEWS: readonly View[] = ["conversation", "spec", "verification", "plan", "decisions", "graph", "documents"];
-export type FixtureName = "ordinary" | "paging" | "results" | "missing" | "decisions" | "performance";
+export type FixtureName =
+  | "ordinary"
+  | "paging"
+  | "results"
+  | "missing"
+  | "decisions"
+  | "performance"
+  | RedesignFixtureName;
+
+export type RedesignFixtureName =
+  | "plan"
+  | "documents"
+  | "versions"
+  | "address"
+  | "lenses"
+  | "chain"
+  | "criteria"
+  | "native";
+
+export interface Readback {
+  path: string;
+  property: readonly string[];
+}
+
+export interface ExpectedTask extends ExpectedNode {
+  issue: string;
+  block: string;
+  needs: readonly string[];
+  serves: readonly string[];
+  size?: string;
+  minutes?: number;
+  start?: string;
+  end?: string;
+}
+
+export interface ExpectedLens extends ExpectedNode {
+  reference: string;
+  on: string;
+  kindId: string;
+  kindWords: string;
+  verdict: string | null;
+  findings: readonly ExpectedNode[];
+  triggeredBy: readonly string[];
+  triggered: readonly string[];
+}
+
+/** Captured product requests describe supplier paths; scenarios do not invent a native API. */
+export interface ProductWrite {
+  method: "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  body: object;
+}
+
+export interface CanonicalFixture {
+  members: readonly (ExpectedNode & { parents: readonly string[] })[];
+  memo: ExpectedNode;
+  callout: ExpectedNode;
+  daemonMessage: ExpectedNode;
+  criteria: readonly ExpectedNode[];
+  readings: readonly ExpectedNode[];
+  childChecks: readonly (ExpectedCheck & { issue: string })[];
+  childTasks: readonly ExpectedTask[];
+  criterionTargets: readonly ExpectedNode[];
+  lensTargets: readonly (ExpectedNode & {
+    issue: string;
+    reference: string;
+    view: View;
+    document?: string;
+  })[];
+  foreignView: { key: string; target: ExpectedNode };
+  nodes: Readback;
+  version: Readback;
+  approval: Readback;
+  criterionWrite: { method: string; path: string; author: string };
+  refuseCriterion: ProductWrite;
+  deleteLensTarget: ProductWrite;
+}
+
+export interface FolderAudit {
+  readyHead: string;
+  mergingHead: string;
+  comparedHead: string;
+  lastPushAt: string;
+  readyAt: string;
+  comparedAt: string;
+  enqueuedAt: string;
+  readyRecord: string;
+  comparisonRecord: string;
+}
+
+export interface FolderUse {
+  parentUsedAt: string;
+  ownerUsedAt: string;
+  parentRecord: string;
+  ownerRecord: string;
+  resources: number;
+}
 
 export interface ExpectedNode {
   id: string;
@@ -41,6 +137,42 @@ export interface ScenarioFixture {
   previewQuestion?: ExpectedAsk;
   produced?: { node: ExpectedNode; a: string; b: string };
   namedCommit?: string;
+  plan?: {
+    artifact: { id: string; slug: string };
+    tasks: readonly ExpectedTask[];
+    chain: readonly string[];
+    cycle: readonly string[];
+    descendant: ExpectedTask;
+    overtaken: readonly string[];
+  };
+  documents?: {
+    resources: readonly {
+      id: string;
+      slug: string;
+      name: string;
+      kind: string;
+      changedAt: string;
+      versions: readonly number[];
+    }[];
+    total: number;
+  };
+  boundary?: { at: string; over: string; long: string };
+  lenses?: {
+    records: readonly ExpectedLens[];
+    risks: readonly (ExpectedNode & {
+      lens: string;
+      warning: string;
+      prevention: string;
+      checks: readonly string[];
+    })[];
+    constraints: readonly (ExpectedNode & { reference: string })[];
+    chain?: readonly ExpectedLens[];
+  };
+  canonical?: CanonicalFixture;
+  folderAudit?: FolderAudit;
+  folderUse?: FolderUse;
+  detailsBaseline?: readonly { label: string; x: number; width: number }[];
+  readings?: readonly ExpectedNode[];
 }
 
 /** A probe names a real product read and the independent ready-path evidence for this build. */

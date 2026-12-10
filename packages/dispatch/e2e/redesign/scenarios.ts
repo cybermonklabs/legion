@@ -1,7 +1,12 @@
 import type { Page } from "@playwright/test";
 import { conversationCases } from "./conversation";
+import { criteriaCases } from "./criteria";
 import { decisionCases } from "./decisions";
+import { documentCases } from "./documents";
 import { frameCases } from "./frame";
+import { graphCases } from "./graph";
+import { lensCases } from "./lenses";
+import { planCases } from "./plan";
 import { readonlyCases } from "./readonly";
 import { renderCases } from "./render";
 import type { CapabilityEvidence, FixtureName, ScenarioFixture, ScenarioSource } from "./scenario-types";
@@ -9,9 +14,14 @@ import { specCases } from "./spec";
 import { verificationCases } from "./verification";
 
 export * from "./conversation";
+export * from "./criteria";
 export * from "./decisions";
+export * from "./documents";
 export * from "./frame";
+export * from "./graph";
+export * from "./lenses";
 export * from "./page";
+export * from "./plan";
 export * from "./readonly";
 export * from "./render";
 export * from "./scenario-types";
@@ -24,11 +34,11 @@ export const scenarioGroups = [
   { code: "SP", title: "Spec shows a statement with its shaping decision @tabs-redesign", cases: specCases },
   { code: "VT", title: "Verification nests requirements checks and results @tabs-redesign", cases: verificationCases },
   { code: "DI", title: "Decisions shows coherent shared decision items @tabs-redesign", cases: decisionCases },
-  { code: "PL", title: "Plan shows recorded work dependencies and timing @tabs-redesign", cases: [] },
-  { code: "GV", title: "Graph shows the whole graph rather than a second Conversation @tabs-redesign", cases: [] },
-  { code: "DV", title: "Documents lists opens edits and groups actual documents @tabs-redesign", cases: [] },
-  { code: "LI", title: "Lenses findings risks and constraints read where they apply @tabs-redesign", cases: [] },
-  { code: "CR", title: "Criteria readings and child checks read where they apply @tabs-redesign", cases: [] },
+  { code: "PL", title: "Plan shows recorded work dependencies and timing @tabs-redesign", cases: planCases },
+  { code: "GV", title: "Graph shows the whole graph rather than a second Conversation @tabs-redesign", cases: graphCases },
+  { code: "DV", title: "Documents lists opens edits and groups actual documents @tabs-redesign", cases: documentCases },
+  { code: "LI", title: "Lenses findings risks and constraints read where they apply @tabs-redesign", cases: lensCases },
+  { code: "CR", title: "Criteria readings and child checks read where they apply @tabs-redesign", cases: criteriaCases },
   { code: "OR", title: "Each outline draws the server's nodes in the server's order in pages @tabs-redesign", cases: [] },
   { code: "OF", title: "Rows open unfolded and the reader moves through them @tabs-redesign", cases: [] },
   { code: "NS", title: "Proposed overtaken and reserved nodes read as what they are @tabs-redesign", cases: [] },

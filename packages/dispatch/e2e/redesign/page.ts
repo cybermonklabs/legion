@@ -1,5 +1,12 @@
-import { expect, type Locator, type Page } from "@playwright/test";
-import { PendingCapability, type ScenarioFixture, type ScenarioSource, type View } from "./scenario-types";
+import { expect, type Locator, type Page, type Request, type Route } from "@playwright/test";
+import {
+  type CanonicalFixture,
+  PendingCapability,
+  type Readback,
+  type ScenarioFixture,
+  type ScenarioSource,
+  type View,
+} from "./scenario-types";
 
 export const root = (page: Page) => page.locator("[data-issue-page]");
 export const rows = (page: Page) => root(page).locator("[data-node-row]");
@@ -114,4 +121,73 @@ export async function expectInboxAsk(page: Page, fixture: ScenarioFixture, askId
   await expect(page.getByRole("main"), "Inbox Answered-by-you view shows the same answered item").toContainText(selected);
   const asks = await page.request.get(`/api/v1/issues/${fixture.key}/asks`);
   expect(asks.ok()).toBe(true);
+}
+
+/** Hold a real request, then forward it without replacing its status, body or headers. */
+export async function holdRequest(
+  page: Page,
+  path: string | RegExp,
+  method = "GET"
+): Promise<{
+  arrived: Promise<Request>;
+  release(): void;
+  dispose(): Promise<void>;
+  requests: Request[];
+}> {
+  const gate = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<Request>();
+  const requests: Request[] = [];
+  const handler = async (route: Route) => {
+    const request = route.request();
+    if (request.method() !== method) {
+      await route.continue();
+      return;
+    }
+    requests.push(request);
+    first.resolve(request);
+    await gate.promise;
+    await route.continue();
+  };
+  await page.route(path, handler);
+  return {
+    arrived: first.promise,
+    release: gate.resolve,
+    requests,
+    async dispose() {
+      gate.resolve();
+      await page.unroute(path, handler);
+    },
+  };
+}
+
+export async function readProperty(
+  source: ScenarioSource,
+  read: Readback
+): Promise<unknown> {
+  let value = await source.request<unknown>("GET", read.path);
+  for (const key of read.property) {
+    if (typeof value !== "object" || value === null || !Reflect.has(value, key)) {
+      throw new Error(`canonical read ${read.path} has no property ${read.property.join(".")}`);
+    }
+    value = Reflect.get(value, key);
+  }
+  return value;
+}
+
+export function canonicalFixture(
+  fixture: ScenarioFixture
+): CanonicalFixture {
+  if (fixture.canonical === undefined) {
+    throw new Error("ready canonical capability requires its real captured fixture manifest");
+  }
+  return fixture.canonical;
+}
+
+export async function onScreen(page: Page, target: Locator): Promise<void> {
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport();
+  const box = await target.boundingBox();
+  expect(box, "focused node has a rendered box").not.toBeNull();
+  if (box === null) throw new Error("focused node has no box");
+  expect(box.y).toBeLessThan(page.viewportSize()?.height ?? 0);
 }
