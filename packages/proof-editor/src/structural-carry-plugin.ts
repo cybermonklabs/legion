@@ -26,6 +26,7 @@ import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import {
   type IdRange,
+  isPromotionRange,
   PROMOTION_META,
   PROMOTION_YIELD_META,
   type PromotionRange,
@@ -39,6 +40,7 @@ import {
   type CarryDelete,
   type CarryDeleteKind,
   type CarryPlan,
+  forEachNewStruct,
   type ItemId,
   type Marks,
   planCarry,
@@ -567,12 +569,6 @@ function addCarryItems(transaction: Y.Transaction, items: readonly DeletedItems[
   else transaction.meta.set(STRUCTURAL_CARRY_META, [...items]);
 }
 
-function isPromotionRange(value: unknown): value is PromotionRange {
-  if (typeof value !== "object" || value === null) return false;
-  const { client, from, to } = value as Record<string, unknown>;
-  return typeof client === "number" && typeof from === "number" && typeof to === "number";
-}
-
 /**
  * Names `range` in `transaction`'s promotion marker: alone, or beside a range another promotion
  * marked in the same open transaction. A marker of `true` already names every clock.
@@ -628,23 +624,17 @@ function targetsOf(transaction: Y.Transaction, wanted: ReadonlySet<string>) {
   const targets = new Map<string, Y.XmlElement>();
   if (wanted.size === 0) return targets;
   const written = new Map<string, Y.Item>();
-  const { afterState, beforeState, doc } = transaction;
-  for (const [client, after] of afterState) {
-    const from = beforeState.get(client) ?? 0;
-    const structs = doc.store.clients.get(client);
-    if (after <= from || structs === undefined) continue;
-    for (let index = Y.findIndexSS(structs, from); index < structs.length; index++) {
-      const struct = structs[index];
-      const blockId = writtenBlockId(struct);
-      if (blockId === undefined || !wanted.has(blockId) || !(struct instanceof Y.Item)) continue;
-      const known = written.get(blockId)?.id;
-      const lower =
-        known === undefined ||
-        struct.id.client < known.client ||
-        (struct.id.client === known.client && struct.id.clock < known.clock);
-      if (lower) written.set(blockId, struct);
-    }
-  }
+  forEachNewStruct(transaction, (struct) => {
+    const blockId = writtenBlockId(struct);
+    if (blockId === undefined || !wanted.has(blockId) || !(struct instanceof Y.Item)) return false;
+    const known = written.get(blockId)?.id;
+    const lower =
+      known === undefined ||
+      struct.id.client < known.client ||
+      (struct.id.client === known.client && struct.id.clock < known.clock);
+    if (lower) written.set(blockId, struct);
+    return false;
+  });
   for (const [blockId, entry] of written) {
     if (entry.parent instanceof Y.XmlElement) targets.set(blockId, entry.parent);
   }
@@ -661,7 +651,7 @@ function targetsOf(transaction: Y.Transaction, wanted: ReadonlySet<string>) {
       visit(child);
     }
   };
-  visit(doc.getXmlFragment("prosemirror"));
+  visit(transaction.doc.getXmlFragment("prosemirror"));
   return targets;
 }
 

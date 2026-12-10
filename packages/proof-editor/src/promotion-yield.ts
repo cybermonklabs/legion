@@ -370,7 +370,8 @@ export function applyYield(ydoc: Y.Doc, deletes: readonly IdRange[]): IdRange[] 
   return deleted;
 }
 
-function isPromotionRange(value: unknown): value is PromotionRange {
+/** Whether `value` is a `PromotionRange`, as a promotion marker may hold one. */
+export function isPromotionRange(value: unknown): value is PromotionRange {
   if (typeof value !== "object" || value === null) return false;
   const { client, from, to } = value as Record<string, unknown>;
   return typeof client === "number" && typeof from === "number" && typeof to === "number";

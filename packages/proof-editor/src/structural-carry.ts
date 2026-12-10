@@ -244,7 +244,7 @@ function touchesTheRecords(
     if (Y.isDeleted(transaction.deleteSet, Y.createID(client, clock))) return true;
   }
   let touched = false;
-  forEachNewStruct(transaction, (struct) => {
+  scanNewStructs(transaction, (struct) => {
     const blockId = writtenBlockId(struct);
     touched =
       blockId !== undefined &&
@@ -259,7 +259,7 @@ function touchesTheRecords(
  * merges a transaction's structs into older ones only after `afterTransaction`, so each client's
  * new structs start exactly at its clock before the transaction.
  */
-function forEachNewStruct(
+export function forEachNewStruct(
   transaction: Y.Transaction,
   visit: (struct: Y.Item | Y.GC) => boolean,
   clients: Iterable<number> = transaction.afterState.keys()
@@ -269,10 +269,25 @@ function forEachNewStruct(
     const structs = transaction.doc.store.clients.get(client);
     if ((transaction.afterState.get(client) ?? 0) <= from || structs === undefined) continue;
     for (let index = Y.findIndexSS(structs, from); index < structs.length; index++) {
-      carryWork.scanned += 1;
       if (visit(structs[index])) return;
     }
   }
+}
+
+/** `forEachNewStruct` as `planCarry` reads: each struct it hands `visit` counts as scanned. */
+function scanNewStructs(
+  transaction: Y.Transaction,
+  visit: (struct: Y.Item | Y.GC) => boolean,
+  clients?: Iterable<number>
+): void {
+  forEachNewStruct(
+    transaction,
+    (struct) => {
+      carryWork.scanned += 1;
+      return visit(struct);
+    },
+    clients
+  );
 }
 
 /** The block id `struct` makes an element's current `blockId`, if it does. */
@@ -531,7 +546,7 @@ class Carry {
   private writes(): readonly Write[] {
     if (this.writeList !== undefined) return this.writeList;
     const writes: Write[] = [];
-    forEachNewStruct(this.transaction, (struct) => {
+    scanNewStructs(this.transaction, (struct) => {
       const blockId = writtenBlockId(struct);
       const element = struct instanceof Y.Item ? struct.parent : null;
       if (blockId !== undefined && struct instanceof Y.Item && element instanceof Y.XmlElement) {
@@ -572,10 +587,8 @@ class Carry {
     const elements = new Map<string, Y.XmlElement>();
     const visit = (type: Y.XmlFragment): void => {
       for (let item = type._start; item !== null; item = item.right) {
-        carryWork.walked += 1;
-        if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
-        const child = item.content.type;
-        if (!(child instanceof Y.XmlElement)) continue;
+        const child = liveElementOf(item);
+        if (child === undefined) continue;
         const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
         if (typeof blockId === "string" && !elements.has(blockId)) elements.set(blockId, child);
         visit(child);
@@ -826,9 +839,7 @@ class Carry {
     const ids = new Set<string>();
     const visit = (type: Y.XmlFragment): void => {
       for (let item = type._start; item !== null; item = item.right) {
-        carryWork.walked += 1;
-        if (!this.visibleBefore(item) || !(item.content instanceof Y.ContentType)) continue;
-        const child = item.content.type;
+        const child = this.typeBefore(item);
         if (!(child instanceof Y.XmlElement)) continue;
         const blockId = this.blockIdBefore(child);
         if (blockId !== undefined) ids.add(blockId);
@@ -846,35 +857,58 @@ class Carry {
    */
   private unitTokens(element: Y.XmlElement): UnitToken[] | undefined {
     const tokens: UnitToken[] = [];
-    for (let child = element._start; child !== null; child = child.right) {
-      carryWork.walked += 1;
-      if (!this.visibleBefore(child) || !(child.content instanceof Y.ContentType)) continue;
-      const type = child.content.type;
-      if (type instanceof Y.XmlText) {
-        this.textBefore(type, (text, client, clock, marks) => {
-          tokens.push({
-            client,
-            clock,
-            key: text,
-            length: text.length,
-            node: { kind: "text", marks, text },
-            own: this.own.has(client),
-          });
+    const read = this.contentBefore(
+      element,
+      (text, client, clock, marks) => {
+        tokens.push({
+          client,
+          clock,
+          key: text,
+          length: text.length,
+          node: { kind: "text", marks, text },
+          own: this.own.has(client),
         });
-      } else if (type instanceof Y.XmlElement) {
-        if (this.blockIdBefore(type) !== undefined) return undefined;
+      },
+      (type, { id }) => {
+        if (this.blockIdBefore(type) !== undefined) return false;
         const node = this.elementBefore(type);
         tokens.push({
-          client: child.id.client,
-          clock: child.id.clock,
+          client: id.client,
+          clock: id.clock,
           key: inlineKey(node.nodeName, node.attributes),
           length: 1,
           node,
-          own: this.own.has(child.id.client),
+          own: this.own.has(id.client),
         });
+        return true;
       }
+    );
+    return read ? tokens : undefined;
+  }
+
+  /**
+   * Hands `text` each character of `element`'s texts as it stood before the transaction, as
+   * `textBefore` reads them, and `inline` each child element visible before it, in order, until
+   * `inline` answers false. Answers whether it read every child.
+   */
+  private contentBefore(
+    element: Y.XmlElement,
+    text: (character: string, client: number, clock: number, marks: Marks) => void,
+    inline: (type: Y.XmlElement, item: Y.Item) => boolean
+  ): boolean {
+    for (let child = element._start; child !== null; child = child.right) {
+      const type = this.typeBefore(child);
+      if (type instanceof Y.XmlText) this.textBefore(type, text);
+      else if (type instanceof Y.XmlElement && !inline(type, child)) return false;
     }
-    return tokens;
+    return true;
+  }
+
+  /** What `item` holds, where it was visible before the transaction; each call walks one item. */
+  private typeBefore(item: Y.Item): Y.AbstractType<unknown> | undefined {
+    carryWork.walked += 1;
+    if (!this.visibleBefore(item) || !(item.content instanceof Y.ContentType)) return undefined;
+    return item.content.type;
   }
 
   /**
@@ -915,16 +949,14 @@ class Carry {
       if (entry !== undefined) attributes[key] = lastValue(entry);
     }
     const children: CarriedNode[] = [];
-    for (let child = element._start; child !== null; child = child.right) {
-      carryWork.walked += 1;
-      if (!this.visibleBefore(child) || !(child.content instanceof Y.ContentType)) continue;
-      const type = child.content.type;
-      if (type instanceof Y.XmlText) {
-        this.textBefore(type, (text, _client, _clock, marks) => appendNode(children, text, marks));
-      } else if (type instanceof Y.XmlElement) {
+    this.contentBefore(
+      element,
+      (text, _client, _clock, marks) => appendNode(children, text, marks),
+      (type) => {
         children.push(this.elementBefore(type));
+        return true;
       }
-    }
+    );
     return { attributes, children, kind: "element", nodeName: element.nodeName };
   }
 
@@ -1039,7 +1071,7 @@ class Carry {
         if (replacer !== undefined) replacers.add(replacer);
       }
     }
-    forEachNewStruct(
+    scanNewStructs(
       this.transaction,
       (struct) => {
         if (!(struct instanceof Y.Item)) return false;
@@ -1177,9 +1209,7 @@ class Carry {
       const places = liveChildIndexes(twin);
       let index = 0;
       for (let child = parent._start; child !== null; child = child.right) {
-        carryWork.walked += 1;
-        if (!this.visibleBefore(child) || !(child.content instanceof Y.ContentType)) continue;
-        const type = child.content.type;
+        const type = this.typeBefore(child);
         if (!(type instanceof Y.XmlElement)) continue;
         const blockId = this.blockIdBefore(type);
         const place = blockId === undefined ? undefined : places.get(blockId);
@@ -1211,9 +1241,7 @@ class Carry {
   /** Whether an element under `element`, as it stood before the transaction, holds a live block id. */
   private holdsLiveBlockId(element: Y.XmlElement): boolean {
     for (let child = element._start; child !== null; child = child.right) {
-      carryWork.walked += 1;
-      if (!this.visibleBefore(child) || !(child.content instanceof Y.ContentType)) continue;
-      const type = child.content.type;
+      const type = this.typeBefore(child);
       if (!(type instanceof Y.XmlElement)) continue;
       const blockId = this.blockIdBefore(type);
       if (blockId !== undefined && this.twin(blockId, type) !== undefined) return true;
@@ -1260,15 +1288,21 @@ function holds(container: Y.XmlElement, element: Y.XmlElement): boolean {
 /** The first live element under `container`, in document order, that holds `blockId`. */
 function liveDescendant(container: Y.XmlElement, blockId: string): Y.XmlElement | undefined {
   for (let item = container._start; item !== null; item = item.right) {
-    carryWork.walked += 1;
-    if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
-    const child = item.content.type;
-    if (!(child instanceof Y.XmlElement)) continue;
+    const child = liveElementOf(item);
+    if (child === undefined) continue;
     if (child.getAttribute(BLOCK_ID_ATTR) === blockId) return child;
     const inner = liveDescendant(child, blockId);
     if (inner !== undefined) return inner;
   }
   return undefined;
+}
+
+/** The element `item` holds while it is live, if it holds one; each call walks one item. */
+function liveElementOf(item: Y.Item): Y.XmlElement | undefined {
+  carryWork.walked += 1;
+  if (item.deleted || !(item.content instanceof Y.ContentType)) return undefined;
+  const type = item.content.type;
+  return type instanceof Y.XmlElement ? type : undefined;
 }
 
 /**

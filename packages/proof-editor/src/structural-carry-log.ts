@@ -20,6 +20,7 @@ import {
   blockIdBefore,
   type CarryPlan,
   type DeletionLog,
+  forEachNewStruct,
   type ItemId,
   isCarryContainer,
   type LoggedCharacter,
@@ -260,7 +261,7 @@ function restores(character: Restored, deleted: Deleted): boolean {
  * each textblock it kept under a list item or row, the characters it deleted and inserted.
  */
 function readLocalTransaction(transaction: Y.Transaction, excluded: readonly DeletedItems[]) {
-  const { afterState, deleteSet, doc } = transaction;
+  const { deleteSet, doc } = transaction;
   const written = new Set<string>();
   const textblocks = new Map<Y.XmlElement, { readonly blockId: string; readonly unit: ItemId }>();
   const keptTextblock = (text: unknown): void => {
@@ -279,19 +280,14 @@ function readLocalTransaction(transaction: Y.Transaction, excluded: readonly Del
       parent = parent._item?.parent;
     }
   };
-  for (const [client, after] of afterState) {
-    const from = transaction.beforeState.get(client) ?? 0;
-    const structs = doc.store.clients.get(client);
-    if (after <= from || structs === undefined) continue;
-    for (let index = Y.findIndexSS(structs, from); index < structs.length; index++) {
-      const struct = structs[index];
-      const blockId = writtenBlockId(struct);
-      if (blockId !== undefined) written.add(blockId);
-      else if (struct instanceof Y.Item && struct.content instanceof Y.ContentString) {
-        if (!struct.deleted) keptTextblock(struct.parent);
-      }
+  forEachNewStruct(transaction, (struct) => {
+    const blockId = writtenBlockId(struct);
+    if (blockId !== undefined) written.add(blockId);
+    else if (struct instanceof Y.Item && struct.content instanceof Y.ContentString) {
+      if (!struct.deleted) keptTextblock(struct.parent);
     }
-  }
+    return false;
+  });
   const elements: string[] = [];
   for (const [client, ranges] of deleteSet.clients) {
     const structs = doc.store.clients.get(client);
