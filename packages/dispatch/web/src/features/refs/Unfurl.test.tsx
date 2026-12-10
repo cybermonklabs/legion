@@ -757,9 +757,9 @@ test("a card for a target with no title shows the reference as written and parse
       expect(parses.count()).toBe(0);
     } finally {
       view.unmount();
-      listAgents.mockRestore();
     }
   } finally {
+    listAgents.mockRestore();
     parses.restore();
   }
 });

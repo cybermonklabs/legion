@@ -35,10 +35,7 @@ import { treeHead } from "./tree-fragment";
  * it.
  */
 let parses = 0;
-/** The shared engine, loaded once for the file. */
 let engine: MarkdownEngine;
-/** A spy on the engine's `parse` for the row that runs: it counts into `parses` and hands the
- *  engine's own `parse` every argument it was called with, and `afterEach` restores it. */
 let countedParse: Mock<MarkdownEngine["parse"]>;
 
 /** One fixture case: the stored text and the readings Go made of it. */
