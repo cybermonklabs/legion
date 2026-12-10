@@ -3,22 +3,46 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "envoyload",
     srcs = [
+        "build.go",
         "capture_scrub.go",
+        "job.go",
         "nats_config.go",
+        "node.go",
+        "process_logs.go",
+        "reads_node.go",
+        "reads_server.go",
+        "results.go",
+        "stage.go",
+        "storage.go",
     ],
-    embedsrcs = ["nats/nats.conf.tmpl"],
+    embedsrcs = [
+        "nats/nats.conf.tmpl",
+        "job.yaml.tmpl",
+    ],
     importpath = "github.com/sjawhar/envoy/loadtest/envoyload",
     visibility = ["//visibility:public"],
-    deps = ["@com_github_nats_io_nats_server_v2//conf"],
+    deps = [
+        "@com_github_google_pprof//profile",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )
 
 go_test(
     name = "envoyload_test",
     srcs = [
+        "build_test.go",
         "capture_scrub_test.go",
         "captured_privacy_test.go",
+        "job_test.go",
         "nats_config_test.go",
+        "node_test.go",
+        "process_logs_test.go",
+        "reads_node_test.go",
+        "reads_server_test.go",
+        "results_test.go",
         "spike_observer_test.go",
+        "storage_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":envoyload"],
@@ -26,7 +50,9 @@ go_test(
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_pprof//profile",
         "@com_github_nats_io_nats_server_v2//conf",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
