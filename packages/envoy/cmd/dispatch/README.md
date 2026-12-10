@@ -444,26 +444,28 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
 Dispatch serves a read-only token on the reads of its read class and on no other route.
-Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
+Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, a search's own record (Search, below), and the results read's owed comparisons, or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
 A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
 Every other read, each `/api/v2` read but `GET /api/v2/me` among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present: no `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
-`GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
-It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
-What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
-So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit that no stored head and no writer's claim or settle covers, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`).
-It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
-A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing: it answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
-A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves: its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
-Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend; GitHub gives an installation at least 5,000 REST requests an hour (its `X-RateLimit-Limit`, which Dispatch does not read).
-A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with one uncovered result commit whose pull request's title names it (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes two, the pulls read and the default-branch read, so a poll every 10 seconds spends 720 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` are reads: a read-only caller and a writer answer from the same stored comparison rows and owe the same missing or stale answers.
+Neither request stores a pull request head, a branch answer or a comparison event.
+After building its answer, each writes its owed reads in one insert-or-update of `comparison_reads_owed`, shared across callers and processes.
+A missing answer is `unknown` with `read_failed`, or a merged pull request's incomplete stored row; a stale answer remains usable while its refresh is owed.
+The delivery reconcile reads those answers in the background and wakes the owing issues (Background loops, below).
+There is no request-local GitHub overlay, process-local commit claim, default-branch cache or unseen-branch hold.
+Only a check CI proves can still read GitHub on the request path: the selected heads' check runs, one page of 100 and another while the page is full, with installation lookup and token mint as needed.
+Those calls can fill the GitHub client's installation and token caches and record a shared rate limit.
+A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing and owes nothing; it refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
+A present read naming `?at=` owes no comparison read and makes only the check-run reads its CI checks need.
+Polling an issue with no CI-proven check therefore makes no request to GitHub, even when comparison answers are missing.
+Polling one with CI-proven checks still spends the check-run calls, while repeated misses for one comparison answer share one owed row.
 When GitHub answers a request as rate-limited, the client records the limit until `Retry-After`, else `X-RateLimit-Reset` where no request is left, else a minute, and at most an hour (`githubapp.Client.request`), and until then it sends no request on that installation's token for any caller in any process (`githubapp.Client.send`; the App's own installation lookups and token mints are not held).
-While it holds, a writer's read-through finds the repository unreadable, an answer the process then keeps for five minutes, or, where the process's answer for the repository is fresh, is refused after its claim, which then holds the commit off for five minutes (`delivery.CommitPullReadStaleAfter`); a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
-No cap bounds a read-only caller's reads.
+While a limit holds, stored comparison answers still answer, a check CI proves can read `unread` (`github_unreadable`), and the background read leaves an unanswered owe queued for a later pass.
+No cap bounds a caller's check-run reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
 - A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, which answers `401 TOKEN_REVOKED` from the next request.
@@ -3096,7 +3098,17 @@ A process that finds it held tries again
   Beside the head pass it deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`), since the intake records them whether or not delivery is configured.
   Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
-  Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh, the prune and the close step, if enabled, run.
+  The next step reads at most 100 rows of `comparison_reads_owed`, default branches first, then the rows with the fewest failed reads and the oldest owes (`readOwedComparisonReads`).
+  It also runs without delivery settings, under the same lease, and its GitHub calls count as `delivery_reconcile`.
+  The request path stores each owing issue's observation, missing or stale, with missing winning over stale for the same key.
+  GitHub is read outside a transaction; scalar answers and commit-pulls' answered markers are then stored in the transaction that settles the queue row and appends `issue.github_read_landed`.
+  Pull-request head writes retain their own transactions.
+  Settlement locks the row's current issue keys and their owners before storing an answer.
+  An issue that saw a missing answer wakes when an answer stands stored; one that saw a stale answer wakes only if the answer changed.
+  A row owed again during its read keeps its newer revision, with the keys just woken marked stale, so an equal answer on the next pass sends no duplicate wake.
+  A failed read stays queued and increments `reads`; a refusal deleted without an answer wakes nobody.
+  Each pass logs `dispatch delivery: owed comparison reads` with `read`, `landed`, `failed` and `left`.
+  All later steps need delivery settings and the deploy repository's permission check.
   After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
 
 - The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no row of `pull_request_deploys`, of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
@@ -5069,7 +5081,7 @@ A merged row takes both from its `pull_request` envelope or GitHub's answer.
 A write without merge fields keeps their stored values (`delivery.UpsertPullRequestHead`).
 An open row stores neither, because GitHub's open-pull-request `merge_commit_sha` is a test merge.
 Stored merges sort by `merged_at`, newest first, then number (`delivery.Attributor.MergeOfIssue`, `MergeIn`, `delivery.LandingOf`).
-The results reader fills missing times before choosing a merge.
+The results reader owes missing merge times to the delivery reconcile and answers from the stored rows.
 If a needed time remains unknown, the merged set stays unordered.
 `event_at` records an attribution update, not a merge time.
 `delivery.AttributionRuleVersion` is 12, so reconciliation offers each stored merged row once more.
@@ -5079,7 +5091,7 @@ Rule 12 makes a cited GitHub issue whose linking issue resolves to another repos
 Each pass offers at most `delivery.RejudgedHeadsPerPass` rows, whose refresh reads both columns from GitHub.
 `pull_request_heads_merged_head_ref` indexes `(lower(repo), head_ref)` for merged rows.
 It finds merged pull requests whose head was an integration branch, so the reader can follow its recorded landing.
-`commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)` (`delivery.Branches.CommitHolds`).
+`commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)` (`delivery.CommitHolds`, `ReadStoredCommitHolds`).
 Commits cannot change, so both yes and no persist.
 A failed read is never stored.
 `deploys` records each program's build and deploy time.
@@ -5362,11 +5374,11 @@ a recorded result is compared with those heads in every deployment, and behind t
 A failed head pass is logged, and named in `delivery_settings.last_error` beside the other steps' failures when the pass reached them.
 The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every open or merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below).
 A pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis, or at the head of an issue the pull request no longer names, for good.
-The row is written outside the reconcile by the `pull_request` envelope, and by the read-through made for a commit that heads no pull request Dispatch knows (`delivery.Attributor.ReadThroughCommitPulls`):
-a recorded result makes one, and so does the read of an issue's results, which spends at most one such read per repository and commit every `delivery.CommitPullReadStaleAfter` (`GET /api/v1/issues/{key}/results`, Routes below).
+Outside the reconcile, the `pull_request` envelope and the read-through after recording a result write the row (`delivery.Attributor.ReadThroughCommitPulls`).
+A results read never reads those pull requests itself: it owes a missing or stale lookup to the reconcile (`GET /api/v1/issues/{key}/results`, Routes below).
 `pull_request_heads_issue_head` answers the heads one issue's checks are compared with, `pull_request_heads_open_stale` the reconcile's open rows, `pull_request_heads_merged_unread` and `pull_request_heads_merged_rule` its merged rows
 — the first partial on `state = 'merged' and checked_at is null` (`20261128191029_pull_request_heads_merged_unread_any_issue`), the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
-— and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it reads GitHub:
+— and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it owes a lookup:
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above; its census answers `0`.
 
@@ -5382,7 +5394,7 @@ A build from before `20261107234701`'s release still serves on the schema that d
 A new table, as above; its census answers `0`.
 
 Migration `20261107234701_branch_commits` creates `branch_commits`, what Dispatch's GitHub App answered about one commit of one branch of one repository: whether that branch carries it.
-A result for an `after_merge` check stands at a commit on the branch the check's issue's pull request merged into or on the repository's default branch, and one for a `default_branch` check only at a commit on the repository's default branch, so the question the results read asks names a branch and the answer is kept under one; the answer is read when the results are read, never written by a push, so this cache keeps those reads off GitHub.
+A result for an `after_merge` check can stand on the work's merged branch or the default branch, and a `default_branch` result only on the default branch; the results read uses the stored answer for each branch and owes a missing or stale answer to the delivery reconcile.
 Its primary key is `(repo, branch, sha)` — the repository, the branch as GitHub names it, and the 40-hex commit — with `on_branch`, GitHub's answer, and `checked_at`, when it was read.
 A yes is kept for good, since a rewrite of a branch does not undo that the work reached it, and a no is re-read after five minutes, on every branch alike, since a commit merges later.
 Recording a merged pull request writes one row of its own: the merge commit is on its base branch, which GitHub's merge proves and nothing can prove later (`delivery.UpsertPullRequestHead`): in a repository that deletes a branch when its pull request merges and merges by squash, no later compare read can show that commit on the base, and the default branch holds a squash of it instead.
@@ -5391,6 +5403,26 @@ It is a new table and not a `branch` column on `default_branch_commits`, whose p
 So the release that added this table wrote nothing to `default_branch_commits` and left it as it was.
 The table starts empty, with no backfill: a `default_branch_commits` row named no branch, and the default branch it was asked about may since have been renamed, so no backfill could be faithful and every answer is earned again with one GitHub read.
 A new table, as above; its census answers `0`.
+
+Migration `20261205172053_comparison_reads_owed` creates the results read's one queue of missing or stale GitHub comparison answers.
+Its primary key is `(kind, repo, ref, sha, number)`; `kind` selects a commit's pull requests, a repository's default branch, a commit's place on a branch, a commit's hold of a merge, or a merged pull request.
+`issue_keys` holds at most 1,000 owing issues, and `missing_issue_keys` the subset whose reads found no answer; the others found a stale answer.
+An upsert adds keys within that bound, keeps missing over stale, and advances `revision`, while retaining `owed_at` and failed `reads`.
+The delivery reconcile settles only its selected revision; a newer revision remains, with the issues it woke marked stale.
+`comparison_reads_owed_order` indexes `(reads, owed_at)`.
+
+Migration `20261205172054_repository_default_branches` stores each repository's default branch, its `readable` flag and `read_at`, keyed by its canonical lowercased name.
+A refusal preserves the previous branch name and sets `readable` false.
+The answer is fresh for five minutes; a stale row still answers and owes a refresh.
+
+Migration `20261205172055_branch_compare_refusals` stores a branch's refused compare read, keyed by `(repo, branch)` with `refused_at`.
+Repository names are canonical and lowercased; branch names remain case-sensitive.
+A refusal is fresh for five minutes and answers only a commit with no stored branch answer.
+An answered compare deletes the refusal; the repository's stored default branch gets no refusal row.
+
+All three migrations create new tables that the previous release neither reads nor writes, so their censuses answer `0` and the releases can roll together.
+The boot's rename pass writes each table's `repo`, retaining its other fields and deleting collisions as described below.
+Rolling back past these migrations is an image rollback alone; the tables and their version rows remain.
 
 Migrations `20261105093500_user_threads_dismissed_at` through `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal:
 a thread stays in a person's Inbox, read or not, until they dismiss it.
@@ -5458,7 +5490,7 @@ One GitHub repository under two names was two repositories to Dispatch:
 The pair lives on this row because this row is where Dispatch already held the old name, the operator set it through the settings route of the release that added it, under the authority that set a mapping, and Dispatch asks GitHub nothing:
 a name a repository was renamed away from cannot be read at all, so a rename is declared, never discovered.
 The canonical name of a repository is the new name of its pair, else the name itself, compared case-insensitively (`refs.Renames.Canonical`, and `refs.CanonicalRepoSQL` inside a statement), over the pairs the server reads once at boot (below), and these sites read it:
-both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results route asks GitHub about (`checkIssueRepository`) and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.RefreshPullRequestHead`, `Attributor.ReadCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
+both sides of the attribution's hold (`attributionHeld`) and its link sources, which compare a URL under both names of a pair (`attributionCandidates`); the repository the results read compares in and owes reads of, and the record route asks GitHub about (`checkIssueRepository`), and a result's linked repository (`commitRepositoryOf`, `linkedPullRequestTerms`); the key every writer of a `pull_request_heads` row uses (`Attributor.RefreshPullRequestHead`, `Attributor.ReadCommitPulls` under `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead`), which re-keys a row stored under an old name and drops that row (`upsertHeadUnderCanonicalName`); the issue reference read, which finds a link under either name (`GET /api/v1/issues/resolve`, `resolveIssueRef`); and the CI reconcile, which reads every repository it covers under the name it has now, so no pass asks GitHub about a name it cannot read (`cireconcile`, `Reconciler.covered`).
 A column check refuses a repository renamed to itself, and the route that wrote the pairs refused a pair whose target was itself renamed and a rename of a repository another mapping already pointed at, so the canonical name is one step away and no cycle exists.
 The listener holds the other half of a rename:
 `ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, so the operator configures there each pair the rows hold (`packages/envoy/deploy/README.md`, "Listener configuration").
@@ -5487,8 +5519,8 @@ It gives that one value, which nothing changes after the read (`refs.Renames`), 
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
 Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-three lines of fields in this order, each line in one transaction:
-`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
+It writes twenty-seven lines of fields in this order, each line in one transaction:
+`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `comparison_reads_owed.repo`, `repository_default_branches.repo`, `branch_compare_refusals.repo`, `deploys.repo` and `.generation`, `pull_request_deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
 A name matches when its lower case is the pair's old name.
 A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
@@ -5518,13 +5550,12 @@ an issue's own repository and its external link URLs on a create and a patch, a 
 The attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile still read the pairs (`refs.Renames`, `refs.CanonicalRepoSQL`).
 So a row that a failed pass left on an old name still attaches its pull requests.
 
-Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
+Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it owes a commit-pulls lookup:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
-A `before_merge` result whose commit heads no row attributed to the check's own issue is read through GitHub, which is how a result recorded before its pull request opened comes to stand at that head, and that read can repair nothing for a commit Dispatch already holds an open or merged pull request for:
-the pull request's own events keep such a row current, the reconcile reads it whenever a write leaves it unread, and offers it once per rule version, so asking GitHub again from a read teaches nothing.
-So the read asks this first, and a child's result on its parent's tab
-— whose commit heads the child's own pull request, attributed to the child
-— costs no GitHub call at all (`api/results_comparison.go`, `comparisonReader.readThroughHead`).
+A `before_merge` result whose commit heads no stored pull request can owe a lookup that the delivery reconcile reads through GitHub (`delivery.Attributor.ReadThroughCommitPulls`).
+This lets a result recorded before its pull request opened come to stand at that head.
+A stored head needs no such lookup: its events keep it current, and the reconcile reads it when a write leaves it unread or an older rule judged it.
+So a child's result on its parent's tab whose commit heads the child's own pull request owes no lookup (`comparisonReader.owePulls`, `headStoredAt`).
 A closed-unmerged row counts for nothing there:
 it is a basis for no result, no pass of Dispatch's reads it again, and a pull request closed at a commit does not stop another being opened from the same head, so counting one would leave every result at that commit standing at no basis for good.
 The key is `lower(repo)` because that read compares the repository without case, as every other comparison of a repository does (`refs.CanonicalRepoSQL`):
@@ -9901,7 +9932,7 @@ Each item below names a path with its method and identity, then its purpose.
     With none open, only the final head of the pull request that merged last is required.
     Merged heads remain comparison bases while open heads exist, but are not required.
     Merge time and then pull-request number determine the last merge.
-    The read fills missing merge times through GitHub once per pull request.
+    The read owes missing merge times to the delivery reconcile and makes no GitHub request for them.
     If needed merge times remain unknown, the merged set is unordered and the check reads unknown.
 
     A pull request that the issue's external links name (`https://github.com/<owner>/<repo>/pull/<n>`) in a repository the issue does not resolve to counts as one attributed to it, since the attribution holds an issue to its own repository and can never give it that pull request (`delivery.Attributor.HeadsAttributedTo`, `linkedPullRequestTerms`); its basis names that repository in `repo`.
@@ -9941,7 +9972,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A check compared with nothing explains why in `compared_nothing`.
     `no_pull_request_or_branch` means the issue names no compared pull request or branch.
     `repository_unreadable` means the App cannot read the repository, and no branch with usable stored answers is known.
-    `read_failed` means a read of Dispatch's own did not answer.
+    `read_failed` means a stored comparison answer is missing or a read of Dispatch's own did not answer.
     `not_merged` means an `after_merge` check's issue has no own or linked merge.
 
   - `commit_stands` is `{answer: "at_basis", basis}` at a compared commit.
@@ -9960,7 +9991,7 @@ Each item below names a path with its method and identity, then its purpose.
     No repository read is needed to reject a known absent merge or an `after_merge` check with no merge anywhere.
     An earlier branch of an `after_merge` check is the one exception, and only where GitHub refused the read of it
     — a 403 or a 404, which a base branch GitHub no longer holds answers with: that says the branch does not carry the commit, and the default branch decides.
-    Every other failure of that read, a rate limit, a 5xx, a timeout or a request whose caller went away, leaves the answer `unknown` wherever no branch carries the commit, and never `other_commit`.
+    A rate limit, a 5xx or a timeout leaves the previous stored answer usable; where none exists, the result remains `unknown`, never a fabricated `other_commit`, while the failed background read stays owed.
     An issue that resolves to no repository is never unknown, since Dispatch holds every head such an issue will ever have, so a commit none of them names is another commit;
     the one exception is a `before_merge` result whose `check_results.commit_repo` names a linked repository, which that repository decides, as the next sentence says.
     A result whose commit is taken to be of a repository the issue links a pull request in (`check_results.commit_repo`) is decided by that repository:
@@ -10005,20 +10036,25 @@ Each item below names a path with its method and identity, then its purpose.
     It is left out everywhere else, where those clients print "unknown": a commit Dispatch cannot place, a retracted result at its basis under the check's words now, and every result of a read that names `?at=`.
     It is derived from those fields alone, with no read of its own, and it is removed once no client older than pi-envoy 17.1.0 is in use.
 
-  Where the App can read that repository, a `before_merge` result whose commit heads no such pull request is read through GitHub itself before the answer is given, which is what makes a result recorded before its own pull request opened stand at that head once the pull request opens at its commit:
+  A `before_merge` result whose commit heads no stored pull request owes a commit-pulls lookup where the stored repository answer permits it.
+  It answers `unknown` with `read_failed` until an answered lookup is stored.
+  This repairs a result recorded before its pull request opened even when no event told Dispatch of that pull request.
 
-  - One `GET /repos/{owner}/{repo}/commits/{sha}/pulls`, and every head GitHub names is written (`delivery.Attributor.ReadThroughCommitPulls`).
-    It asks the repository the result's `check_results.commit_repo` names where it names one, and the repository the issue resolves to otherwise: asked of the issue's own repository, a commit only a linked repository holds names no pull request on any read, and a linked pull request whose head reaches it after the record would never be learned.
+  - The delivery reconcile makes `GET /repos/{owner}/{repo}/commits/{sha}/pulls` and stores the returned heads (`delivery.Attributor.ReadThroughCommitPulls`).
+    It uses `check_results.commit_repo` for a linked result, and the issue's resolved repository otherwise.
 
-  - Without that read it would stand at no basis for ever:
-    the read-through the record itself makes runs once, while no pull request carries the commit, and a `pull_request` event Dispatch never received (a webhook GitHub did not deliver, or one sent before the intake's durable existed) writes no head.
+  - A stored open or merged head at the commit, whatever its issue, needs no lookup.
+    An answered empty lookup stands for `delivery.CommitPullReadStaleAfter` (five minutes).
+    An answered lookup that names pull requests whose heads are elsewhere stands for `delivery.CommitPullSettledFor` (one hour).
+    `commit_pull_reads` shares those answers across processes.
 
-  - One repository and commit costs at most one such read every `delivery.CommitPullReadStaleAfter` (five minutes), however often the Verification tab refetches.
+  - Default branches, branch membership, merge containment and incomplete merged rows are also answered from their stored rows.
+    A stale answer remains usable while a read is owed; a stored unreadable repository owes no other comparison read.
+    Owes are folded into one queue row per answer, written once after the response body is built, and drained within the pass's bound (Background loops, above).
 
-  - Eligibility for that read is the repository and commit's, never one result's:
-    it is skipped only where GitHub's answer cannot change the result
-    — Dispatch already holds an open or merged pull request whose head is that commit, whatever issue it is attributed to, since its own passes keep reading that row;
-    or a read has already been told of a pull request whose head is another commit, which answers about this commit for now and holds the pair off for `delivery.CommitPullSettledFor` (one hour, `delivery.CommitPullReads`), after which it is read through again, since a pull request opened later can have its head at that commit.
+  - After storing an answer, the reconcile appends `issue.github_read_landed` for the issues that need a refresh.
+    The web app refetches results on that event.
+    Neither caller's results request stores the comparison answer or appends this event.
 
   A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
   No role records its result (POST below refuses one), and nothing is stored for it: Each read checks every open head.
