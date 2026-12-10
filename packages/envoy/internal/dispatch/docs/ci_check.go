@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -70,7 +71,7 @@ func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 // `ci_check`, `ci_repo`, run, negative control and marks trimmed, and a blank `when` given the
 // default. It is the one place the rules' reading is made, so they hold for any check block,
 // whoever built it.
-func CheckAttributesOfBlock(check model.CheckBlock) CheckAttributes {
+func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	when := check.When
 	if when == "" {
 		when = CheckWhenBeforeMerge
@@ -216,8 +217,8 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // rules through CheckAttributesOf, settlement and the results routes, which serve the block, and
 // the carry of an approval, which reads its id and whether it holds a mark (checkBlockMarked). The
 // rules read it through CheckAttributesOfBlock.
-func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
-	var check model.CheckBlock
+func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
+	var check displaymodel.CheckBlock
 	check.BlockID = node.ID()
 	view := pmdoc.CheckOf(node)
 	check.CICheck, _ = view.CICheck()

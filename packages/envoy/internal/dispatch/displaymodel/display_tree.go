@@ -1,4 +1,6 @@
-package model
+// Package displaymodel holds DisplayTree, the deploy shapes a check's pass reads, and each read
+// shape of Dispatch that carries one of them, directly or through another shape of this package.
+package displaymodel
 
 import "encoding/json"
 

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1183,7 +1184,7 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 				t.Fatalf("the request line names no %s: %s", row.caller, line)
 			}
 			if row.first {
-				page := decodeBody[model.MyRepliesResponse](t, response)
+				page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 				if len(page.Rows) != myRepliesDismissedPage || page.NextCursor == "" {
 					t.Fatalf("the first Dismissed page answered %d rows and next_cursor %q, want %d rows and a cursor",
 						len(page.Rows), page.NextCursor, myRepliesDismissedPage)
@@ -1237,7 +1238,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	})
 	t.Run("an empty Inbox's threads", func(t *testing.T) {
 		response, line := read(t, repliesRoute, "?state=inbox")
-		if page := decodeBody[model.MyRepliesResponse](t, response); len(page.Rows) != 0 {
+		if page := decodeBody[displaymodel.MyRepliesResponse](t, response); len(page.Rows) != 0 {
 			t.Fatalf("GET %s?state=inbox answered %d threads on a server nobody wrote on", repliesRoute, len(page.Rows))
 		}
 		requireInboxFields(t, line, "inbox_gated=0", "inbox_quoted=0")
@@ -1292,7 +1293,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	})
 	t.Run("three threads", func(t *testing.T) {
 		response, line := read(t, repliesRoute, "?state=inbox")
-		page := decodeBody[model.MyRepliesResponse](t, response)
+		page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 		if len(page.Rows) != len(threads) {
 			t.Fatalf("GET %s?state=inbox answered %d threads, want %d", repliesRoute, len(page.Rows), len(threads))
 		}
