@@ -10,4 +10,4 @@ body: |-
   preserves their other fields, including `ask.waits_on_person`.
 time: 2026-12-10T18:15:00Z
 custom:
-    Issue: plan-task-metadata
+    Issue: pr8725
