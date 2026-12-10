@@ -32,6 +32,10 @@ type fillLoop struct {
 	// the table that row lives in, which the line that says so names.
 	gone  error
 	table string
+	// stopped, where set, is the sentinel of a pass that stopped short of done on purpose - the
+	// meaning codes fill at a set an operator paused - which is no failure: the loop writes no
+	// failure line for it, waits retry and tries again, as after a try that found the lease held.
+	stopped error
 	// The loop's own lines: a pass that failed, a read of done that failed, and the progress row
 	// gone (progressRowGone).
 	failedLine, doneFailedLine, goneLine string
@@ -93,6 +97,9 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 				if gone = fill.progressRowGone(err); gone {
 					return
 				}
+				if fill.stopped != nil && errors.Is(err, fill.stopped) {
+					return
+				}
 				slog.Error(fill.failedLine, "error", err, "rows", rows)
 				return
 			}
@@ -101,7 +108,7 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 		if finished || gone || ctx.Err() != nil {
 			return
 		}
-		// The try was skipped or it failed.
+		// The try was skipped, it stopped short of done on purpose, or it failed.
 		if fill.waitThenDone(ctx, c) {
 			return
 		}

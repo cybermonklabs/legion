@@ -1,0 +1,38 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+)
+
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_MEANING_FILL_DUTY": func(t *testing.T) {
+		// A number above 0 and at most 1, whitespace at either end ignored; unset or empty, the
+		// default. Any other value refuses the boot, naming the variable and the value.
+		for value, want := range map[string]float64{"": api.DefaultMeaningCodesPacing.Duty, " ": api.DefaultMeaningCodesPacing.Duty,
+			"0.5": 0.5, " 1 ": 1, "0.01": 0.01} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_DUTY": value}); boot.MeaningCodesFillPacing.Duty != want {
+				t.Errorf("DISPATCH_MEANING_FILL_DUTY=%q: Duty = %v, want %v", value, boot.MeaningCodesFillPacing.Duty, want)
+			}
+		}
+		for _, value := range []string{"0", "-0.1", "1.5", "NaN", "a quarter", "25%"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_FILL_DUTY": value},
+				`DISPATCH_MEANING_FILL_DUTY="`+value+`" (expected a number above 0 and at most 1`)
+		}
+	},
+	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+		// A positive whole number of bytes, whitespace at either end ignored; unset or empty, the
+		// default. Any other value refuses the boot, naming the variable and the value.
+		for value, want := range map[string]int64{"": api.DefaultMeaningCodesPacing.WALBytesPerSecond,
+			" ": api.DefaultMeaningCodesPacing.WALBytesPerSecond, "1048576": 1048576, " 1 ": 1} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": value}); boot.MeaningCodesFillPacing.WALBytesPerSecond != want {
+				t.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q: WALBytesPerSecond = %v, want %v", value, boot.MeaningCodesFillPacing.WALBytesPerSecond, want)
+			}
+		}
+		for _, value := range []string{"0", "-1", "2MiB", "1.5", "9223372036854775808"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": value},
+				`DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="`+value+`" (expected a positive whole number of bytes`)
+		}
+	},
+})

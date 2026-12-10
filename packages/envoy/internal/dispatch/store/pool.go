@@ -544,7 +544,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // after a pass whose safe horizon held an event back), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
 // intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
-// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
+// embeddings project_key fill (api.RunEmbeddingProjectKeyFill) followed on its caller by the
+// meaning codes fill (api.RunMeaningCodesFill, lease meaning-codes-fill), the search items fill
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
 // merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and

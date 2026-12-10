@@ -114,6 +114,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MeaningCodesFillPacing, err = meaningCodesFillPacing(env); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 
@@ -249,6 +252,30 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
 	}
 	return value, nil
+}
+
+// meaningCodesFillPacing reads DISPATCH_MEANING_FILL_DUTY, a number above 0 and at most 1, and
+// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, a positive whole number of bytes, each with
+// whitespace at either end ignored and api.DefaultMeaningCodesPacing's value where unset or empty.
+// Any other value refuses the boot, naming the variable: a duty of 0 would never fill, and one
+// above 1 would ask for a negative sleep.
+func meaningCodesFillPacing(env settingValues) (api.MeaningCodesPacing, error) {
+	pacing := api.DefaultMeaningCodesPacing
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
+		duty, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(duty > 0 && duty <= 1) {
+			return api.MeaningCodesPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number above 0 and at most 1, such as 0.25)", raw)
+		}
+		pacing.Duty = duty
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
+		rate, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || rate <= 0 {
+			return api.MeaningCodesPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
+		}
+		pacing.WALBytesPerSecond = rate
+	}
+	return pacing, nil
 }
 
 // roleHolderWindows are the session windows Dispatch judges a role route's holder by, read

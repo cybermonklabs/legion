@@ -192,10 +192,12 @@ func (startup *startupState) reserveLeases() {
 	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
 	// here so that this process's count is the same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
-	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
-	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
-	// reserves a caller of its own here as the loops do.
-	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
+	// The embeddings fills: the project_key fill (api.RunEmbeddingProjectKeyFill), then the
+	// meaning codes fill (api.RunMeaningCodesFill). Each is leased like any loop and holds its
+	// connection for the whole of a pass of hours, and they run one after the other on one
+	// goroutine (startStoreLoops), never at once, so they share one caller here and the pool's
+	// size stays what it was.
+	leases.embeddingFills = reserve("embeddings fills")
 	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
 	// it holds its connection for the whole of its one pass over every searchable item and gives
 	// it back for good once its record reads done, so it reserves a caller of its own here. The

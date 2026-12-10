@@ -89,6 +89,14 @@ Each item below names a variable, then its purpose.
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
+- `DISPATCH_MEANING_FILL_DUTY`, `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`
+
+  How fast the meaning codes fill writes (Meaning codes, below).
+  After a batch that took t while the cluster wrote w bytes of write-ahead log, the fill sleeps the longer of t × (1/duty − 1) and w / rate − t.
+  The duty is a number above 0 and at most 1, `0.25` by default; the rate a positive whole number of bytes, `2097152` (2 MiB) by default.
+  The log is the whole cluster's, other writers included, so a busier database slows the fill.
+  Read once at boot; any other value refuses startup, naming the variable.
+
 - `DISPATCH_TEST_HOOKS`
 
   Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);

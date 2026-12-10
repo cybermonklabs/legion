@@ -16,7 +16,7 @@ func (startup *startupState) startStoreLoops() {
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
-	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	embeddingFillsLeases, searchItemsFillLeases := leases.embeddingFills, leases.searchItemsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
@@ -63,7 +63,18 @@ func (startup *startupState) startStoreLoops() {
 	// loops). It and the search items fill are the leased callers here that stop of their own
 	// accord, so each one's goroutine and its connection of the lease pool go back for good once
 	// its pass is over.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	//
+	// The meaning codes fill follows it on the same goroutine and the same connection: it writes
+	// each comment and document window's binary key and half-precision vector stored before
+	// migration 20261210033016's triggers, under the lease meaning-codes-fill, paced by
+	// DISPATCH_MEANING_FILL_DUTY and DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, and stops for
+	// good once every set's codes are done. A set an operator paused writes nothing, and the fill
+	// reads its row again each minute; a deployment's first fill starts paused until a backup is
+	// recorded (cmd/dispatch/README.md, "Meaning codes"). Nothing in this release reads the codes.
+	go func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingFillsLeases)
+		api.RunMeaningCodesFill(ctx, database, embeddingFillsLeases, boot.MeaningCodesFillPacing)
+	}()
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
 	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
