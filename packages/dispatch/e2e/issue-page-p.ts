@@ -36,7 +36,8 @@ declare global {
  * page with `phase` and `gotoIssue` (`e2e/issue-page.ts`) and measure the header to the view
  * row's `filterRow`.
  *
- * This is the header rows' own file: no other part's rows read it.
+ * Other parts' rows import from it too, such as `reference-picker.e2e.ts` and
+ * `issue-page-dashboard.e2e.ts`.
  *
  * - **The header** `header[data-issue-header]` inside `[data-issue-page]`, drawing no box of its
  *   own (`display: contents`), and in it the band that stays from 761 px up,

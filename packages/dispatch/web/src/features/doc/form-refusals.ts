@@ -134,7 +134,8 @@ let moments = 0;
 /** The surfaces that are in the page now. */
 const drawn = new Set<number>();
 
-/** This surface's identity and kind, kept together for as long as it is in the page. */
+/** This surface, kept for as long as it is in the page: its kind, and as its id the next of
+ *  `moments`, which names it and orders its draw against each press (`takeFormRefusalFocus`). */
 export function useRefusalSurface(kind: RefusalSurface["kind"]): RefusalSurface {
   const [surface] = useState<RefusalSurface>(() => ({ id: ++moments, kind }));
   useEffect(() => {

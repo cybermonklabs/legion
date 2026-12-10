@@ -30,6 +30,7 @@ import { listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { propertiesLine } from "./issue-page-p";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -286,11 +287,10 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
       inherited("P0", tree.root)
     );
     // Read in the header's properties line, which holds the priority control
-    // (`IssuePropertiesRow.tsx`), for the reason `expectPageControl` reads it in the state line:
-    // the tree above it links the child's parent, which is the root.
-    const stateLine = pageHeader.getByTestId("issue-state-actions");
+    // (`IssuePropertiesRow.tsx`), for the reason `expectPageControl` reads today's header's state
+    // line: the tree above it links the child's parent, which is the root.
     await expect(
-      stateLine.getByRole("link", { exact: true, name: tree.root }),
+      propertiesLine(page).getByRole("link", { exact: true, name: tree.root }),
       "the link to the root beside the child's priority"
     ).toHaveAttribute("href", `/issues/${tree.root}`);
   } finally {

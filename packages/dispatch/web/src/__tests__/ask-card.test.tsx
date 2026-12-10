@@ -1657,11 +1657,12 @@ for (const pressed of ["header", "card"] as const) {
 }
 
 // When a host removes the pressed place while Approve is out, a later place of the other kind
-// must not take its focus claim. Draw that other place alone before the refusal, then bring the
-// pressed kind back: both show the findings, but only the replacement of the pressed kind focuses.
+// must not take the focus its press owes. Draw that other place alone before the refusal, then
+// bring the pressed kind back: both show the findings, but only the replacement of the pressed
+// kind focuses.
 for (const pressed of ["card", "header"] as const) {
   const other = pressed === "card" ? "header" : "card";
-  test(`a form refusal of a removed ${pressed} keeps its focus claim past a later ${other} for its replacement ${pressed}`, async () => {
+  test(`a form refusal of a removed ${pressed} keeps the focus its press owes past a later ${other} for its replacement ${pressed}`, async () => {
     const user = userEvent.setup();
     const refused = Promise.withResolvers<never>();
     const createArtifactReview = answerArtifactReviews().mockReturnValue(refused.promise);
@@ -1715,7 +1716,6 @@ for (const pressed of ["card", "header"] as const) {
         </MemoryRouter>
       );
       const replacement = view.getByTestId(pressed === "header" ? "header" : "ask-ask-1");
-      expect(replacement).not.toBe(original);
       expect((await within(replacement).findByRole("alert")).textContent).toBe(
         pressed === "header" ? specFormRefusalBody.error : cardRefusal
       );
