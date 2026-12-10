@@ -2606,9 +2606,10 @@ test("inbox: burst", async ({ browser }) => {
         const body: { event_head: string } = await response.json();
         return {
           head: body.event_head,
-          // A 2501-event burst can overflow the 64-event live buffer and the 256-event replay.
-          // An incomplete restart then starts after the relay's published cursor, without
-          // replaying lastId as an event frame. Both are real ordered-feed progress.
+          // A 2501-event burst can overflow the 64-event live buffer. The catch-up then replays it
+          // within the replay's 3000-event, 16 MiB bound, or past that bound restarts after the
+          // relay's published cursor without replaying lastId as an event frame. Both are real
+          // ordered-feed progress.
           delivered: readers.every(
             ({ tab }) =>
               tab.frames.events.some((frame) => frame.id === lastId) ||
