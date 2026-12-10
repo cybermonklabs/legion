@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
+
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
@@ -148,16 +150,16 @@ func plantedSQLStateText(err error) string {
 		})
 	})
 
-	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
+	// The daemon module's directory in the checkout: under Bazel the test runs in its runfiles,
+	// which hold no module (testcheckout).
+	root := testcheckout.In(t, filepath.Join("..", ".."))
+	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "./...")
+	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
 		if e, ok := err.(*exec.ExitError); ok {
 			t.Fatalf("list daemon packages: %v: %s", err, e.Stderr)
 		}
-		t.Fatal(err)
-	}
-	root, err := filepath.Abs("../..")
-	if err != nil {
 		t.Fatal(err)
 	}
 	var rows []string
