@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: an input method's composition and the browser's own Undo and Redo commands have no user-event form, so those rows dispatch the events the browser sends for them.
+// biome-ignore lint/style/noRestrictedImports: an input method's composition, a drag and drop, and the browser's own Undo, Redo and edits have no user-event form, so those rows dispatch the events the browser sends for them.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 
 import { appendToDraft } from "../artifacts/ArtifactUpload";
-import { appendUploadText } from "./textarea-edit";
+import { appendUploadText, markHostEdit, replaceInTextarea } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
 
 // happy-dom has no `execCommand`, so every undo here is written back through the host's own write,
@@ -29,6 +29,9 @@ const REDO_BY_Y = "{Control>}y{/Control}";
 
 /** A file's reference, as an upload adds it to a draft. */
 const REFERENCE = "[log.txt](dispatch://CORE-1/artifact/log-txt@v1)";
+
+/** Another file's reference. */
+const SECOND = "[trace.txt](dispatch://CORE-1/artifact/trace-txt@v1)";
 
 /** A box as a host draws one: its text is the host's, which the box's change writes, rewritten
  *  as the host takes it (`normalize`) where the host rewrites it. */
@@ -68,22 +71,29 @@ function Box({
 }
 
 /** One box, with what its page does around it: a file's reference that lands (`Attach`, as an
- *  upload's settle adds it), a send that empties the draft, and a control elsewhere. */
+ *  upload's settle adds it), two that land before the page draws either (`Attach two`), a send
+ *  that empties the draft, and a control elsewhere. */
 function Page({ initial = "" }: { initial?: string }): ReactNode {
   const [text, setText] = useState(initial);
   const field = useRef<HTMLTextAreaElement | null>(null);
+  const attach = (reference: string) =>
+    appendUploadText(field.current, text, reference, () =>
+      setText((current) => appendToDraft(current, reference))
+    );
   return (
     <>
       <Box field={field} label="Draft" onText={setText} text={text} />
+      <button onClick={() => attach(REFERENCE)} type="button">
+        Attach
+      </button>
       <button
-        onClick={() =>
-          appendUploadText(field.current, text, REFERENCE, () =>
-            setText((current) => appendToDraft(current, REFERENCE))
-          )
-        }
+        onClick={() => {
+          attach(REFERENCE);
+          attach(SECOND);
+        }}
         type="button"
       >
-        Attach
+        Attach two
       </button>
       <button onClick={() => setText("")} type="button">
         Send
@@ -93,13 +103,27 @@ function Page({ initial = "" }: { initial?: string }): ReactNode {
   );
 }
 
-/** Two boxes of one shared draft, as an ask's answer stands in its card and in the margin. */
+/** Two boxes of one shared draft, as an ask's answer stands in its card and in the margin, and a
+ *  file's reference that each box's host adds while the reader is elsewhere, the margin's noted
+ *  first, which the page draws in one commit (`Land`). */
 function SharedDraft(): ReactNode {
   const [text, setText] = useState("");
+  const card = useRef<HTMLTextAreaElement | null>(null);
+  const margin = useRef<HTMLTextAreaElement | null>(null);
   return (
     <>
-      <Box draft="answer:ask-1" label="Card" onText={setText} text={text} />
-      <Box draft="answer:ask-1" label="Margin" onText={setText} text={text} />
+      <Box draft="answer:ask-1" field={card} label="Card" onText={setText} text={text} />
+      <Box draft="answer:ask-1" field={margin} label="Margin" onText={setText} text={text} />
+      <button
+        onClick={() => {
+          markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
+          markHostEdit(card.current, (current) => appendToDraft(current, SECOND));
+          setText((current) => appendToDraft(appendToDraft(current, REFERENCE), SECOND));
+        }}
+        type="button"
+      >
+        Land
+      </button>
     </>
   );
 }
@@ -119,6 +143,11 @@ function selection(field: HTMLTextAreaElement): [number, number] {
   return [field.selectionStart, field.selectionEnd];
 }
 
+/** `field`'s selection and the end it moves from. */
+function directedSelection(field: HTMLTextAreaElement): [number, number, string] {
+  return [field.selectionStart, field.selectionEnd, field.selectionDirection];
+}
+
 /** One input of an input method's composition: it writes `text` over its word, which starts at
  *  `from` and runs to the end of the box. */
 function compose(field: HTMLTextAreaElement, from: number, text: string): void {
@@ -128,6 +157,37 @@ function compose(field: HTMLTextAreaElement, from: number, text: string): void {
     new InputEvent("beforeinput", { bubbles: true, cancelable: true, ...composing })
   );
   fireEvent.input(field, { target: { value: field.value.slice(0, from) + text }, ...composing });
+}
+
+/** The `beforeinput` the browser sends before an edit of `inputType` of its own. */
+function announce(field: HTMLTextAreaElement, inputType: string): void {
+  fireEvent(field, new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType }));
+}
+
+/** Writes `text` into `field` as an edit of the browser's own writes it, past React's record of
+ *  the value, and selects `[start, end)` after it, with no event. */
+function browserWrite(field: HTMLTextAreaElement, text: string, start: number, end = start): void {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")?.set?.call(field, text);
+  field.setSelectionRange(start, end);
+}
+
+/** The `input` the browser sends once it has made an edit of `inputType` of its own. */
+function report(field: HTMLTextAreaElement, inputType: string): void {
+  fireEvent(field, new InputEvent("input", { bubbles: true, inputType }));
+}
+
+/** The browser's `insertText` command, which happy-dom lacks: it edits the box that holds the
+ *  focus, writes past React's record of the value so the host hears it, fires `input` and puts
+ *  the caret after the text it wrote. */
+function insertText(_command: string, _ui: boolean, text?: string): boolean {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLTextAreaElement)) return false;
+  const { selectionEnd, selectionStart, value } = field;
+  const next = value.slice(0, selectionStart) + (text ?? "") + value.slice(selectionEnd);
+  fireEvent.input(field, { inputType: "insertText", target: { value: next } });
+  const caret = selectionStart + (text ?? "").length;
+  field.setSelectionRange(caret, caret);
+  return true;
 }
 
 test("one Ctrl+Z takes back a typed run and puts the caret back where the run began", async () => {
@@ -272,6 +332,27 @@ test("a file's reference that lands while the box is left moves no focus and is 
   expect(box().value).toBe(`Notes ${REFERENCE}`);
 });
 
+test("two files' references that land while the box is left, before one draw, are two undo steps", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.click(box());
+  await user.keyboard("Notes");
+  await user.click(screen.getByRole("button", { name: "Attach two" }));
+  const first = appendToDraft("Notes", REFERENCE);
+  const both = appendToDraft(first, SECOND);
+  expect(box().value).toBe(both);
+
+  await user.click(box());
+  await user.keyboard(UNDO);
+  expect(box().value).toBe(first);
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("Notes");
+  await user.keyboard(REDO);
+  expect(box().value).toBe(first);
+  await user.keyboard(REDO);
+  expect(box().value).toBe(both);
+});
+
 test("text typed over Select All comes back selected on Ctrl+Z", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -299,6 +380,36 @@ test("a deletion of a selection is a step of its own, apart from the text typed 
   await user.keyboard(UNDO);
   expect(box().value).toBe("old words");
   expect(selection(box())).toEqual([0, 9]);
+});
+
+test("a backward selection deleted comes back backward on Ctrl+Z, also where only its direction changed", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("abc XYZ");
+  // Selected from its end back to its start, as Shift+Home or a leftward drag selects it.
+  field.setSelectionRange(4, 7, "backward");
+  await user.keyboard("{Backspace}");
+  expect(field.value).toBe("abc ");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("abc XYZ");
+  expect(directedSelection(field)).toEqual([4, 7, "backward"]);
+  await user.keyboard(REDO);
+  expect([field.value, ...selection(field)]).toEqual(["abc ", 4, 4]);
+  await user.keyboard(UNDO);
+  expect(directedSelection(field)).toEqual([4, 7, "backward"]);
+
+  // The word selected forward, deleted and given back, then selected again from its end.
+  field.setSelectionRange(4, 7, "forward");
+  await user.keyboard(`{Backspace}${UNDO}`);
+  expect(field.value).toBe("abc XYZ");
+  expect(field.selectionDirection).not.toBe("backward");
+  field.setSelectionRange(4, 7, "backward");
+  await user.keyboard(`{Backspace}${UNDO}`);
+  expect(field.value).toBe("abc XYZ");
+  expect(directedSelection(field)).toEqual([4, 7, "backward"]);
 });
 
 test("the browser's own Undo and Redo are cancelled and answered from the box's history", async () => {
@@ -424,22 +535,30 @@ test("two boxes of one draft keep one history, whose newest step either box take
   expect([card.value, margin.value]).toEqual(["", ""]);
 });
 
+test("notes of two boxes of one draft drawn in one commit are undo steps in the order they were noted", async () => {
+  const user = userEvent.setup();
+  render(<SharedDraft />);
+  const card = box("Card");
+  const margin = box("Margin");
+  await user.click(card);
+  await user.keyboard("Hi");
+  await user.click(screen.getByRole("button", { name: "Land" }));
+  const first = appendToDraft("Hi", REFERENCE);
+  const both = appendToDraft(first, SECOND);
+  expect([card.value, margin.value]).toEqual([both, both]);
+
+  await user.click(card);
+  await user.keyboard(UNDO);
+  expect([card.value, margin.value]).toEqual([first, first]);
+  await user.keyboard(UNDO);
+  expect([card.value, margin.value]).toEqual(["Hi", "Hi"]);
+});
+
 // WebKit sends its own Undo to the box of its last native edit, which can be the other box of a
 // shared draft than the one the reader is in. The write-back is a native edit, which edits the
 // box that holds the focus and moves the focus to the box it is given, so this row gives the page
 // the browser's `insertText` command, which happy-dom lacks.
 test("the browser's Undo sent to the other box of a shared draft writes into the box the reader is in", async () => {
-  const insertText = (_command: string, _ui: boolean, text?: string): boolean => {
-    const field = document.activeElement;
-    if (!(field instanceof HTMLTextAreaElement)) return false;
-    const { selectionEnd, selectionStart, value } = field;
-    const next = value.slice(0, selectionStart) + (text ?? "") + value.slice(selectionEnd);
-    // Written as the browser writes it, past React's record of the value, so the host hears it.
-    fireEvent.input(field, { inputType: "insertText", target: { value: next } });
-    const caret = selectionStart + (text ?? "").length;
-    field.setSelectionRange(caret, caret);
-    return true;
-  };
   Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
   try {
     const user = userEvent.setup();
@@ -462,4 +581,180 @@ test("the browser's Undo sent to the other box of a shared draft writes into the
   } finally {
     Reflect.deleteProperty(document, "execCommand");
   }
+});
+
+// A script's selection fires no event the box hears, so only the edit's own helper can read the
+// selection the edit finds. The row gives the page the browser's `insertText` command.
+test("a programmatic edit after a script moved the selection takes back to the selection it found", async () => {
+  Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
+  try {
+    const user = userEvent.setup();
+    render(<Page />);
+    const field = box();
+    await user.click(field);
+    await user.keyboard("hello world");
+    // A script selects "world" from its end; then the app writes at the start of the box.
+    field.setSelectionRange(6, 11, "backward");
+    expect(replaceInTextarea(field, 0, 0, "> ")).toBe("made");
+    expect(field.value).toBe("> hello world");
+
+    await user.keyboard(UNDO);
+    expect(field.value).toBe("hello world");
+    expect(directedSelection(field)).toEqual([6, 11, "backward"]);
+  } finally {
+    Reflect.deleteProperty(document, "execCommand");
+  }
+});
+
+test("text dropped into the box is one undo step, back to the selection the box held before the drop", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("abcd");
+  // The caret stands at the start, and text from elsewhere on the page is dropped at the end: the
+  // browser moves the selection to the drop point after the `drop`, before it inserts the text.
+  field.setSelectionRange(0, 0);
+  fireEvent.drop(field);
+  field.setSelectionRange(4, 4);
+  announce(field, "insertFromDrop");
+  browserWrite(field, "abcd XY", 5, 7);
+  report(field, "insertFromDrop");
+  // The selection settles after the input, with no event the box hears.
+  field.setSelectionRange(7, 7);
+  expect(field.value).toBe("abcd XY");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("abcd");
+  expect(selection(field)).toEqual([0, 0]);
+  // Redo puts back the selection the drop left, as it stood when Ctrl+Z took the drop back.
+  await user.keyboard(REDO);
+  expect(field.value).toBe("abcd XY");
+  expect(selection(field)).toEqual([7, 7]);
+  await user.keyboard(UNDO);
+  expect(selection(field)).toEqual([0, 0]);
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
+test("a drop into a box that gains the focus after the text changes, before its input, is one undo step", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("abcd");
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+  // Text from elsewhere on the page is dropped at the end of the box, which takes the focus the
+  // drop gives it only once the browser has written the text, before the text's `input`.
+  field.setSelectionRange(0, 0);
+  fireEvent.drop(field);
+  field.setSelectionRange(4, 4);
+  announce(field, "insertFromDrop");
+  browserWrite(field, "abcd XY", 7);
+  act(() => field.focus());
+  report(field, "insertFromDrop");
+  expect(field.value).toBe("abcd XY");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("abcd");
+  expect(selection(field)).toEqual([0, 0]);
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
+/** Text moved inside a box from the end of `abc XYZ` to its start, in each order of events an
+ *  engine can make it in: the deletion first, the insertion first, or both changes before either
+ *  `input`. */
+const MOVES: [string, (field: HTMLTextAreaElement) => void][] = [
+  [
+    "its deletion first",
+    (field) => {
+      announce(field, "deleteByDrag");
+      browserWrite(field, "abc ", 4);
+      report(field, "deleteByDrag");
+      field.setSelectionRange(0, 0);
+      announce(field, "insertFromDrop");
+      browserWrite(field, "XYZabc ", 0, 3);
+      report(field, "insertFromDrop");
+    },
+  ],
+  [
+    "its insertion first",
+    (field) => {
+      field.setSelectionRange(0, 0);
+      announce(field, "insertFromDrop");
+      browserWrite(field, "XYZabc XYZ", 0, 3);
+      report(field, "insertFromDrop");
+      field.setSelectionRange(7, 10);
+      announce(field, "deleteByDrag");
+      browserWrite(field, "XYZabc ", 0, 3);
+      report(field, "deleteByDrag");
+    },
+  ],
+  [
+    "both its changes before either input",
+    (field) => {
+      announce(field, "deleteByDrag");
+      browserWrite(field, "abc ", 4);
+      field.setSelectionRange(0, 0);
+      announce(field, "insertFromDrop");
+      browserWrite(field, "XYZabc ", 0, 3);
+      report(field, "deleteByDrag");
+      report(field, "insertFromDrop");
+    },
+  ],
+];
+
+for (const [order, move] of MOVES) {
+  test(`text moved inside the box, ${order}, is one undo step and one redo step`, async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    const field = box();
+    await user.click(field);
+    await user.keyboard("abc XYZ");
+    field.setSelectionRange(4, 7);
+    fireEvent.drop(field);
+    move(field);
+    expect(field.value).toBe("XYZabc ");
+
+    await user.keyboard(UNDO);
+    expect(field.value).toBe("abc XYZ");
+    expect(selection(field)).toEqual([4, 7]);
+    await user.keyboard(REDO);
+    expect(field.value).toBe("XYZabc ");
+    // What is typed next is a step of its own, and no half of the move is a step.
+    await user.keyboard("{End}!");
+    expect(field.value).toBe("XYZabc !");
+    await user.keyboard(UNDO);
+    expect(field.value).toBe("XYZabc ");
+    await user.keyboard(UNDO);
+    expect(field.value).toBe("abc XYZ");
+    await user.keyboard(UNDO);
+    expect(field.value).toBe("");
+  });
+}
+
+test("a drop that changes nothing, as a file's the page takes, makes no undo step", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  await user.click(field);
+  await user.keyboard("ab");
+  const cancel = (event: Event) => event.preventDefault();
+  field.addEventListener("drop", cancel);
+  try {
+    fireEvent.drop(field);
+  } finally {
+    field.removeEventListener("drop", cancel);
+  }
+  // A change of focus after it still ends the typed run.
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+  act(() => field.focus());
+  await user.keyboard("cd");
+  expect(field.value).toBe("abcd");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("ab");
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
 });

@@ -1043,15 +1043,20 @@ export function AgentThread({
           return;
         }
       }
-      if (reference !== undefined) {
-        // The box is written by the view's draft, not by a native edit: noted as an edit of the
-        // box's own, which one undo takes back.
-        markHostEdit(inputRef.current, (current) => appendToDraft(current, reference));
-      }
       views.finishAttachment(
         sessionId,
         target,
-        reference === undefined ? undefined : (text) => appendToDraft(text, reference)
+        reference === undefined
+          ? undefined
+          : (text) => {
+              // The view's draft takes the reference in this write, and the box shows that draft:
+              // the box is written by the draft, not by a native edit, so the write is noted as an
+              // edit of the box's own, which one undo takes back. The note is made here, in the
+              // write the draft takes, so a stale upload's write, which the draft declines, leaves
+              // no note on the box.
+              markHostEdit(inputRef.current, (current) => appendToDraft(current, reference));
+              return appendToDraft(text, reference);
+            }
       );
     },
   });

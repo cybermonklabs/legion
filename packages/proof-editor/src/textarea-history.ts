@@ -33,10 +33,14 @@ export function undoKeyOf(event: KeyboardEvent): UndoAction | null {
   return event.shiftKey || key === "y" ? "redo" : "undo";
 }
 
-/** A selection in a box's text, in the offsets its `selectionStart` and `selectionEnd` read. */
+/** A selection in a box's text, in the offsets its `selectionStart` and `selectionEnd` read, and
+ *  `backward` where the end it moves from - the one Shift with an arrow key moves, and the one an
+ *  undo brings into view - is `start`, as its `selectionDirection` reads "backward". A selection of
+ *  no text has no direction. */
 export interface TextRange {
   start: number;
   end: number;
+  backward?: boolean;
 }
 
 /** A box's text and its selection. */
@@ -45,8 +49,10 @@ export interface TextSnapshot extends TextRange {
 }
 
 export interface InputOptions {
-  /** The input method's composition this input belongs to: one id for each composition, so that
-   *  every input of one composition joins one undo step, however long it pauses. */
+  /** The undo group this input belongs to: one id for each input method's composition, and one
+   *  for each drop, whose two changes a move inside the box makes, so that every input under one
+   *  id joins one undo step, however long it pauses and however far apart in the text its changes
+   *  lie. prosemirror-history reads it as its `composition` meta. */
   composition?: number;
   /** When the input happened, in epoch milliseconds (default now). */
   time?: number;
@@ -61,8 +67,14 @@ const schema = new Schema({
  *  start a new undo step. */
 const plugins = [history()];
 
+/** `range` as a selection of `doc`: anchored at its end and moving from its start where it is
+ *  backward. */
 function selectionAt(doc: Node, range: TextRange): TextSelection {
-  return TextSelection.create(doc, range.start + 1, range.end + 1);
+  const start = range.start + 1;
+  const end = range.end + 1;
+  return range.backward === true
+    ? TextSelection.create(doc, end, start)
+    : TextSelection.create(doc, start, end);
 }
 
 function stateOf(text: string, selection: TextRange): EditorState {
@@ -94,8 +106,8 @@ export class TextHistory {
   /** Records one `input` event: the box's selection `before` it, and its text and selection
    *  `after` it. The step replaces the shortest stretch whose start is no later than either
    *  caret, so text typed into a run of one character goes where it was typed. An undo of the
-   *  step puts back the selection `before` it; an input that leaves the text as it was records no
-   *  step. */
+   *  step puts back the selection `before` it, in its direction; an input that leaves the text as
+   *  it was records no step. */
   input(before: TextRange, after: TextSnapshot, options: InputOptions = {}): void {
     const old = this.text;
     const next = after.text;
@@ -150,8 +162,13 @@ export class TextHistory {
     return this.run(redo);
   }
 
-  private select(range: TextRange): void {
-    this.state = this.state.apply(this.state.tr.setSelection(selectionAt(this.state.doc, range)));
+  /** Takes the box's selection `range`, which moved with no `input`: an undo saves the selection
+   *  it finds for its redo to put back, and a redo saves it for the undo after it. */
+  select(range: TextRange): void {
+    const selection = selectionAt(this.state.doc, range);
+    // A selection that already stands, in the same direction, takes no transaction.
+    if (selection.eq(this.state.selection)) return;
+    this.state = this.state.apply(this.state.tr.setSelection(selection));
   }
 
   private run(command: Command): TextSnapshot | null {
@@ -160,7 +177,12 @@ export class TextHistory {
       this.state = state.apply(tr);
     });
     if (this.state === state) return null;
-    const { from, to } = this.state.selection;
-    return { text: this.text, start: from - 1, end: to - 1 };
+    const { anchor, head } = this.state.selection;
+    const restored = {
+      text: this.text,
+      start: Math.min(anchor, head) - 1,
+      end: Math.max(anchor, head) - 1,
+    };
+    return head < anchor ? { ...restored, backward: true } : restored;
   }
 }

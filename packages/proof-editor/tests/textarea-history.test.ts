@@ -98,6 +98,32 @@ test("deleting a selection in the middle of the text, undo gives it back selecte
   expect(history.undo()).toEqual({ text: "one two three", start: 4, end: 7 });
 });
 
+test("a backward selection cut comes back backward on undo, and redo leaves the caret the cut left", () => {
+  const selected = { start: 4, end: 7, backward: true };
+  const history = new TextHistory("abc XYZ", selected);
+  history.input(selected, { text: "abc ", start: 4, end: 4 }, { time: START });
+  expect(history.undo()).toEqual({ text: "abc XYZ", ...selected });
+  expect(history.redo()).toEqual({ text: "abc ", start: 4, end: 4 });
+  expect(history.undo()).toEqual({ text: "abc XYZ", ...selected });
+});
+
+test("text typed over a selection whose direction alone changed comes back in that direction", () => {
+  // The history stands at the word selected forward; the reader selects it again from its end.
+  const history = new TextHistory("one two", { start: 4, end: 7 });
+  const backward = { start: 4, end: 7, backward: true };
+  history.input(backward, { text: "one 2", start: 5, end: 5 }, { time: START });
+  expect(history.undo()).toEqual({ text: "one two", ...backward });
+});
+
+test("redo gives back the selection the undo found, backward too, though it moved with no input", () => {
+  const [history, box] = open("Hello", 5);
+  typeRun(history, box, "!!", START);
+  // The reader then selects "Hello" from its end, which changes no text.
+  history.select({ start: 0, end: 5, backward: true });
+  expect(history.undo()).toEqual({ text: "Hello", start: 5, end: 5 });
+  expect(history.redo()).toEqual({ text: "Hello!!", start: 0, end: 5, backward: true });
+});
+
 test("text typed into a run of one character is one undo with the text typed after it", () => {
   const [history, box] = open("    foo", 0);
   typeRun(history, box, " x", START);

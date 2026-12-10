@@ -26,20 +26,32 @@
  *   while an input method composes.
  * - A programmatic edit is a step of its own, closed before and after: every edit the app makes
  *   through `insertTextCommand` (a pick, a list key, a Quote reply, an attachment's reference),
- *   and a paste, a cut, a drop, a drag's deletion and a spelling replacement. Its undo puts the
- *   caret back where the reader left it before the edit moved it (`rest`).
+ *   and a paste, a cut, a drag's deletion of text that leaves the box and a spelling replacement.
+ *   Its undo puts back the selection the edit found: for an edit through `insertTextCommand`, the
+ *   one its helper read before it moved the focus or the selection (`nativeEditOf`), a selection
+ *   a script set among them; for any other, the one its `beforeinput` found.
+ * - A drop is one undo step, whose undo puts back the selection the box held when the `drop`
+ *   came, read in the capture phase before the browser moves the selection to the drop point.
+ *   Text moved inside the box is two changes, a drag's deletion and the drop's insertion, which
+ *   the drop's own undo group (`InputOptions.composition`) joins however far apart they lie, in
+ *   whichever order the engine sends them, and also where it sends both `input`s after both
+ *   changes. Text dropped from another box is a step of this box alone: that box keeps the step
+ *   of its own deletion. The drop's step ends at the next key, pointer press, composition or
+ *   input that is none of its own, never at a change of focus between its two changes or from a
+ *   task or a microtask. A drop the page cancels, as it cancels a file's, makes no step.
  * - A box whose text differs from the history's when the binding next looks - before a key or an
  *   input, on focus, and after each commit that draws a new text (`useTextareaHistory`) - was
- *   written by its host with no `input`. Where the host noted that write as an edit of the box's
- *   own (`markHostEdit`) and the box holds what that edit makes, it is one undo step; any other
- *   such write replaced the whole draft - a draft restored, a prefill, a reset after a send or a
- *   discard, a dialog's opening text - and starts the history afresh, so no Undo brings back text
- *   that was sent, discarded or replaced.
+ *   written by its host with no `input`. Where the host noted that write as edits of the box's
+ *   own (`markHostEdit`) and the box holds what those edits make, each is one undo step, in the
+ *   order the hosts noted them, in whichever box of a shared draft; any other such write
+ *   replaced the whole draft - a draft restored, a prefill, a reset after a send or a discard, a
+ *   dialog's opening text - and starts the history afresh, so no Undo brings back text that was
+ *   sent, discarded or replaced.
  * - An undo or a redo is written back as an edit of the browser's own over the shortest stretch
  *   that differs (`replaceInTextarea`), so React and assistant-ui take it as they take typing,
- *   then the selection the history restored is set and its caret kept in view. Where the browser
- *   makes no such edit (no `execCommand`, as in a unit test), the box's value is written and the
- *   host's own write takes the text. The write-back is no input of the history's.
+ *   then the selection the history restored is set, in its direction, and its caret kept in view.
+ *   Where the browser makes no such edit (no `execCommand`, as in a unit test), the box's value is
+ *   written and the host's own write takes the text. The write-back is no input of the history's.
  * - Boxes that show one shared draft keep one history for it, made by the first of them to mount
  *   and dropped with the last: an Undo in either takes back the draft's newest step, with the
  *   caret in the box that holds the focus, and the other box takes the text as its host writes
@@ -57,9 +69,10 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  nativeEditInProgress,
+  nativeEditOf,
   refusesTyping,
   replaceInTextarea,
+  selectionOf,
   takeHostEdits,
 } from "./textarea-edit";
 
@@ -76,7 +89,8 @@ const CARET_KEYS: Record<string, true> = {
 };
 
 /** The inputs the browser makes at once rather than as typing: each is an undo step of its own.
- *  The browser's own Undo and Redo are among them, where the page could not cancel them. */
+ *  The browser's own Undo and Redo are among them, where the page could not cancel them, and a
+ *  drag's two changes outside a drop the box heard, such as the deletion of text that leaves it. */
 const OWN_STEP_INPUTS: Record<string, true> = {
   deleteByCut: true,
   deleteByDrag: true,
@@ -88,6 +102,9 @@ const OWN_STEP_INPUTS: Record<string, true> = {
   insertFromYank: true,
   insertReplacementText: true,
 };
+
+/** The two changes of a drop the box heard, which make one undo step (`Drop`). */
+const DROP_INPUTS: Record<string, true> = { deleteByDrag: true, insertFromDrop: true };
 
 /** The text layout a mirror of a box copies to find where the box draws its caret. */
 const TEXT_LAYOUT = [
@@ -117,18 +134,28 @@ interface Model {
 /** The history of each shared draft, by its key, while a box that shows it is mounted. */
 const sharedModels = new Map<string, Model>();
 
-/** The last composition id handed out: one per composition, in whichever box it runs. */
-let compositions = 0;
+/** The last undo group id handed out (`InputOptions.composition`): one for each input method's
+ *  composition, in whichever box it runs, and one for each drop. */
+let groups = 0;
 
-/** `range` held inside a text of `length`. */
+/** `range` held inside a text of `length`, in its direction. */
 function within(range: TextRange, length: number): TextRange {
-  return { end: Math.min(range.end, length), start: Math.min(range.start, length) };
+  const start = Math.min(range.start, length);
+  const end = Math.min(range.end, length);
+  return range.backward === true && start < end ? { backward: true, end, start } : { end, start };
 }
 
-/** The box's selection, held inside its text: a value written with CR LF reads with LF alone, and
- *  a DOM that counts the CRs in the selection (happy-dom) would put it past the text's end. */
-function selectionOf(node: HTMLTextAreaElement): TextRange {
-  return within({ end: node.selectionEnd, start: node.selectionStart }, node.value.length);
+/** A drop into a box, from its `drop` event to the next event that is none of its own: the
+ *  insertion of the text it brings and, for text moved inside the box, the deletion of that text
+ *  where it was, in whichever order the engine makes the two. */
+interface Drop {
+  /** The box's selection when the `drop` came, before the browser moved it to the drop point:
+   *  what the drop's undo puts back. */
+  readonly found: TextRange;
+  /** The drop's undo group, which joins its two changes however far apart they lie. */
+  readonly group: number;
+  /** Whether the history holds a change of the drop's yet. */
+  recorded: boolean;
 }
 
 /** Scrolls `node` inside itself so its caret - the end its selection moves from - is in view. A
@@ -187,9 +214,11 @@ class BoxHistory {
   /** The id of the box's newest composition, kept for the input that ends it, which WebKit sends
    *  after `compositionend`, until an input of no composition comes. */
   private composition: number | undefined;
+  /** The drop under way in the box, from its `drop` to the next event that is none of its own. */
+  private drop: Drop | undefined;
   /** Where the reader last left the selection, read at each key, pointer release and focus and
-   *  after each change: what a programmatic edit's undo puts back, since the edit moves the
-   *  selection to the stretch it writes before its `input` comes. */
+   *  after each change: what the undo of a host's write that came with no `input` puts back, and
+   *  of an input whose `beforeinput` the browser did not send. */
   private rest: TextRange;
   /** The binding's own write-back of an undo or a redo is running. */
   private writing = false;
@@ -222,35 +251,62 @@ class BoxHistory {
     }
   }
 
-  /** Takes in a write of the box's host that came with no `input`: one undo step where the host
-   *  noted it as an edit of the box's own and the box holds what that edit makes, else a fresh
-   *  history at the box's text. The binding's own write-back is no such write, though the box can
-   *  take the focus in it (`replaceInTextarea`). */
-  look(): void {
+  /** Takes in a change of the box that came with no `input`. A write of the box's host is one undo
+   *  step for each edit the hosts of the draft's boxes noted of the box's own (`markHostEdit`), in
+   *  the order they noted them, where the box holds what those edits make; any other is a fresh
+   *  history at the box's text. A change the browser made for `drop` before it sent the change's
+   *  `input` - an engine can make both changes of a move before it sends either `input` - joins
+   *  the drop's step. The binding's own write-back is no such change, though the box can take the
+   *  focus in it (`replaceInTextarea`). */
+  look(drop?: Drop): void {
     const { history } = this.model;
     const text = this.node.value;
     if (this.writing || text === history.text) return;
-    const edited = this.takeEdits(history.text);
+    const edits = takeHostEdits(Array.from(this.model.boxes, (box) => box.node), history.text);
     const at = selectionOf(this.node);
-    if (edited === text) {
+    if (edits.at(-1) === text) {
+      // Each edit leaves the selection where the box's write left it, as far as its text reaches.
+      let before = within(this.rest, history.text.length);
+      for (const edited of edits) {
+        const after = within(at, edited.length);
+        history.close();
+        history.input(before, { ...after, text: edited });
+        before = after;
+      }
       history.close();
-      history.input(within(this.rest, history.text.length), { ...at, text });
-      history.close();
-    } else {
+    } else if (drop === undefined) {
+      this.drop = undefined;
       history.reset(text, at);
+    } else {
+      const normalized = this.host.normalize(text);
+      this.recordDrop(drop, this.changed, within(at, normalized.length), normalized);
+      return;
     }
     this.changed = at;
     this.rest = at;
   }
 
-  /** The text the edits noted for the draft's boxes make of `text`, and the notes go. */
-  private takeEdits(text: string): string | undefined {
-    let edited: string | undefined;
-    for (const box of this.model.boxes) {
-      const next = takeHostEdits(box.node, edited ?? text);
-      if (next !== undefined) edited = next;
-    }
-    return edited;
+  /** Records a change of `drop`'s, from `before` to `after` and `text`: the drop's first change
+   *  starts a step from the selection the drop found, which the drop's undo puts back, and each
+   *  later one joins that step by the drop's group, with no close between them. */
+  private recordDrop(drop: Drop, before: TextRange, after: TextRange, text: string): void {
+    const { history } = this.model;
+    const old = history.text;
+    if (!drop.recorded) history.close();
+    history.input(
+      within(drop.recorded ? before : drop.found, old.length),
+      { ...after, text },
+      { composition: drop.group }
+    );
+    if (history.text !== old) drop.recorded = true;
+    this.changed = after;
+    this.rest = after;
+  }
+
+  /** Ends the drop under way, and its undo step with it. */
+  private endDrop(): void {
+    if (this.drop?.recorded === true) this.model.history.close();
+    this.drop = undefined;
   }
 
   /** Whether `event` is an input method's: one of its composition, as `isComposing` or its type
@@ -265,18 +321,22 @@ class BoxHistory {
   /** Runs `action` and writes what it restores back into the box the reader is in: this box, or
    *  another box of the same draft where that one holds the focus, since WebKit sends its own
    *  Undo and Redo to the box of its last native edit, which need not be the box the reader is
-   *  in. A box that takes no typing takes no undo either. */
+   *  in. A box that takes no typing takes no undo either. The history first takes that box's
+   *  selection, which can have moved since its last change with no `input` - a click, a key, or
+   *  the browser settling a drop's selection - so a redo puts back the selection the undo found,
+   *  and an undo after a redo the one the redo found. */
   private answer(action: UndoAction): void {
     const active = this.node.ownerDocument.activeElement;
     let target: BoxHistory = this;
     for (const box of this.model.boxes) if (box.node === active) target = box;
     if (refusesTyping(target.node)) return;
     const { history } = this.model;
+    history.select(within(selectionOf(target.node), history.text.length));
     const restored = action === "undo" ? history.undo() : history.redo();
     if (restored !== null) target.writeBack(restored);
   }
 
-  private writeBack({ end, start, text }: TextSnapshot): void {
+  private writeBack({ backward, end, start, text }: TextSnapshot): void {
     const { node } = this;
     const current = node.value;
     const shorter = Math.min(current.length, text.length);
@@ -305,7 +365,7 @@ class BoxHistory {
     } finally {
       this.writing = false;
     }
-    node.setSelectionRange(start, end);
+    node.setSelectionRange(start, end, backward === true ? "backward" : undefined);
     revealCaret(node);
     const at = selectionOf(node);
     this.changed = at;
@@ -314,6 +374,7 @@ class BoxHistory {
 
   private readonly keyDown = (event: Event) => {
     const key = event as KeyboardEvent;
+    this.endDrop();
     this.look();
     this.rest = selectionOf(this.node);
     const action = undoKeyOf(key);
@@ -328,7 +389,9 @@ class BoxHistory {
   private readonly beforeInput = (event: Event) => {
     if (this.writing) return;
     const type = event instanceof InputEvent ? event.inputType : "";
-    this.look();
+    const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
+    if (drop === undefined) this.endDrop();
+    this.look(drop);
     const action = type === "historyUndo" ? "undo" : type === "historyRedo" ? "redo" : null;
     if (action !== null && event.cancelable) {
       event.preventDefault();
@@ -337,10 +400,17 @@ class BoxHistory {
     }
     const at = selectionOf(this.node);
     this.before = at;
-    const moved = at.start !== this.changed.start || at.end !== this.changed.end;
-    if (nativeEditInProgress() || OWN_STEP_INPUTS[type] === true) {
-      this.model.history.close();
-    } else if (moved && !this.composes(event)) {
+    // A change of the drop's joins the drop's one step, with no close before it (`recordDrop`).
+    if (drop !== undefined) return;
+    const moved =
+      at.start !== this.changed.start ||
+      at.end !== this.changed.end ||
+      (at.backward === true) !== (this.changed.backward === true);
+    if (
+      nativeEditOf(this.node) !== undefined ||
+      OWN_STEP_INPUTS[type] === true ||
+      (moved && !this.composes(event))
+    ) {
       this.model.history.close();
     }
   };
@@ -348,25 +418,33 @@ class BoxHistory {
   private readonly input = (event: Event) => {
     if (this.writing) return;
     const type = event instanceof InputEvent ? event.inputType : "";
-    const { history } = this.model;
-    const native = nativeEditInProgress();
-    // An edit of the app's own selected the stretch it writes before writing it, and Chromium and
-    // Firefox send it no `beforeinput`: its undo puts back where the reader left the caret.
-    const before = native ? this.rest : (this.before ?? this.rest);
+    const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
+    const announced = this.before;
     this.before = undefined;
+    const text = this.host.normalize(this.node.value);
+    const after = within(selectionOf(this.node), text.length);
+    if (drop !== undefined) {
+      this.composition = undefined;
+      this.recordDrop(drop, announced ?? this.changed, after, text);
+      return;
+    }
+    this.endDrop();
+    const { history } = this.model;
+    // An edit of the app's own selected the stretch it writes before writing it, and Chromium and
+    // Firefox send it no `beforeinput`: its undo puts back the selection its helper found.
+    const found = nativeEditOf(this.node);
+    const before = found ?? announced ?? this.rest;
     const composes = this.composes(event);
     // Deleting a selection outside a composition ends the step, so subsequent typing undoes to
     // the text the deletion left. An input method can delete its selected provisional word
     // during a composition; that deletion must stay in the composition's one step.
     const ownStep =
-      native ||
+      found !== undefined ||
       OWN_STEP_INPUTS[type] === true ||
       (!composes && type.startsWith("delete") && before.start !== before.end);
-    if (composes) this.composition ??= ++compositions;
+    if (composes) this.composition ??= ++groups;
     else this.composition = undefined;
     if (ownStep) history.close();
-    const text = this.host.normalize(this.node.value);
-    const after = within(selectionOf(this.node), text.length);
     history.input(
       within(before, history.text.length),
       { ...after, text },
@@ -378,21 +456,41 @@ class BoxHistory {
   };
 
   private readonly compositionStart = () => {
+    this.endDrop();
     this.composing = true;
-    this.composition = ++compositions;
+    this.composition = ++groups;
   };
 
   private readonly compositionEnd = () => {
     this.composing = false;
   };
 
-  private readonly focus = () => {
+  /** A drop, heard in the capture phase on the box, ahead of the box's other listeners and before
+   *  the browser moves the selection to the drop point or changes the text. A drop the page
+   *  cancels changes nothing, and its record makes no step. */
+  private readonly dropped = () => {
+    this.endDrop();
     this.look();
-    this.model.history.close();
+    this.drop = { found: selectionOf(this.node), group: ++groups, recorded: false };
+  };
+
+  /** A change of focus ends the current undo step, but for a drop's that has a change in it: the
+   *  drop's other change may still come, and only an event that is none of the drop's own ends
+   *  its step (`endDrop`). */
+  private readonly focusMoved = () => {
+    if (this.drop?.recorded !== true) this.model.history.close();
+  };
+
+  /** The focus a drop gives a box can come after the browser changed its text and before the
+   *  change's `input`, so a change seen here while a drop is under way joins the drop's step. */
+  private readonly focus = () => {
+    this.look(this.drop);
+    this.focusMoved();
     this.rest = selectionOf(this.node);
   };
 
-  private readonly close = () => {
+  private readonly press = () => {
+    this.endDrop();
     this.model.history.close();
   };
 
@@ -402,14 +500,15 @@ class BoxHistory {
 
   private readonly listeners: readonly (readonly [string, (event: Event) => void])[] = [
     ["beforeinput", this.beforeInput],
-    ["blur", this.close],
+    ["blur", this.focusMoved],
     ["compositionend", this.compositionEnd],
     ["compositionstart", this.compositionStart],
+    ["drop", this.dropped],
     ["focus", this.focus],
     ["input", this.input],
     ["keydown", this.keyDown],
     ["keyup", this.settle],
-    ["pointerdown", this.close],
+    ["pointerdown", this.press],
     ["pointerup", this.settle],
   ];
 }

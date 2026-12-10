@@ -5,7 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { insertTextCommand } from "./textarea-edit";
+import { insertTextCommand, refusesTyping, selectionOf } from "./textarea-edit";
 
 boundBlockNesting();
 
@@ -271,14 +271,7 @@ export function textareaListKey(
 ): boolean {
   const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
   const exit = armsListTabExit(event);
-  if (
-    (!tab && !exit) ||
-    event.defaultPrevented ||
-    inputMethodKey(event) ||
-    field.disabled ||
-    field.readOnly ||
-    field.closest('[aria-disabled="true"]') !== null
-  )
+  if ((!tab && !exit) || event.defaultPrevented || inputMethodKey(event) || refusesTyping(field))
     return false;
   if (exit) {
     armListTabExit(field);
@@ -301,9 +294,12 @@ export function textareaListKey(
     event.stopPropagation();
     return true;
   }
+  // The selection the edit finds, read before it selects the stretch it writes: what the edit's
+  // undo puts back.
+  const found = selectionOf(field);
   // The browser edits this source range; the reader's selection then follows the source mapping.
   field.setSelectionRange(edit.start, edit.end);
-  const inserted = insertTextCommand(field.ownerDocument, edit.replacement);
+  const inserted = insertTextCommand(field, found, edit.replacement);
   if (inserted) {
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
     moveTheBox(field, scrollTop - field.scrollTop);

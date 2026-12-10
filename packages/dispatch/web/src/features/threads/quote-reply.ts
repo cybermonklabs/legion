@@ -3,7 +3,7 @@
 // (`SelectionBar.tsx`), or `q`. The reply box of that same thread opens, or is used where it is
 // open, and takes the words as a Markdown quote of the Markdown that draws them
 // (`selection-markdown.ts`), at the end of what it holds, with the cursor on the empty line under
-// it, as one edit that the browser's undo takes back.
+// it, as one step of the box's own undo history (`conversation/textarea-history.ts`).
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import {
   type RefObject,

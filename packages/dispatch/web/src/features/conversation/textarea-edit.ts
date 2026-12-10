@@ -1,3 +1,5 @@
+import type { TextRange } from "@legion/proof-editor/textarea-history";
+
 import { appendToDraft } from "../artifacts/ArtifactUpload";
 
 /** How a `replaceInTextarea` went. */
@@ -18,58 +20,102 @@ export function refusesTyping(field: HTMLTextAreaElement): boolean {
   return field.disabled || field.readOnly || field.closest('[aria-disabled="true"]') !== null;
 }
 
-/** How many of the app's own native edits are running now (`insertTextCommand`). */
-let nativeEdits = 0;
-
-/** Whether one of the app's own native edits is running now: the box's undo history takes the
- *  `input` such an edit fires as an edit of the app's own, a step of its own
- *  (`textarea-history.ts`). */
-export function nativeEditInProgress(): boolean {
-  return nativeEdits > 0;
+/** The selection of `field`, held inside its text, in its direction: a value written with CR LF
+ *  reads with LF alone, and a DOM that counts the CRs in the selection (happy-dom) would put it
+ *  past the text's end. */
+export function selectionOf(field: HTMLTextAreaElement): TextRange {
+  const { length } = field.value;
+  const start = Math.min(field.selectionStart, length);
+  const end = Math.min(field.selectionEnd, length);
+  return field.selectionDirection === "backward" && start < end
+    ? { backward: true, end, start }
+    : { end, start };
 }
 
-/** The browser's `insertText` of `text` over the selection of the box that holds `owner`'s
- *  focus, run as one of the app's own native edits (`nativeEditInProgress`): every such edit
- *  the app makes in a textarea goes through here. */
-export function insertTextCommand(owner: Document, text: string): boolean {
-  nativeEdits++;
+/** The app's own native edit running now (`insertTextCommand`): the box it edits, and the
+ *  selection the box held before the edit's helper moved the focus or the selection. */
+let nativeEdit: { readonly field: HTMLTextAreaElement; readonly found: TextRange } | undefined;
+
+/** The selection `field` held before the app's own native edit running in it now moved it, or
+ *  undefined where none runs in it: the box's undo history takes the `input` such an edit fires as
+ *  a step of its own, whose undo puts that selection back (`textarea-history.ts`). */
+export function nativeEditOf(field: HTMLTextAreaElement): TextRange | undefined {
+  return nativeEdit?.field === field ? nativeEdit.found : undefined;
+}
+
+/** The browser's `insertText` of `text` over the selection of `field`, which holds its document's
+ *  focus, run as one of the app's own native edits (`nativeEditOf`): every such edit the app makes
+ *  in a textarea goes through here. `found` is the box's selection as the helper found it, read
+ *  (`selectionOf`) before the helper moved the focus or selected the stretch the edit writes, a
+ *  selection a script set among them. */
+export function insertTextCommand(
+  field: HTMLTextAreaElement,
+  found: TextRange,
+  text: string
+): boolean {
+  const outer = nativeEdit;
+  nativeEdit = { field, found };
   try {
-    return owner.execCommand("insertText", false, text);
+    return field.ownerDocument.execCommand("insertText", false, text);
   } finally {
-    nativeEdits--;
+    nativeEdit = outer;
   }
 }
 
+/** One edit a box's host noted it makes of the box's text (`markHostEdit`), with its place in the
+ *  order of every host's notes. */
+interface HostEdit {
+  readonly edit: (text: string) => string;
+  readonly order: number;
+}
+
 /** The edits each box's host has noted it makes of the box's text by a write of its own that
- *  comes with no `input`, in the order it made them (`markHostEdit`). */
-const hostEdits = new WeakMap<HTMLTextAreaElement, ((text: string) => string)[]>();
+ *  comes with no `input` (`markHostEdit`). */
+const hostEdits = new WeakMap<HTMLTextAreaElement, HostEdit[]>();
+
+/** The place of the newest note in the order of every host's notes. */
+let hostEditOrder = 0;
 
 /**
  * Notes that the host of `field` is making `edit` of the box's text by a write of its own, with no
  * `input`: an edit the box makes where the browser makes no native edit of it, such as an
  * attachment's reference that lands while the box does not hold the focus (`appendUploadText`), a
- * pick, or a Quote reply. The box's undo history takes such a write as one undo step of the box's
- * own where the box then holds what the noted edits make of its text, and every other write of the
- * host's as one that replaces the whole draft, which starts the history afresh
- * (`textarea-history.ts`). A box the host does not draw (`null`) keeps no history.
+ * pick, or a Quote reply. Where the box then holds what the noted edits make of its text, the
+ * box's undo history takes each of them as an undo step of the box's own, in the order the hosts
+ * noted them, and every other write of the host's as one that replaces the whole draft, which
+ * starts the history afresh (`textarea-history.ts`). A host notes only a write it makes: a write
+ * its owner declines leaves no note. A box the host does not draw (`null`) keeps no history.
  */
 export function markHostEdit(
   field: HTMLTextAreaElement | null,
   edit: (text: string) => string
 ): void {
   if (field === null) return;
+  const note = { edit, order: ++hostEditOrder };
   const edits = hostEdits.get(field);
-  if (edits === undefined) hostEdits.set(field, [edit]);
-  else edits.push(edit);
+  if (edits === undefined) hostEdits.set(field, [note]);
+  else edits.push(note);
 }
 
-/** What the edits noted for `field` (`markHostEdit`) make of `text`, in the order they were
- *  made, and the notes go; undefined where none is noted. */
-export function takeHostEdits(field: HTMLTextAreaElement, text: string): string | undefined {
-  const edits = hostEdits.get(field);
-  if (edits === undefined) return undefined;
-  hostEdits.delete(field);
-  return edits.reduce((edited, edit) => edit(edited), text);
+/** What each edit noted for any of `fields` (`markHostEdit`) makes of `text` in turn, in the
+ *  order the hosts noted them across the fields - one text for each edit, the last what they all
+ *  make - and the notes go; none where none is noted. */
+export function takeHostEdits(fields: Iterable<HTMLTextAreaElement>, text: string): string[] {
+  const notes: HostEdit[] = [];
+  for (const field of fields) {
+    const edits = hostEdits.get(field);
+    if (edits === undefined) continue;
+    hostEdits.delete(field);
+    notes.push(...edits);
+  }
+  notes.sort((left, right) => left.order - right.order);
+  const texts: string[] = [];
+  let edited = text;
+  for (const { edit } of notes) {
+    edited = edit(edited);
+    texts.push(edited);
+  }
+  return texts;
 }
 
 /**
@@ -93,6 +139,9 @@ export function replaceInTextarea(
   if (refusesTyping(field)) return "refused";
   const owner = field.ownerDocument;
   if (!field.isConnected || typeof owner.execCommand !== "function") return "unavailable";
+  // The selection the edit finds, read before the focus or the stretch it writes moves it: what
+  // the edit's undo puts back.
+  const found = selectionOf(field);
   const { selectionDirection, selectionEnd, selectionStart } = field;
   // The command edits the box that holds the focus.
   if (owner.activeElement !== field) field.focus({ preventScroll: true });
@@ -103,7 +152,7 @@ export function replaceInTextarea(
   let made = false;
   try {
     field.setSelectionRange(start, end);
-    made = insertTextCommand(owner, text);
+    made = insertTextCommand(field, found, text);
   } finally {
     if (bound !== null) field.setAttribute("maxlength", bound);
   }
