@@ -1202,7 +1202,10 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
   try {
     const listed = await watchedPageAt(headContext, "a", seeded.target.path);
     const listedMain = await watchedPageAt(mainContext, "b", seeded.target.path);
+    // The trees of the excerpts the list draws whole, which its body draws (`paintBlock`), and of
+    // those it clamps, which its preview alone draws (`paintInlineMarkdown`): a callout mention.
     const listedTrees: Carried[] = [];
+    const clampedTrees: Carried[] = [];
     for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
       const drawn = await drawnExcerpts(referencedByPanel(listed.page), excerpt, "the head");
       const main = await drawnExcerpts(referencedByPanel(listedMain.page), excerpt, "pinned main");
@@ -1218,7 +1221,10 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       for (const each of await foundExcerpts(listedMain.answers, excerpt, read)) {
         expectExcerptTree(each.tree, excerpt, "pinned main", `${excerpt.name} on pinned main`);
       }
-      listedTrees.push({ label: excerpt.name, tree: found[0].tree });
+      (excerpt.clamped ? clampedTrees : listedTrees).push({
+        label: excerpt.name,
+        tree: found[0].tree,
+      });
       evidence.add({
         excerpt: excerpt.name,
         head: drawn.map(({ text }) => text),
@@ -1260,6 +1266,16 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       head: mentioned.text,
       log: loggedEvents(mention, mentionReads),
       pinned: mentionedMain.text,
+    });
+    evidence.add({
+      input: {
+        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
+          listed.page,
+          "paintInlineMarkdown",
+          listed.answers,
+          clampedTrees
+        ),
+      },
     });
 
     const path = `/issues/${seeded.host}/conversation`;

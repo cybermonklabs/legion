@@ -1198,7 +1198,10 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
     const listedAnswers = watchAnswers(listed, (path) => path.startsWith("/api/v1/"));
     await listed.goto(seeded.target.path);
     const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
+    // The trees of the excerpts the list draws whole, which its body draws (`paintBlock`), and of
+    // those it clamps, which its preview alone draws (`paintInlineMarkdown`): a callout mention.
     const listedTrees: Carried[] = [];
+    const clampedTrees: Carried[] = [];
     for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
       const drawings = await drawnExcerpts(referencedByPanel(listed), excerpt, "the head");
       const found = await foundExcerpts(listedAnswers, excerpt, read);
@@ -1208,7 +1211,9 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
           commentsShown(drawn.text),
           `${excerpt.name}: the comment draws as its tree holds it`
         ).toBe(exactComments(found[0].tree));
-        await expectBoxAndBlock(drawn.root, excerpt.form);
+        // A clamped preview (`MarkdownPreview`, `lines={3}`) draws a callout's cut as its first
+        // lines, with no box, on main as on the head: only a whole drawing holds the box and block.
+        if (drawn.presentation === "full") await expectBoxAndBlock(drawn.root, excerpt.form);
         evidence.add({
           excerpt: excerpt.name,
           mount: "the target document's Referenced by, ReferencedBy's Excerpt",
@@ -1218,7 +1223,10 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
           source: excerpt.source,
         });
       }
-      listedTrees.push({ label: excerpt.name, tree: found[0].tree });
+      (excerpt.clamped ? clampedTrees : listedTrees).push({
+        label: excerpt.name,
+        tree: found[0].tree,
+      });
       evidence.add({
         excerpt: excerpt.name,
         log: loggedEvents(excerpt, found),
@@ -1263,6 +1271,12 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
           "paintBlock",
           listedAnswers,
           listedTrees
+        ),
+        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
+          listed,
+          "paintInlineMarkdown",
+          listedAnswers,
+          clampedTrees
         ),
       },
     });
