@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The first-load query options narrow what each view reads. The default-answer goldens hold
@@ -377,7 +378,7 @@ func firstLoadListener(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 
