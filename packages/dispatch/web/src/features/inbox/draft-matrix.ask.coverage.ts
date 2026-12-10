@@ -237,6 +237,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AskThreadDisclosure | AskThread | conditional | !(composerFirst(order)) ? …", {
     reason: REASONS[9],
   }),
+  ...answers('AskThreadDisclosure | AskThread | key | <AskThread key="thread">', {
+    reason: REASONS[9],
+  }),
   ...answers("AskThreadDisclosure | AskThread | early return | if (thread.isError) return …", {
     reason: REASONS[9],
   }),
