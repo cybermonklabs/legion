@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -487,5 +488,171 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 		!reflect.DeepEqual(state.StrandedClaims, wantStranded) {
 		t.Fatalf("snapshot state = implementer %s, tester %s, stranded %v; want the idle implementer the snapshot saw, a retired tester and %v",
 			worker.State, tester.State, state.StrandedClaims, wantStranded)
+	}
+}
+
+// Two claims of one role on one issue can both be released, each the worker of a step of a task
+// of its own: LEGION-208 in implementing, its tasks a and b each at its implementer's step, a's open
+// run on the role's own claim and b's on the numbered agent implementer-2's, both claims left
+// `released` by the pod's release. One wake was taken since, of implementer-2's claim alone, an
+// hour ago, and its role has taken no first turn: the pod that wake was for never came back, and
+// the wake's record names that claim (store.PodResume.Claim). The claims nothing will wake, read as
+// the boot's report and the state route read them — the real store's unfinished resumes
+// (strandedReleaseWakes, over store.UnfinishedPodResumesTx) judged by workflow.Stranded in one
+// snapshot — name implementer-2's claim and not the role's own: nothing woke the own claim, so it
+// waits for a delivery, as a released pod is meant to (workflow.Stranded's rule for a released
+// claim).
+//
+// The fault it catches is a wake matched to a released claim by its issue and role alone, which
+// names every released claim of the role stranded once one of them has a wake that ran out.
+func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U",
+		LastDispatchSeq: 1}
+	putOutboxIssue(t, pool, records, issue)
+	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
+	// The plan rows are written directly, as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep
+	// writes them, so the record reads both tasks already at their implementer's steps, each step's
+	// open run started under its agent's claim.
+	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, planned := range []struct {
+		task  string
+		agent claim.Agent
+	}{{"a", claim.Agent(claim.RoleImplementer)}, {"b", claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)}} {
+		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: 1, Task: planned.task, PlanVersion: 1, BlockText: "Do " + planned.task + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		steps = append(steps,
+			record.PlanStep{Issue: issue.Key, Generation: 1, Task: planned.task, Position: 1, Role: "implementer", Type: "implementation",
+				Agent: planned.agent},
+			record.PlanStep{Issue: issue.Key, Generation: 1, Task: planned.task, Position: 2, Role: "reviewer", Type: "review",
+				Agent: claim.Agent("reviewer-" + planned.task)})
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		for _, task := range stored.Tasks {
+			step, _ := record.StepOfPlace(stored.Steps[task.Task], task.Place)
+			token, err := claim.AgentToken("legion", issue.Key, step.AgentName())
+			if err != nil {
+				return err
+			}
+			started := time.Now().UTC()
+			if _, err := records.StartRun(ctx, tx, task.ID, task.Place, record.RunStart{Claim: token, StartedAt: started,
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task.Task, Step: task.Place.Position, Kind: task.Place.Kind, Role: step.Role,
+						Agent: string(token), Generation: task.Generation, StartedAt: &started}
+				}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
+	}
+	st := outboxTreeStore(t, pool, issue.Key)
+	// Each claim as the idle release leaves it: suspended with the source `released`, serving the
+	// issue's generation.
+	for _, token := range []claim.Token{own, second} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
+			SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(token), SessionFile: "/tmp/" + string(token) + ".jsonl",
+			PluginContract: api.DaemonAPIVersion()}); err != nil {
+			t.Fatalf("seed the released claim %s: %v", token, err)
+		}
+	}
+	// The pod's release, then a wake of the second claim an hour ago that no turn followed: an open
+	// resume of the pod's newest release, which the stranded read reads.
+	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+	release, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: issue.Key, Generation: 1,
+		Roles: []string{string(claim.RoleImplementer)}, Claims: []string{string(own), string(second)}, At: woke.Add(-time.Minute)})
+	if err != nil {
+		t.Fatalf("record the pod's release: %v", err)
+	}
+	resume := recordPodWake(t, st, store.PodResume{Release: release, Project: "legion", Issue: issue.Key,
+		Role: string(claim.RoleImplementer), Claim: string(second), Kind: pods.WakeDelivery, At: woke})
+	var named string
+	if err := pool.QueryRow(ctx, `select claim from pod_resumes where id = $1`, resume).Scan(&named); err != nil || named != string(second) {
+		t.Fatalf("premise: the wake on record names the claim %q (%v), want the second claim %s", named, err, second)
+	}
+
+	var running []record.RunningStep
+	var runs []record.Run
+	var wakes []workflow.ReleasedWake
+	var stranded []supervise.Claim
+	if err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stood, err := records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if stood != nil {
+			running = stood.Running
+		}
+		if runs, err = records.Runs(ctx, tx, []string{issue.Key}); err != nil {
+			return err
+		}
+		claims, err := st.ClaimsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		claims = ofProject(claims, "legion")
+		now := time.Now().UTC()
+		if wakes, err = strandedReleaseWakes(ctx, st, tx, "legion", claims, now); err != nil {
+			return err
+		}
+		stranded, err = workflow.Stranded(ctx, tx, records, issue.Project, nil, claims, wakes, now)
+		return err
+	}); err != nil {
+		t.Fatalf("read the claims nothing will wake as the boot's report reads them: %v", err)
+	}
+	// The case's premise: both claims are genuine workers, each of the step of a task of its own, so
+	// neither is left out because it works no step.
+	workers := map[string]claim.Token{}
+	for _, step := range running {
+		if step.Role != claim.RoleImplementer {
+			continue
+		}
+		if run, found := record.RunOfStep(runs, issue.Key, step); found {
+			workers[step.Task] = run.Claim
+		}
+	}
+	if len(running) != 2 || !reflect.DeepEqual(workers, map[string]claim.Token{"a": own, "b": second}) {
+		t.Fatalf("premise: %s runs the steps %+v worked by %v, want task a's implementer's step on the role's own claim %s and task b's on the second claim %s",
+			issue.Key, running, workers, own, second)
+	}
+	if len(wakes) != 1 || wakes[0].Claim != second {
+		t.Fatalf("premise: the stranded read = %+v, want the one wake of the second claim %s, taken at %s", wakes, second, woke)
+	}
+	var tokens []claim.Token
+	for _, c := range stranded {
+		tokens = append(tokens, c.Token)
+	}
+	if !reflect.DeepEqual(tokens, []claim.Token{second}) {
+		t.Fatalf("the claims nothing will wake = %v, want the second claim %s alone: its wake ran out with no turn, and nothing woke the role's own claim %s, which waits for a delivery",
+			tokens, second, own)
 	}
 }

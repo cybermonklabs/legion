@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,9 +26,10 @@ const strandedReportTimeout = 5 * time.Second
 // (store.UnfinishedPodResumesTx, read up to now so the ten-minute bound stays workflow's alone,
 // of each pod's newest release that suspended a role alone and the wakes a pause held, and the
 // rows a stuck pass has already marked included, since those are exactly the pods a wake never
-// brought back), each measured from its stuck clock and none of a project paused now (decision
-// 14 of dispatch://INFRA-3759). It is read only when the project holds a released claim, so a
-// deployment that releases no pod makes no query for one.
+// brought back), each by the claim its wake brought back (store.PodResume.Claim) and measured from
+// its stuck clock, and none of a project paused now (decision 14 of dispatch://INFRA-3759). It is
+// read only when the project holds a released claim, so a deployment that releases no pod makes no
+// query for one.
 //
 // It reads through tx, the transaction its caller is already in, which is also the snapshot the
 // claims it is judged against were read in: both callers wanted the wakes and the claims from
@@ -55,7 +57,7 @@ func strandedReleaseWakes(ctx context.Context, st *store.Store, tx pgx.Tx, proje
 	}
 	wakes := make([]workflow.ReleasedWake, 0, len(resumes))
 	for _, resume := range resumes {
-		wakes = append(wakes, workflow.ReleasedWake{Issue: resume.Issue, Role: resume.Role, ClockAt: resume.ClockAt, Stuck: resume.Stuck})
+		wakes = append(wakes, workflow.ReleasedWake{Claim: claim.Token(resume.Claim), ClockAt: resume.ClockAt, Stuck: resume.Stuck})
 	}
 	return wakes, nil
 }
