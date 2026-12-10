@@ -90,6 +90,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
@@ -332,6 +334,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:all_files",
         "//packages/envoy/internal/fixtureenv:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/ghrename:all_files",
         "//packages/envoy/internal/githubappjwt:all_files",
         "//packages/envoy/internal/githubtest:all_files",
@@ -476,6 +479,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:context_files",
         "//packages/envoy/cmd/natstail:context_files",
         "//packages/envoy/cmd/spec-check:context_files",
+        "//packages/envoy/consumernames:context_files",
+        "//packages/envoy/consumernames/pgstore:context_files",
         "//packages/envoy/deploy/scripts:context_files",
         "//packages/envoy/dispatchblocks:context_files",
         "//packages/envoy/dispatchbody:context_files",
@@ -718,6 +723,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:context_files",
         "//packages/envoy/internal/fixtureenv:context_files",
         "//packages/envoy/internal/fold:context_files",
+        "//packages/envoy/internal/forcedorder:context_files",
         "//packages/envoy/internal/ghrename:context_files",
         "//packages/envoy/internal/githubappjwt:context_files",
         "//packages/envoy/internal/githubtest:context_files",
@@ -1084,6 +1090,71 @@ step_test(
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 
+# Job envoy-go-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-go-build.yaml),
+# which job envoy-infra-build's step of the same name repeats for packages/envoy/infra
+# (.github/workflows/ci-job-envoy-infra-go.yaml): `gofmt -l packages/envoy`, from the root of the
+# checkout, with the host gofmt the job's setup-go puts on PATH (go.mod's version, which is
+# go.work's). gofmt -l exits 0 whatever it lists, so the target fails when the list is not empty,
+# and under -e when gofmt itself fails, such as on a file it cannot parse. The tree holds every Go
+# file under packages/envoy, packages/envoy/infra's among them.
+# keep
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-e",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy); " +
+        "if [ -n \"$$unformatted\" ]; then " +
+        "echo 'gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:' >&2; " +
+        "echo \"$$unformatted\" >&2; exit 1; fi",
+    ],
+    data = [":tree"],
+    tags = ["no-sandbox"],
+)
+
+# Job envoy-go-build: its step "Pack envoy binaries" (.github/workflows/ci-job-envoy-go-build.yaml),
+# the release's archives (release-envoy-listener.yaml): for each architecture the envoy row of
+# .github/go-release-targets.json lists, the host go builds ./cmd/listener for linux with no
+# CGO_ENABLED, as the release does, scripts/go-third-party-notices.sh writes its
+# THIRD_PARTY_NOTICES, and tar packs the two and lists the archive. tar fails on a missing notices
+# file, and the target fails when the row lists no architecture, so it never passes having packed
+# nothing. The archives are the test's outputs ($TEST_UNDECLARED_OUTPUTS_DIR). The host go reads
+# this module, the infra module it imports through go.work, the workspace files and the module
+# cache, and the notices script installs go-licenses.
+# keep
+step_test(
+    name = "pack_envoy_binaries",
+    timeout = "long",
+    command = [
+        "bash",
+        "-eo",
+        "pipefail",
+        "-c",
+        "archs=$$(jq -r '.envoy[]' ../../.github/go-release-targets.json); " +
+        "[ -n \"$$archs\" ] || { echo 'the envoy row of .github/go-release-targets.json lists no architecture' >&2; exit 1; }; " +
+        "for arch in $$archs; do " +
+        "out=\"$$TEST_TMPDIR/envoy-$$arch\"; " +
+        "mkdir -p \"$$out\"; " +
+        "GOOS=linux GOARCH=$$arch go build -buildvcs=false -o \"$$out/envoy-listener\" ./cmd/listener; " +
+        "GOOS=linux GOARCH=$$arch ../../scripts/go-third-party-notices.sh \"$$out/THIRD_PARTY_NOTICES\" ./cmd/listener; " +
+        "tar czf \"$$TEST_UNDECLARED_OUTPUTS_DIR/legion-envoy-$$arch.tar.gz\" -C \"$$out\" envoy-listener THIRD_PARTY_NOTICES; " +
+        "tar tzvf \"$$TEST_UNDECLARED_OUTPUTS_DIR/legion-envoy-$$arch.tar.gz\"; " +
+        "done",
+    ],
+    data = [
+        ":tree",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
 # connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
@@ -1220,9 +1291,8 @@ go_srcs(
     ],
 )
 
-# The listener alone (scripts/e2e/lib/held-port.test.ts and the tests of infra/gcp,
-# infra/host/heldportwrapper and packages/daemon/internal/testenvoy, which build it with the host
-# go).
+# The listener alone (the tests of infra/gcp, infra/host/heldportwrapper and
+# packages/daemon/internal/testenvoy, which build it with the host go).
 # keep
 go_srcs(
     name = "listener_go_srcs",
@@ -1230,7 +1300,6 @@ go_srcs(
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )
@@ -1319,6 +1388,8 @@ go_srcs(
         "//packages/envoy/cmd/natsprobe",
         "//packages/envoy/cmd/natstail",
         "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
@@ -1537,6 +1608,7 @@ go_srcs(
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
@@ -1677,6 +1749,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:go_files",
         "//packages/envoy/cmd/natstail:go_files",
         "//packages/envoy/cmd/spec-check:go_files",
+        "//packages/envoy/consumernames:go_files",
+        "//packages/envoy/consumernames/pgstore:go_files",
         "//packages/envoy/deploy/scripts:go_files",
         "//packages/envoy/dispatchblocks:go_files",
         "//packages/envoy/dispatchbody:go_files",
@@ -1900,6 +1974,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:go_files",
         "//packages/envoy/internal/fixtureenv:go_files",
         "//packages/envoy/internal/fold:go_files",
+        "//packages/envoy/internal/forcedorder:go_files",
         "//packages/envoy/internal/ghrename:go_files",
         "//packages/envoy/internal/githubappjwt:go_files",
         "//packages/envoy/internal/githubtest:go_files",

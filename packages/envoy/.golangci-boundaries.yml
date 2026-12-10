@@ -95,11 +95,10 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
-            # The test kits are on the list because 14 files of Dispatch's test helper packages
-            # that are not _test.go files import them: agentstream/agentstreamtest/agentstreamtest.go,
-            # benchtime/buffers.go, docs/docstest/docstest.go,
-            # githubapp/githubapptest/request_timeout.go, mergewindow/mergewindowtest/harness.go,
-            # seven of store/storetest and two of textversions/textversionstest.
+            # The test kits are allowed because Dispatch's test helper packages have non-_test.go
+            # sources that import them. Examples are agentstream/agentstreamtest, benchtime,
+            # docs/docstest, githubapp/githubapptest, mergewindow/mergewindowtest,
+            # store/storetest and its lockstep subpackage, and textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/logtest$ # shared test kit: only Dispatch's test helper packages import it
@@ -389,17 +388,17 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
+            - pkg: github.com/sjawhar/envoy/dispatchblocks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
-            - pkg: github.com/sjawhar/envoy/steprecord$
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
@@ -440,21 +439,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$

@@ -1,6 +1,7 @@
 -- 20261207204505_pull_request_window_facts_mergeable_head.up.sql — the head and base branch at
 -- which the merge window's read of GitHub answered a pull request MERGEABLE.
 -- replaces: 20261207204505_pull_request_window_facts_mergeable_head.up.sql sha256:763b1a31f7d6e2162e191830438f108a608fdd2e2cd1530bbf6d304587ddfe64
+-- replaces: 20261207204505_pull_request_window_facts_mergeable_head.up.sql sha256:2853876c796ecfe39d8f0ccea7ef23982a766a19e23833ae4f699191a46e2d9f
 --
 -- 20261206113015 records the head and base branch of a CONFLICTING answer. That pair tells a
 -- conflict from everything else, which is all the window's own verdict asks: outside the queue a
@@ -29,13 +30,12 @@
 -- The columns are nullable with no default and no check, so the ALTER writes only the catalog.
 -- It reads and rewrites no rows. The migration holds the table lock through commit.
 -- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
--- Every row holds null, which is what the release before this one leaves: it names its own
--- columns of the table in every write, so it serves on this schema, and a rollback finds the
--- columns unread. A pull request such a release reads leaves this pair as it is, so the window
--- answers no mergeable answer for that head until a read of this release answers again, and the
--- merge bot takes no pull request whose answer it has not read: during a roll it leaves such a
--- pull request out of the group it prints, and takes it once the next read of this release
--- answers.
+-- Older releases name their own columns in every write, so they serve on this schema and a
+-- rollback leaves these columns unread. Their UNKNOWN writes can leave an affirmative pair
+-- unchanged, so the pair alone is not a rolling-deploy barrier. The additive
+-- pull_request_window_mergeable_read_at migration supplies the dedicated new-reader time.
+-- A print process requires that time to be at or after its database-clock start and refreshes
+-- stale candidates in bounded oldest-first batches. Keep the off-first rollout order.
 alter table pull_request_window_facts
     add column mergeable_head text,
     add column mergeable_base_ref text;

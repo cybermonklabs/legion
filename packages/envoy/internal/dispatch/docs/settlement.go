@@ -130,9 +130,19 @@ func (st *settlement) savedNothing(versioning bool) bool {
 func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool {
 	switch {
 	case errors.Is(err, ErrDocNewerContent):
-		logTo(logger).Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", err)
+		var newer *NewerContentError
+		var elements []string
+		var heldIn slog.Attr
+		if errors.As(err, &newer) {
+			elements = newer.Elements
+			if newer.Version > 0 {
+				heldIn = slog.String("held_in", fmt.Sprintf("version %d", newer.Version))
+			}
+		}
+		logTo(logger).Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it",
+			"room", room, "error", LoggedError(err), "elements", elements, heldIn)
 	case errors.Is(err, ErrDocSchema):
-		logTo(logger).Error("dispatch: settle document outside Proof schema", "room", room, "error", err)
+		logTo(logger).Error("dispatch: settle document outside Proof schema", "room", room, "error", LoggedError(err))
 	default:
 		return false
 	}
@@ -247,6 +257,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return outcome
 	}
 	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := s.store.Pool.Begin(ctx)
