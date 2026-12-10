@@ -139,7 +139,7 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 For measured legs, summing each checker step's slowest time over run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f` gives at most 240 s, 20% under the five-minute fast bound, so that a slower runner still fits.
 Each limit is the larger of the earlier one and twice the leg's checker steps, each at its slowest measured time, plus its largest measured setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times in both runs).
 The typechecks are two legs since run 48364514902, where the seven of them took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
-The eighth, of `family_data.qnt`, is in `checks-typecheck` with those of `plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt`, and has no measured time; `checks-typecheck-facades` holds the other four.
+The eighth, of `family_data.qnt`, is in `checks-typecheck` with those of `plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt`; it took 45 s in run 48637447414 at `24592322`, so the leg's four steps take 214 s at their slowest and the leg keeps its limit of 8; `checks-typecheck-facades` holds the other four.
 The `workflow` and `rules` legs of the test job, whose two modules were one module of 261 s in run 48364514902, took 133 s and 90 s in run 48396934736.
 The `workflow` and `continuation` legs of the composition test job, whose two modules were one module of 264 s in run 48396934736, took 152 s and 145 s in run 48420153892 at `592a603c` and 148 s each in run 48436404052 at `dccc402f`, and each keeps the limit of the leg it came from, 10 minutes.
 The former 35-fast/24-deep/59-total declaration counts are configuration history only.

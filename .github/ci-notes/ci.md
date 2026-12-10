@@ -3684,7 +3684,7 @@ The last column gives the sum of the same checker steps' times in each of the tw
 
 | Check run | Checker steps | Slowest seconds | Setup seconds | timeout-minutes | Seconds in 48364514902; in 48396934736 |
 | --- | --- | --- | --- | --- | --- |
-| `model-plan-workflow (checks-typecheck)` | plan_workflow.qnt, deep.qnt and sim_deep.qnt | 51 + 52 + 66 = 169 | 31 | 8 | 169; 165 |
+| `model-plan-workflow (checks-typecheck)` | plan_workflow.qnt, deep.qnt, sim_deep.qnt and family_data.qnt | 51 + 52 + 66 + 45 = 214 | 31 | 8 | 169; 165, without family_data.qnt, which took 45 s in run 48637447414 at `24592322` |
 | `model-plan-workflow (checks-typecheck-facades)` | family_1232_approved.qnt and the three corpus modules | 45 + 44 + 45 + 43 = 177 | 30 | 8 | 173, in the leg checks-typecheck; 174 |
 | `model-plan-workflow (checks-test)` | faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt | 103 + 3 = 106 | 33 | 6 | 72; 106 |
 | `model-plan-workflow (approved)` | the hold run | 161 | 36 | 6 | 161; 155 |
