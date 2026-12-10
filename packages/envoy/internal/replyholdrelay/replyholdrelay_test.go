@@ -1,25 +1,33 @@
-package testnats
+//go:build unix
+
+package replyholdrelay_test
 
 import (
+	"net"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/replyholdrelay"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheReplyHoldRelayHoldsOnlyTheAnswerToItsPublish(t *testing.T) {
 	t.Parallel()
-	_, uri := Start(t)
-	admin := Connect(t, uri)
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream()
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: "HELD", Subjects: []string{"held.publish"}})
 	require.NoError(t, err)
-	relay := StartReplyHoldRelay(t, uri, "held.publish")
-	conn := Connect(t, relay.URL())
+	relay, err := replyholdrelay.Start(t.Context(), net.JoinHostPort(testport.LoopbackIP().String(), "0"), uri, "held.publish")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, relay.Close()) })
+	conn := testnats.Connect(t, relay.URL())
 	t.Cleanup(conn.Close)
 	answer, err := conn.SubscribeSync("held.answer")
 	require.NoError(t, err)

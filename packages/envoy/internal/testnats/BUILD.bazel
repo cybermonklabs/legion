@@ -30,7 +30,6 @@ go_library(
         "ordered_loss.go",
         "permission_violations.go",
         "procnet.go",
-        "protocol_relay.go",
         "proxy.go",
         "relay.go",
         "replicating_write.go",
@@ -53,6 +52,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/jsapitap",
+        "//packages/envoy/internal/replyholdrelay",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
@@ -182,7 +182,6 @@ go_test(
         "permission_violations_test.go",
         "proxy_test.go",
         "relay_test.go",
-        "reply_hold_relay_test.go",
         "responsetimer_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
