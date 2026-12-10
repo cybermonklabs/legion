@@ -215,24 +215,26 @@ type UnheldError struct{ Holds string }
 func (e *UnheldError) Error() string { return "it holds " + e.Holds }
 
 // InputGrammarText is text, cut from a stored rendering whose stamp reads it in the grammar
-// stampMath names (StampReadsMath), written in the input grammar inputMath names, the grammar a
-// build reads text with no stamp in (DisplayGrammarNow; this build's is WritesMath(nil)), so that
-// it reads there as its stamp read it. Where the two grammars are one, or text holds no `$`
-// (ReadsApart), that is text byte for byte. Otherwise text is read by its stamp (ParseRendered)
-// and written again by the writer (RenderWritingMath), without the line feed that ends what the
-// writer writes: a base-grammar `$x$` written for the math grammar is `\$x\$`, text in both.
+// stampMath names (StampReadsMath), written in this build's input grammar, the grammar this build
+// reads text with no stamp in (DisplayGrammarNow), so that it reads there as its stamp read it.
+// Where the two grammars are one, or text holds no `$` (ReadsApart), that is text byte for byte.
+// Otherwise text is read by its stamp (ParseRendered) and written again by the writer
+// (RenderWritingMath), which writes in that same grammar (createsMath), without the line feed that
+// ends what the writer writes: a base-grammar `$x$` written for the math grammar is `\$x\$`, text
+// in both.
 //
 // Where the input grammar cannot hold text as its stamp reads it, the refusal is an *UnheldError
 // naming what text holds. The writer writes a tree holding a formula in the math grammar, which
 // the base grammar has no spelling for. A stored rendering's read keeps a fence whose language is
 // math as code in either grammar, so where the input grammar reads that fence as a formula, a text
 // holding one has no spelling there either, whatever its stamp. Which fence the input grammar
-// reads as a formula is fenceFormula's rule (DisplayGrammar.fenceFormula, asked of the grammar of
-// text with no stamp), and text is read for such a fence only where it may hold one
-// (mayHoldMathFence). A refusal of the reader or of the writer is answered as it is.
-func InputGrammarText(text string, stampMath, inputMath bool) (string, error) {
-	apart := ReadsApart(text, stampMath, inputMath)
-	fenceFormula := DisplayGrammar{math: inputMath}.fenceFormula() && mayHoldMathFence(text)
+// reads as a formula is fenceFormula's rule (DisplayGrammar.fenceFormula), and text is read for
+// such a fence only where it may hold one (mayHoldMathFence). A refusal of the reader or of the
+// writer is answered as it is.
+func InputGrammarText(text string, stampMath bool) (string, error) {
+	now := DisplayGrammarNow()
+	apart := ReadsApart(text, stampMath, now.math)
+	fenceFormula := now.fenceFormula() && mayHoldMathFence(text)
 	if !apart && !fenceFormula {
 		return text, nil
 	}
@@ -251,7 +253,7 @@ func InputGrammarText(text string, stampMath, inputMath bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if wroteMath != inputMath {
+	if wroteMath != now.math {
 		return "", &UnheldError{Holds: "a formula, which this build cannot write: it creates no math, " +
 			"and the input grammar has no formula"}
 	}

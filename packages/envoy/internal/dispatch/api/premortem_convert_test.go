@@ -573,11 +573,6 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	names := []string{graphstore.TuplePreventedBy, foreign, "RSN", "FAR"}
 	path := "/api/v1/issues/" + rig.issue + "/artifacts/" + rig.slug + "/premortem-convert"
 	before := rig.storeCounts()
-	unchanged := func(name string) {
-		t.Helper()
-		rig.requireUnwritten(name, before)
-	}
-
 	for _, dryRun := range []bool{true, false} {
 		name := fmt.Sprintf("the conversion with dry run %t", dryRun)
 		_, err := rig.convert(entries, dryRun)
@@ -587,13 +582,13 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 			!graphstoretest.NamesAsAWord(err.Error(), names...) {
 			t.Errorf("%s is refused %v, want the store's refusal of entry 6, risk 5, naming %q", name, err, names)
 		}
-		unchanged(name)
+		rig.requireUnwritten(name, before)
 
 		name = fmt.Sprintf("the route with dry_run %t", dryRun)
 		requireRefusedNaming(t, name, dispatchRequest(t, rig.handler, http.MethodPost, path,
 			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
 			append([]string{"6", "5"}, names...)...)
-		unchanged(name)
+		rig.requireUnwritten(name, before)
 	}
 }
 
@@ -603,21 +598,26 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 // text there. A formula of a math-stamped version, converted on a build that creates no math, and a
 // code block whose language is math, of a base-stamped or a math-stamped version, converted on a
 // build that creates math, which reads such a fence as a formula, are refused naming their section,
-// in a dry run as in a real one, and nothing is written and the document stays listed. A
-// math-stamped version converted on a build that creates math keeps a display formula holding the
-// line `## Verdict` inside its section, byte for byte: inside the verdict, which the lens's verdict
-// carries, and inside risk 0's section, whose early warning and prevention follow it. A display
-// formula in a list item of such a version's verdict ends inside that item, so the headings after
-// it still cut risk 0 and the closing sections.
+// in a dry run as in a real one, and nothing is written and the document stays listed. So are a
+// math-stamped version the math grammar's parser refuses, which the base grammar's line scan
+// would convert, and, on a build that creates math, a base-stamped version whose verdict a
+// heading inside a typed block cuts to `:::decision{#d1}\nCosts $5.`, which does not read on its
+// own. A math-stamped version converted on a build that creates math keeps a display formula
+// holding the line `## Verdict` inside its section, byte for byte: inside the verdict, which the
+// lens's verdict carries, and inside risk 0's section, whose early warning and prevention follow
+// it. A display formula in a list item of such a version's verdict ends inside that item, so the
+// headings after it still cut risk 0 and the closing sections.
 func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	rig := premortemRig{reasoningRig: newReasoningRig(t)}
 	entries := []PremortemEntry{{Risk: 0, Checks: []string{}, Reason: "No check of this tree covers risk 0."}}
 	const (
-		worldClass = "A plan that holds."
-		firstSlice = "One call."
-		items      = "- **Early warning:** The cost grows.\n- **Prevention:** Price it first."
-		formula    = "$$\n## Verdict\nx^2\n$$"
+		worldClass   = "A plan that holds."
+		firstSlice   = "One call."
+		earlyWarning = "The cost grows."
+		prevention   = "Price it first."
+		items        = "- **Early warning:** " + earlyWarning + "\n- **Prevention:** " + prevention
+		formula      = "$$\n## Verdict\nx^2\n$$"
 	)
 	// premortemOf is a pre-mortem whose verdict is verdict, whose one risk, risk 0, holds risk, and
 	// whose closing sections are worldClass and firstSlice.
@@ -628,17 +628,30 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 	}
 	priced := premortemOf("The plan holds.", "- **Early warning:** The cost reads $x$ a day.\n- **Prevention:** Price it first.")
 	coded := premortemOf("The cost is:\n\n```math\nx^2\n```", items)
+	// converting is the rig converting the document uploaded, for t.
+	converting := func(t *testing.T, uploaded uploadedArtifact) premortemRig {
+		document := rig
+		document.reasoningRig.t = t
+		document.slug, document.refKey, document.documentID = uploaded.Artifact.Slug, uploaded.Artifact.RefKey, uploaded.Artifact.ID
+		document.address = "dispatch://" + rig.issue + "/artifact/" + uploaded.Artifact.Slug
+		return document
+	}
 	// stamped uploads markdown as the document name of the rig's issue, on the build t runs on,
 	// stamps its version stamp, and answers the rig converting that document for t.
 	stamped := func(t *testing.T, name, markdown string, stamp int) premortemRig {
 		t.Helper()
 		uploaded := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, name, markdown)
 		stampVersion(t, rig.database, uploaded.Artifact.ID, uploaded.Version.Number, &stamp)
-		converting := rig
-		converting.reasoningRig.t = t
-		converting.slug, converting.refKey, converting.documentID = uploaded.Artifact.Slug, uploaded.Artifact.RefKey, uploaded.Artifact.ID
-		converting.address = "dispatch://" + rig.issue + "/artifact/" + uploaded.Artifact.Slug
-		return converting
+		return converting(t, uploaded)
+	}
+	// storedAs uploads a pre-mortem as the document name, as stamped does, then stores markdown as
+	// its version, stamped stamp (storeVersionAs): bytes an upload refuses or writes otherwise, as a
+	// build of that stamp's renderer could have stored them.
+	storedAs := func(t *testing.T, name, markdown string, stamp int) premortemRig {
+		t.Helper()
+		uploaded := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, name, premortemOf("The plan holds.", items))
+		storeVersionAs(t, rig.database, uploaded.Artifact.ID, uploaded.Version.Number, markdown, &stamp)
+		return converting(t, uploaded)
 	}
 	// refused converts document, in a dry run and in a real one, and fails unless each is refused
 	// with a PremortemDocumentError naming each of names, and the conversions wrote nothing and left
@@ -655,6 +668,28 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 			}
 		}
 		document.requireUnwritten("the refused conversions", before)
+	}
+	// convertsWithMath uploads, on a build that creates math, a math-stamped pre-mortem whose
+	// verdict is verdict and whose risk 0 holds risk, converts it there, and fails unless the lens's
+	// verdict is verdict followed by the closing sections and risk 0 holds earlyWarning and
+	// prevention. It answers the conversion's report.
+	convertsWithMath := func(t *testing.T, name, verdict, risk string) PremortemReport {
+		t.Helper()
+		defer pmdoc.CreateStagedForTest()()
+		document := stamped(t, name, premortemOf(verdict, risk), pmdoc.MathRendererVersion)
+		report, err := document.convert(entries, false)
+		if err != nil {
+			t.Fatalf("convert the math-stamped pre-mortem on a build that creates math: %v", err)
+		}
+		want := premortem{verdict: verdict, worldClass: worldClass, firstSlice: firstSlice}.lensVerdict()
+		if report.Lens.Address == nil || report.Lens.Verdict == nil || *report.Lens.Verdict != want {
+			t.Fatalf("the conversion answers %+v, want the lens whose verdict is %q", report, want)
+		}
+		if len(report.Risks) != 1 || report.Risks[0].EarlyWarning != earlyWarning || report.Risks[0].Prevention != prevention {
+			t.Errorf("the conversion answers the risks %+v, want risk 0 with the early warning %q and the prevention %q",
+				report.Risks, earlyWarning, prevention)
+		}
+		return report
 	}
 
 	t.Run("a base-stamped $x$ converted on a build that creates math is stored escaped and reads as text", func(t *testing.T) {
@@ -697,46 +732,35 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 	})
 
 	t.Run("a display formula holding the line ## Verdict stays inside its section", func(t *testing.T) {
-		defer pmdoc.CreateStagedForTest()()
-		verdict := "The cost is bounded:\n\n" + formula
-		document := stamped(t, "bounded.md", premortemOf(verdict, formula+"\n\n"+items), pmdoc.MathRendererVersion)
-		report, err := document.convert(entries, false)
-		if err != nil {
-			t.Fatalf("convert the math-stamped pre-mortem on a build that creates math: %v", err)
-		}
-		want := premortem{verdict: verdict, worldClass: worldClass, firstSlice: firstSlice}.lensVerdict()
-		if report.Lens.Address == nil || report.Lens.Verdict == nil || *report.Lens.Verdict != want {
-			t.Fatalf("the conversion answers %+v, want the lens whose verdict is %q", report, want)
-		}
+		report := convertsWithMath(t, "bounded.md", "The cost is bounded:\n\n"+formula, formula+"\n\n"+items)
 		var stored string
 		if err := rig.database.Pool.QueryRow(context.Background(), `
 			select attributes->>'`+graphstore.AttributeVerdict+`' from graph_nodes where kind = $1 and id = $2
 		`, graphstore.KindLens, strings.TrimPrefix(*report.Lens.Address, "dispatch://"+graphstore.KindLens+"/")).Scan(&stored); err != nil {
 			t.Fatalf("read the lens's verdict: %v", err)
 		}
-		if stored != want {
-			t.Errorf("the lens's verdict is stored %q, want %q, the verdict's formula whole", stored, want)
-		}
-		if len(report.Risks) != 1 || report.Risks[0].EarlyWarning != "The cost grows." || report.Risks[0].Prevention != "Price it first." {
-			t.Errorf("the conversion answers the risks %+v, want risk 0 with the early warning and the prevention after its formula", report.Risks)
+		if stored != *report.Lens.Verdict {
+			t.Errorf("the lens's verdict is stored %q, want %q, the verdict's formula whole", stored, *report.Lens.Verdict)
 		}
 	})
 
 	t.Run("a display formula in a list item keeps the headings after it", func(t *testing.T) {
+		convertsWithMath(t, "listed-formula.md", "- $$\n  x\n  $$", items)
+	})
+
+	t.Run("a math-stamped version the math grammar's parser refuses is refused", func(t *testing.T) {
+		// The base grammar's line scan parses no block, so it would convert this version.
+		document := storedAs(t, "future-block.md",
+			premortemOf("The plan holds.\n\n:::future_block{#f1}\nA block of a later build.\n:::", items), pmdoc.MathRendererVersion)
+		refused(t, document, "grammar cannot read it", "future_block")
+	})
+
+	t.Run("a base-stamped cut that does not read alone, converted on a build that creates math, is refused", func(t *testing.T) {
+		// The heading of risk 0 stands inside the decision block, whose closing line comes after
+		// it, so the line scan cuts the verdict there, to a typed block no line closes.
+		document := storedAs(t, "cut-decision.md", premortemOf(":::decision{#d1}\nCosts $5.", items+"\n:::"), pmdoc.RendererVersion)
 		defer pmdoc.CreateStagedForTest()()
-		const verdict = "- $$\n  x\n  $$"
-		document := stamped(t, "listed-formula.md", premortemOf(verdict, items), pmdoc.MathRendererVersion)
-		report, err := document.convert(entries, false)
-		if err != nil {
-			t.Fatalf("convert the math-stamped pre-mortem on a build that creates math: %v", err)
-		}
-		want := premortem{verdict: verdict, worldClass: worldClass, firstSlice: firstSlice}.lensVerdict()
-		if report.Lens.Verdict == nil || *report.Lens.Verdict != want {
-			t.Fatalf("the conversion answers %+v, want the lens whose verdict is %q", report, want)
-		}
-		if len(report.Risks) != 1 || report.Risks[0].EarlyWarning != "The cost grows." || report.Risks[0].Prevention != "Price it first." {
-			t.Errorf("the conversion answers the risks %+v, want risk 0 with the early warning and the prevention under its heading", report.Risks)
-		}
+		refused(t, document, "verdict", "cannot be read on its own in its version's grammar", "unclosed")
 	})
 
 	t.Run("a math-stamped math-language code block converted on a build that creates math is refused", func(t *testing.T) {
