@@ -17,8 +17,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // packages/contracts to find the compatibility code, tests and documentation together.
 // Regenerate packages/contracts/schemas/dispatch-openapi.json and dispatch-openapi-v2.json
 // with `go run ./cmd/dispatch openapi` from packages/envoy; `bun run gen:api` in
-// packages/contracts (or any `bun install`) renders the uncommitted
-// packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts from them.
+// packages/contracts renders packages/contracts/src/dispatch-api.generated.ts and
+// dispatch-api-v2.generated.ts, the uncommitted modules. CI runs that producer explicitly;
+// a developer's root postinstall runs it too.
 // Keep standingCommit: the gate uses it.
 
 // answerCompatibilityCurrency adds only the field older clients print. A read that names a
