@@ -109,25 +109,26 @@ const (
 // has none; a row for each of its checks (ciCopyCheckRow), every check where $4 and else each whose
 // name $3 holds, through ci_head_checks_name; and, where $4, a row for each of its statuses
 // (ciCopyStatusRow). Each row carries the columns of every kind, those of the other kinds empty, so
-// no row repeats a head's checks for each of its statuses. The rows come by kind, the checks by
-// name, App id and check-run id, and the statuses by context.
+// no row repeats a head's checks for each of its statuses: the head's, then a check's 18 in
+// ciCheckRow's order, then a status's. The rows come by kind, the checks by name, App id and
+// check-run id, and the statuses by context.
 const readCIHeadCopiesStatement = `
 	with want as (select * from unnest($1::text[], $2::text[]) as w(repo, head_sha))
 	select 0 as kind, want.repo, want.head_sha, h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
 		coalesce(h.settled, false), coalesce(h.complete, false),
 		0::bigint as app_id, 0::bigint as check_run_id, ''::text, 0::bigint, ''::text, ''::text as name, ''::text, ''::text,
-		null::timestamptz, null::timestamptz, ''::text, ''::text, ''::text, false, 0::bigint, null::bigint, null::timestamptz,
+		null::timestamptz, null::timestamptz, ''::text, ''::text, ''::text, false, 0::bigint, null::bigint, null::timestamptz, 0::bigint,
 		''::text as context, ''::text, ''::text, ''::text, null::timestamptz, 0::bigint, ''::text, 0::bigint, 0::bigint
 	from want left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
 	union all
 	select 1, c.repo, c.head_sha, true, true, 0, false, false,
 		c.app_id, c.check_run_id, c.app_slug, coalesce(c.check_suite_id, 0), c.workflow_event, c.name, c.status, c.conclusion,
-		c.started_at, c.completed_at, c.url, c.output_title, c.output_summary, c.unresolved, c.seq, c.read_boundary, c.read_at,
-		'', '', '', '', null, 0, '', 0, c.revision
+		c.started_at, c.completed_at, c.url, c.output_title, c.output_summary, c.unresolved, c.seq, c.read_boundary, c.read_at, c.revision,
+		'', '', '', '', null, 0, '', 0, 0
 	from want join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and ($4::boolean or c.name = any($3::text[]))
 	union all
 	select 2, s.repo, s.head_sha, true, true, 0, false, false,
-		0, 0, '', 0, '', '', '', '', null, null, '', '', '', false, 0, null, null,
+		0, 0, '', 0, '', '', '', '', null, null, '', '', '', false, 0, null, null, 0,
 		s.context, s.state, s.target_url, s.description, s.created_at, s.status_id, s.creator_login, coalesce(s.creator_id, 0), s.revision
 	from want join ci_head_statuses s on s.repo = want.repo and s.head_sha = want.head_sha
 	where $4::boolean
@@ -159,38 +160,32 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
 	defer rows.Close()
+	var (
+		kind      int
+		head      CIHead
+		row       CopiedHead
+		check     ciCheckRow
+		status    CopiedStatus
+		createdAt pgtype.Timestamptz
+	)
+	targets := append([]any{&kind, &head.Repo, &head.HeadSHA, &row.Known, &row.Held, &row.Revision, &row.Settled, &row.Complete},
+		check.targets()...)
+	targets = append(targets, &status.Context, &status.State, &status.TargetURL, &status.Description, &createdAt,
+		&status.StatusID, &status.CreatorLogin, &status.CreatorID, &status.Revision)
 	for rows.Next() {
-		var (
-			kind               int
-			head               CIHead
-			row                CopiedHead
-			check              CopiedCheck
-			status             CopiedStatus
-			started, completed pgtype.Timestamptz
-			seq                int64
-			boundary           pgtype.Int8
-			readAt, createdAt  pgtype.Timestamptz
-			revision           int64
-		)
-		if err := rows.Scan(&kind, &head.Repo, &head.HeadSHA, &row.Known, &row.Held, &row.Revision, &row.Settled, &row.Complete,
-			&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
-			&check.Name, &check.Status, &check.Conclusion, &started, &completed,
-			&check.URL, &check.OutputTitle, &check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt,
-			&status.Context, &status.State, &status.TargetURL, &status.Description, &createdAt, &status.StatusID,
-			&status.CreatorLogin, &status.CreatorID, &revision); err != nil {
+		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 		}
 		copied := copies[head]
 		switch kind {
 		case ciCopyHeadRow:
-			row.Checks, row.Statuses = copied.Checks, copied.Statuses
-			copied = row
+			held := row
+			held.Checks, held.Statuses = copied.Checks, copied.Statuses
+			copied = held
 		case ciCopyCheckRow:
-			check.StartedAt, check.CompletedAt = started.Time, completed.Time
-			check.Seq, check.Read, check.Revision = uint64(seq), ciReadPointOf(boundary, readAt), revision
-			copied.Checks = append(copied.Checks, check)
+			copied.Checks = append(copied.Checks, check.copied())
 		case ciCopyStatusRow:
-			status.CreatedAt, status.Revision = createdAt.Time, revision
+			status.CreatedAt = createdAt.Time
 			copied.Statuses = append(copied.Statuses, status)
 		}
 		copies[head] = copied
@@ -390,21 +385,13 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 		return nil
 	})
 	reads.Queue(storedCIChecksStatement, head.Repo, head.HeadSHA).Query(func(rows pgx.Rows) error {
+		var row ciCheckRow
+		targets := row.targets()
 		for rows.Next() {
-			var (
-				check              CopiedCheck
-				started, completed pgtype.Timestamptz
-				seq                int64
-				boundary           pgtype.Int8
-				readAt             pgtype.Timestamptz
-			)
-			if err := rows.Scan(&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
-				&check.Name, &check.Status, &check.Conclusion, &started, &completed, &check.URL, &check.OutputTitle,
-				&check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt, &check.Revision); err != nil {
+			if err := rows.Scan(targets...); err != nil {
 				return fmt.Errorf("read the head's stored checks: %w", err)
 			}
-			check.StartedAt, check.CompletedAt = started.Time, completed.Time
-			check.Seq, check.Read = uint64(seq), ciReadPointOf(boundary, readAt)
+			check := row.copied()
 			storedChecks[ciCheckKey{check.AppID, check.CheckRunID}] = check
 		}
 		if err := rows.Err(); err != nil {
@@ -542,6 +529,34 @@ func ciReadPointOf(boundary pgtype.Int8, readAt pgtype.Timestamptz) *cievidence.
 	return &cievidence.ReadPoint{Boundary: uint64(boundary.Int64), ReadAt: readAt.Time}
 }
 
+// ciCheckRow is one check of the copy as a statement answers its 18 columns, in the order of
+// storedCIChecksStatement and of the check columns of readCIHeadCopiesStatement: the scan's
+// targets (targets), and the check they hold once a row is scanned into them (copied).
+type ciCheckRow struct {
+	check              CopiedCheck
+	started, completed pgtype.Timestamptz
+	seq                int64
+	boundary           pgtype.Int8
+	readAt             pgtype.Timestamptz
+}
+
+// targets are the scan's targets of the 18 columns, in their order.
+func (r *ciCheckRow) targets() []any {
+	c := &r.check
+	return []any{&c.AppID, &c.CheckRunID, &c.AppSlug, &c.CheckSuiteID, &c.WorkflowEvent, &c.Name, &c.Status,
+		&c.Conclusion, &r.started, &r.completed, &c.URL, &c.OutputTitle, &c.OutputSummary, &c.Unresolved, &r.seq,
+		&r.boundary, &r.readAt, &c.Revision}
+}
+
+// copied is the check of the row last scanned: its times zero where null, and its read point nil
+// where its boundary is null (ciReadPointOf).
+func (r *ciCheckRow) copied() CopiedCheck {
+	check := r.check
+	check.StartedAt, check.CompletedAt = r.started.Time, r.completed.Time
+	check.Seq, check.Read = uint64(r.seq), ciReadPointOf(r.boundary, r.readAt)
+	return check
+}
+
 // ciHeadsToAskStatement lists up to $2 enrolled heads that hold no revision and that the backfill
 // has not asked for since $1, the head asked longest ago first and a head never asked before
 // them, through ci_heads_unheld.
@@ -559,11 +574,7 @@ func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, limit int
 	if err != nil {
 		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
 	}
-	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CIHead, error) {
-		var head CIHead
-		err := row.Scan(&head.Repo, &head.HeadSHA)
-		return head, err
-	})
+	heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[CIHead])
 	if err != nil {
 		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
 	}

@@ -10,7 +10,6 @@ package api
 
 import (
 	"cmp"
-	"context"
 	"maps"
 	"net/http"
 	"slices"
@@ -265,29 +264,16 @@ func readLiveHeads(t *testing.T, served *server, issue string, input liveHeadsIn
 	return read
 }
 
-// writeLiveHeadRevision applies revision 1 of head at revisionAt, with one check run and one
-// commit status, so the head holds a row in each table of the copy.
+// writeLiveHeadRevision applies the next revision of head at revisionAt (writeCIRevision), with one
+// check run and one commit status, so the head holds a row in each table of the copy.
 func writeLiveHeadRevision(t *testing.T, database *store.Store, head delivery.CIHead, revisionAt time.Time) {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the revision of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	applied, err := delivery.ApplyCIHeadRevision(ctx, tx, delivery.CIHeadRevision{
-		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: revisionAt,
-		Checks: []delivery.CopiedCheck{{AppID: 15368, CheckRunID: 1, AppSlug: "github-actions", Name: "go-checks",
-			Status: "completed", Conclusion: "success", CompletedAt: revisionAt, URL: ciRunURL(1)}},
+	writeCIRevision(t, database, delivery.CIHeadRevision{
+		Head: head, Settled: true, Complete: true, RevisionAt: revisionAt,
+		Checks: []delivery.CopiedCheck{{AppID: ciActionsAppID, CheckRunID: 1, AppSlug: "github-actions", Name: "go-checks",
+			Status: ciRunCompleted, Conclusion: "success", CompletedAt: revisionAt, URL: ciRunURL(1)}},
 		Statuses: []delivery.CopiedStatus{{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, StatusID: 1}},
-	}, func(_, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) { return incoming, true },
-		func(_, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) { return incoming, true })
-	if err != nil || !applied.Applied {
-		t.Fatalf("apply revision 1 of %s@%s = %+v, %v; want it applied", head.Repo, head.HeadSHA, applied, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the revision of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
+	})
 }
 
 // liveHeadRows is how many rows ci_heads, ci_head_checks and ci_head_statuses hold of head.

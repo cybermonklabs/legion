@@ -197,11 +197,6 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 // moment of its first pass.
 var ciBackfillStart = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
 
-// ciBackfillHead is the head of acme/widgets whose commit is n, written as 40 hex digits.
-func ciBackfillHead(n int) CIHead {
-	return CIHeadOf("acme/widgets", fmt.Sprintf("%040x", n))
-}
-
 // enrollCIHeads enrolls heads at enrolledAt, as a results read that found the copy holds no
 // revision of them does (EnrollCIHeads).
 func enrollCIHeads(t *testing.T, ctx context.Context, pool *store.Pool, enrolledAt time.Time, heads ...CIHead) {
@@ -290,13 +285,10 @@ type ciBackfillPass struct {
 	line   map[string]any
 }
 
-// ciBackfillPassLine is line decoded, and whether it is the line a pass logs.
+// ciBackfillPassLine is line decoded (decodedLine), and whether it is the line a pass logs.
 func ciBackfillPassLine(line string) (map[string]any, bool) {
-	var decoded map[string]any
-	if err := json.Unmarshal([]byte(line), &decoded); err != nil {
-		return nil, false
-	}
-	return decoded, decoded["msg"] == ciHeadBackfillPassLine
+	decoded, ok := decodedLine(line)
+	return decoded, ok && decoded["msg"] == ciHeadBackfillPassLine
 }
 
 // isCIBackfillPassLine is whether line is the line a pass logs.
@@ -308,9 +300,8 @@ func isCIBackfillPassLine(line string) bool {
 // isCIBackfillSkipLine is whether line is the line duty.Exclusive logs of a tick of the backfill's
 // lease that ran no pass.
 func isCIBackfillSkipLine(line string) bool {
-	var decoded map[string]any
-	return json.Unmarshal([]byte(line), &decoded) == nil &&
-		decoded["msg"] == "dispatch duty: leased pass skipped" && decoded["lease"] == ciHeadBackfillLease
+	decoded, ok := decodedLine(line)
+	return ok && decoded["msg"] == "dispatch duty: leased pass skipped" && decoded["lease"] == ciHeadBackfillLease
 }
 
 // passAt moves the run's fake to at, where it does not stand there already, and waits for the one
@@ -356,7 +347,7 @@ func TestTheBackfillAsksAtMost50HeadsAPass(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	heads := make([]CIHead, 60)
 	for i := range heads {
-		heads[i] = ciBackfillHead(i + 1)
+		heads[i] = ciKeyOf(ciTestHead(i + 1))
 	}
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
@@ -394,7 +385,7 @@ func TestTheBackfillAsksAtMost50HeadsAPass(t *testing.T) {
 func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	head := ciBackfillHead(1)
+	head := ciKeyOf(ciTestHead(1))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), head)
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
 	for _, step := range []struct {
@@ -420,7 +411,7 @@ func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
 func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	head := ciBackfillHead(1)
+	head := ciKeyOf(ciTestHead(1))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), head)
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
 	if first := run.passAt(t, ciBackfillStart); !slices.Equal(first.handed, []CIHead{head}) {
@@ -443,7 +434,7 @@ func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
 func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	failing, sent := ciBackfillHead(1), ciBackfillHead(2)
+	failing, sent := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), failing, sent)
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(_ context.Context, head CIHead, _ time.Time) error {
 		if head == failing {
@@ -479,7 +470,7 @@ func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
 func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	enrolled, unreadable := ciBackfillHead(1), ciBackfillHead(2)
+	enrolled, unreadable := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), enrolled)
 	writeCIHeadRevision(t, ctx, pool, unreadable, ciBackfillStart.Add(-8*24*time.Hour))
 
@@ -535,8 +526,8 @@ func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 func TestEachPassLogsItsHeadCounts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	neverAsked, askedRecently, justEnrolled := ciBackfillHead(1), ciBackfillHead(2), ciBackfillHead(3)
-	enrolledHeld, held, unreadable := ciBackfillHead(4), ciBackfillHead(5), ciBackfillHead(6)
+	neverAsked, askedRecently, justEnrolled := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))
+	enrolledHeld, held, unreadable := ciKeyOf(ciTestHead(4)), ciKeyOf(ciTestHead(5)), ciKeyOf(ciTestHead(6))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Hour), neverAsked, askedRecently)
 	if err := MarkCIHeadsAsked(ctx, pool, []CIHead{askedRecently}, ciBackfillStart.Add(-30*time.Minute)); err != nil {
 		t.Fatalf("record the ask of %s@%s: %v", askedRecently.Repo, askedRecently.HeadSHA, err)
@@ -660,7 +651,7 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 func TestADueBackfillPassRunsAfterASlowPassBesideIt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	first, later := ciBackfillHead(1), ciBackfillHead(2)
+	first, later := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), first)
 	due := ciBackfillStart.Add(ciHeadBackfillInterval)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -716,7 +707,7 @@ func TestADueBackfillPassRunsAfterASlowPassBesideIt(t *testing.T) {
 func TestAnAskThatRunsOutOfTimeEndsThePassesAsks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	heads := []CIHead{ciBackfillHead(1), ciBackfillHead(2), ciBackfillHead(3)}
+	heads := []CIHead{ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))}
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
 	var timedOut sync.Once
 	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(context.Context, CIHead, time.Time) error {
@@ -758,7 +749,7 @@ func TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain(t *t
 		t.Fatalf("open JetStream: %v", err)
 	}
 	reads := NewCIHeadReads(conn)
-	head := ciBackfillHead(1)
+	head := ciKeyOf(ciTestHead(1))
 
 	if put, err := reads.Ask(ctx, head, ciHeadBackfillReason, ciBackfillStart); put || !errors.Is(err, jetstream.ErrBucketNotFound) {
 		t.Fatalf("an ask without the CI store put %t, error %v; want the missing store's error", put, err)

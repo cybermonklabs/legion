@@ -20,26 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// grantedConnection connects to uri as the nkey user whose seed is seed, with options, and
-// returns the connection with the asynchronous errors the server sends it, a refused publish's
-// among them. It connects through testnats.AwaitConnectSeed, which makes the connect again when a
-// try times out, until the test binary's deadline less testwait's margin, so a handshake a loaded
-// machine answers late costs the row time and not its connection; a refusal of the connect fails
-// the row, which needs the connection.
-func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
-	t.Helper()
-	errs := make(chan error, 16)
-	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
-		select {
-		case errs <- err:
-		default:
-		}
-	}))...)
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	return conn, errs
-}
-
 // refusedNaming waits for the server's permissions violation naming what, a fragment of its text
 // such as `Publish to "x"`, among errs, passing over every other error, and fails the test at
 // testwait's bound (testwait.Receive) when none comes.

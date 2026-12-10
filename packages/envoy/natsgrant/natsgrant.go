@@ -167,6 +167,19 @@ func sessionConsumerCalls() []string {
 	}
 }
 
+// pullDurableCalls are the calls of a client that binds, pulls and acknowledges durable on stream
+// and changes nothing of it, in order: the durable's info (CONSUMER.INFO), which a bind reads, its
+// pull (CONSUMER.MSG.NEXT) and its acknowledgements ($JS.ACK.<stream>.<durable>.>), the subject of
+// an Ack and of a Nak, NakWithDelay and InProgress too. Dispatch's CI revisions reader (Dispatch)
+// and the OSS Verify find-index runner (OSSVFind) each hold its durable's.
+func pullDurableCalls(stream, durable string) []string {
+	return []string{
+		jsAPI + "CONSUMER.INFO." + stream + "." + durable,
+		jsAPI + "CONSUMER.MSG.NEXT." + stream + "." + durable,
+		jsAck + stream + "." + durable + ".>",
+	}
+}
+
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the session consumers' calls (sessionConsumerCalls) and the reads of the
 // Legion daemons' task bucket (KVRead of legiontasks.Bucket), which only this set and the sets
@@ -749,11 +762,7 @@ func Dispatch(machineID string) Permissions {
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
-	publish = append(publish,
-		jsAPI+"CONSUMER.INFO."+cievidence.RevisionsStream+"."+cievidence.DispatchDurable,
-		jsAPI+"CONSUMER.MSG.NEXT."+cievidence.RevisionsStream+"."+cievidence.DispatchDurable,
-		jsAck+cievidence.RevisionsStream+"."+cievidence.DispatchDurable+".>",
-	)
+	publish = append(publish, pullDurableCalls(cievidence.RevisionsStream, cievidence.DispatchDurable)...)
 	// The CI store's stream info is kept above, so union adds the read request's put and direct
 	// get alone.
 	publish = union(publish, readRequest)
@@ -1086,11 +1095,7 @@ const OSSVFindDurable = "ossv-find-builder"
 // (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
 func OSSVFind() Permissions {
 	return Permissions{
-		Publish: []string{
-			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
-			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
-			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
-		},
+		Publish:   pullDurableCalls(bus.Stream, OSSVFindDurable),
 		Subscribe: []string{OSSVFindInbox + ".>"},
 	}
 }

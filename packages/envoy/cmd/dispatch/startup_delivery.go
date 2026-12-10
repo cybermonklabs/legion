@@ -79,11 +79,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// hands over once the importer's Close has begun starts nothing
 		// (architecture.Importer.Pushed). Each intake's client writes with the deadline
 		// delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds the
-		// client's Close and why no fixed time bounds that Close. No other client of the server
-		// takes that deadline but the CI revisions reader's, which publishes only small answers
-		// and the CI head backfill's read requests, a few hundred bytes each, too, since the
-		// publisher and the agent stream relay publish payloads a slow link can take longer than
-		// that to accept.
+		// client's Close and why no fixed time bounds that Close. The CI revisions reader's
+		// connection takes that deadline too: it publishes only small answers, acknowledgements
+		// among them, and the CI head backfill's read requests, a few hundred bytes each. No other
+		// client of the server takes it, since the publisher and the agent stream relay publish
+		// payloads a slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -178,15 +178,16 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 	return prclose.New(pool, github, broker, attributor, envoyClient)
 }
 
-// ciRevisionsDurable is the CI revisions reader's lookup of the durable it binds, called at each
-// bind: delivery.CIRevisionsDurable, or, where DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE names a
-// file, that file's trimmed content, read anew at each call, so a test moves the selection by
+// ciRevisionsDurable is the CI revisions reader's lookup of the durable it binds
+// (delivery.CIRevisions.BindNamesFrom): nil where DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE names no
+// file, which leaves the reader's own, the contract's fixed name; else one called at each bind that
+// answers that file's trimmed content, read anew at each call, so a test moves the selection by
 // writing the file, with no restart. A read that fails is logged at ERROR and answers no name,
 // whose bind the reader fails, logs and makes again after its rebind wait.
 func (boot *bootConfig) ciRevisionsDurable() func() string {
 	path := boot.CIRevisionsDurableFile
 	if path == "" {
-		return delivery.CIRevisionsDurable
+		return nil
 	}
 	return func() string {
 		data, err := os.ReadFile(path)

@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -34,9 +34,9 @@ import (
 // of either. In the same transaction it records the merge window's checks of each open pull
 // request whose head a settled revision is (CIRevisions.Apply).
 
-// CIRevisionsDurable is the name of the durable the reader binds, read at each bind: the contract's
-// fixed name (cievidence.DispatchDurable), the one the fixed consumer-name mode selects.
-func CIRevisionsDurable() string { return cievidence.DispatchDurable }
+// ciRevisionsDurableName is the name of the durable the reader binds, read at each bind: the
+// contract's fixed name (cievidence.DispatchDurable), the one the fixed consumer-name mode selects.
+func ciRevisionsDurableName() string { return cievidence.DispatchDurable }
 
 // The reader's waits.
 const (
@@ -48,9 +48,9 @@ const (
 	// reader asks again.
 	ciRevisionsFetchWait = 30 * time.Second
 	// ciRevisionsRequestWait bounds each JetStream API request of the reader, its bind's read of
-	// the durable among them: the ten seconds every production JetStream request of the module
-	// takes (bus.RequestTimeout).
-	ciRevisionsRequestWait = 10 * time.Second
+	// the durable among them: bus.RequestTimeout, the ten seconds every production JetStream
+	// request of the module takes.
+	ciRevisionsRequestWait = bus.RequestTimeout
 	// ciRevisionInProgressEvery is how often the reader tells NATS that a revision whose write waits
 	// on the database is still in hand (InProgress): half the acknowledgement wait the durable
 	// declares, two minutes, so NATS delivers no revision again while its write runs.
@@ -126,14 +126,15 @@ type CIRevisions struct {
 	// production, never the server's clock in a test, whose fake other tests count timers on.
 	clock  clock.Clock
 	logger *slog.Logger
-	// durable gives the name of the durable to bind, read at each bind: CIRevisionsDurable, or a
-	// test's selection (BindNamesFrom).
+	// durable gives the name of the durable to bind, read at each bind: ciRevisionsDurableName, or
+	// a test's selection (BindNamesFrom).
 	durable func() string
 	// rebindAfter is how long the reader waits after a bind that failed before it binds again:
 	// ciRevisionsRebindAfter, or a test process's shorter wait (RebindAfter).
 	rebindAfter time.Duration
-	// hour is the count of each outcome since the hour's last line.
-	hour [ciRevisionOutcomes]atomic.Int64
+	// hour is the count of each outcome since the hour's last line, ciRevisionsHourLine, which Run
+	// logs on the reader's clock.
+	hour *CIHourCounts
 	// handled, when set, is handed what the reader did with each message once it is done with it.
 	// It is nil outside tests.
 	handled func(ciRevisionHandled)
@@ -154,14 +155,15 @@ func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, r
 	}
 	return &CIRevisions{
 		conn: conn, pool: pool, renames: renames, notARevision: notARevision, clock: c,
-		logger: cmp.Or(logger, slog.Default()), durable: CIRevisionsDurable, rebindAfter: ciRevisionsRebindAfter,
+		logger: cmp.Or(logger, slog.Default()), durable: ciRevisionsDurableName, rebindAfter: ciRevisionsRebindAfter,
+		hour: NewCIHourCounts(ciRevisionsHourLine, ciRevisionOutcomeNames[:]),
 	}
 }
 
 // BindNamesFrom makes the reader bind, at each bind, the durable name gives rather than
-// CIRevisionsDurable, for a test process whose own lookup moves the selection with no restart
+// ciRevisionsDurableName, for a test process whose own lookup moves the selection with no restart
 // (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE, under the test hooks). A nil name leaves
-// CIRevisionsDurable in place. A deployment never sets it: it binds the fixed name.
+// ciRevisionsDurableName in place. A deployment never sets it: it binds the fixed name.
 func (r *CIRevisions) BindNamesFrom(name func() string) *CIRevisions {
 	if name != nil {
 		r.durable = name
@@ -191,7 +193,7 @@ func (r *CIRevisions) WithMergeWindow(repos []string, check mergewindow.Approval
 }
 
 // Run reads the revisions until ctx ends, one message at a time, and logs the hour's line
-// (runHours). It binds the durable the name function gives with natsgo.Bind, which reads the
+// ciRevisionsHourLine on the reader's clock (CIHourCounts.Run). It binds the durable the name function gives with natsgo.Bind, which reads the
 // durable and makes none: a bind that fails, an absent durable or one the connection's grant does
 // not let it read, is logged at ERROR with the durable's name and made again after the rebind wait
 // (ciRevisionsRebindAfter, or RebindAfter's). A pull that fails once bound, a durable deleted among
@@ -201,7 +203,7 @@ func (r *CIRevisions) Run(ctx context.Context) {
 	hours := make(chan struct{})
 	go func() {
 		defer close(hours)
-		r.runHours(ctx)
+		r.hour.Run(ctx, r.clock, func() *slog.Logger { return r.logger })
 	}()
 	defer func() { <-hours }()
 	js, err := r.conn.JetStream(natsgo.MaxWait(ciRevisionsRequestWait))
@@ -462,49 +464,9 @@ func (r *CIRevisions) ack(msg *natsgo.Msg, streamSeq uint64) {
 
 // done counts outcome in the hour's counts and hands it to handled, where a test set it.
 func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevisionOutcome) {
-	r.hour[outcome].Add(1)
+	r.hour.Add(int(outcome), 1)
 	if r.handled != nil {
 		r.handled(ciRevisionHandled{subject: msg.Subject, streamSeq: streamSeq, outcome: outcome})
-	}
-}
-
-// runHours logs one line ciRevisionsHourLine at the end of each hour on the reader's clock, from
-// the moment it started, with that hour's count of each outcome, every outcome named, zeros
-// included, at INFO, since the line is a record and no fault. The hours tick on a clock.Ticker, so
-// the next hour's end is armed once the line of the hour before it is logged. When ctx ends it logs
-// the part of the hour since its last line where that part counted any message, so a stop loses no
-// count.
-func (r *CIRevisions) runHours(ctx context.Context) {
-	ticks := clock.NewTicker(r.clock, time.Hour, false)
-	defer ticks.Stop()
-	from := r.clock.Now()
-	for {
-		select {
-		case <-ctx.Done():
-			r.logHour(from, r.clock.Now(), false)
-			return
-		case to := <-ticks.C():
-			ticks.Took()
-			r.logHour(from, to, true)
-			from = to
-			ticks.Next()
-		}
-	}
-}
-
-// logHour logs the line of the counts from from to to, and takes them away, so the next line counts
-// from zero. It logs nothing where every count is zero, unless always.
-func (r *CIRevisions) logHour(from, to time.Time, always bool) {
-	attrs := make([]slog.Attr, 0, 2+len(r.hour))
-	attrs = append(attrs, slog.Time("from", from), slog.Time("to", to))
-	counted := false
-	for outcome := range r.hour {
-		count := r.hour[outcome].Swap(0)
-		counted = counted || count != 0
-		attrs = append(attrs, slog.Int64(ciRevisionOutcomeNames[outcome], count))
-	}
-	if counted || always {
-		r.logger.LogAttrs(context.Background(), slog.LevelInfo, ciRevisionsHourLine, attrs...)
 	}
 }
 
