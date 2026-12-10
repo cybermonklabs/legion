@@ -297,8 +297,6 @@ type pauseHold struct {
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
 // exactly these rows with the pause it ends (MarkPauseHeldRows).
-// TestEveryOutboxKindIsHeldOrNotHeldByAPause names every kind the lanes run as held or not held,
-// so a kind added to a lane fails it until somebody decides which it is.
 var pauseHolds = []pauseHold{
 	{kind: OutboxKindSupervise, op: "start"},
 	{kind: OutboxKindNotice},

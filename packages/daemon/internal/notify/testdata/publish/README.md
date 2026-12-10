@@ -164,6 +164,10 @@ server it starts listens on loopback alone, and each listener starts under `env 
 explicit `PATH`, a `HOME` of its own and the settings the script gives it. The capture program
 reads each bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
+The ports are fixed, since the fixtures record them: each request's `Host`, and `421-host`'s response body.
+So after each server's readiness wait, the script requires that every port the server binds (client, monitoring, route and listener ports alike) is held by that server's process alone, and otherwise stops, naming the port and each process that holds it with its command, before another program can answer in the server's place.
+`scripts/e2e/lib/rig.sh`'s `held_only_by` reads the holders, so the script also needs GNU find 4.9 or later and a readable `/proc`.
+
 Its environment:
 
 - `CAPTURE_RUN` (required): what each fixture's `run` holds, a placeholder for the run that made
@@ -172,6 +176,11 @@ Its environment:
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
+
+Beside every process's log, `logs/` in `CAPTURE_WORK` keeps the values the stream decides, which a comparison of a run's fixtures with the committed ones checks.
+`stored-forward.<row>.json` is what `nats stream get` read of each stored forward that a capture's state removes with `nats stream rmm`, kept before the removal: its sequence, its subject and, in its data, its dedupe key.
+`<id>.claim-watch.log` holds every record of the claim key of `404-lapsed-gone` and of `404-lapsed-unresponsive` that a watch the script starts before the request printed, the gone holder's watch before its session is deleted: `nats sub '$KV.envoy_roles.<key>' --stream KV_envoy_roles --last`, whose output gives each record's stream sequence, which is its revision, above the record's value, which names its holder.
+The script sends the request once the watch has printed its first record, and stops the watch once it has printed whole the record of the `claim_revision` the answer names, or of a later revision.
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
@@ -182,9 +191,10 @@ script refuses to start, before it builds anything, when `git status` shows a ch
 
 Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`,
 so a capture that writes no fixture leaves none behind. Each fixture it writes is checked to be
-valid JSON naming that answer id and a numeric status. The script exits 0 when every fixture was
-captured; 1 when one did not decode, or a capture wrote none, after it has written every fixture it
-could (a listener that answers `400-forward-refused`, an answer the list does not hold, is one); 2
+valid JSON naming that answer id and the status the id opens with (`404-lapsed-gone`, 404). The
+script exits 0 when every fixture was captured; 1 when one did not decode, answered another status
+than its id's, or a capture wrote none, after it has written every fixture it could (a listener
+that answers `400-forward-refused`, an answer the list does not hold, is one); 2
 when it refuses to start: no listener commit, no
 `CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
 fails, 1 where the script stops the run itself, else the status of the command that failed.

@@ -28,10 +28,13 @@
 # Copy the resulting JSON files into the reader checkout, keeping the producer provenance.
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
-# once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl and
-# jq, and the loopback ports 4221-4251, 6231-6233, 8221-8251 and 19020-19059 free; it installs the
-# nats CLI it uses (natscli v0.5.2). Every listener and NATS server it starts listens on loopback
-# alone.
+# once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl, jq,
+# awk, od, GNU find 4.9 or later and a readable /proc, and the loopback ports 4221-4251, 6231-6233,
+# 8221-8251 and 19020-19059 free; it installs the nats CLI it uses (natscli v0.5.2). Every listener
+# and NATS server it starts listens on loopback alone, on these fixed ports, which the fixtures
+# record (each request's Host, 421-host's body). So after each server's readiness wait, every port
+# the server binds must be held by that server's process alone (held_by), or the run stops, naming
+# the port and each process that holds it, before another program can answer in its place.
 #
 # Environment:
 #   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
@@ -47,11 +50,18 @@
 #
 # Each capture removes its fixture from CAPTURE_OUT before it publishes, so a capture that writes
 # no fixture leaves none behind. Each fixture is written whatever the listener answered and checked
-# to be valid JSON with a matching answer id (expect). The run exits 0 when every fixture was
-# captured; 1 when a capture wrote none or did not decode, after it has written every fixture it
-# could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change under
-# packages/daemon or packages/envoy); and, when a step of the run fails, 1 where the
-# script stops the run itself (die), else the status of the command that failed (set -e).
+# to be valid JSON with a matching answer id and the status that id opens with (expect). The run
+# exits 0 when every fixture was captured; 1 when a capture wrote none, did not decode or answered
+# another status than its id's, after it has written every fixture it could; 2 when it refuses to
+# start (no listener commit, no CAPTURE_RUN, or a change under packages/daemon or packages/envoy);
+# and, when a step of the run fails, 1 where the script stops the run itself (die), else the
+# status of the command that failed (set -e).
+#
+# Beside every process's log, logs/ keeps the values the stream decides, which a comparison of a
+# run's fixtures with the committed ones checks: what the nats CLI read of each stored forward a
+# capture's state removes (stored-forward.<row>.json: its sequence, its subject and, in its data,
+# its dedupe key), and every record of a 404-lapsed-* answer's claim key that a watch started
+# before its request printed (<id>.claim-watch.log, watch_claim).
 set -euo pipefail
 
 usage() {
@@ -204,6 +214,22 @@ until_true() {
 	done
 }
 
+# held_by <server> <pid> <port>... requires, after the server's readiness wait, that the one socket
+# listening on 127.0.0.1:<port> is held by the server's process alone, for each port it binds:
+# another process there would answer in its place. scripts/e2e/lib/rig.sh's held_only_by reads the
+# holders, and prints each one with its command where they are not the server alone; it runs in a
+# subshell that sources the rig with root set to the checkout, so the rig's definitions, its own
+# until_true among them, replace none of this script's.
+held_by() {
+	local server=$1 pid=$2 port
+	shift 2
+	for port; do
+		# shellcheck source-path=SCRIPTDIR source=../../../../../../scripts/e2e/lib/rig.sh
+		(root=$repo && . "$root/scripts/e2e/lib/rig.sh" && held_only_by "$port" "$pid") ||
+			die "$server (pid $pid) does not alone hold the socket listening on 127.0.0.1:$port"
+	done
+}
+
 # --- Build ---------------------------------------------------------------------------------------
 
 echo "capture.sh: listener $listener_commit, capture program at $base_commit, answers: ${wanted[*]}"
@@ -339,9 +365,10 @@ setup_publish() {
 
 mismatched=()
 
-# expect <id> verifies that the capture wrote a JSON fixture naming id.
+# expect <id> verifies that the capture wrote a JSON fixture naming id whose status is the number
+# id opens with (404-lapsed-gone, 404).
 expect() {
-	if [ -f "$out/$1.json" ] && jq -e --arg id "$1" '.answer == $id and (.response.status | type == "number")' "$out/$1.json" >/dev/null 2>&1; then
+	if [ -f "$out/$1.json" ] && jq -e --arg id "$1" '.answer == $id and .response.status == ($id | split("-")[0] | tonumber)' "$out/$1.json" >/dev/null 2>&1; then
 		echo "capture.sh: $1: captured"
 	elif [ -f "$out/$1.json" ]; then
 		echo "capture.sh: MISMATCH: $1 answered $(jq -c '.response | {status, body}' "$out/$1.json" 2>/dev/null | cut -c1-800)"
@@ -374,9 +401,11 @@ authorization {
 }"
 	main_nats_pid=$started
 	until_true 60 "the main NATS server answering" nats_healthy 8221
+	held_by "the main NATS server" "$main_nats_pid" 4221 8221
 	listener main "$main_port" NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_API_TOKEN="$token"
 	main_pid=$started
 	await_v1 "$main_port"
+	held_by "the main listener" "$main_pid" "$main_port"
 
 	# 404-lapsed-unresponsive: a holder that registers now and never again, so its record is past
 	# the live window (5 min) and inside the gone horizon (1 h) when it is read.
@@ -408,6 +437,7 @@ main_answers() {
 		listener gate 19021 NATS_URLS="$(nats_login_url listener wrong-password 4221)" ENVOY_API_TOKEN="$token"
 		local gate=$started
 		until_true 60 "the starting listener answering on its port" answers_http 19021 /healthz
+		held_by "the starting listener" "$gate" 19021
 		capture 503-starting http://127.0.0.1:19021 -issue ACME-9001 -row 101
 		stop "$gate"
 		expect 503-starting
@@ -423,6 +453,7 @@ main_answers() {
 			ENVOY_OIDC_ISSUER=http://127.0.0.1:19059 ENVOY_OIDC_AUDIENCE=envoy-capture
 		local oidc=$started
 		until_true 180 "the OIDC listener opening /v1" v1_answers 19022 401
+		held_by "the OIDC listener" "$oidc" 19022
 		capture 503-identity-unchecked http://127.0.0.1:19022 -token-file "$jwt_bearer" -issue ACME-9001 -row 103
 		stop "$oidc"
 		expect 503-identity-unchecked
@@ -434,6 +465,7 @@ main_answers() {
 		listener open 19023 NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_ALLOWED_HOSTS=capture.invalid
 		local open=$started
 		await_v1 19023
+		held_by "the open listener" "$open" 19023
 		capture 421-host http://127.0.0.1:19023 -host 192.0.2.1:19023 -issue ACME-9001 -row 104
 		stop "$open"
 		expect 421-host
@@ -477,8 +509,11 @@ main_answers() {
 	if wants 404-lapsed-gone; then
 		# The holder's session record deleted through the listener's own route, as the daemon's
 		# clean stop deletes it; the claim stands until the role reaper finds it unrenewed.
+		# The claim's watch starts before the delete, since the delete lets the reaper release it.
+		watch_claim 404-lapsed-gone ACME-9003
 		api "$main_port" DELETE /v1/sessions/ses_capture_deleted >/dev/null
 		capture 404-lapsed-gone "$main_url" -issue ACME-9003 -row 110
+		end_claim_watch 404-lapsed-gone
 		expect 404-lapsed-gone
 	fi
 	if wants 500-claim-unreadable; then
@@ -503,13 +538,87 @@ main_answers() {
 
 # stored_forward <nats CLI> <session> <row> prints the sequence of the forward of row's key the
 # stream holds on the session's agent subject, the newest message there, and fails where that
-# message is another key's.
+# message is another key's. It first keeps what the CLI read of that message, before the caller
+# removes it, in logs/stored-forward.<row>.json: its sequence, its subject and, in its data, its
+# dedupe key.
 stored_forward() {
 	local stored
 	stored=$("$1" stream get ENVOY_NOTIFICATIONS --last-for "notifications.agent.$2" --json)
+	printf '%s\n' "$stored" >"$logs/stored-forward.$3.json"
 	[ "$(jq -r '.data' <<<"$stored" | base64 -d | jq -r '.dedupe_key')" = "envoy.role.forward.legion-outbox:$3" ] ||
 		die "the newest message on notifications.agent.$2 is not the forward of legion-outbox:$3: $stored"
 	jq -r '.seq' <<<"$stored"
+}
+
+# watch_claim <id> <issue> starts the watch of the claim key of the issue's owner's role on the
+# main NATS server, before the capture of id and before any step of it that lets the role reaper
+# write that key: an ephemeral consumer of the bucket's stream, filtered to the key's subject and
+# delivering from its last record on in stream order (nats sub --last), whose output in
+# logs/<id>.claim-watch.log gives each record's stream sequence, which is its revision, above the
+# record's value, which names its holder. The CLI is started itself, not through main_nats, so the
+# pid start leaves is the CLI's own. It returns once the watch has printed its first record whole,
+# so the capture's request reads a record the watch already follows.
+watch_claim() {
+	local key
+	key=$(role "$2")
+	claim_watch_log=$logs/$1.claim-watch.log
+	claim_watch_subject=\$KV.envoy_roles.$key
+	start "$1.claim-watch" "$bin/nats" --server nats://127.0.0.1:4221 --user admin --password capture-admin \
+		sub "$claim_watch_subject" --stream KV_envoy_roles --last
+	claim_watch=$started
+	await_watch 60 "the watch of claim key $key ($claim_watch_subject) printing its first record, into $claim_watch_log" 1
+}
+
+# end_claim_watch <id> stops the watch watch_claim started, once it has printed whole a record of
+# the claim_revision the answer of id names or of a later revision, so its output holds the record
+# that answer read, with its holder.
+end_claim_watch() {
+	local revision
+	revision=$(jq -r '.response.body | fromjson | .claim_revision // empty' "$out/$1.json" 2>/dev/null) || revision=
+	if [[ $revision =~ ^[0-9]+$ ]]; then
+		await_watch 60 "the watch of $claim_watch_subject printing revision $revision, into $claim_watch_log" "$revision"
+	else
+		echo "capture.sh: $1: its answer names no claim_revision, so its watch stops with what it printed, in $claim_watch_log"
+	fi
+	stop "$claim_watch"
+}
+
+# await_watch <seconds> <what> <revision> waits, with until_true, until the claim watch has printed
+# whole a record of that revision or of a later one (watch_printed). until_true fixes its message
+# when the wait starts, so the wait runs in a subshell whose die prints the watch's output before
+# that message, and the run stops there.
+await_watch() {
+	(
+		die() {
+			cat "$claim_watch_log" >&2
+			echo "capture.sh: $*" >&2
+			exit 1
+		}
+		until_true "$1" "$2" watch_printed "$claim_watch_log" "$3"
+	) || exit 1
+}
+
+# watch_printed <log> <revision> is whether the watch's output in log holds whole a record of that
+# revision or of a later one. natscli v0.5.2 prints each message of a stream as a line
+# "[#<n>] Received JetStream message: stream: <stream> seq: <sequence> / pending: ...", its
+# sequence grouped by commas, then each header as "<name>: <value>" and a blank line where the
+# message has headers, then its value on a line of its own ("nil body" for none) and two blank
+# lines. Each is a write of its own, so a value is whole once a blank line follows it.
+watch_printed() {
+	[ -f "$1" ] && awk -v want="$2" '
+		/ Received JetStream message: / {
+			seq = $0
+			sub(/.* seq: /, "", seq)
+			sub(/ .*/, "", seq)
+			gsub(/[^0-9]/, "", seq)
+			record = 1
+			value = 0
+			next
+		}
+		!record || seq + 0 < want + 0 { next }
+		value && $0 == "" { found = 1; exit }
+		!value && $0 != "" && $0 !~ /^[A-Za-z0-9-]+: / { value = 1 }
+		END { exit !found }' "$1"
 }
 
 # forward_refused tries 400-forward-refused, which no registered session can produce:
@@ -558,7 +667,9 @@ main_close() {
 			echo "capture.sh: waiting ${left}s for ses_capture_silent to pass the live window"
 			sleep "$left"
 		fi
+		watch_claim 404-lapsed-unresponsive ACME-9004
 		capture 404-lapsed-unresponsive "$main_url" -issue ACME-9004 -row 109
+		end_claim_watch 404-lapsed-unresponsive
 		expect 404-lapsed-unresponsive
 	fi
 	if wants 503-bus-unanswered; then
@@ -657,10 +768,12 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	done
 	for i in 1 2 3; do
 		until_true 120 "n$i's JetStream answering" nats_healthy "823$i"
+		held_by "n$i" "${cluster_pids[$((i - 1))]}" "423$i" "823$i" "623$i"
 	done
 	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
 	local cluster_listener=$started
 	await_v1 19030
+	held_by "the cluster listener" "$cluster_listener" 19030
 	until_true 300 "the stream and the buckets placed on n1" placed
 	register 19030 ses_capture_cluster
 	claim 19030 ses_capture_cluster ACME-9008
@@ -686,6 +799,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		echo "capture.sh: 503-maybe-stored-in-process: try $try answered $(jq -c '.response | {status, body}' "$out/503-maybe-stored-in-process.json" 2>/dev/null | cut -c1-400)"
 		for i in 1 2 3; do
 			until_true 120 "n$i's JetStream answering again" nats_healthy "823$i"
+			held_by "n$i" "${cluster_pids[$((i - 1))]}" "423$i" "823$i" "623$i"
 		done
 	done
 	if [ "$matched" = 1 ]; then
@@ -718,6 +832,7 @@ full_listener() {
 	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_STREAM_MAX_BYTES=1048576 ENVOY_API_TOKEN="$token" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
 	full_pid=$started
 	await_v1 "$full_port"
+	held_by "the full-stream listener" "$full_pid" "$full_port"
 }
 
 # fill fills the listener's stream to its byte limit (ENVOY_STREAM_MAX_BYTES, which it refuses
@@ -749,6 +864,7 @@ http: 127.0.0.1:8241
 jetstream { store_dir: \"$work/full-nats\" }"
 	local full_nats_pid=$started
 	until_true 60 "the full NATS server answering" nats_healthy 8241
+	held_by "the full NATS server" "$full_nats_pid" 4241 8241
 	full_listener
 	register "$full_port" ses_capture_full_a
 	register "$full_port" ses_capture_full_b
@@ -803,9 +919,11 @@ http: 127.0.0.1:8242
 jetstream { store_dir: \"$work/sealed-nats\" }"
 	local sealed_nats_pid=$started
 	until_true 60 "the sealed-stream NATS server answering" nats_healthy 8242
+	held_by "the sealed-stream NATS server" "$sealed_nats_pid" 4242 8242
 	listener sealed 19041 NATS_URLS=nats://127.0.0.1:4242 ENVOY_API_TOKEN="$token"
 	local sealed_pid=$started
 	await_v1 19041
+	held_by "the sealed-stream listener" "$sealed_pid" 19041
 	register 19041 ses_capture_sealed
 	claim 19041 ses_capture_sealed ACME-9014
 	local config
@@ -828,9 +946,11 @@ http: 127.0.0.1:8251
 jetstream { store_dir: \"$work/receipt-nats\" }"
 	local receipt_nats_pid=$started
 	until_true 60 "the receipt NATS server answering" nats_healthy 8251
+	held_by "the receipt NATS server" "$receipt_nats_pid" 4251 8251
 	listener receipt 19050 NATS_URLS=nats://127.0.0.1:4251 ENVOY_API_TOKEN="$token"
 	local receipt_pid=$started
 	await_v1 19050
+	held_by "the receipt listener" "$receipt_pid" 19050
 	register_receipt 19050 ses_capture_receipt
 	claim 19050 ses_capture_receipt ACME-9011
 	capture 504-receipt-timeout http://127.0.0.1:19050 -issue ACME-9011 -row 121

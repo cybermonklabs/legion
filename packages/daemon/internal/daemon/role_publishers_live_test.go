@@ -1208,10 +1208,10 @@ func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, scenar
 	var errorsLogged []map[string]any
 	followErrors := 0
 	for _, line := range loggedLines(t, logs.String(), `"level":"ERROR"`) {
-		switch fmt.Sprint(line["row"]) {
-		case strconv.FormatInt(id, 10):
+		switch line["row"] {
+		case float64(id):
 			errorsLogged = append(errorsLogged, line)
-		case strconv.FormatInt(followUp, 10):
+		case float64(followUp):
 			if followUp == 0 {
 				t.Fatalf("unattributed ERROR: %v", line)
 			}
