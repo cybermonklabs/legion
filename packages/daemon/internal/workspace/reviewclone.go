@@ -304,9 +304,12 @@ const oldReviewStagingPrefix = ".review-"
 // One a ref of which reaches a commit the clone lacks (errMissingAncestor), on which git's walk of
 // that ref and jj's import both fail, as where the clone holds a branch's tip and its parent
 // without the commit below them and no shallow root stops the walk there, is made again beside it
-// and replaces it once whole, the new clone holding every ref the shared clone records, each
-// fetched again from the shared clone; where the new clone lacks such a commit too the provision is
-// refused, naming each such commit and the refs that reach it, leaving the clone there as it was.
+// and replaces it once whole. The new clone holds origin's branches as the shared clone records
+// them (refs/remotes/origin/*), each fetched again from the shared clone, and the ref of the head
+// under review, so no ref of the head under review, the default branch or the issue's branch is
+// dropped; a branch of the reviewer's own (refs/heads/*) goes with the old clone. Where the new
+// clone lacks such a commit too the provision is refused, naming each such commit and the refs
+// that reach it, leaving the clone there as it was.
 // One whose stale working copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a
 // commit whose files the clone lacks, which jj reads and never fetches, is made again beside it
 // and replaces it once whole. One whose .git/info/exclude the refresh cannot write `.codegraph/`
@@ -413,11 +416,7 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, its history bounded from its first fetch, and replaces it once whole", request.Dir, err))
 			}
-		case errors.Is(err, errStaleWorkingCopy):
-			if request.Log != nil {
-				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
-			}
-		case errors.Is(err, errMissingAncestor):
+		case errors.Is(err, errStaleWorkingCopy), errors.Is(err, errMissingAncestor):
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
 			}
@@ -1640,14 +1639,16 @@ func (h *reviewHistory) newestSide(sides [2][]string) ([]string, error) {
 
 // settle keeps the clone's .git/shallow true after a fetch (reconcileShallow), keeping each commit
 // left there with the parents it lacks, then walks every ref of the clone once (walkRefs), which
-// answers how many commits the clone holds and each commit a ref reaches that the clone lacks. A
-// clone that lacks such a commit is refused, naming each such commit and the refs that reach it:
-// git's walk of such a ref fails, and jj's import refuses it, so the reviewer could not start in
-// it. A clone already there is refused with errMissingAncestor, so it is made again with every ref
-// the shared clone records, and a new clone with an error that also names the head and the
-// repository. A clone that holds more commits than its bound is refused too: a new clone with an
-// error that names the count, the bound, the head and the repository, a clone already there with
-// errOverReviewBound, so it is made again. Nothing is cut to fit the bound, and no ref is dropped.
+// answers git's count of the commits the clone holds and each commit a ref reaches that the clone
+// lacks. A clone that lacks such a commit is refused, naming each such commit and the refs that
+// reach it: git's walk of such a ref fails, and jj's import refuses it, so the reviewer could not
+// start in it. A clone already there is refused with errMissingAncestor, so it is made again,
+// holding origin's branches as the shared clone records them (refs/remotes/origin/*), each fetched
+// again from the shared clone, and the ref of the head under review; a new clone is refused with an
+// error that also names the head and the repository. A clone that holds more commits than its
+// bound is refused too: a new clone with an error that names the count, the bound, the head and
+// the repository, a clone already there with errOverReviewBound, so it is made again. Nothing is
+// cut to fit the bound, and no ref is dropped.
 func (h *reviewHistory) settle() error {
 	shallow, err := reconcileShallow(h.ctx, h.run, h.dir)
 	if err != nil {
@@ -1690,8 +1691,10 @@ func (h *reviewHistory) headNamed() string {
 
 // errMissingAncestor is a refresh's answer where a ref of the review clone already there reaches
 // a commit the clone lacks (settle), wrapped with each such commit and the refs that reach it: the
-// clone is made again (ProvisionReviewClone), and the new one holds every ref the shared clone
-// records, each fetched again from the shared clone.
+// clone is made again (ProvisionReviewClone), and the new one holds origin's branches as the
+// shared clone records them (refs/remotes/origin/*), each fetched again from the shared clone, and
+// the ref of the head under review; a branch of the reviewer's own (refs/heads/*) goes with the
+// old clone.
 var errMissingAncestor = errors.New("the review clone lacks a commit that a ref of it reaches")
 
 // missingCommit is a commit the review clone lacks that a ref of it reaches (walkRefs): Commit its
@@ -1704,25 +1707,24 @@ type missingCommit struct {
 }
 
 // walkRefs walks every ref of the review clone at dir once, reading commits alone and fetching
-// nothing (`git rev-list --missing=print --all`, reviewInspectEnv): the walk keeps to
-// .git/shallow, and prints each commit it reaches that the clone lacks as `?` and its id, where
-// `git rev-list --count --all` fails on it. It answers how many commits the walk reached that the
-// clone holds, which settle holds to the bound, and each commit it reached that the clone lacks,
-// in order of id. Only where there is one does it list the clone's refs (`git for-each-ref`) and
-// walk each alone (`git rev-list --missing=print <ref> --`, whose `--` keeps a file of the working
-// copy named as the ref from making it ambiguous), so each such commit is answered with
-// every listed ref whose walk reaches it. A read that fails, a line of a walk that is no full
-// commit id alone or after `?` (readMissingWalk), and a listed ref that is no ref's full name fail
-// the walk, naming the read and the line: a walk that cannot be read never reads as one that found
-// nothing missing.
+// nothing (`git rev-list --count --missing=print --all`, reviewInspectEnv): the walk keeps to
+// .git/shallow, prints each commit it reaches that the clone lacks as `?` and its id, where `git
+// rev-list --count --all` fails on it, and then the count of the commits it reached that the
+// clone holds. It answers that count, which settle holds to the bound, and each commit it reached
+// that the clone lacks, in order of id. Only where there is one does it list the clone's refs
+// (`git for-each-ref`) and walk each alone (`git rev-list --count --missing=print <ref> --`, whose
+// `--` keeps a file of the working copy named as the ref from making it ambiguous), so each such
+// commit is answered with every listed ref whose walk reaches it. A read that fails, a walk that
+// prints anything but `?` lines and one count (readMissingWalk), and a listed ref that is no ref's
+// full name fail the walk, naming the read and the line: a walk that cannot be read never reads as
+// one that found nothing missing.
 func walkRefs(ctx context.Context, run Runner, dir string) (int, []missingCommit, error) {
 	read := func(args ...string) ([]string, string, error) {
 		argv := slices.Concat([]string{"git", "--git-dir=" + filepath.Join(dir, ".git")}, args)
-		result, err := run.Run(ctx, Command{Argv: argv, Env: reviewInspectEnv, Dir: dir, Timeout: run.Timeout()})
-		result, err = checkedResult(argv, result, err)
+		result, err := RunChecked(ctx, run, argv, reviewInspectEnv, dir)
 		return argv, result.Stdout, err
 	}
-	argv, walked, err := read("rev-list", "--missing=print", "--all")
+	argv, walked, err := read("rev-list", "--count", "--missing=print", "--all")
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1744,7 +1746,7 @@ func walkRefs(ctx context.Context, run Runner, dir string) (int, []missingCommit
 		if !strings.HasPrefix(ref, "refs/") {
 			return 0, nil, fmt.Errorf("%s listed %q, which is no ref's full name", strings.Join(argv, " "), ref)
 		}
-		walkArgv, walked, err := read("rev-list", "--missing=print", ref, "--")
+		walkArgv, walked, err := read("rev-list", "--count", "--missing=print", ref, "--")
 		if err != nil {
 			return 0, nil, err
 		}
@@ -1768,26 +1770,36 @@ func walkRefs(ctx context.Context, run Runner, dir string) (int, []missingCommit
 	return held, missing, nil
 }
 
-// readMissingWalk reads what argv, a `git rev-list --missing=print` of commits alone, printed:
-// each line a full commit id the walk reached, or `?` and the full id of a commit it reached that
-// the repository lacks. It answers how many commits the walk reached that the repository holds,
-// and the commit of each `?` line. Any other line is refused, naming argv and the line, one with
-// a space at its end among them, which git never prints: a line that cannot be read is no answer
-// that nothing is missing.
+// readMissingWalk reads what argv, a `git rev-list --count --missing=print` of commits alone,
+// printed: `?` and the full id of each commit the walk reached that the repository lacks, and one
+// line, the count of the commits it reached that the repository holds, which git prints after
+// them. It answers that count and the commit of each `?` line, whatever the order of the lines.
+// Any other line is refused, naming argv and the line, one with a space at its end among them,
+// which git never prints; so are a second count and output that holds no count: a walk that
+// cannot be read is no answer that nothing is missing.
 func readMissingWalk(argv []string, stdout string) (int, []string, error) {
-	held := 0
+	held := -1
 	var lacked []string
 	for line := range strings.Lines(stdout) {
 		line = strings.TrimSuffix(line, "\n")
-		commit, missing := strings.CutPrefix(line, "?")
-		switch {
-		case !fullCommitID(commit):
-			return 0, nil, fmt.Errorf("%s printed %q, which is no full commit id, alone or after ?", strings.Join(argv, " "), line)
-		case missing:
+		if commit, missing := strings.CutPrefix(line, "?"); missing {
+			if !fullCommitID(commit) {
+				return 0, nil, fmt.Errorf("%s printed %q, which is no full commit id after ?", strings.Join(argv, " "), line)
+			}
 			lacked = append(lacked, commit)
-		default:
-			held++
+			continue
 		}
+		count, err := strconv.Atoi(line)
+		switch {
+		case err != nil || strings.TrimLeft(line, "0123456789") != "":
+			return 0, nil, fmt.Errorf("%s printed %q, which is neither ? and a full commit id nor a count", strings.Join(argv, " "), line)
+		case held >= 0:
+			return 0, nil, fmt.Errorf("%s printed a second count, %q after %d", strings.Join(argv, " "), line, held)
+		}
+		held = count
+	}
+	if held < 0 {
+		return 0, nil, fmt.Errorf("%s printed no count of the commits it reached", strings.Join(argv, " "))
 	}
 	return held, lacked, nil
 }

@@ -2,11 +2,14 @@ kind: Fixed
 body: |-
     A reviewer whose own clone holds a ref that reaches a commit the clone lacks starts again. After
     each fetch, the review clone's provision walks every ref once with lazy fetching off, names each
-    ref that reaches a missing commit, and makes the clone again beside the old one, keeping every
-    ref the shared clone records. Before, a stale tracking ref of a branch that origin had deleted,
-    whose ancestor the clone lacked, failed git's walk of the refs (or jj's import, on an earlier
-    release) at every launch, until the reviewer's launch budget ran out. A new clone that still
-    lacks such a commit is refused, naming the commit and the refs, and the old clone stays; a
+    ref that reaches a missing commit, and makes the clone again beside the old one. The new clone
+    holds origin's branches as the shared clone records them (refs/remotes/origin/*), each fetched
+    again from the shared clone, and the ref of the head under review, so no ref of the head under
+    review, the default branch or the issue's branch is dropped; a branch of the reviewer's own
+    (refs/heads/*) goes with the old clone. Before, a stale tracking ref of a branch that origin had
+    deleted, whose ancestor the clone lacked, failed git's walk of the refs (or jj's import, on an
+    earlier release) at every launch, until the reviewer's launch budget ran out. A new clone that
+    still lacks such a commit is refused, naming the commit and the refs, and the old clone stays; a
     provision whose context has ended makes no clone again. A role-init whose setup fails once the
     role's namespace is built, readying the workspace or starting the shim, now ends every process
     of the role before it reports the failure, as it does after a shim's exit, and logs a line that

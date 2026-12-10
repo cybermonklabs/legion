@@ -21,13 +21,14 @@ type gitAnswer struct {
 }
 
 // scriptedGit is a Runner that answers walkRefs' three reads of the review clone at dir by their
-// argv: the walk of every ref, `git --git-dir=<dir>/.git rev-list --missing=print --all` (all);
-// the ref listing, `git --git-dir=<dir>/.git for-each-ref --format=%(refname)` (refs, nil where
-// the row must list no ref); and each listed ref's own walk, `git --git-dir=<dir>/.git rev-list
-// --missing=print <ref> --` (walks), whose `--` keeps a file of the working copy named as the ref
-// from making it ambiguous. Each read must run as a git that fetches nothing the clone lacks
-// (GIT_NO_LAZY_FETCH=1, reviewInspectEnv), with a bound and an absolute directory, which
-// execRunner refuses a command without. Any other command fails the test and answers an error.
+// argv: the walk of every ref, `git --git-dir=<dir>/.git rev-list --count --missing=print --all`
+// (all); the ref listing, `git --git-dir=<dir>/.git for-each-ref --format=%(refname)` (refs, nil
+// where the row must list no ref); and each listed ref's own walk, `git --git-dir=<dir>/.git
+// rev-list --count --missing=print <ref> --` (walks), whose `--` keeps a file of the working copy
+// named as the ref from making it ambiguous. Each read must run as a git that fetches nothing the
+// clone lacks (GIT_NO_LAZY_FETCH=1, reviewInspectEnv), with a bound and an absolute directory,
+// which execRunner refuses a command without. Any other command fails the test and answers an
+// error.
 type scriptedGit struct {
 	t     *testing.T
 	dir   string
@@ -47,7 +48,7 @@ func (g scriptedGit) Run(_ context.Context, command Command) (Result, error) {
 		g.t.Errorf("%s ran with bound %v in directory %q, which the runner refuses", argv, command.Timeout, command.Dir)
 	}
 	read := []string{"git", "--git-dir=" + filepath.Join(g.dir, ".git")}
-	walk := slices.Concat(read, []string{"rev-list", "--missing=print"})
+	walk := slices.Concat(read, []string{"rev-list", "--count", "--missing=print"})
 	switch {
 	case slices.Equal(command.Argv, append(slices.Clone(walk), "--all")):
 		return g.all.result, g.all.err
@@ -78,76 +79,74 @@ func missingAncestorsCapture(t *testing.T, name string) string {
 	return string(data)
 }
 
-// capturedRefWalks reads a capture's loop over the review clone's refs, a line for each ref
-// for-each-ref listed: the ref, a colon, and the `?` lines of that ref's own walk joined by
-// spaces. It answers for-each-ref's listing as those refs, in its order, and each ref's walk as
-// printing those `?` lines, the only lines of it the capture kept.
-func capturedRefWalks(t *testing.T, name string) (gitAnswer, map[string]gitAnswer) {
+// capturedReads is a capture's answers to walkRefs' three reads, each what git printed to it:
+// <capture>-rev-list-all.stdout to the walk of every ref, <capture>-for-each-ref.stdout to the ref
+// listing, and to the walk of each ref that listing lists the file named by the ref with each /
+// written as _.
+func capturedReads(t *testing.T, capture string) (all, refs gitAnswer, walks map[string]gitAnswer) {
 	t.Helper()
-	var refs strings.Builder
-	walks := map[string]gitAnswer{}
-	for line := range strings.Lines(missingAncestorsCapture(t, name)) {
-		ref, missing, ok := strings.Cut(strings.TrimSuffix(line, "\n"), ":")
-		if !ok {
-			t.Fatalf("%s: line %q names no ref", name, line)
-		}
-		refs.WriteString(ref + "\n")
-		var walk strings.Builder
-		for _, id := range strings.Fields(missing) {
-			walk.WriteString(id + "\n")
-		}
-		walks[ref] = gitAnswer{result: Result{Stdout: walk.String()}}
+	all = gitAnswer{result: Result{Stdout: missingAncestorsCapture(t, capture+"-rev-list-all.stdout")}}
+	refs = gitAnswer{result: Result{Stdout: missingAncestorsCapture(t, capture+"-for-each-ref.stdout")}}
+	walks = map[string]gitAnswer{}
+	for line := range strings.Lines(refs.result.Stdout) {
+		ref := strings.TrimSuffix(line, "\n")
+		walks[ref] = gitAnswer{result: Result{Stdout: missingAncestorsCapture(t, capture+"-rev-list-"+strings.ReplaceAll(ref, "/", "_")+".stdout")}}
 	}
-	return gitAnswer{result: Result{Stdout: refs.String()}}, walks
+	return all, refs, walks
 }
 
 // walkRefs reads which commits the review clone lacks, and which refs reach each, from git's own
-// output. Where `rev-list --missing=print --all` prints no `?` line, nothing is missing and no ref
-// is listed. Where it prints one or more, each ref that `for-each-ref` lists is walked alone, and
-// walkRefs answers each missing commit, in order of id, with every listed ref
-// whose own walk prints it, in order of name, or with no ref where no listed ref's walk prints it:
-// a broken ref, which for-each-ref skips with a warning and `--all` still walks, prints
-// `?0000000000000000000000000000000000000000`. A line that is not a full lower-case commit id,
-// alone or after `?`, and a read that exits non-zero, that its bound ended or that answered no
-// status, fail the detection with an error naming what could not be read, and never read as
-// nothing missing. The rows of git's real shapes take its output from testdata/missing-ancestors,
-// captured on a planted review clone that lacks an ancestor of a ref it holds.
+// output, and the count of the commits the clone holds. Each walk, `rev-list --count
+// --missing=print`, prints a `?` line for each commit it reached that the clone lacks and one
+// count. Where the walk of every ref prints no `?` line, nothing is missing and no ref is listed.
+// Where it prints one or more, each ref that `for-each-ref` lists is walked alone, and walkRefs
+// answers each missing commit, in order of id, with every listed ref whose own walk prints it, in
+// order of name, or with no ref where no listed ref's walk prints it: a broken ref, which
+// for-each-ref skips with a warning and `--all` still walks, prints
+// `?0000000000000000000000000000000000000000`. A walk that prints no count or two, a line that is
+// neither a count nor `?` and a full lower-case commit id, and a read that exits non-zero, that
+// its bound ended or that answered no status, fail the detection with an error naming what could
+// not be read, and never read as nothing missing. The rows of git's real shapes take its output
+// from testdata/missing-ancestors, captured on a planted review clone that lacks an ancestor of a
+// ref it holds.
 func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 	t.Parallel()
 	const (
-		ancestor = "fc299b74f5a8c9d9d5cd58c005d7315e00d71014" // the ancestor the planted clone lacks
-		tip      = "60aa998bee17b8fd9715bc6e67a8fcc43b64acd5" // the second capture's refs/heads/zz
+		ancestor = "8aafdba7b210623cff1217a79c0214baaaeadf0e" // b1, the ancestor the planted clone lacks
+		tip      = "d6d410336a51d308e42c43dbd97943b270cc709b" // the second capture's refs/heads/zz
 		broken   = "0000000000000000000000000000000000000000" // the third capture's broken refs/heads/zz
-		held     = "e52e76fcc79e0ce57721c71e986a3ac808081d85" // a commit the planted clone holds
 		branch   = "refs/heads/legion/X-1"
 		stale    = "refs/remotes/origin/legion/X-1.behavior"
+		// held is the count every capture's walk of every ref prints: base, first, b2 and b3.
+		held = 4
 	)
-	everyRef := []string{branch, "refs/remotes/origin/HEAD", "refs/remotes/origin/legion/X-1", stale}
+	everyRef := []string{branch, "refs/remotes/legion/head-under-review", "refs/remotes/origin/HEAD", "refs/remotes/origin/legion/X-1", stale}
 
-	first := gitAnswer{result: Result{Stdout: missingAncestorsCapture(t, "1-rev-list-missing-all.stdout")}}
-	firstRefs, firstWalks := capturedRefWalks(t, "1-refs-walks.stdout")
-	secondRefs, secondWalks := capturedRefWalks(t, "2-refs-walks.stdout")
-	var commitLines strings.Builder
-	for line := range strings.Lines(first.result.Stdout) {
+	firstAll, firstRefs, firstWalks := capturedReads(t, "1")
+	secondAll, secondRefs, secondWalks := capturedReads(t, "2")
+	thirdAll, thirdRefs, thirdWalks := capturedReads(t, "3")
+	thirdRefs.result.Stderr = missingAncestorsCapture(t, "3-for-each-ref.stderr")
+	printed := func(stdout string) gitAnswer { return gitAnswer{result: Result{Stdout: stdout}} }
+	// countLine is the first capture's walk of every ref without its `?` line: its count alone.
+	var countLine string
+	for line := range strings.Lines(firstAll.result.Stdout) {
 		if !strings.HasPrefix(line, "?") {
-			commitLines.WriteString(line)
+			countLine += line
 		}
 	}
 	// firstWith is the first capture's walk of every ref with line printed after it.
-	firstWith := func(line string) gitAnswer {
-		return gitAnswer{result: Result{Stdout: first.result.Stdout + line + "\n"}}
-	}
+	firstWith := func(line string) gitAnswer { return printed(firstAll.result.Stdout + line + "\n") }
 	// firstWalksWith is the first capture's ref walks with ref's answered by answer.
 	firstWalksWith := func(ref string, answer gitAnswer) map[string]gitAnswer {
 		walks := maps.Clone(firstWalks)
 		walks[ref] = answer
 		return walks
 	}
-	// Each ref's own walk, in the row of every ref, prints a commit the clone holds and then the
-	// missing ancestor, as git prints a walk that reaches a missing commit.
+	// Each ref's own walk, in the row of every ref, prints what the first capture's walk of the
+	// stale ref printed: the missing ancestor's `?` line and that walk's count.
 	everyWalk := map[string]gitAnswer{}
 	for _, ref := range everyRef {
-		everyWalk[ref] = gitAnswer{result: Result{Stdout: held + "\n?" + ancestor + "\n"}}
+		everyWalk[ref] = firstWalks[stale]
 	}
 
 	type row struct {
@@ -155,83 +154,89 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 		all   gitAnswer
 		refs  *gitAnswer
 		walks map[string]gitAnswer
+		held  int
 		want  []missingCommit
 		// failure, where set, is the text walkRefs' error must hold: the read it could not read,
 		// or the line.
 		failure string
 	}
 	rows := []row{
-		{name: "git exits 0 and prints nothing: none missing, and no ref listed"},
-		{
-			name: "commit lines only: none missing, and no ref listed",
-			all:  gitAnswer{result: Result{Stdout: commitLines.String()}},
-		},
+		{name: "prints only a count of 0: none missing, for-each-ref not run", all: printed("0\n")},
+		{name: "prints nothing (no count line): the detection fails", failure: "rev-list --count --missing=print --all"},
+		{name: "a count alone: none missing, and no ref listed", all: printed(countLine), held: held},
 		{
 			name:  "one ? line under one ref: that commit, with that ref",
-			all:   first,
+			all:   firstAll,
 			refs:  &firstRefs,
 			walks: firstWalks,
+			held:  held,
 			want:  []missingCommit{{Commit: ancestor, Refs: []string{stale}}},
 		},
 		{
 			name:  "two ? lines under two refs: each commit, with its ref",
-			all:   gitAnswer{result: Result{Stdout: missingAncestorsCapture(t, "2-rev-list-missing-all.stdout")}},
+			all:   secondAll,
 			refs:  &secondRefs,
 			walks: secondWalks,
-			want:  []missingCommit{{Commit: tip, Refs: []string{"refs/heads/zz"}}, {Commit: ancestor, Refs: []string{stale}}},
+			held:  held,
+			want:  []missingCommit{{Commit: ancestor, Refs: []string{stale}}, {Commit: tip, Refs: []string{"refs/heads/zz"}}},
 		},
 		{
 			name:  "a ? line under every ref: that commit, with every ref",
-			all:   first,
+			all:   firstAll,
 			refs:  &firstRefs,
 			walks: everyWalk,
+			held:  held,
 			want:  []missingCommit{{Commit: ancestor, Refs: everyRef}},
 		},
 		{
-			name: "a ? line no listed ref's walk prints: that commit, with no ref",
-			all:  gitAnswer{result: Result{Stdout: missingAncestorsCapture(t, "3-rev-list-missing-all.stdout")}},
-			refs: &gitAnswer{result: Result{
-				Stdout: firstRefs.result.Stdout,
-				Stderr: missingAncestorsCapture(t, "3-for-each-ref.stderr"),
-			}},
-			walks: firstWalks,
+			name:  "a ? line no listed ref's walk prints: that commit, with no ref",
+			all:   thirdAll,
+			refs:  &thirdRefs,
+			walks: thirdWalks,
+			held:  held,
 			want:  []missingCommit{{Commit: broken}, {Commit: ancestor, Refs: []string{stale}}},
 		},
 		{
 			name: "a ? line and no ref listed: that commit, with no ref",
-			all:  first,
+			all:  firstAll,
 			refs: &gitAnswer{},
+			held: held,
 			want: []missingCommit{{Commit: ancestor}},
 		},
 	}
 
-	// A line that is not a full lower-case commit id, alone or after `?`, fails the detection.
-	// Each row keeps the first capture's ref listing and walks, so the detection may read them
-	// before or after it reads the line.
+	// A walk that prints anything but `?` lines and one count fails the detection: a line that is
+	// neither a count nor `?` and a full lower-case commit id, a second count, or a count that is
+	// not a non-negative decimal. Each row keeps the first capture's ref listing and walks, so the
+	// detection may read them before or after it reads the walk.
 	for _, malformed := range []struct {
 		name  string
 		all   gitAnswer
 		walks map[string]gitAnswer
-		line  string
+		// failure is the text walkRefs' error must hold: the line, or the read that printed a
+		// second count.
+		failure string
 	}{
-		{name: "a ? line of three hex digits", all: firstWith("?abc"), line: "abc"},
+		{name: "a ? line of three hex digits", all: firstWith("?abc"), failure: "abc"},
 		{
-			name: "an upper-case commit line",
-			all:  gitAnswer{result: Result{Stdout: commitLines.String() + strings.ToUpper(held) + "\n"}},
-			line: strings.ToUpper(held),
+			name:    "an upper-case ? line",
+			all:     printed(countLine + "?" + strings.ToUpper(ancestor) + "\n"),
+			failure: strings.ToUpper(ancestor),
 		},
-		{name: "a ? line of 39 hex digits", all: firstWith("?" + ancestor[:39]), line: ancestor[:39]},
+		{name: "a ? line of 39 hex digits", all: firstWith("?" + ancestor[:39]), failure: ancestor[:39]},
 		{
-			name: "a ? line with a trailing space",
-			all:  gitAnswer{result: Result{Stdout: commitLines.String() + "?" + ancestor + " \n"}},
-			line: ancestor,
+			name:    "a ? line with a trailing space",
+			all:     printed("?" + ancestor + " \n" + countLine),
+			failure: ancestor,
 		},
 		{
-			name:  "an upper-case ? line in a ref's own walk",
-			all:   first,
-			walks: firstWalksWith(stale, gitAnswer{result: Result{Stdout: "?" + strings.ToUpper(ancestor) + "\n"}}),
-			line:  strings.ToUpper(ancestor),
+			name:    "an upper-case ? line in a ref's own walk",
+			all:     firstAll,
+			walks:   firstWalksWith(stale, printed(strings.Replace(firstWalks[stale].result.Stdout, ancestor, strings.ToUpper(ancestor), 1))),
+			failure: strings.ToUpper(ancestor),
 		},
+		{name: "two count lines", all: printed(firstAll.result.Stdout + countLine), failure: "rev-list --count --missing=print --all"},
+		{name: "a count that is not a non-negative decimal", all: printed("?" + ancestor + "\n-1\n"), failure: "-1"},
 	} {
 		walks := malformed.walks
 		if walks == nil {
@@ -242,16 +247,16 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 			all:     malformed.all,
 			refs:    &firstRefs,
 			walks:   walks,
-			failure: malformed.line,
+			failure: malformed.failure,
 		})
 	}
 
 	// A read that exits non-zero, that its bound ended or that answered no status fails the
 	// detection, whichever of the three reads it is. Each failed read prints what a read that
 	// succeeded would, so a detection that reads its output past the failure answers a plausible
-	// result rather than an error: the walk of every ref prints commit lines alone (none missing),
-	// the listing lists the first capture's refs, and the walk of a ref that reaches no missing
-	// commit prints nothing.
+	// result rather than an error: the walk of every ref prints a count alone (none missing), the
+	// listing lists the first capture's refs, and the walk of a ref that reaches no missing commit
+	// prints the count its capture printed.
 	for _, failed := range []struct {
 		name   string
 		answer func(stdout string) gitAnswer
@@ -270,22 +275,22 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 		rows = append(rows,
 			row{
 				name:    "the walk of every ref " + failed.name + ": the detection fails",
-				all:     failed.answer(commitLines.String()),
-				failure: "rev-list --missing=print --all",
+				all:     failed.answer(countLine),
+				failure: "rev-list --count --missing=print --all",
 			},
 			row{
 				name:    "the ref listing " + failed.name + ": the detection fails",
-				all:     first,
+				all:     firstAll,
 				refs:    &listing,
 				walks:   firstWalks,
 				failure: "for-each-ref --format=%(refname)",
 			},
 			row{
 				name:    "a ref's own walk " + failed.name + ": the detection fails",
-				all:     first,
+				all:     firstAll,
 				refs:    &firstRefs,
-				walks:   firstWalksWith(branch, failed.answer("")),
-				failure: "rev-list --missing=print " + branch + " --",
+				walks:   firstWalksWith(branch, failed.answer(firstWalks[branch].result.Stdout)),
+				failure: "rev-list --count --missing=print " + branch + " --",
 			},
 		)
 	}
@@ -294,18 +299,18 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			_, got, err := walkRefs(t.Context(), scriptedGit{t: t, dir: dir, all: tc.all, refs: tc.refs, walks: tc.walks}, dir)
+			count, got, err := walkRefs(t.Context(), scriptedGit{t: t, dir: dir, all: tc.all, refs: tc.refs, walks: tc.walks}, dir)
 			if tc.failure != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.failure) {
-					t.Errorf("walkRefs = %+v, %v; want an error naming %q", got, err, tc.failure)
+					t.Errorf("walkRefs = %d, %+v, %v; want an error naming %q", count, got, err, tc.failure)
 				}
 				return
 			}
 			sameMissing := slices.EqualFunc(got, tc.want, func(got, want missingCommit) bool {
 				return got.Commit == want.Commit && slices.Equal(got.Refs, want.Refs)
 			})
-			if err != nil || !sameMissing {
-				t.Errorf("walkRefs = %+v, %v; want %+v", got, err, tc.want)
+			if err != nil || count != tc.held || !sameMissing {
+				t.Errorf("walkRefs = %d, %+v, %v; want %d, %+v", count, got, err, tc.held, tc.want)
 			}
 		})
 	}

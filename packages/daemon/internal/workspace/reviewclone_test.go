@@ -2738,7 +2738,9 @@ func (f reviewFixture) refreshArgv(command Command) string {
 }
 
 // Each command of a review clone's refresh that fails has the action of its row of the decision
-// table of the refresh's errors: the launch ends, or the clone is made again. The test records
+// table of the refresh's errors: the launch ends, or the clone is made again. The map actions and
+// the inventory below are that table, row by row, for the rows this test runs: the action of each
+// row, and the command that is its cause, so a reader needs no other document. The test records
 // each command a refresh of a clone already standing on the head runs (refreshReviewClone), named
 // as refreshArgv writes it and by which call of that argv it is (refreshStep), and holds the
 // inventory below, each command and its row. It fails for a command the refresh ran that the
@@ -2779,9 +2781,9 @@ func TestEachFailingCommandOfARefreshHasTheActionOfItsRow(t *testing.T) {
 		branches = git + "fetch --quiet --no-tags --recurse-submodules=no --filter=tree:0 --upload-pack=<upload-pack> --depth=1 --prune origin +refs/remotes/origin/*:refs/remotes/origin/*"
 	)
 	// inventory is each command a refresh of a clone on its head runs, and its row. `rev-list
-	// --missing=print --all` is the one walk of every ref after a fetch (settle): the refresh's
-	// check for a commit that a ref of the clone reaches and the clone lacks, and the count of the
-	// clone's commits that the bound reads (rows 13 and 15, one command).
+	// --count --missing=print --all` is the one walk of every ref after a fetch (settle): the
+	// refresh's check for a commit that a ref of the clone reaches and the clone lacks, and the
+	// count of the clone's commits that the bound reads (rows 13 and 15, one command).
 	inventory := map[refreshStep]entry{
 		{git + "config --replace-all remote.origin.url file://<shared>", 0}:                                      {row: "3"},
 		{git + "config --replace-all remote.origin.uploadpack <upload-pack>", 0}:                                 {row: "3"},
@@ -2791,7 +2793,7 @@ func TestEachFailingCommandOfARefreshHasTheActionOfItsRow(t *testing.T) {
 		{branches, 0}:                                                                                   {row: "4"},
 		{inspect + "cat-file --batch", 0}:                                                               {row: "6b"},
 		{inspect + "cat-file --batch-check", 0}:                                                         {row: "6b"},
-		{inspect + "rev-list --missing=print --all", 0}:                                                 {row: "13"},
+		{inspect + "rev-list --count --missing=print --all", 0}:                                         {row: "13"},
 		{inspect + "cat-file -e --end-of-options <id>^{commit}", 0}:                                     {row: "18", answers: true},
 		{git + "update-ref " + reviewHeadRef + " <id>", 0}:                                              {row: "18"},
 		{inspect + "rev-parse --verify --quiet refs/remotes/origin/main^{commit}", 0}:                   {row: "19", answers: true},
