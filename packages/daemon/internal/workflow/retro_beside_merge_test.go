@@ -608,6 +608,42 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	}
 }
 
+// The owner's retro beside the merge is told again with the text its first telling gave it
+// (handRetroTask, record.RunEntry.Given): on `tester acceptance:owner`, whose retro is the owner's
+// (the task has no step of the type implementation), the pull request merged while the owner's
+// acceptance stood, so the sign-off starts no merger and tells the owner the retro of a merge made
+// before merging (retroMergedTask). Once that telling reached no turn, the periodic pass tells the
+// owner the same retro again, with the same text.
+//
+// The control: the telling again that composed the retro's text by whether the issue is in the
+// workflow (ownerRetroTask) told the owner the retro of a merge the merger makes, or of a closed
+// issue.
+func TestTheOwnersRetroIsToldAgainWithTheTextItWasFirstTold(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "tester", "acceptance:owner")
+	firstStep(t, pool, engine, root.Key)
+	mustTake(t, "tested", featureReport(t, pool, engine, "tested", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
+	issueStandsIn(t, pool, root.Key, phase.Accepting)
+	applyFacts(t, pool, engine)("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+	issueStandsIn(t, pool, root.Key, phase.Accepting)
+	dropNotices(t, pool, root.Key)
+	if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		t.Fatalf("the owner's sign-off was refused: %+v", result.Refusal)
+	}
+	told := ownerSteps(t, pool, root.Key)
+	if len(told) != 1 || told[0].Phase != phase.Retro || !strings.Contains(told[0].Reason, "so no merger runs") {
+		t.Fatalf("the sign-off told the owner %+v, want one owner-step of the retro of a merge made before merging", told)
+	}
+	dropNotices(t, pool, root.Key)
+	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+	applyOwned(t, pool, engineAt(stepClock.Add(time.Hour)), "owner-silent:1", ownerSilence(root.Key, root.Generation))
+	if again := ownerSteps(t, pool, root.Key); len(again) != 1 || again[0].Reason != told[0].Reason {
+		t.Fatalf("the periodic pass told the owner %+v, want its retro again with the text it was first told, %q", again, told[0].Reason)
+	}
+}
+
 // After the merger's return stopped the retro beside the merge, a close at done owes no second
 // retro: the run's retro already started and ended stopped, so the close queues no retro start or
 // bound and stops the issue's claims. A close from merging while the retro beside the merge is

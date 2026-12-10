@@ -1,8 +1,6 @@
 package admit
 
 import (
-	"context"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,23 +8,20 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func runAtStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, position int, words ...string) {
+// endSeededRun ends the run the seed opened at key's place, as the settle of a lingering tree's
+// runs ends it, and fails the test unless that run is open.
+func endSeededRun(t *testing.T, pool *pgxpool.Pool, key string, place record.StepPlace) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: ownersArchitect(t, key), GivenAt: fixedNow}
-		task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-		roles := plan.BuiltinRoles()
-		steps := make([]record.PlanStep, len(words))
-		for i, word := range words {
-			role, key, _ := strings.Cut(word, ":")
-			steps[i] = record.PlanStep{Issue: v.Issue, Generation: generation, Task: "a", Position: i + 1, Role: role, AgentKey: key, Type: roles[role].Type}
+		records := record.NewStore()
+		run, found, err := records.LatestRun(t.Context(), tx, key, place)
+		if err != nil || !found || run.Mark != record.RunOpen {
+			t.Fatalf("the seeded run of %s at %+v = %+v (found %t, %v), want it open", key, place, run, found, err)
 		}
-		if err := replaceSeededPlan(ctx, tx, records, key, v, []record.PlanTask{task}, steps, plan.RunsAs(steps[position-1].Role)); err != nil {
+		if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -45,20 +40,11 @@ func standAtOwnersStep(t *testing.T, pool *pgxpool.Pool, key string) {
 			t.Fatal(err)
 		}
 	})
-	runAtStep(t, pool, key, 1, 1, "implementer:owner", "reviewer")
+	seedKeptSlotPlan(t, pool, key, 1, "implementer:owner", "reviewer")
 	// The tree's close ended the runs of its members (the settle of a lingering tree's runs), so
 	// the member stands at its step with no open run, which the promotion's start of the step
 	// begins (workflow's StartStepRecord). The seed opened one, as the entry into a phase does.
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		run, found, err := records.LatestRun(t.Context(), tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
-		if err != nil || !found || run.Mark != record.RunOpen {
-			t.Fatalf("the seeded run of %s's step 1 = %+v (found %t, %v), want it open", key, run, found, err)
-		}
-		if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
-			t.Fatal(err)
-		}
-	})
+	endSeededRun(t, pool, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
 }
 
 func TestATreeAdmittedAgainTellsTheOwnerItsStep(t *testing.T) {

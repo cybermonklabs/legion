@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,18 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// seedOwnerAtLaunch writes the claim of key's own architect at the launch generation, idle in the
-// session ses since owedIdleSince: the owner whose ready at a launch the catch-up is written for.
-func seedOwnerAtLaunch(t *testing.T, pool *pgxpool.Pool, key, tree string, generation uint64) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, step_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'architect', $4, 'ses', '/sessions/ses.jsonl', 'idle', $5, 0, 0, 0, 0)`,
-		treeRoleToken(t, key, claim.RoleArchitect), tree, key, int64(generation), owedIdleSince()); err != nil {
-		t.Fatalf("seed the owner of %s at launch %d: %v", key, generation, err)
-	}
-}
 
 // The owner's catch-up at a launch names the open merge forward asked of it only where the owner's
 // claim as it is ready now was not told it, by the one rule of told an owner-step is judged by
@@ -43,7 +32,7 @@ func seedOwnerAtLaunch(t *testing.T, pool *pgxpool.Pool, key, tree string, gener
 // the three cases that name it.
 func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer))
 	for _, tc := range []struct {
@@ -63,12 +52,13 @@ func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.
 		{name: "control: the ask of a fresh implementer", agent: implementer, launch: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			words := []string{"implementer:owner", "reviewer"}
 			if tc.agent == implementer {
 				words[0] = "implementer"
 			}
 			pool := standsWithNoAsk(t, phase.Reviewing, 2, words, []claim.Token{tc.agent, reviewer})
-			seedOwnerAtLaunch(t, pool, "LEGION-208", "LEGION-208", 3)
+			seedIdleOwnerAt(t, pool, "LEGION-208", "LEGION-208", 3, time.Time{})
 			engine := returnEngine()
 			reviewedAtTheConflict(t, pool, engine, "LEGION-208", 2)
 			if tc.queued {
@@ -91,10 +81,8 @@ func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.
 			}
 			claimReady(t, pool, engine, "LEGION-208", claim.RoleArchitect, tc.launch)
 			reasons := []string{}
-			for _, payload := range noticeRows(t, pool) {
-				if notice, ok := payload.(record.Notice); ok && notice.Kind == "catch-up" {
-					reasons = append(reasons, notice.Reason)
-				}
+			for _, notice := range noticesOf(t, pool, "LEGION-208", "catch-up") {
+				reasons = append(reasons, notice.Reason)
 			}
 			asked := untoldAskWords(issueOf(t, pool, engine, "LEGION-208"), pr)
 			if len(reasons) != 1 || strings.Contains(reasons[0], asked) != tc.names {
@@ -127,7 +115,7 @@ func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.
 // as {}, fails the first case.
 func TestAMergeForwardsRecordHoldsOneEncodingOfAnAskToldNobody(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer))
 	ses := record.OwnerTold{Launch: 3, Session: "ses"}
 	for _, tc := range []struct {
@@ -150,8 +138,9 @@ func TestAMergeForwardsRecordHoldsOneEncodingOfAnAskToldNobody(t *testing.T) {
 		}, want: ses, told: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := standsWithNoAsk(t, phase.Reviewing, 2, []string{"implementer:owner", "reviewer"}, []claim.Token{owner, reviewer})
-			seedOwnerAtLaunch(t, pool, "LEGION-208", "LEGION-208", 3)
+			seedIdleOwnerAt(t, pool, "LEGION-208", "LEGION-208", 3, time.Time{})
 			reviewedAtTheConflict(t, pool, returnEngine(), "LEGION-208", 2)
 			tc.write(t, pool)
 			var stored []byte

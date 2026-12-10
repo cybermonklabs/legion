@@ -208,9 +208,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 			return fmt.Errorf("the acceptance's run %+v does not name attempt %d under %s at generation 1", run, starts, agent)
 		}
 		ref := run.Ref
-		if _, err := tx.Exec(ctx, `update step_starts set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
-			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
-			ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position(), ref.Starts(), started); err != nil {
+		if err := setRunStartedAt(ctx, tx, ref, started); err != nil {
 			return err
 		}
 		if mark == record.RunEnded && run.Mark == record.RunOpen {
@@ -224,6 +222,15 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 	}); err != nil {
 		t.Fatalf("seed run %d of %s's acceptance: %v", starts, key, err)
 	}
+}
+
+// setRunStartedAt dates the run of ref from at: its start row's started_at and the started_at of the
+// step record it keeps.
+func setRunStartedAt(ctx context.Context, tx pgx.Tx, ref record.StepRef, at time.Time) error {
+	_, err := tx.Exec(ctx, `update step_starts set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+		ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position(), ref.Starts(), at)
+	return err
 }
 
 // ownerRunner is the daemon's executor over pool and records on the clock now, with publisher
@@ -386,15 +393,7 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 		},
 		openRuns: (&workflowRuntime{pool: pool, records: records}).openRuns,
 	}
-	ownerFacts := func() []sweptFact {
-		var owners []sweptFact
-		for _, fact := range minted {
-			if silent, ok := fact.Fact.(intake.WorkerSilent); ok && silent.Role == claim.RoleArchitect {
-				owners = append(owners, fact)
-			}
-		}
-		return owners
-	}
+	ownerFacts := func() []sweptFact { return ownerSilences(minted) }
 
 	s.tellSilentPhaseWorkers(context.Background(), claims)
 	if owners := ownerFacts(); len(owners) != 0 {
@@ -672,18 +671,7 @@ const ownerStepsMigration = 20261208192307
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
-	if err != nil {
-		t.Fatalf("open the database of the release before: %v", err)
-	}
-	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration || migration.Version == ownerStepsMigration
-	}))
+	st := releaseBeforeStore(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration, ownerStepsMigration)
 	pool := st.Pool()
 	records := record.NewStore()
 	// The two issues in the release before's columns, as that release writes them: it names no
@@ -697,15 +685,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("seed the issues with the columns of the release before: %v", err)
 	}
 	before := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	for _, run := range []struct {
-		issue, kind string
-		place       int
-	}{{"LEGION-208", "step", 5}, {"LEGION-210", "retro", 0}} {
-		if _, err := pool.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-			values ($1, 'default', $2, $3, 1, '', 'open', $4, jsonb_build_object('generation', 1))`, run.issue, run.kind, run.place, before); err != nil {
-			t.Fatalf("seed the open run of %s with the columns of the release before: %v", run.issue, err)
-		}
-	}
+	seedReleaseBeforeRuns(t, pool, before)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("boot on this release: %v", err)
 	}
@@ -717,16 +697,10 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	now := time.Now().UTC()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return now }, WorkerSilence: ownerBound}, quietLogger())
-	apply := func(id string, fact intake.Fact) intake.Result {
-		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine)
-		if err != nil {
-			t.Fatalf("apply %s: %v", id, err)
-		}
-		return result
+	if _, err := intake.ApplyFact(ctx, pool, "api", "owner-silent", intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
+		LastStep: before, Bound: ownerBound}, engine); err != nil {
+		t.Fatalf("apply owner-silent: %v", err)
 	}
-
-	apply("owner-silent", intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, LastStep: before, Bound: ownerBound})
 	var told int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'owner-step'`).Scan(&told); err != nil || told != 1 {
 		t.Fatalf("the pass after the boot queued %d owner-steps (%v), want one", told, err)
@@ -737,6 +711,49 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("mark the owner-step told on the migrated columns: %v", err)
 	}
+	upgradedIssuesGoOn(t, pool, records, engine, owner)
+}
+
+// releaseBeforeStore opens the database name as the release before wrote it: every embedded
+// migration but skipped, applied by hand.
+func releaseBeforeStore(t *testing.T, name string, skipped ...int) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), testdb.Database(t, name))
+	if err != nil {
+		t.Fatalf("open the database of the release before: %v", err)
+	}
+	t.Cleanup(st.Close)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return slices.Contains(skipped, migration.Version)
+	}))
+	return st
+}
+
+// seedReleaseBeforeRuns writes the open runs of LEGION-208's step 5 and LEGION-210's retro in the
+// columns of the release before, as that release started them at before with no agent.
+func seedReleaseBeforeRuns(t *testing.T, pool *store.Pool, before time.Time) {
+	t.Helper()
+	for _, run := range []struct {
+		issue, kind string
+		place       int
+	}{{"LEGION-208", "step", 5}, {"LEGION-210", "retro", 0}} {
+		if _, err := pool.Exec(context.Background(), `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+			values ($1, 'default', $2, $3, 1, '', 'open', $4, jsonb_build_object('generation', 1))`, run.issue, run.kind, run.place, before); err != nil {
+			t.Fatalf("seed the open run of %s with the columns of the release before: %v", run.issue, err)
+		}
+	}
+}
+
+// upgradedIssuesGoOn applies, through engine, the owner's sign-off of LEGION-208 at its open step
+// and the move of LEGION-210 back from its retro, and checks LEGION-208 then stands at its retro
+// and LEGION-210 at implementing.
+func upgradedIssuesGoOn(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, owner claim.Token) {
+	t.Helper()
+	ctx := context.Background()
 	var entry record.StepEntry
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -745,13 +762,9 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the open step of LEGION-208: %v", err)
 	}
-	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry}); result.Refusal != nil {
-		t.Fatalf("the sign-off of LEGION-208 = %+v, want it taken", result.Refusal)
-	}
-	if result := apply("move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a missing case"}); result.Refusal != nil {
-		t.Fatalf("the move back of LEGION-210 = %+v, want it taken", result.Refusal)
-	}
+	applyFact(t, pool, "api", "sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry}, engine)
+	applyFact(t, pool, "api", "move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "the retro found a missing case"}, engine)
 	for key, want := range map[string]phase.Phase{"LEGION-208": phase.Retro, "LEGION-210": phase.Implementing} {
 		var at string
 		if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, key).Scan(&at); err != nil || phase.Phase(at) != want {

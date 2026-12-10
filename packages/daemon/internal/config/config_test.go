@@ -2439,6 +2439,11 @@ func TestLoadRefuses(t *testing.T) {
 			want: `hooks[0].roles names "reviewr", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`,
 		},
 		{
+			name: "a hook naming the architect",
+			body: aHook("{name: stuck, on: work_back, every: 1, roles: [architect], prompt: Words.}"),
+			want: "hooks[0].roles names the architect, which is no hook's own role: the daemon's own wake to an architect is a notice it writes itself",
+		},
+		{
 			name: "a hook whose moves are a word other than any",
 			body: aHook("{name: stuck, on: work_back, every: 1, moves: every, roles: [tester], prompt: Words.}"),
 			want: "hooks[0].moves must be an array of the moves back it selects, or the word any",

@@ -20,9 +20,7 @@ import (
 func dropPlanRows(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-		if _, err := pool.Exec(t.Context(), "delete from "+table+" where issue = $1", key); err != nil {
-			t.Fatal(err)
-		}
+		execSQL(t, pool, "delete from "+table+" where issue = $1", key)
 	}
 }
 
@@ -77,7 +75,7 @@ func TestTheEndOfAnOwnersStepGivesItsSlotItsOwnApp(t *testing.T) {
 }
 
 // Every end of an owner's step queues the write of the owner's slot back to its own App, the end
-// off its walk that the write-back once skipped among them: a run whose plan rows the way back of a
+// off its walk among them: a run whose plan rows the way back of a
 // rollback dropped while the owner's step ran ends off its walk at the next settle (endOffWalk),
 // keeping the identity of the run its start opened, with one slot_credential of the owner. A run
 // with no plan rows stands where its tasks put it (workflow's derivedStanding), so once the rows are
@@ -133,6 +131,7 @@ func TestTheEndOfTheOwnersRetroGivesItsSlotItsOwnApp(t *testing.T) {
 		{name: "control: the owner's retro of acceptance:owner alone", steps: []string{"acceptance:owner"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)

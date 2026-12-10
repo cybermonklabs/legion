@@ -120,7 +120,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			runsRead = true
 		}
 		var worker claim.Token
-		if _, step := record.BuiltinDeployment.Roles[string(role)]; step && claim.IsBuiltin(role) {
+		if _, builtin := record.BuiltinDeployment.Roles[string(role)]; builtin && claim.IsBuiltin(role) {
 			recipient, found, err := workAgent(s, to, role, runs)
 			if err != nil {
 				return err

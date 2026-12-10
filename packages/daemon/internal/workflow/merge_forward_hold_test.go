@@ -202,7 +202,7 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 func ownerHeldInAccepting(t *testing.T, why record.ConflictWhy) record.MergeForwardMessage {
 	t.Helper()
 	held := withChecks(heldIn(claim.RoleAcceptance, phase.Accepting, why), "ci")
-	held.Claim = claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	held.Claim = architectOf(t)
 	return held
 }
 
@@ -632,8 +632,7 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
 		// The landing of the implementer's ask made in reviewing reaches the owner's acceptance,
 		// whose agent, the owner, did not push the merge: one plain landing whose Covers is empty
-		// goes to the agent of the acceptance where that agent did not push it (Verification v117,
-		// p6-merge-forward, its paragraph on TestOneClaimGetsTheReviewOfAMergeThatLandedPastReview…).
+		// goes to the agent of the acceptance where that agent did not push it.
 		{name: "the default steps, accepting", at: phase.Accepting, pr: askedInReviewing(),
 			ask: []string{}, land: []string{"acceptance landed"}},
 		{name: "the default steps, retro", at: phase.Retro, pr: askedInReviewing(),

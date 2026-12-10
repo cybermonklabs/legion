@@ -146,14 +146,9 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil || issue == nil {
 			return err
 		}
-		root := issue
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if root, err = s.records.Issue(ctx, tx, issue.Tree); err != nil {
-				return err
-			}
-			if root == nil {
-				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
-			}
+		root, err := s.treeRoot(ctx, tx, issue)
+		if err != nil {
+			return err
 		}
 		rows, err := s.records.Phases(ctx, tx, key)
 		if err != nil {
@@ -243,6 +238,22 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		return nil
 	})
 	return position, err
+}
+
+// treeRoot is the root of issue's tree as the record holds it in tx: issue itself for a root, and
+// an error where the root of a member is not recorded.
+func (s *server) treeRoot(ctx context.Context, tx pgx.Tx, issue *record.Issue) (*record.Issue, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return issue, nil
+	}
+	root, err := s.records.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return nil, fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
+	}
+	return root, nil
 }
 
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the

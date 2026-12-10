@@ -25,8 +25,10 @@ import (
 // with the sentence that answer carries (OperatorClaim.PhaseNotRestarted) and whether it started
 // the agent. Whether the retry goes through the issue's phase is restartWorkedPhase's to decide:
 // where it starts that phase again, a relaunched phase worker is handed the phase's task, since a
-// worker relaunched outside its own phase is handed none and does nothing. Every agent it does not
-// reach, an architect among them, is the machine's to answer (machineRetry), relaunched on its own
+// worker relaunched outside its own phase is handed none and does nothing; an owner standing at a
+// place of its own (ownersOwnPlace) is restarted there too, and the workflow tells it its step
+// again. Every agent it does not reach, any other architect among them, is the machine's to answer
+// (machineRetry), relaunched on its own
 // with whatever task it still holds. It is how an operator relaunches the agents a runtime failed
 // to launch — every failed agent in turn, with `legion claims retry --failed` — once the cause is
 // gone.
@@ -103,9 +105,10 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // restartWorkedPhase starts again the phase the claim's role works, which is what hands a
 // relaunched phase worker that phase's task. Both recoveries run it: the retry of a failed or
 // retired agent (retryStart), and the fresh session of a phase worker that comes back owing no
-// task (freshSession). restarted is false for an agent no phase start reaches — an architect, an
-// agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
-// that records no issues — and its caller starts such an agent another way.
+// task (freshSession). restarted is false for an agent no phase start reaches — an architect other
+// than its issue's owner standing at a place of its own (ownersOwnPlace), an agent whose issue
+// works another role's phase or has left the workflow, and any agent on a daemon that records no
+// issues — and its caller starts such an agent another way.
 //
 //   - an issue held for that worker's own role (a running step of the role held at the phase the
 //     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
@@ -243,10 +246,7 @@ func ownersOwnPlace(issue record.Issue, token claim.Token) bool {
 	if err != nil || owner != token {
 		return false
 	}
-	at := record.StandsAt(issue)
-	return slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
-		return step.Phase == at && step.Role == claim.RoleArchitect
-	})
+	return issue.RunsAt(record.StandsAt(issue), claim.RoleArchitect)
 }
 
 // worksPhase says whether role works a step of recorded at the phase it stands at

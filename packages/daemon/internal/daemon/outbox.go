@@ -1114,12 +1114,10 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
 // coded 404 it says. An issue's branch row ends on GitHub's refusal of its create or its move that
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
-// and tell nobody, while every start of its issue's roles waits behind it.
+// and tell nobody, while every start of its issue's roles waits behind it. A supervise row ends on
+// the last failed attempt of an owner's slot write-back (slotWriteBackDropped), the one kind of
+// that row a retry cannot repair.
 func permanentRefusal(row record.OutboxRow, err error) bool {
-	var slotDropped slotWriteBackDropped
-	if errors.As(err, &slotDropped) {
-		return true
-	}
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
 		_, permanent := dispatch.PermanentRefusal(err)
@@ -1163,6 +1161,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return errors.As(err, &denied) || errors.As(err, &refused)
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
+	case record.OutboxKindSupervise:
+		var dropped slotWriteBackDropped
+		return errors.As(err, &dropped)
 	case record.OutboxKindHookPrompt:
 		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
 		// meets the same answer, and the finish posts the message on the issue that says so.
@@ -2615,18 +2616,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
-	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
-	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
-	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
+	// An owner-step names the run of the owner's step or retro it tells (record.Notice.OwnerStep),
+	// and a run that ended, or an issue that a hold took off that step, makes it stale: it finishes
+	// undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one that runs
+	// is the whole task of the owner's step or retro as the workflow composed it (workflow's
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
 	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
 	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
 	// publish and the copy noticeAnswered holds again carry one text. A notice records no
-	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
-	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
-	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
-	// retries the row rather than publish the text the Reason was composed with.
+	// generation (record.Notice), so the text is read at the generation of the run the notice
+	// names, which an open owner's retro after a close can keep at an earlier generation than the
+	// issue's. A failed read retries the row rather than publish the text the Reason was composed
+	// with. The owner's slot is judged later, just before the publish (ownerSlotHolds, below).
+	var ownerRun record.Run
 	if payload.OwnerStep != nil {
 		run, runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2640,9 +2642,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, run.Ref.Generation(), run.Ref.Generation(), payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
-		if err := r.ownerSlotHolds(ctx, row, run, architect); err != nil {
-			return err
-		}
+		ownerRun = run
 	}
 	var slotWritePending bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2708,6 +2708,16 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				architect, row.ID, earlier, due.Format(time.RFC3339)))
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+	}
+	// The owner's slot is brought to the App of the owner-step's act after the wake and the fence,
+	// just before the publish, as a held message's is (heldMessage.beforePublish): a slot with no
+	// live pod behind it answers that it does not hold the App yet, so a check before the wake
+	// would hold the row on every attempt and never wake an owner whose pod was released, and a
+	// row that waits behind an earlier notice asks the runtime nothing.
+	if payload.OwnerStep != nil {
+		if err := r.ownerSlotHolds(ctx, row, ownerRun, architect); err != nil {
+			return err
+		}
 	}
 	if withheld {
 		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {

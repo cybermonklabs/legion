@@ -2,8 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -13,30 +11,40 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldLaunch starts a launch of the owner, at the generation after its first, into the pod it
-// keeps, and returns once that launch's start has reached the owner's launcher, which holds it
-// unanswered until hold closes (rig.holdStart), with the launch's own error channel. ctx is the
-// launch's own context, which a caller cancels to cut the launch short.
-func heldLaunch(t *testing.T, g *rig, ctx context.Context, hold chan struct{}) <-chan error {
+// heldLaunch starts a launch of spec into the pod it keeps, and returns once that launch's start
+// has reached spec's launcher, which holds it unanswered until hold closes (rig.holdStart), with
+// the launch's own error channel. ctx is the launch's own context, which a caller cancels to cut
+// the launch short.
+func heldLaunch(t *testing.T, g *rig, ctx context.Context, hold chan struct{}, spec runtime.SpawnSpec) <-chan error {
 	t.Helper()
 	g.commandsMu.Lock()
 	g.holdStart = hold
 	g.commandsMu.Unlock()
-	again := rootSpec(t)
-	again.Generation++
 	launched := make(chan error, 1)
-	go func() { _, err := g.r.Spawn(ctx, again); launched <- err }()
-	testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "the owner's launch's start to reach its launcher", func() bool {
-		return slices.ContainsFunc(g.sent(rootToken), func(frame shimwire.Frame) bool {
+	go func() { _, err := g.r.Spawn(ctx, spec); launched <- err }()
+	testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "the launch's start to reach its launcher", func() bool {
+		return slices.ContainsFunc(g.sent(spec.Claim), func(frame shimwire.Frame) bool {
 			start, ok := frame.(shimwire.LauncherStart)
-			return ok && start.Generation == again.Generation
+			return ok && start.Generation == spec.Generation
 		})
 	})
 	return launched
+}
+
+// releaseStarts has the rig's launchers answer every start again, the starts held on hold among
+// them (rig.holdStart).
+func releaseStarts(g *rig, hold chan struct{}) {
+	g.commandsMu.Lock()
+	g.holdStart = nil
+	g.commandsMu.Unlock()
+	close(hold)
 }
 
 // ownerRig is a rig whose ActsAs says the owner acts as the role acting holds, or as itself while it
@@ -48,14 +56,12 @@ func heldLaunch(t *testing.T, g *rig, ctx context.Context, hold chan struct{}) <
 // wait, a boot timeout and the stop grace, is what ends the launch.
 func ownerRig(t *testing.T, acting *atomic.Value) (g *rig, held func() string) {
 	t.Helper()
-	g = newRig(t, nil, actingOwner(acting), withTestBootTimeout())
-	g.spawn(rootSpec(t))
-	storeOwner(g)
+	g = launchedOwner(t, acting, withTestBootTimeout())
 	slot := roleSecretName(SandboxName(rootToken), claim.RoleArchitect)
 	editSecret(g, slot, func(s *corev1.Secret) { s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease")) })
 	return g, func() string {
 		t.Helper()
-		return slotToken(t, g, SandboxName(rootToken), claim.RoleArchitect)
+		return slotHostsToken(t, g, SandboxName(rootToken), claim.RoleArchitect)
 	}
 }
 
@@ -82,10 +88,11 @@ func TestALaunchOvertakenByAStepsWriteLeavesTheSlotOnTheStepsApp(t *testing.T) {
 			var acting atomic.Value
 			g, held := ownerRig(t, &acting)
 			hold := make(chan struct{})
-			launched := heldLaunch(t, g, g.ctx, hold)
+			again := rootSpec(t)
+			again.Generation++
+			launched := heldLaunch(t, g, g.ctx, hold, again)
 			own := staticCredentialToken(claim.RoleArchitect)
-			sum := sha256.Sum256([]byte(own))
-			if start := lastStart(t, g, rootToken); start.GitHubCredential == nil || start.GitHubCredential.TokenDigest != hex.EncodeToString(sum[:]) {
+			if start := lastStart(t, g, rootToken); start.GitHubCredential == nil || start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest(own) {
 				t.Fatalf("the owner's start waits for %+v, want the digest of %q, its own App's token: the case's premise", start.GitHubCredential, own)
 			}
 			wrote := make(chan error, 1)
@@ -102,10 +109,7 @@ func TestALaunchOvertakenByAStepsWriteLeavesTheSlotOnTheStepsApp(t *testing.T) {
 			if got := held(); got != own {
 				t.Fatalf("while the launch's start waits the owner's slot holds %q, want %q, the token the start names", got, own)
 			}
-			g.commandsMu.Lock()
-			g.holdStart = nil
-			g.commandsMu.Unlock()
-			close(hold)
+			releaseStarts(g, hold)
 			if err := <-launched; err != nil {
 				t.Fatalf("the owner's launch into the kept pod: %v", err)
 			}
@@ -151,16 +155,15 @@ func TestAStepsWriteTheFenceHeldIsMadeOnceTheLaunchEndsHoweverItEnds(t *testing.
 			hold := make(chan struct{})
 			released := false
 			t.Cleanup(func() {
-				g.commandsMu.Lock()
-				g.holdStart = nil
-				g.commandsMu.Unlock()
 				if !released {
-					close(hold)
+					releaseStarts(g, hold)
 				}
 			})
 			ctx, cut := context.WithCancel(g.ctx)
 			defer cut()
-			launched := heldLaunch(t, g, ctx, hold)
+			again := rootSpec(t)
+			again.Generation++
+			launched := heldLaunch(t, g, ctx, hold, again)
 			acting.Store(claim.RoleImplementer)
 			wrote := make(chan error, 1)
 			go func() { wrote <- g.r.WriteSlotCredential(g.ctx, rootToken) }()
@@ -174,9 +177,8 @@ func TestAStepsWriteTheFenceHeldIsMadeOnceTheLaunchEndsHoweverItEnds(t *testing.
 			} else {
 				g.commandsMu.Lock()
 				g.failStart = "the launcher refuses this start"
-				g.holdStart = nil
 				g.commandsMu.Unlock()
-				close(hold)
+				releaseStarts(g, hold)
 				released = true
 			}
 			select {
@@ -223,14 +225,15 @@ func TestAStepsWriteTheFenceHeldIsMadeOnceTheLaunchEndsHoweverItEnds(t *testing.
 // (record.OwnerActOfRun over the issue's stored runs and plan rows, the daemon's ownerActsAs),
 // which record's TestTheOwnersSlotActsAsTheStepItDoes and the daemon's
 // TestTheDaemonsActsAsIsTheOwnersStep hold on these plans; this package holds no store of runs, so
-// the rig's ActsAs answers what that rule answers in each window. While the issue stands at the
-// reviewer's step of `implementer:owner reviewer`, which the owner does not do, the rule answers no
-// act and the owner's slot holds the review App, its own. Through the owner's retro of its own
-// implementer step it holds the implement App: the outbox's write puts the implement App in the
-// slot's Secret; a refresh tick in the retro leaves it there, and so does a launch of the owner
-// into the pod it keeps, whose start frame waits for the implement App's token; once the retro
-// ended and the issue stands in merging, the rule answers no act again, and the write-back puts the
-// review App back.
+// the rig's ActsAs answers what that rule answers in each window, which each row derives from its
+// plan as the rule does at the retro (record.StepOfPlace, record.OwnerWorksPlace). While the issue
+// stands at the reviewer's step of `implementer:owner reviewer`, which the owner does not do, the
+// rule answers no act and the owner's slot holds the review App, its own. Through the owner's retro
+// of its own implementer step it holds the implement App: the outbox's write puts the implement App
+// in the slot's Secret; a refresh tick in the retro leaves it there, and so does a launch of the
+// owner into the pod it keeps, whose start frame waits for the implement App's token; once the
+// retro ended and the issue stands in merging, the rule answers no act again, and the write-back
+// puts the review App back.
 //
 // The controls: at the retro of `acceptance:owner` alone, which the owner does as itself, and at the
 // retro of `implementer reviewer`, which its implementer does, the rule answers no act, and the same
@@ -240,34 +243,47 @@ func TestTheOwnersRetroHoldsTheImplementApp(t *testing.T) {
 	implement, review := staticCredentialToken(claim.RoleImplementer), staticCredentialToken(claim.RoleArchitect)
 	for _, tc := range []struct {
 		name string
-		// acting is the role the daemon's rule gives the owner through the retro, "" for none.
-		acting claim.Role
-		want   string
+		// steps is the plan of the issue's one task, whose retro the window is.
+		steps []record.PlanStep
+		want  string
 	}{
-		{name: "the owner's retro of implementer:owner reviewer", acting: claim.RoleImplementer, want: implement},
-		{name: "control: acceptance:owner alone", want: review},
-		{name: "control: the retro of a fresh implementer", want: review},
+		{name: "the owner's retro of implementer:owner reviewer", steps: []record.PlanStep{
+			{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "owner"},
+			{Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview},
+		}, want: implement},
+		{name: "control: acceptance:owner alone", steps: []record.PlanStep{
+			{Task: "a", Position: 1, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+		}, want: review},
+		{name: "control: the retro of a fresh implementer", steps: []record.PlanStep{
+			{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview},
+		}, want: review},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var acting atomic.Value
-			g := newRig(t, nil, actingOwner(&acting))
-			g.spawn(rootSpec(t))
-			storeOwner(g)
+			g := launchedOwner(t, &acting)
 			sandbox := SandboxName(rootToken)
 			before := g.pod(sandbox).UID
-			if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != review {
+			if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != review {
 				t.Fatalf("the owner's slot holds %q at the reviewer's step, want %q", got, review)
 			}
 
-			acting.Store(tc.acting)
+			// The rule's act through the retro: the role of the task's implementation step, where
+			// the owner does that step, and none otherwise.
+			retro := record.TaskPlace{Kind: record.PlaceRetro}
+			var does claim.Role
+			if step, ok := record.StepOfPlace(tc.steps, retro); ok && record.OwnerWorksPlace(tc.steps, retro) {
+				does = claim.Role(step.Role)
+			}
+			acting.Store(does)
 			if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
 				t.Fatalf("WriteSlotCredential of the owner's slot in the window = %v", err)
 			}
-			if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != tc.want {
+			if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != tc.want {
 				t.Fatalf("the owner's slot holds %q in the window once written, want %q", got, tc.want)
 			}
 			g.r.refreshGitHubCredentials(g.ctx)
-			if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != tc.want {
+			if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != tc.want {
 				t.Fatalf("the owner's slot holds %q after a refresh tick in the window, want %q", got, tc.want)
 			}
 			again := rootSpec(t)
@@ -276,11 +292,10 @@ func TestTheOwnersRetroHoldsTheImplementApp(t *testing.T) {
 			if after := g.pod(sandbox).UID; after != before {
 				t.Fatalf("the owner's launch in the window replaced the pod (%s, then %s), want it kept", before, after)
 			}
-			if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != tc.want {
+			if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != tc.want {
 				t.Fatalf("the owner's slot holds %q after its launch in the window, want %q", got, tc.want)
 			}
-			sum := sha256.Sum256([]byte(tc.want))
-			if start := lastStart(t, g, rootToken); start.GitHubCredential == nil || start.GitHubCredential.TokenDigest != hex.EncodeToString(sum[:]) {
+			if start := lastStart(t, g, rootToken); start.GitHubCredential == nil || start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest(tc.want) {
 				t.Fatalf("the owner's start frame in the window waits for the credential %+v, want the digest of %q", start.GitHubCredential, tc.want)
 			}
 
@@ -288,7 +303,7 @@ func TestTheOwnersRetroHoldsTheImplementApp(t *testing.T) {
 			if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
 				t.Fatalf("the write-back of the owner's slot = %v", err)
 			}
-			if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != review {
+			if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != review {
 				t.Fatalf("the owner's slot holds %q after the write-back in merging, want %q", got, review)
 			}
 		})

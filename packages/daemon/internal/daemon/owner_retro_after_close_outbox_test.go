@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -51,7 +49,7 @@ func (r *retroOutboxRig) seedRetroPlans(issue record.Issue, agent claim.Token, v
 	r.t.Helper()
 	var earlier, steps []record.PlanStep
 	for at, words := range versions {
-		steps = r.versionSteps(issue, words)
+		steps = plannedSteps(issue, strings.Fields(words))
 		steps = record.NameAgents(earlier, nil, nil, steps)
 		if at < len(versions)-1 {
 			r.putVersion(issue, at+1, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: at + 1,
@@ -60,23 +58,6 @@ func (r *retroOutboxRig) seedRetroPlans(issue record.Issue, agent claim.Token, v
 		}
 	}
 	r.seedRetroRun(issue, agent, len(versions), steps)
-	return steps
-}
-
-// versionSteps is task a's steps of words at issue's generation, each step's role of its type
-// among Legion's own roles.
-func (r *retroOutboxRig) versionSteps(issue record.Issue, words string) []record.PlanStep {
-	r.t.Helper()
-	named, err := planwords.ParseSteps(words)
-	if err != nil {
-		r.t.Fatalf("parse the steps %q: %v", words, err)
-	}
-	roles := planwords.BuiltinRoles()
-	steps := make([]record.PlanStep, len(named))
-	for i, step := range named {
-		steps[i] = record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: i + 1, Role: step.Role,
-			Type: roles[step.Role].Type, AgentKey: step.Key}
-	}
 	return steps
 }
 
@@ -129,13 +110,7 @@ func (r *retroOutboxRig) agentClaimOf(issue record.Issue, role claim.Role, name 
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: session, SessionFile: sessionFileOf(session)}, "")
-	if err != nil {
-		r.t.Fatalf("record the claim %s: %v", token, err)
-	}
-	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	return machine, token
+	return r.claimOfToken(issue, token, role, supervise.StateSuspended, supervise.SuspendedByDaemon, session), token
 }
 
 // newestRow is the id of the newest outbox row, 0 for none.

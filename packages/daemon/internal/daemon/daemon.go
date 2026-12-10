@@ -4307,6 +4307,10 @@ type source struct {
 	// of the state answers the steps its tree is gated on, which these steps and the root's gate
 	// rows make (record.TreeSteps); the empty list gates none.
 	gatedSteps []record.DesignStep
+	// firstSteps is how the state predicts where each admitted issue's first step starts
+	// (projection.Inputs.FirstSteps): over the project's default steps, as the workflow's engine
+	// predicts it for its admission pass (workflow.FirstStepsOf over engineConfig's DefaultSteps).
+	firstSteps record.FirstSteps
 	// experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
 	// whose order every issue's `assignments` ride in; the empty list declares none. It is read
 	// once at boot for the reason settings is.
@@ -4378,6 +4382,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		repositories: p.repositories,
 		caches:       s.cacheStatuses,
 		gatedSteps:   cfg.Gates.Steps(),
+		firstSteps:   workflow.FirstStepsOf(cfg.Projects[cfg.Project].RunsByDefault()),
 		experiments:  cfg.ExperimentsDeclared(),
 		settings:     api.SettingsOf(cfg),
 		// The same rule the lane itself reads, over the same configuration, so the count the state
@@ -4927,7 +4932,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims, FirstSteps: s.firstSteps,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -5180,7 +5185,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
-		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now, FirstSteps: s.firstSteps,
 	})
 	if err != nil {
 		return api.State{}, nil, err

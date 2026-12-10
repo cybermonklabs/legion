@@ -3,8 +3,6 @@ package sandbox
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net"
 	"strings"
@@ -87,8 +85,7 @@ func (l *checkingLauncher) connect(t *testing.T, g *rig, token claim.Token, chec
 			case l.asked != nil:
 				l.asked <- check
 			default:
-				sum := sha256.Sum256([]byte(l.hosts.Load().(string)))
-				_ = l.writer.WriteFrame(shimwire.LauncherCredentialCheckResult{ID: check.ID, OK: hex.EncodeToString(sum[:]) == check.TokenDigest})
+				_ = l.writer.WriteFrame(shimwire.LauncherCredentialCheckResult{ID: check.ID, OK: shimwire.GitHubTokenDigest(l.hosts.Load().(string)) == check.TokenDigest})
 			}
 		}
 	}()
@@ -120,21 +117,6 @@ func (l *checkingLauncher) checks() []shimwire.LauncherCredentialCheck {
 	return checks
 }
 
-// slotToken is the token the hosts.yml of the default owner of slot's Secret in the pod of
-// sandbox holds.
-func slotToken(t *testing.T, g *rig, sandbox string, slot claim.Role) string {
-	t.Helper()
-	secret := g.secret(roleSecretName(sandbox, slot))
-	if secret == nil {
-		t.Fatalf("the Sandbox %s has no Secret of the slot %s", sandbox, slot)
-	}
-	token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(string(secret.Data[GitHubDefaultKey]))])
-	if err != nil {
-		t.Fatalf("the %s Secret's hosts.yml: %v", slot, err)
-	}
-	return token
-}
-
 // actingOwner gives the rig's runtime an ActsAs that answers, for the rig's root architect, the role
 // acting holds ("" for none: its owner does no step).
 func actingOwner(acting *atomic.Value) rigOption {
@@ -157,6 +139,16 @@ func storeOwner(g *rig) {
 	g.store.claims = append(g.store.claims, supervise.Claim{Token: rootToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleArchitect})
 }
 
+// launchedOwner is a rig, built with options after actingOwner(acting), whose root architect is
+// launched once and its claim stored (storeOwner).
+func launchedOwner(t *testing.T, acting *atomic.Value, options ...rigOption) *rig {
+	t.Helper()
+	g := newRig(t, nil, append([]rigOption{actingOwner(acting)}, options...)...)
+	g.spawn(rootSpec(t))
+	storeOwner(g)
+	return g
+}
+
 // A runtime writes the architect's slot for the App of the step its owner does, and says when the
 // slot's gh files hold it: while the runtime's ActsAs gives the architect the implementer,
 // WriteSlotCredential writes the implement App's token into the slot's Secret; while the slot's
@@ -177,9 +169,7 @@ func storeOwner(g *rig) {
 func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 	t.Parallel()
 	var acting atomic.Value
-	g := newRig(t, nil, actingOwner(&acting))
-	g.spawn(rootSpec(t))
-	storeOwner(g)
+	g := launchedOwner(t, &acting)
 	sandbox := SandboxName(rootToken)
 	implement, review := staticCredentialToken(claim.RoleImplementer), staticCredentialToken(claim.RoleArchitect)
 	launcher := connectChecking(t, g, rootToken, true, review)
@@ -188,7 +178,7 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 	if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
 		t.Fatalf("WriteSlotCredential(the architect) while it does the implementer step = %v", err)
 	}
-	if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != implement {
+	if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != implement {
 		t.Fatalf("the architect's Secret holds %q after the write, want %q", got, implement)
 	}
 
@@ -196,9 +186,8 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 	if !errors.Is(err, runtime.ErrSlotCredentialPending) || !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("SlotHoldsCredential while the slot's hosts.yml holds the review App's token = %v, want a wait that is runtime.ErrSlotCredentialPending", err)
 	}
-	sum := sha256.Sum256([]byte(implement))
 	checks := launcher.checks()
-	if len(checks) != 1 || checks[0].HostsFile != "sjawhar/"+ghconfig.HostsFile || checks[0].TokenDigest != hex.EncodeToString(sum[:]) {
+	if len(checks) != 1 || checks[0].HostsFile != "sjawhar/"+ghconfig.HostsFile || checks[0].TokenDigest != shimwire.GitHubTokenDigest(implement) {
 		t.Fatalf("the launcher was sent the checks %+v, want one of sjawhar/hosts.yml and the digest of %q", checks, implement)
 	}
 
@@ -257,7 +246,7 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 	if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
 		t.Fatalf("WriteSlotCredential(the architect) once its step ended = %v", err)
 	}
-	if got := slotToken(t, g, sandbox, claim.RoleArchitect); got != review {
+	if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); got != review {
 		t.Fatalf("the architect's Secret holds %q after the write to a launcher that answers no check, want %q", got, review)
 	}
 	err = g.r.SlotHoldsCredential(g.ctx, rootToken, claim.RoleArchitect)
@@ -290,9 +279,7 @@ func TestASlotOfALauncherThatCannotCheckAwaitsThePodsUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var acting atomic.Value
-			g := newRig(t, nil, actingOwner(&acting))
-			g.spawn(rootSpec(t))
-			storeOwner(g)
+			g := launchedOwner(t, &acting)
 			launcher := connectChecking(t, g, rootToken, tc.checks, staticCredentialToken(claim.RoleArchitect))
 			err := g.r.SlotHoldsCredential(g.ctx, rootToken, claim.RoleArchitect)
 			checks := launcher.checks()
@@ -348,9 +335,7 @@ func TestACheckThatReachesNoAnswerWaits(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var acting atomic.Value
-			g := newRig(t, nil, actingOwner(&acting))
-			g.spawn(rootSpec(t))
-			storeOwner(g)
+			g := launchedOwner(t, &acting)
 			scripted := connectScripted(t, g, rootToken)
 			ctx, cancel := context.WithCancel(g.ctx)
 			defer cancel()
@@ -372,9 +357,7 @@ func TestACheckThatReachesNoAnswerWaits(t *testing.T) {
 func TestASlotCredentialIsTheAppOfTheStepsRoleOnItsIssue(t *testing.T) {
 	t.Parallel()
 	var acting atomic.Value
-	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue), actingOwner(&acting))
-	g.spawn(rootSpec(t))
-	storeOwner(g)
+	g := launchedOwner(t, &acting, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
 	sandbox := SandboxName(rootToken)
 	for _, tc := range []struct {
 		role   claim.Role
@@ -388,7 +371,7 @@ func TestASlotCredentialIsTheAppOfTheStepsRoleOnItsIssue(t *testing.T) {
 		if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
 			t.Fatalf("WriteSlotCredential(the architect) while it does %s = %v", tc.role, err)
 		}
-		if got := slotToken(t, g, sandbox, claim.RoleArchitect); !strings.HasPrefix(got, tc.prefix) {
+		if got := slotHostsToken(t, g, sandbox, claim.RoleArchitect); !strings.HasPrefix(got, tc.prefix) {
 			t.Fatalf("the architect's Secret holds %q after the write while it does %s, want a token that begins %s", got, tc.role, tc.prefix)
 		}
 	}

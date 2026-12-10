@@ -292,16 +292,7 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 		Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "D", LastDispatchSeq: 1})
 	putIssue(t, pool, record.Issue{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "accepting child", Tree: root.Key, Parent: &parentKey,
 		Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "E", LastDispatchSeq: 1})
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		run, found, err := records.LatestRun(t.Context(), tx, "LEGION-212", record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5})
-		if err != nil || !found || run.Mark != record.RunOpen {
-			t.Fatalf("the seeded run of LEGION-212's acceptance = %+v (found %t, %v), want it open", run, found, err)
-		}
-		if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
-			t.Fatal(err)
-		}
-	})
+	endSeededRun(t, pool, "LEGION-212", record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5})
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 

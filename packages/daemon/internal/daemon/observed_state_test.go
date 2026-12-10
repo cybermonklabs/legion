@@ -372,7 +372,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the slots: %v", err)
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, slots, r.src.admissionCap, observedAt)
+		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, r.src.firstSteps, slots, r.src.admissionCap, observedAt)
 		if err != nil {
 			t.Fatalf("judge the admission: %v", err)
 		}

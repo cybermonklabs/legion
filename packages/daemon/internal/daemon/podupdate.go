@@ -4715,7 +4715,8 @@ func readPodPlanRoles(ctx context.Context, read planRoleReader, issue string, wa
 
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,
 // the starts of the issue that wait (startsWaitingForPod), that waits on pod (one waitReasons
-// gives a reason, judged by plans), and each claim awaiting pod update for missing slot/role.
+// gives a reason, judged by plans), each claim awaiting pod update for missing slot/role, and each
+// owner's act that waits on its slot's launcher (owners, ownerCheckWaitsOn).
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, owners []ownerCheckWait) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {

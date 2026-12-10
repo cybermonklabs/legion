@@ -57,23 +57,13 @@ func featureReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key, ta
 	return applyFacts(t, pool, engine)(id, fact)
 }
 
-// removeFeaturePR removes key's pull request record, as a rename collision does.
-func removeFeaturePR(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), "delete from pull_requests where issue=$1", key); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // featureNoPRTask starts root LEGION-208 on words through admission's first-step path with no
 // pull request record, and answers its pool, engine and issue.
 func featureNoPRTask(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	removeFeaturePR(t, pool, root.Key)
-	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
+	root := rootWithNoPullRequest(t, pool, words...)
 	firstStep(t, pool, engine, root.Key)
 	return pool, engine, root
 }
@@ -105,17 +95,18 @@ func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 		{"merged record appears during retro", "", record.PullRequestMerged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool, engine, root := featureNoPRTask(t, "tester")
 			if tc.before != "" {
 				seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: claim.IssueBranch(root.Key), Number: 42, State: tc.before, HeadSHA: stepHead})
 			}
 			mustTake(t, "tester pass", featureReport(t, pool, engine, "tested", root.Key, "a", claim.RoleTester, 1, "pass", stepHead))
 			if tc.before == "" {
-				assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.ReportedPlace(0))
+				assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 			} else {
 				assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 			}
-			removeFeaturePR(t, pool, root.Key)
+			dropPullRequest(t, pool, root.Key)
 			if tc.after != "" {
 				seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: claim.IssueBranch(root.Key), Number: 42, State: tc.after, HeadSHA: stepHead, MergeSHA: "merge-42"})
 			}
@@ -130,12 +121,8 @@ func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 				if starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger); len(starts) != 0 {
 					t.Fatalf("no-PR task started merger: %+v", starts)
 				}
-				var checks int
-				if err := pool.QueryRow(t.Context(), "select count(*) from production_checks where issue=$1", root.Key).Scan(&checks); err != nil {
-					t.Fatal(err)
-				}
-				if checks != 0 {
-					t.Fatalf("no-PR task opened %d production checks", checks)
+				if check := productionCheck(t, pool, root.Key); check != nil {
+					t.Fatalf("no-PR task opened the production check %+v", check)
 				}
 				done := 0
 				for _, write := range statusWrites(t, pool, root.Key) {
@@ -149,10 +136,7 @@ func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 			} else {
 				owner, _ := record.OwnerClaim(root)
 				mustTake(t, "parallel rated retro", applyFacts(t, pool, engine)("retro", intake.RetroReport{Issue: root.Key, Claim: owner, Generation: root.Generation, PlanRating: record.PlanRating{Rating: 4, Reason: "The steps fit the work."}}))
-				assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-				if starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger); len(starts) != 1 {
-					t.Fatalf("PR-present task started %+v", starts)
-				}
+				assertMerging(t, pool, engine, root.Key)
 			}
 			last := featureRun(t, pool, engine, root.Key, "a", 1)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -178,7 +162,7 @@ func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 		testerPassesIntoRetro(t, pool, engine, root)
 		dropPullRequest(t, pool, root.Key)
 		endsRetro(t, pool, engine, root.Key)
-		assertMerging(t, pool, engine, root.Key, 1)
+		assertMerging(t, pool, engine, root.Key)
 		if result := applyFacts(t, pool, engine)("merger-moves-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleMerger, To: phase.Retro,
 			Reason: "the retro missed a finding"}); result.Refusal != nil {
 			t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
@@ -202,7 +186,7 @@ func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 		dropPullRequest(t, pool, root.Key)
 		childLeavesDone(t, pool, engine)
 		endsRetro(t, pool, engine, root.Key)
-		assertMerging(t, pool, engine, root.Key, 1)
+		assertMerging(t, pool, engine, root.Key)
 	})
 }
 
@@ -251,13 +235,13 @@ func endsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	move(t, pool, engine, key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 }
 
-// assertMerging fails t unless key stands in merging at its merge's place, with merges merger
-// starts written.
-func assertMerging(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, merges int) {
+// assertMerging fails t unless key stands in merging at its merge's place, with one merger start
+// written.
+func assertMerging(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	assertWalksAt(t, pool, engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-	if starts := roleStartsOf(t, pool, key, claim.RoleMerger); len(starts) != merges {
-		t.Fatalf("%s's retro wrote %d starts of the merger, want %d", key, len(starts), merges)
+	if starts := roleStartsOf(t, pool, key, claim.RoleMerger); len(starts) != 1 {
+		t.Fatalf("%s's retro wrote %d starts of the merger, want 1", key, len(starts))
 	}
 }
 
@@ -275,7 +259,7 @@ func TestTheOwnersRetroIsToldAndReportedWithItsRating(t *testing.T) {
 			pool, engine := migratedPool(t), returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			if !hasPR {
-				removeFeaturePR(t, pool, root.Key)
+				dropPullRequest(t, pool, root.Key)
 			}
 			seedStepsPlan(t, pool, root.Key, root.Generation, "tester")
 			firstStep(t, pool, engine, root.Key)
@@ -346,6 +330,7 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 	t.Parallel()
 	for _, verdict := range []string{"pass", "fail"} {
 		t.Run(verdict, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
@@ -355,7 +340,7 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 			for i, state := range []string{"changes_requested", "approved"} {
 				before := outboxRowsOf(t, pool, root.Key)
 				mustTake(t, "GitHub review", applyFacts(t, pool, engine)(fmt.Sprintf("github-review-%d", i), intake.PullRequestReview{Repo: root.GitHubRepo, Number: 42, ID: int64(i + 1), State: state, CommitID: stepHead, HeadSHA: stepHead, Author: "a-writer", AuthorCanWrite: true}))
-				assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.ReportedPlace(2))
+				assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
 				row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
 				if row.Decision == nil || row.Decision.State != state || row.Decision.Head != stepHead {
 					t.Fatalf("review did not record its decision: %+v", row)
@@ -366,7 +351,7 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 			}
 			mustTake(t, "owner verdict", featureReport(t, pool, engine, "the rollback path is unnamed", root.Key, "a", claim.RoleReviewer, 2, verdict, stepHead))
 			if verdict == "fail" {
-				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.ReportedPlace(1))
+				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 				if start := lastStartOf(t, pool, root.Key, claim.RoleImplementer); !strings.Contains(start.Task, "the rollback path is unnamed") {
 					t.Fatalf("returned work lost owner's summary: %+v", start)
 				}
@@ -422,6 +407,7 @@ func TestAFailedReviewStepOfTheOwnerCountsNoRound(t *testing.T) {
 	t.Parallel()
 	for _, custom := range []bool{false, true} {
 		t.Run(fmt.Sprint("custom role: ", custom), func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
@@ -442,6 +428,7 @@ func TestAFailedReviewStepOfTheOwnerCountsNoRound(t *testing.T) {
 		})
 	}
 	t.Run("registered reviewer rejection counts a round", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)

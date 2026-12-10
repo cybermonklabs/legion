@@ -175,8 +175,8 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none: the release before names none", got)
 	}
 
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the roll forward = %d migrations, %v; want the step runs again", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 2 {
+		t.Fatalf("the roll forward = %d migrations, %v; want the step runs again and the owner's steps, whose version its way back deletes", applied, err)
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)

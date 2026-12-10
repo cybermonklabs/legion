@@ -7,16 +7,39 @@ export interface ToldOwnerStep {
   readonly phase: string | undefined;
 }
 
-/** Reads structured Envoy cards already shown on this session's current branch. */
-export function newestOwnerStep(entries: readonly unknown[], issue: string, step: number): ToldOwnerStep | undefined {
+/** The text of a shown card's `content`: a string as it is, and the `text` of each text block of a
+ * list of blocks, joined; any other content holds none. */
+function cardText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block: unknown) =>
+      typeof block === "object" && block !== null && Reflect.get(block, "type") === "text"
+        ? Reflect.get(block, "text")
+        : ""
+    )
+    .filter((part): part is string => typeof part === "string")
+    .join("");
+}
+
+/** The newest owner-step notice of step `step` of `issue` among `entries`, the session entries the
+ * host gives: its current branch, or every entry of the session where the host reads no branch. It
+ * reads the structured Envoy cards those entries show. */
+export function newestOwnerStep(
+  entries: readonly unknown[],
+  issue: string,
+  step: number
+): ToldOwnerStep | undefined {
   for (let at = entries.length - 1; at >= 0; at -= 1) {
     const entry = entries[at];
-    if (typeof entry !== "object" || entry === null || Reflect.get(entry, "type") !== "custom_message" ||
-      Reflect.get(entry, "customType") !== "envoy-message") continue;
-    const content = Reflect.get(entry, "content");
-    const text = typeof content === "string" ? content : Array.isArray(content)
-      ? content.map((block: unknown) => typeof block === "object" && block !== null && Reflect.get(block, "type") === "text"
-        ? Reflect.get(block, "text") : "").filter((part): part is string => typeof part === "string").join("") : "";
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      Reflect.get(entry, "type") !== "custom_message" ||
+      Reflect.get(entry, "customType") !== "envoy-message"
+    )
+      continue;
+    const text = cardText(Reflect.get(entry, "content"));
     if (!text.includes("owner-step")) continue;
     const card = readInboundCard(text);
     const message = card?.structured;
@@ -26,8 +49,16 @@ export function newestOwnerStep(entries: readonly unknown[], issue: string, step
     const task = Reflect.get(named, "task");
     const run = Reflect.get(named, "starts") ?? 0;
     const kind = Reflect.get(named, "kind");
-    if (typeof task !== "string" || task === "" || typeof run !== "number" || !Number.isSafeInteger(run) || run < 0) continue;
-    if (step === 0 ? kind !== "retro" : kind !== "step" || Reflect.get(named, "place") !== step) continue;
+    if (
+      typeof task !== "string" ||
+      task === "" ||
+      typeof run !== "number" ||
+      !Number.isSafeInteger(run) ||
+      run < 0
+    )
+      continue;
+    if (step === 0 ? kind !== "retro" : kind !== "step" || Reflect.get(named, "place") !== step)
+      continue;
     return {
       task,
       run,

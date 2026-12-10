@@ -2,29 +2,32 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // firstPhaseRead is the phase admission reads that the first step of key's run starts in, before
 // that step settles the plan (record.ReadFirstPhases), under an open design gate of key's tree and
-// engine's default steps, as admission hands them (Engine.StepsByDefault, TakesNoPlan).
+// engine's prediction, as admission hands it (Engine.FirstSteps), with key read in the same
+// transaction.
 func firstPhaseRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) phase.Phase {
 	t.Helper()
-	issue := issueOf(t, pool, engine, key)
 	approved := 1
-	gates := map[string]record.TreeGate{issue.Tree: {Rows: map[record.DesignStep]record.DesignGate{
-		record.DesignStepSpec: {LatestVersion: 1, ApprovedVersion: &approved}}}}
 	var phases map[string]phase.Phase
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		phases, err = record.ReadFirstPhases(ctx, tx, engine.store, []record.Issue{issue}, gates, engine.StepsByDefault, TakesNoPlan)
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		gates := map[string]record.TreeGate{issue.Tree: {Rows: map[record.DesignStep]record.DesignGate{
+			record.DesignStepSpec: {LatestVersion: 1, ApprovedVersion: &approved}}}}
+		phases, err = record.ReadFirstPhases(ctx, tx, engine.store, []record.Issue{*issue}, gates, engine.FirstSteps())
 		return err
 	})
 	read, ok := phases[key]
@@ -89,7 +92,7 @@ func TestAdmissionReadsThePhaseTheFirstStepStartsIn(t *testing.T) {
 					ownersPlan(t, child, 1, 1, givenTask(t, "Build the widget.", "tester", "reviewer"))))
 				recordedAt(t, pool, child, child)
 				given := ownersPlan(t, child, 0, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))
-				given.GivenBy = claim.Token(treeRoleToken(t, child, claim.RoleArchitect))
+				given.GivenBy = subArchitect(t, child)
 				mustTake(t, "the owner's version 2 at generation 0", applyFacts(t, pool, engine)(planID(child, 0, 2), given))
 				return child
 			},

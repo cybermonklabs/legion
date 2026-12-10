@@ -1111,19 +1111,21 @@ func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpene
 }
 
 // OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
-// pull open on branch of repo stands for (api's implementationPullRequest, its one caller), as its
-// webhook would have carried it (OpenedOn) - a reopen when recorded is the same pull request - and
-// the event id, under source "github", it is applied under: the project, the repository and
-// number, what the read observed, the head and GitHub's updated_at, and what the workflow decides
-// an opened by beside it, the issue's generation and its pull request record as the read found it
-// (nil for none: its number, state and clock). It marks the opened for the completion
-// (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
-// issue. The id holds no read time and no boot, so the same observation applied twice against
-// the same record is one fact (ApplyFact answers the second Duplicate, and Applied finds it
-// before), as a completion sent again makes it, while a pull request that changed since, or a
-// record that changed since (a new generation removes a closed one the opened was declined
-// against), makes a new one. The daemon's per-issue read builds its own opened, under an id of
-// each read's own (daemon's issuePullRequest).
+// pull open on branch of repo stands for (api's implementationPullRequestRead, its one caller), as
+// its webhook would have carried it (OpenedOn) - a reopen when recorded is the same pull request -
+// and the event id, under source "github", a worker's completion applies it under (api's
+// implementationPullRequest): the project, the repository and number, what the read observed, the
+// head and GitHub's updated_at, and what the workflow decides an opened by beside it, the issue's
+// generation and its pull request record as the read found it (nil for none: its number, state and
+// clock). It marks the opened for the completion (PullRequestOpened.ForCompletion), which follows
+// the read in the same request and decides the issue. The id holds no read time and no boot, so
+// the same observation applied twice against the same record is one fact (ApplyFact answers the
+// second Duplicate, and Applied finds it before), as a completion sent again makes it, while a pull
+// request that changed since, or a record that changed since (a new generation removes a closed one
+// the opened was declined against), makes a new one. The owner's report of its implementer step
+// carries the opened in its own fact (HandoffComplete.Opened) and applies no fact under the id.
+// The daemon's per-issue read builds its own opened, under an id of each read's own (daemon's
+// issuePullRequest).
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
 	fact := OpenedOn(repo, branch, pull)
 	fact.Reopened, fact.ForCompletion = recorded != nil && recorded.Number == pull.Number, true

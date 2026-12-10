@@ -874,10 +874,10 @@ const legionWakeWaiting = z.object({
  * the operator's own names, the empty string is a unit settled at no arm, and a mode a later
  * daemon adds must be read rather than refuse the whole state. The daemon always writes
  * `experiment`, `variant` and `mode`; the reader takes them as optional, since no plugin code reads
- * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`
- * default or owner-alone, which the issue runs on for its whole life whatever the settings say later; it is
- * absent where the arm named none, and a string rather than an enum, so a group a later daemon
- * carries out is read rather than refuse the state. */
+ * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`,
+ * `default` or `owner-alone`, which the issue runs on for its whole life whatever the settings say
+ * later; it is absent where the arm named none, and a string rather than an enum, so a group a later
+ * daemon carries out is read rather than refuse the state. */
 const legionAssignment = z.object({
   experiment: nonEmptyString.optional(),
   variant: z.string().optional(),
@@ -1051,7 +1051,10 @@ const legionIssue = z.object({
    * Absent at every other phase, whose role the phase names, and from every issue of the body the
    * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
   stepRole: stepRole.optional(),
-  /** The actual worker role, architect while its owner does the step. */
+  /** The role of the claim that works the place where the issue's task stands, `architect` where
+   * the owner does that step (the place-role entry, 20261208191456). Absent where no step or retro
+   * of the issue's tasks runs, and from every issue of the body the route serves a caller below that
+   * entry (`withoutPlaceRole`). */
   placeRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
@@ -3181,27 +3184,37 @@ export const LegionHandoffCompleteRequest = z
     message: "lookId is carried only by a report naming checkOpenedAt",
   });
 
-/** An owner's report names the actual task, place and attempt in its notice. */
+/** A commit as GitHub spells a head: 40 lower-case hexadecimal characters. The daemon refuses a
+ * commit of any other shape `400 INVALID_COMMIT`. */
 export const legionReviewedCommit = z.string().regex(/^[0-9a-f]{40}$/);
-export const LegionCompleteStepRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: issueKey,
-  step: z.number().int().nonnegative(),
-  task: nonEmptyString,
-  run: z.number().int().nonnegative(),
-  summary: nonEmptyString,
-  verdict: z.enum(["pass", "fail"]).optional(),
-  commit: legionReviewedCommit.optional(),
-  handoffId: nonEmptyString.optional(),
-  handoffVersion: z.number().int().positive().optional(),
-  returnTo: z.number().int().positive().optional(),
-  planRating: legionPlanRatingScale(z.number()).optional(),
-  planReason: legionPlanReason.optional(),
-}).refine((request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined, {
-  message: "planRating and planReason appear together",
-}).refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-  message: "returnTo is carried only by a failed step report",
-});
+
+/** `api.CompleteStepRequest`: the owner's report of a step of its own, naming the task and the run
+ * its owner-step notice names. */
+export const LegionCompleteStepRequest = z
+  .strictObject({
+    grantId: nonEmptyString,
+    issue: issueKey,
+    step: z.number().int().nonnegative(),
+    task: nonEmptyString,
+    run: z.number().int().nonnegative(),
+    summary: nonEmptyString,
+    verdict: z.enum(["pass", "fail"]).optional(),
+    commit: legionReviewedCommit.optional(),
+    handoffId: nonEmptyString.optional(),
+    handoffVersion: z.number().int().positive().optional(),
+    returnTo: z.number().int().positive().optional(),
+    planRating: legionPlanRatingScale(z.number()).optional(),
+    planReason: legionPlanReason.optional(),
+  })
+  .refine(
+    (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
+    {
+      message: "planRating and planReason appear together",
+    }
+  )
+  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
+    message: "returnTo is carried only by a failed step report",
+  });
 
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
  * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided

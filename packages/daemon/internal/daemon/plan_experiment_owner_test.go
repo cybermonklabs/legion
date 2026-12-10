@@ -28,7 +28,9 @@ type ownersWork struct {
 	launchedOrQueued int
 }
 
-// The run owns identity and entries. Legacy phase-row entry columns are not read.
+// readOwnersWork is what key's owner was given at place: the latest run there
+// (record.Store.LatestRun), the run of each owner-step queued for key, and how many starts of key's
+// implementer were launched or queued.
 func (r *personHandoverRig) readOwnersWork(key string, place record.StepPlace) ownersWork {
 	r.t.Helper()
 	work := ownersWork{place: place, launchedOrQueued: r.launches(string(r.roleToken(key, claim.RoleImplementer))) + len(roleStartRows(r.t, r.pool, key, claim.RoleImplementer))}
@@ -37,7 +39,7 @@ func (r *personHandoverRig) readOwnersWork(key string, place record.StepPlace) o
 		var err error
 		work.run, found, err = record.NewStore().LatestRun(ctx, tx, key, place)
 		if err == nil && !found {
-			return fmt.Errorf("no actual run at %+v of %s", place, key)
+			return fmt.Errorf("no run at %+v of %s", place, key)
 		}
 		return err
 	}); err != nil {
@@ -45,7 +47,7 @@ func (r *personHandoverRig) readOwnersWork(key string, place record.StepPlace) o
 	}
 	for _, notice := range noticesOfKind(r.t, r.pool, key, record.OwnerStepNotice) {
 		if notice.OwnerStep == nil {
-			r.t.Fatalf("owner-step names no actual run: %+v", notice)
+			r.t.Fatalf("owner-step names no run: %+v", notice)
 		}
 		work.told = append(work.told, *notice.OwnerStep)
 	}
@@ -63,7 +65,7 @@ func givenToTheOwner(key string, work ownersWork, owner claim.Token, at phase.Ph
 		return fmt.Errorf("%s run's phase = %s, known %t, want %s", key, got, known, at)
 	}
 	if !slices.Contains(work.told, work.run.Ref.Notice()) {
-		return fmt.Errorf("%s notices %+v omit actual run %+v", key, work.told, work.run.Ref)
+		return fmt.Errorf("%s notices %+v omit the run %+v", key, work.told, work.run.Ref)
 	}
 	if work.launchedOrQueued != 0 {
 		return fmt.Errorf("%s queued or launched %d implementer starts at %+v", key, work.launchedOrQueued, work.place)

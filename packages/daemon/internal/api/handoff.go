@@ -235,7 +235,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	run := servedRetroRun(c, grant.Claim, position.retro)
 	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
 	if run > 0 && !unratedAfterReport {
-		s.retroReport(w, r, grant, *issue, position.retro, run, record.StepRef{}, req, AnswerHandoffComplete, HandoffCompleteResponse{})
+		if s.retroReport(w, r, grant, *issue, position.retro, run, record.StepRef{}, req) {
+			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+		}
 		return
 	}
 	// Only the checking role's claim serves a look, and a merger serves none, so in verifying a
@@ -911,14 +913,14 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
 // not linger and whose handoff record is not the one the implementer named for its previous phase
 // (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
-// answer, and whether it goes on with GitHub unread. Its mint and its read count as
+// answer, and whether it goes on with GitHub unread. Its mint, its read and its apply count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, commit, eventID string) (bool, bool) {
-	opened, goesOn, unread := s.implementationPullRequestRead(w, r, issue, branch, recorded, commit, eventID)
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, commit, eventID string) (goesOn, unread bool) {
+	opened, read, goesOn, unread := s.implementationPullRequestRead(w, r, issue, branch, recorded, commit, eventID)
 	if !goesOn || opened == nil {
 		return goesOn, unread
 	}
-	if _, err := s.apply(r.Context(), "github", eventID+":opened", *opened); err != nil {
+	if _, err := s.apply(githubrate.WithCaller(r.Context(), handoffPullRequestCaller), "github", read, *opened); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", opened.Number)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
 		return false, false
@@ -926,31 +928,36 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	return true, unread
 }
 
-// implementationPullRequestRead captures the ordinary read without a write.
-// The owner carries its result into the completion's fact-locked transaction.
-func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, commit, eventID string) (*intake.PullRequestOpened, bool, bool) {
+// implementationPullRequestRead is implementationPullRequest's read of GitHub, which writes
+// nothing but the answer of a refusal: the opened the read found, where the record does not hold
+// that pull request open, with the event id intake.OpenedRead gives it (read), whether the
+// completion goes on, false when it wrote the answer, and whether it goes on with GitHub unread.
+// The worker's completion applies opened under read before the completion (implementationPullRequest);
+// the owner's report carries it in its own fact, applied in the report's transaction
+// (completeStep, intake.HandoffComplete.Opened).
+func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, commit, eventID string) (opened *intake.PullRequestOpened, read string, goesOn, unread bool) {
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-		return nil, false, false
+		return nil, "", false, false
 	}
 	if applied[eventID] {
-		return nil, true, false
+		return nil, "", true, false
 	}
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return nil, false, false
+		return nil, "", false, false
 	}
-	goesOnUnread := func(err error) (*intake.PullRequestOpened, bool, bool) {
+	goesOnUnread := func(err error) (*intake.PullRequestOpened, string, bool, bool) {
 		attributes := []any{"issue", issue.Key, "repo", issue.GitHubRepo, "branch", branch, "error", err}
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) {
 			attributes = append(attributes, "status", answer.Status)
 		}
 		s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
-		return nil, true, true
+		return nil, "", true, true
 	}
 	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
 	if err != nil {
@@ -960,7 +967,7 @@ func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Re
 	// the recorded one under now (ghrepo.Renames.Serving, whose doc says why both halves are
 	// taken): the token is the half the old owner cannot supply, since after a transfer the
 	// installation covering the repository is the owner it moved to's. The log line above and the
-	// fact applied below go on naming issue.GitHubRepo, the name the record is held under.
+	// fact the read stands for go on naming issue.GitHubRepo, the name the record is held under.
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
@@ -986,14 +993,14 @@ func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Re
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return nil, true, false
+			return nil, "", true, false
 		}
 		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
-		return nil, false, false
+		return nil, "", false, false
 	}
 	pull := taskPullRequest(pulls, issue.DefaultBranch)
 	if pull.Head.SHA != commit {
@@ -1002,16 +1009,16 @@ func (s *server) implementationPullRequestRead(w http.ResponseWriter, r *http.Re
 				"If %s holds %s, stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write the handoff record with `head` set to %s, and complete again. "+
 				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there.",
 			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, branch, pull.Head.SHA, commit, issue.Key))
-		return nil, false, false
+		return nil, "", false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return nil, s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
+		return nil, "", s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
 	}
 	// The completion that follows in this request decides the issue, so the opened its read
 	// stands for tells nothing of a completion held at another head: OpenedRead marks it for the
 	// completion (intake.PullRequestOpened.ForCompletion).
-	fact, _ := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
-	return &fact, s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
+	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
+	return &fact, read, s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists
@@ -1310,37 +1317,37 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 // No GitHub read is made and no status is written: the retro pushes nothing and moves the issue
 // nowhere. The event is the issue and the run, so the report sent again is answered
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
-// between, or its agent is another claim) leaves the event unspent. A report taken is answered
-// with answer and response, the answer of the door the report came through: handoff_complete's for
-// a worker's report, and complete_step's for the owner's (completeStep).
-func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, ownerRun record.StepRef, req HandoffCompleteRequest,
-	answer AnswerID, response any) {
+// between, or its agent is another claim) leaves the event unspent. It writes every refusal itself
+// and answers true once the report is taken, for its caller to write the answer of the door the
+// report came through: handoff_complete's for a worker's report, and complete_step's for the
+// owner's (completeStep).
+func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, ownerRun record.StepRef, req HandoffCompleteRequest) bool {
 	name := record.RetroName(issue, run)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
-		return
+		return false
 	}
 	if grant.Claim != retro.Agent {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_AGENT_MISMATCH", fmt.Sprintf(
 			"the %s of %s run %d is the %s's, and this completion is the %s's: only that agent reports it; nothing was recorded",
 			name, grant.Issue, run, agentRole(retro.Agent), grant.Role))
-		return
+		return false
 	}
 	what := fmt.Sprintf("this report of the %s of %s run %d", name, grant.Issue, run)
 	if req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_VERDICT_UNEXPECTED", fmt.Sprintf(
 			"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
 			what, req.Verdict))
-		return
+		return false
 	}
 	if req.WakeAt != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED", fmt.Sprintf(
 			"%s names wakeAt, which belongs to the pending report of a production check's look and to nothing else; send it again without a time, and nothing was recorded", what))
-		return
+		return false
 	}
 	if refusal := returnToRefusal(req, false, what); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
+		return false
 	}
 	rating, refusal := planRatingOf(req)
 	if refusal == nil && rating == nil {
@@ -1348,35 +1355,35 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 	}
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
+		return false
 	}
 	afterClose := !record.InWorkflow(issue)
 	if afterClose && req.Commit != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_COMMIT_UNEXPECTED", fmt.Sprintf(
 			"%s names commit %s, and the retro after a close pushes nothing; send it again without the commit, and nothing was recorded", what, req.Commit))
-		return
+		return false
 	}
 	if afterClose && (req.HandoffID != "" || req.HandoffVersion != 0) {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
 			"%s names a handoff record, and a retro ends with none: send it again without handoffId and handoffVersion; this completion changed nothing", what))
-		return
+		return false
 	}
 	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
 		Claim: grant.Claim, Generation: run, OwnerRun: ownerRun, PlanRating: *rating})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
-		return
+		return false
 	}
 	if result.Duplicate {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
 			"the report of the %s of %s run %d was already received; this call changed nothing", name, grant.Issue, run))
-		return
+		return false
 	}
 	if result.Refusal != nil {
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
-		return
+		return false
 	}
-	s.writeAnswer(w, r, answer, http.StatusOK, response)
+	return true
 }
 
 // retroNotOpen is why a report of the retro of no phase of key's run, called name

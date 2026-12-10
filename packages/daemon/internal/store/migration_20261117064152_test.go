@@ -221,10 +221,10 @@ func (s rollBackStore) recordID(place string) string {
 // version row. The tree run's writes step_run_witness back as 20261117004117_step_starts wrote it,
 // and the rest of what it writes back no test here reads; left out, the witness the step records'
 // way back keeps and the one the roll forward reads are both the tree run's step_run_witness,
-// since the roll forward applies only the three migrations these ways back re-arm. Other omitted
+// since the roll forward applies only the four migrations these ways back re-arm. Other omitted
 // ways back touch only plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases,
 // issue_releases, queued supervise starts and claim_agent_from_steps. None of rollBackStore's
-// tests depend on those omitted changes, and rollForward applies only the three re-armed migrations.
+// tests depend on those omitted changes, and rollForward applies only the four re-armed migrations.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
@@ -232,13 +232,13 @@ func (s rollBackStore) wayBack() {
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the three migrations the way back
-// re-armed: the roll forward, the key of a phases row by its step, and one row for each run of a
-// step.
+// rollForward is the newer image's Migrate, which applies the four migrations the way back
+// re-armed: the roll forward, the key of a phases row by its step, one row for each run of a
+// step, and the owner's steps, whose columns and version row the step runs' way back drops.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 3 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the three the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 4 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way back re-armed", applied, err)
 	}
 }
 

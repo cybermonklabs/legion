@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func TestAnOwnerStepIsToldOnceItsSlotHoldsTheStepsApp(t *testing.T) {
 		if n := len(r.published()); n != 0 {
 			t.Fatalf("the notice was published %d times while the slot does not hold the step's App, want none", n)
 		}
-		if got, want := slotCalls(r.rt, r.owner), []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		if got, want := slotCalls(r.rt, r.owner), []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}; !slices.Equal(got, want) {
 			t.Fatalf("the runtime was asked %q of the owner's slot, want %q", got, want)
 		}
 	})
@@ -141,7 +142,7 @@ func TestAnOwnerStepIsToldOnceItsSlotHoldsTheStepsApp(t *testing.T) {
 		if got := accepting.published(); len(got) != 1 || got[0] != architectTopic(t, "LEGION-1") {
 			t.Fatalf("the acceptance's owner-step publishes %v, want one to the owner's role topic", got)
 		}
-		if got := slotCalls(accepting.rt, accepting.owner); strings.Join(got, ",") != "SlotHoldsCredential acceptance" {
+		if got := slotCalls(accepting.rt, accepting.owner); !slices.Equal(got, []string{"SlotHoldsCredential acceptance"}) {
 			t.Fatalf("the acceptance's owner-step asked the runtime %q of the owner's slot, want one ask and no write", got)
 		}
 		var entry record.StepEntry
@@ -158,14 +159,13 @@ func TestAnOwnerStepIsToldOnceItsSlotHoldsTheStepsApp(t *testing.T) {
 			Entry: entry}, engine); err != nil || result.Refusal != nil {
 			t.Fatalf("the owner's sign-off of its acceptance = %+v, %v; want it taken", result.Refusal, err)
 		}
-		var ended, written int
+		var ended int
 		if err := accepting.pool.QueryRow(ctx, `select count(*) filter (where run = 'ended') from step_starts where issue = 'LEGION-1' and kind = 'step' and place = 5`).
 			Scan(&ended); err != nil || ended != 1 {
 			t.Fatalf("the acceptance's run after the sign-off is ended: %d (%v), want its end written: this case proves nothing", ended, err)
 		}
-		if err := accepting.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential'`).
-			Scan(&written); err != nil || written != 0 {
-			t.Fatalf("the end of the owner's acceptance queued %d slot_credential rows (%v), want none", written, err)
+		if written := slotCredentialRows(t, accepting.pool); written != 0 {
+			t.Fatalf("the end of the owner's acceptance queued %d slot_credential rows, want none", written)
 		}
 	})
 }

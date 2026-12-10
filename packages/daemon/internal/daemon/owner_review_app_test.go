@@ -122,7 +122,12 @@ func (r *ownerStepsRig) submitApproval(bearer string) (int, string) {
 		r.t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
-	response, err := http.DefaultClient.Do(request)
+	// A transport of its own: the daemon in this process calls the fake GitHub over
+	// http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
+	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
 		r.t.Fatalf("submit the approval of %s's pull request: %v", r.key, err)
 	}

@@ -949,7 +949,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		return nil
 	}
 	if role == claim.RoleArchitect {
-		owed, own, err := e.owedOwnersStep(ctx, tx, s.issue)
+		owed, own, err := e.owedOwnersStep(ctx, tx, s.issue, nil)
 		if err != nil || !own {
 			return err
 		}
@@ -957,7 +957,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		if err != nil {
 			return err
 		}
-		work, err := e.ownerReviewTask(ctx, tx, s, told(at))
+		work, err := e.ownerReviewTask(ctx, tx, s, told(at), nil)
 		if err != nil {
 			return err
 		}
@@ -2143,7 +2143,7 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if err != nil {
 		return "", err
 	}
-	return e.ownerMergeResume(ctx, tx, s, work)
+	return e.ownerMergeResume(ctx, tx, s, work, rows)
 }
 
 // resumeTaskOfStep is the resume task of the step of s's task on a plan that gave it a task, or of
@@ -2156,7 +2156,7 @@ func (e *Engine) resumeTaskOfStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err != nil {
 		return "", err
 	}
-	return e.ownerReviewTask(ctx, tx, s, resumeText(s.issue, at))
+	return e.ownerReviewTask(ctx, tx, s, resumeText(s.issue, at), rows)
 }
 
 // baseMergeRun is the tester's rule for every round of a parent (dispatch://INFRA-3320 R12 and

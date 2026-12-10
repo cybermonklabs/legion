@@ -4,22 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -48,18 +41,7 @@ import (
 func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_merge_forward_covers_upgrade"))
-	if err != nil {
-		t.Fatalf("open the database of the release before: %v", err)
-	}
-	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == stepRunsMigration || migration.Version == ownerStepsMigration
-	}))
+	st := releaseBeforeStore(t, "legion_merge_forward_covers_upgrade", stepRunsMigration, ownerStepsMigration)
 	pool := st.Pool()
 	records := record.NewStore()
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
@@ -70,15 +52,7 @@ func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 		t.Fatalf("seed the issues with the columns of the release before: %v", err)
 	}
 	before := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	for _, run := range []struct {
-		issue, kind string
-		place       int
-	}{{"LEGION-208", "step", 5}, {"LEGION-210", "retro", 0}} {
-		if _, err := pool.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-			values ($1, 'default', $2, $3, 1, '', 'open', $4, jsonb_build_object('generation', 1))`, run.issue, run.kind, run.place, before); err != nil {
-			t.Fatalf("seed the open run of %s with the columns of the release before: %v", run.issue, err)
-		}
-	}
+	seedReleaseBeforeRuns(t, pool, before)
 	asked := before.Format(time.RFC3339)
 	for _, pr := range []struct {
 		issue        string
@@ -159,22 +133,5 @@ func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 		t.Fatalf("after the ask reached launch 1 and that launch's ready, the outbox holds %d asks (%v), want none: the recorded ask reaches its agent once", asks, err)
 	}
 
-	var entry record.StepEntry
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		entry, err = records.OpenStep(ctx, tx, "LEGION-208")
-		return err
-	}); err != nil {
-		t.Fatalf("read the open step of LEGION-208: %v", err)
-	}
-	applyFact(t, pool, "api", "sign-off", intake.SignOff{Issue: "LEGION-208", By: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), Generation: 1,
-		Entry: entry}, engine)
-	applyFact(t, pool, "api", "move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a missing case"}, engine)
-	for key, want := range map[string]phase.Phase{"LEGION-208": phase.Retro, "LEGION-210": phase.Implementing} {
-		var at string
-		if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, key).Scan(&at); err != nil || phase.Phase(at) != want {
-			t.Fatalf("%s stands at %s (%v) after the upgrade, want %s", key, at, err, want)
-		}
-	}
+	upgradedIssuesGoOn(t, pool, records, engine, mustClaimToken(t, "LEGION-208", claim.RoleArchitect))
 }

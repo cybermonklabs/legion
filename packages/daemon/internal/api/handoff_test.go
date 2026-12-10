@@ -174,20 +174,27 @@ func (g *handoffGitHub) serves() []string {
 // The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
+	facts := &factRecorder{refusal: refusal}
+	return handoffHarnessOver(t, github, grants, facts, facts.completed), facts
+}
+
+// handoffHarnessOver is newHandoffHarness with handler deciding every fact the routes apply, and
+// completed told of each call of the completion route's hook (nil for none).
+func handoffHarnessOver(t *testing.T, github *handoffGitHub, grants *credential.Grants, handler intake.Handler, completed func(issue, task string)) *harness {
+	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
 		grants = credential.New(nil)
 	}
-	facts := &factRecorder{refusal: refusal}
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
-		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
+		Handlers: []intake.Handler{handler}, Dispatch: h.handoffs, PluginRelaunchable: true,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: completed,
 	}).Handler
-	return h, facts
+	return h
 }
 
 // writeHandoffAs records version of issue's handoff of phase word in the harness's Dispatch, its
@@ -456,6 +463,85 @@ func TestHandoffCompleteRetriedNamingTheSameRecordIsTheSameFact(t *testing.T) {
 	if !strings.Contains(message, "naming handoff record "+written+" (implement version 2)") {
 		t.Fatalf("the retried completion at another commit was refused with %q; want the record named", message)
 	}
+}
+
+// openedRecorder is a handler that keeps each opened a completion's read of GitHub applies, and
+// answers each completion with refusal where it is set, unspent (intake.Result.Unspent), as a
+// workflow refusal that leaves the completion's key to apply again answers.
+type openedRecorder struct {
+	mu      sync.Mutex
+	opened  []intake.PullRequestOpened
+	refusal *intake.Refusal
+}
+
+func (r *openedRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch fact := fact.(type) {
+	case intake.PullRequestOpened:
+		r.opened = append(r.opened, fact)
+	case intake.HandoffComplete:
+		if r.refusal != nil {
+			return intake.Result{Refusal: r.refusal, Unspent: true}, nil
+		}
+	}
+	return intake.Result{}, nil
+}
+
+// openedUpdatedAt is the updated_at of each opened the handler kept, in order.
+func (r *openedRecorder) openedUpdatedAt() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var at []time.Time
+	for _, fact := range r.opened {
+		at = append(at, fact.UpdatedAt.UTC())
+	}
+	return at
+}
+
+// The opened a worker's completion reads from GitHub is applied under the id of what the read
+// observed (intake.OpenedRead), not under the completion's key: two completions of the implementer
+// that read the same open pull request against the same record apply one opened, and a completion
+// sent again under its key once the pull request changed on GitHub, after the workflow left that
+// key unspent, records the pull request as it reads now.
+//
+// The control: the opened applied under the completion's key was applied once for each completion
+// of the same pull request, and a completion sent again after the pull request changed found its
+// opened applied already and recorded nothing of the change.
+func TestTheOpenedACompletionReadsIsAppliedUnderWhatItsReadObserved(t *testing.T) {
+	first := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+	later := first.Add(time.Hour)
+
+	t.Run("two completions of the same pull request", func(t *testing.T) {
+		github := newHandoffGitHub(t)
+		opened := &openedRecorder{}
+		h := handoffHarnessOver(t, github, nil, opened, nil)
+		seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+		for _, version := range []int{2, 3} {
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+				HandoffID: implementer.writeHandoff("implement", version), HandoffVersion: version}))
+		}
+		if got := opened.openedUpdatedAt(); !slices.Equal(got, []time.Time{first}) {
+			t.Fatalf("the two completions applied the opened of pull requests updated at %v, want the one opened of #42 at %s", got, first)
+		}
+	})
+
+	t.Run("a completion sent again after the pull request changed", func(t *testing.T) {
+		github := newHandoffGitHub(t)
+		opened := &openedRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_NEW", Message: "not taken yet"}}
+		h := handoffHarnessOver(t, github, nil, opened, nil)
+		seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+		written := implementer.writeHandoff("implement", 2)
+		request := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2}
+		refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NOT_NEW")
+		github.set(func(g *handoffGitHub) { g.pullUpdatedAt = later })
+		refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NOT_NEW")
+		if got := opened.openedUpdatedAt(); !slices.Equal(got, []time.Time{first, later}) {
+			t.Fatalf("the completion and its resend applied the opened of pull requests updated at %v, want #42 at %s, then at %s", got, first, later)
+		}
+	})
 }
 
 // A plugin from contract 46 to 85 sends `ready` on every handoff_complete, `false` on a phase

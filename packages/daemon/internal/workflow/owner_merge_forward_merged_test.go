@@ -22,19 +22,7 @@ import (
 // the ask holds.
 func askedAt(t *testing.T, at phase.Phase, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	if words[0] == "implementer:owner" {
-		owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
-		report := ownerReportAt(t, pool, engine, root.Key, owner, claim.RoleImplementer, 1, "implement-"+root.Key)
-		mustTake(t, "the owner's report of step 1", applyFacts(t, pool, engine)("owner-step-1", report))
-	} else {
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	}
-	assertWalksAt(t, pool, engine, root.Key, at, stepPlace(2))
+	pool, engine, root := walkedToStepTwo(t, at, nil, words...)
 	pr := recordedPR(t, pool, root.Key)
 	pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Phase: at, Agent: stepRunOf(t, pool, root.Key, 1).Claim,
 		Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
@@ -134,7 +122,7 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 // A merge forward asked of the owner that ends with the merge of its pull request at X, the head
 // the merge's push moved it to, whose synchronize the daemon never read, tells the owner's step
 // that waited to go on at X (landingOf), and the step's end is judged at X, as after a landing a
-// synchronize read (ownersReviewedCommit, mergedForwardRefusal). After that merge:
+// synchronize read (reviewedCommit, mergedForwardRefusal). After that merge:
 //
 //   - On `implementer:owner acceptance:owner`, the owner's sign_off naming X, on the contract that
 //     added `commit`, is taken, and the acceptance's row records X as its reviewed commit and as
@@ -148,12 +136,12 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 // No row ends the step by request_backward_move: the move of an issue whose pull request merged is
 // refused BACKWARD_REFUSED in every phase (backward), after its commit is judged.
 //
-// The controls: ownersReviewedCommit reading the record's landing alone takes the second sign_off,
+// The controls: reviewedCommit reading the record's landing alone takes the second sign_off,
 // recording the implementer's commit; and mergedForwardRefusal reading the record's landing alone
 // takes the complete_step, which fails its row.
 func TestAnOwnersStepThatWaitedIsJudgedAtTheHeadItsPullRequestMergedAt(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	// mergedAt is askedAt's issue, standing at step 2 in at, once its pull request merged at
 	// commitX, a head other than the one the ask waited at, with no landing read; and that ask.
 	mergedAt := func(t *testing.T, at phase.Phase, words ...string) (*pgxpool.Pool, *Engine, record.Issue, record.MergeForward) {

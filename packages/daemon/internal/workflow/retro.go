@@ -74,28 +74,23 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
-// retroAgent is the role (record.TodaysRole of retro) and the claim of the agent that does s's
-// retro of no phase, after its close or beside its merge: the one read of that agent, so the
-// close (retroAtClose) and the move into merging (giveRetroBesideMerge) name the same agent on the
-// retro's step start, on its run's record and in the claim the close spares. The task's last
-// implementation step supplies the worker: the claim of that step's latest run at the issue's
-// generation (record.Store.LatestRun, record.Run.ClaimOf), its step being over by then, or, where
-// no run of it started, the claim its start runs it on (record.StepRunClaim, the start's own rule),
-// so a numbered agent beside another task's newer run of the same role does that task's retro. With
-// no such planned step it is the retro role's worker (issueRoleLastWorker: the claim of the open
-// run the role works, else of the latest run it worked at the issue's generation, else its own),
-// the claim retroHoldsRole and stopIssueAfterRetro read of a role's worker and compare with the
-// agent the run's record names.
+// retroAgent is the role (record.PlaceRole of the retro over the task's last implementation step)
+// and the claim of the agent that does s's retro of no phase, after its close or beside its merge:
+// the one read of that agent, so the close (retroAtClose) and the move into merging
+// (giveRetroBesideMerge) name the same agent on the retro's step start, on its run's record and in
+// the claim the close spares. Where the task has no implementation step, or that step is the
+// owner's, the retro is the owner's (record.OwnerClaim). Otherwise that step supplies the worker:
+// the claim of that step's latest run at the issue's generation (record.Store.LatestRun,
+// record.Run.ClaimOf), its step being over by then, or, where no run of it started, the claim its
+// start runs it on (record.StepRunClaim, the start's own rule), so a numbered agent beside another
+// task's newer run of the same role does that task's retro.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
 	w := retroWalk(s.walk)
-	step, planned := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
-	role := record.PlaceRoleAt(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+	step, _ := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+	role := record.PlaceRole(record.PlaceRetro, step)
 	if role == claim.RoleArchitect {
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
-	}
-	if !planned {
-		return role, "", fmt.Errorf("the retro of %s task %s has no implementation step", s.issue.Key, w.Task)
 	}
 	project, err := claim.ProjectToken(s.issue.Project)
 	if err != nil {
@@ -414,6 +409,13 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.DropOwnerSteps(ctx, tx, issue.Key, run.Ref.Notice()); err != nil {
 			return err
 		}
+		// The text is kept on the retro's run (record.RunEntry.Given), so every later telling of
+		// the same retro (owedOwnersStep) tells the owner what this one told it: which of the four
+		// texts holds is decided here, by the merge as the move into merging found it, and a merge
+		// made since would choose another.
+		if err := e.store.GiveRunTask(ctx, tx, run.Ref, text); err != nil {
+			return err
+		}
 		if err := e.tellOwner(ctx, tx, stood, step, run.Ref.Starts(), text); err != nil {
 			return err
 		}
@@ -711,8 +713,9 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 		if !found || started.Mark != record.RunOpen || started.Ref.Kind() != record.PlaceRetro ||
 			started.Ref.Issue() != issue.Key || started.Ref.Generation() != run.Generation ||
 			started.Claim != owner || fact.Claim != owner {
-			return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: "OWNER_STEP_NOT_RUNNING",
-				Message: "the reported owner's retro run is no longer open; nothing was recorded"}, Unspent: true}, nil
+			result := refused("OWNER_STEP_NOT_RUNNING", "the reported owner's retro run is no longer open; nothing was recorded")
+			result.Unspent = true
+			return result, nil
 		}
 	}
 	if err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, StepEnd{Result: ResultPassed}); err != nil {

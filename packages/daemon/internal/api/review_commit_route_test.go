@@ -24,7 +24,6 @@ import (
 const (
 	commitX = "1111111111111111111111111111111111111111"
 	commitY = "2222222222222222222222222222222222222222"
-	commitZ = "3333333333333333333333333333333333333333"
 )
 
 func phasesOf(t *testing.T, h *harness, key string) []record.PhaseRow {

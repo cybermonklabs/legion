@@ -439,12 +439,19 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 	return runner, sup
 }
 
-// releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
-// source `released`, its session intact, and nothing but a wake to bring its pod back.
+// releasedClaim creates role's claim on LEGION-208 as an idle release left it (releasedClaimOf).
 func releasedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
-		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
+	return releasedClaimOf(t, sup, "LEGION-208", role)
+}
+
+// releasedClaimOf creates role's claim on issue, a tree root, as an idle release left it:
+// suspended with the source `released`, its session intact, and nothing but a wake to bring its
+// pod back.
+func releasedClaimOf(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
+	t.Helper()
+	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, role),
+		Project: "legion", Tree: issue, Issue: issue, Role: role, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {

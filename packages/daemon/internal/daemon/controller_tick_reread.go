@@ -54,13 +54,14 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueSta
 // read-only transaction: blockers.WaitedOn's selection of the keys and of the parents whose
 // Dispatch children the turn reads, among them every issue whose own first phase the
 // children-first rule can hold (record.ChildrenFirstCandidates). It judges under the daemon's own
-// rule, and the clock it hands over decides nothing there; it is the runtime's own (clockNow), the
-// one every other judgement of this runtime reads.
+// rule, with the first phases the engine predicts (firstSteps), and the clock it hands over decides
+// nothing there; it is the runtime's own (clockNow), the one every other judgement of this runtime
+// reads.
 func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, error) {
 	var keys, parents []string
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		keys, parents, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
+		keys, parents, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.firstSteps, w.clockNow())
 		return err
 	})
 	return keys, parents, err

@@ -403,12 +403,13 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 // A stop before the issue's first step, while no plan rows stand at the issue's generation, names a
 // task of the plan that step would walk (record.ReadFirstPlan), as the first step takes it
 // (planFirstStep): on a run that is not a next change, the newest plan its owner gave, here the
-// plan given at generation 0, before the daemon recorded the issue, so its task a is stopped; on a
-// next change, which takes only a plan given for it, the project's default steps, so a stop of task a
-// is refused TASK_NOT_FOUND naming the task default, which a stop then takes.
+// plan given at generation 0, before the daemon recorded the issue, so the stop of its task a holds
+// the issue for that stopped task; on a next change, which takes only a plan given for it, the
+// project's default steps, so a stop of task a is refused TASK_NOT_FOUND naming the task default,
+// which a stop then takes.
 //
 // The control: the stop reading the newest plan an owner gave whatever the run
-// (record.OwnersNewestPlan, as before) takes the next change's stop of task a, which its first step
+// (record.OwnersNewestPlan) takes the next change's stop of task a, which its first step
 // would never walk.
 func TestAStopBeforeTheFirstStepNamesATaskOfThePlanThatStepWouldWalk(t *testing.T) {
 	t.Parallel()

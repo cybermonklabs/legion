@@ -300,7 +300,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	facts, err := record.ReadLineFactsUnder(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps, e.cfg.SlotRule)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps, e.cfg.SlotRule, e.FirstSteps())
 	if err != nil {
 		return phaseOwners{}, err
 	}

@@ -13,7 +13,6 @@ import {
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
-import { renderInbound } from "@legion/envoy-client/delivery";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import {
@@ -35,6 +34,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import pkg from "../package.json";
+import { contextShown, ownerStepEntry } from "../test/owner-step-cards";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
 /** The contract this build speaks, as `tools.ts` reads it (`daemonContract`): this checkout's. */
@@ -2084,7 +2084,11 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => async () => ({ commit: TIP, handoffId: RECORD.id, handoffVersion: 2 }),
+    handoffReport: async () => async () => ({
+      commit: TIP,
+      handoffId: RECORD.id,
+      handoffVersion: 2,
+    }),
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
@@ -4847,51 +4851,6 @@ const REVIEWED = "1111111111111111111111111111111111111111";
 const MOVED = "2222222222222222222222222222222222222222";
 const STOOD = "3333333333333333333333333333333333333333";
 
-/** An `owner-step` notice of `place` of task `task`, run `starts`, as the session is shown it: the
- * card pi-envoy hands the host for the daemon's publish to the architect's role topic, whose
- * summary is `owner-step on LEGION-208` and whose payload is the notice (`record.Notice`). */
-function ownerStepEntry(place: number, starts: number, phase: string, role: string, task = "a") {
-  const content = renderInbound(
-    JSON.stringify({
-      event_id: `owner-step-${task}-${place}-${starts}`,
-      source: "agent",
-      source_event_id: `agent.owner-step-${task}-${place}-${starts}`,
-      topic: "notifications.role.legion-omp-legion-208-architect",
-      dedupe_key: `outbox:${starts}`,
-      issued_at: Date.parse("2026-11-29T08:00:00Z"),
-      payload_summary: "owner-step on LEGION-208",
-      payload: JSON.stringify({
-        kind: "owner-step",
-        role,
-        phase,
-        reason: "Do the step.",
-        ownerStep: { task, kind: "step", place, starts },
-      }),
-    }),
-    "ses_208"
-  ).content;
-  return {
-    type: "custom_message",
-    customType: "envoy-message",
-    content,
-    display: true,
-    timestamp: "2026-11-29T08:00:00.000Z",
-  };
-}
-
-/** `context()` with `entries` as the session's branch: the cards it was shown. */
-function contextShown(entries: readonly unknown[]): SessionContext {
-  const shown = context();
-  return {
-    ...shown,
-    sessionManager: {
-      ...shown.sessionManager,
-      getBranch: () => entries,
-      getEntries: () => entries,
-    },
-  };
-}
-
 // complete_step posts the owner's report of a step of its own: the step by its place, the run by
 // its task and its count of starts as the newest owner-step of that step the session was shown
 // names them, or as the agent gives them, which win, and what the step's completion carries. A
@@ -4899,14 +4858,17 @@ function contextShown(entries: readonly unknown[]): SessionContext {
 // never the workspace's, and is refused with none; a step at `step`, of a role the deployment or
 // the plan defines, carries the commit the agent names and reads nothing, else the commit the
 // workspace stands on; any other step's carries the report its role would make, captured at the
-// call before any read of the daemon, and refuses a commit the agent names before any read. With
+// call before any read of the daemon, and refuses a commit the agent names before any read; the
+// implementer's step at implementing then reads the issue's record, for its pull request. With
 // no owner-step shown and no task and run given, and for each malformed call, a commit of another
 // shape than a head's among them, it sends nothing and mints no grant. `reports` is what the
 // captured evidence was asked for: the role's report, or the workspace's `@-` at `step`.
 test("complete_step posts the owner's report naming the run its owner-step named, or the one the agent gives", async () => {
   const architect = claimSession("architect");
   const reports: string[] = [];
-  const { calls, daemon } = recordingDaemon({});
+  const { calls, daemon } = recordingDaemon({
+    state: { issues: { "LEGION-208": { key: "LEGION-208", phase: "implementing" } } },
+  });
   const handoffReport: HandoffReporter = async () => async (record, role) => {
     if (record.phase === "step") {
       reports.push("standing");
@@ -4935,7 +4897,7 @@ test("complete_step posts the owner's report naming the run its owner-step named
       { op: "complete_step", ...parameters },
       undefined,
       undefined,
-      contextShown(entries)
+      contextShown(context(), entries)
     );
 
   // The newest owner-step of step 2 names task a, run 2; the review step's commit is the agent's.
@@ -5009,6 +4971,9 @@ test("complete_step posts the owner's report naming the run its owner-step named
     },
   ]);
   expect(reports).toEqual(["implementing implementer"]);
+  expect(calls.filter(([route]) => route === "record")).toEqual([
+    ["record", { issue: "LEGION-208", claim: roleToken("omp", "LEGION-208", "architect") }],
+  ]);
 
   // A step at `step`, of a role the deployment or the plan defines, sends the commit the agent
   // names, and reads nothing of the workspace; with none it sends the commit the workspace stands
@@ -5257,7 +5222,13 @@ test("complete_step sends a named commit only where no place of the owner's stan
   };
 
   const held = toolOn("held");
-  const answered = await held.tool.execute("", report, undefined, undefined, contextShown([]));
+  const answered = await held.tool.execute(
+    "",
+    report,
+    undefined,
+    undefined,
+    contextShown(context(), [])
+  );
   expect(answered.isError).toBe(true);
   expect(answered.content).toEqual([
     { type: "text", text: expect.stringContaining("OWNER_STEP_NOT_RUNNING") },
@@ -5283,7 +5254,7 @@ test("complete_step sends a named commit only where no place of the owner's stan
     report,
     undefined,
     undefined,
-    contextShown([])
+    contextShown(context(), [])
   );
   expect(refused.isError).toBe(true);
   expect(refused.content).toEqual([
@@ -5298,7 +5269,7 @@ test("complete_step sends a named commit only where no place of the owner's stan
     { ...report, step: 0, plan_rating: 4, plan_reason: "Fit." },
     undefined,
     undefined,
-    contextShown([])
+    contextShown(context(), [])
   );
   expect(retroRefused.isError).toBe(true);
   expect(retroRefused.content).toEqual([

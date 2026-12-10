@@ -609,12 +609,19 @@ func (s *Postgres) RunPhase(ctx context.Context, tx pgx.Tx, issue string, genera
 	return at, ok, nil
 }
 
+// WorkRole is the role whose work the run does, and whether that role is one an architect's run
+// keeps (Run.Kept): the owner's run of a step or retro works as the role its start kept, and every
+// other run as its own role.
+func (r Run) WorkRole() (claim.Role, bool) {
+	if r.Role == claim.RoleArchitect && r.Kept.Role != "" {
+		return claim.Role(r.Kept.Role), true
+	}
+	return r.Role, false
+}
+
 // Phase is the phase of the run's immutable work, independent of later plans.
 func (r Run) Phase() (phase.Phase, bool) {
-	role := r.Role
-	if role == claim.RoleArchitect && r.Kept.Role != "" {
-		role = claim.Role(r.Kept.Role)
-	}
+	role, _ := r.WorkRole()
 	return pods.RunPhase(r.Ref.kind, role)
 }
 

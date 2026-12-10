@@ -3273,8 +3273,8 @@ func mergeForwardStepWorker(issue Issue, runs []Run, task string, at phase.Phase
 			continue
 		}
 		if run, open := RunOfStep(runs, issue.Key, running); open {
-			if run.Role == claim.RoleArchitect && run.Kept.Role != "" {
-				return claim.Role(run.Kept.Role), true
+			if role, kept := run.WorkRole(); kept {
+				return role, true
 			}
 			break
 		}
@@ -3321,9 +3321,17 @@ func MergeForwardOwedAt(asked MergeForward, issue Issue, at phase.Phase) bool {
 	case asked.Asked() == claim.RoleMerger:
 		return at == phase.Merging
 	case asked.Own:
-		owner, err := OwnerClaim(issue)
-		worker := issue.RunWorkerAt(nil, "", at)
-		return at == asked.Phase && (worker == asked.Asked() || worker == claim.RoleArchitect && err == nil && asked.Agent == owner)
+		if at != asked.Phase {
+			return false
+		}
+		switch worker := issue.RunWorkerAt(nil, "", at); worker {
+		case asked.Asked():
+			return true
+		case claim.RoleArchitect:
+			owner, err := OwnerClaim(issue)
+			return err == nil && asked.Agent == owner
+		}
+		return false
 	}
 	return true
 }
@@ -3516,7 +3524,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 //
 // An ask that covers the hold (Covers) also says that the agent works the step the issue stands
 // in, so it writes nothing else in the workspace until the merge is pushed. Where the agent asked
-// is the issue's owner, its own architect (toTheOwner), the step it also works is a step of its
+// is an issue's own architect (IsArchitectClaim), its owner, the step it also works is a step of its
 // own, already told, which waits for the merge (OwnersStepWaits): the daemon refuses every end of
 // it while the ask is open and tells the step again once the ask ends (workflow's
 // ownerMergeWritten), so the ask says that, not to go on with it.
@@ -3561,7 +3569,7 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		switch {
 		case pr.MergeForward != nil && pr.MergeForward.Own && pr.MergeForward.Phase == p.Phase:
 			own = fmt.Sprintf(" Your own assignment in %s stands, and so does its completion.", p.Phase)
-		case p.Covers == MergeForwardHold && p.toTheOwner():
+		case p.Covers == MergeForwardHold && IsArchitectClaim(p.Claim):
 			own = " " + OwnersStepWaits(p.Phase) + " Write nothing else in the workspace until the merge is pushed."
 		case p.Covers == MergeForwardHold:
 			own = fmt.Sprintf(" You also work the step of %s. Write nothing else in the workspace until the merge is pushed. Then continue that step at the head the merge leaves.", p.Phase)
@@ -3619,12 +3627,6 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 			" Write no handoff and make no completion for this review. Then tell %s.",
 			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell)
 	}
-}
-
-// toTheOwner says whether p goes to the claim of an issue's own architect (claim.RoleArchitect's
-// agent of the issue its token names, OwnerClaim), the owner, rather than a worker's claim.
-func (p MergeForwardMessage) toTheOwner() bool {
-	return IsArchitectClaim(p.Claim)
 }
 
 // OwnersStepWaits is the sentence of the merge forward asked of the owner that covers the hold of a

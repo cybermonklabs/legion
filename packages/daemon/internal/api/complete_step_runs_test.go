@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func testOwnerRunIdentities(t *testing.T) {
@@ -25,21 +24,7 @@ func testOwnerRunIdentities(t *testing.T) {
 			h, _, facts := newEntryHarness(t)
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
-			old := ownerRunAt(t, h, key, "a", 2)
-			err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, "delete from step_starts where issue=$1 and generation=$2 and task=$3 and kind=$4 and place=$5 and starts=$6", key, old.Ref.Generation(), "a", old.Ref.Kind(), old.Ref.Position(), old.Ref.Starts()); err != nil {
-					return err
-				}
-				_, err := record.NewStore().OpenUncountedStep(ctx, tx, old.Ref.Task(), record.ReportedPlace(2), record.RunStart{Claim: old.Claim, Record: func(ref record.StepRef) record.StepRecord {
-					kept := old.Kept
-					kept.ID = workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts())
-					return kept
-				}})
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			openUncountedRun(t, h, ownerRunAt(t, h, key, "a", 2))
 			run := ownerRunAt(t, h, key, "a", 2)
 			if run.Ref.Starts() != 0 || run.Mark != record.RunOpen {
 				t.Fatalf("upgrade did not open real run 0: %+v", run)
@@ -54,7 +39,7 @@ func testOwnerRunIdentities(t *testing.T) {
 					t.Fatalf("missing run changed upgrade run: %+v", got)
 				}
 			} else {
-				ownerAnswer(t, completeStep(h, body))
+				taken(t, "complete_step", completeStep(h, body))
 				if got := ownerRunAt(t, h, key, "a", 2); got.Mark != record.RunEnded || got.Ref != run.Ref {
 					t.Fatalf("run 0 report did not end its actual run: %+v", got)
 				}
@@ -146,7 +131,7 @@ func TestARepeatOfTheOwnersTakenReportIsAlreadyRecorded(t *testing.T) {
 	body := func(version int) map[string]any {
 		return ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "handoffId": owner.writeHandoff("implement", version), "handoffVersion": version})
 	}
-	ownerAnswer(t, completeStep(h, body(1)))
+	taken(t, "complete_step", completeStep(h, body(1)))
 	assertIssuePhase(t, h, phase.Implementing)
 	message := refused(t, completeStep(h, body(1)), 409, "HANDOFF_ALREADY_RECORDED")
 	if !strings.Contains(message, "step 1") || !strings.Contains(message, "run 1") {
@@ -155,7 +140,7 @@ func TestARepeatOfTheOwnersTakenReportIsAlreadyRecorded(t *testing.T) {
 	if got := ownerRunAt(t, h, "LEGION-208", "a", 1); got.Ref != run.Ref || got.Mark != record.RunOpen {
 		t.Fatalf("repeat changed run: %+v", got)
 	}
-	ownerAnswer(t, completeStep(h, body(2)))
+	taken(t, "complete_step", completeStep(h, body(2)))
 }
 
 func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
@@ -171,7 +156,7 @@ func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
 	body := func(commit string) map[string]any {
 		return ownerReportBody(t, owner, run, map[string]any{"commit": commit, "handoffId": handoff, "handoffVersion": 1})
 	}
-	ownerAnswer(t, completeStep(h, body(headSHA)))
+	taken(t, "complete_step", completeStep(h, body(headSHA)))
 	refused(t, completeStep(h, body(pushedSHA)), 409, "HANDOFF_NOT_NEW")
 	if got := ownerRunAt(t, h, "LEGION-208", "a", 1); got.Ref != run.Ref || got.Mark != record.RunOpen {
 		t.Fatalf("corrected report changed a refused run: %+v", got)

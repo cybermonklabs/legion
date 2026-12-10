@@ -14,10 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
 const ownerStepStaleLine = "outbox owner-step finished undelivered: its step no longer runs"
 
-// ownerStepRuns resolves the notice's actual run, including an open owner retro
-// at an earlier generation. Its identity also selects the task text at delivery.
+// ownerStepRuns reads the run step names (record.Store.RunOfNotice), which an open owner retro can
+// hold at an earlier generation than the issue's, and says whether that run is open and the issue
+// stands unheld; deliverNotice reads that run's task text (withTextInForce). An ended run or a held
+// issue makes the notice stale.
 func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (record.Run, bool, error) {
 	var run record.Run
 	var runs bool

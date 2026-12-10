@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -47,6 +49,18 @@ func ownersWriteBack(owner claim.Token) func(record.OutboxPayload) bool {
 	}
 }
 
+// slotCredentialRows is the number of supervise slot_credential rows the outbox holds: the writes
+// of an owner's slot back to its own App.
+func slotCredentialRows(t *testing.T, pool *store.Pool) int {
+	t.Helper()
+	var written int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = $1 and payload->>'op' = 'slot_credential'",
+		string(record.OutboxKindSupervise)).Scan(&written); err != nil {
+		t.Fatalf("count the slot_credential rows: %v", err)
+	}
+	return written
+}
+
 // A merge forward is an act as the implementer, and the owner's slot holds the App of the role the
 // act is done as. On `implementer:owner reviewer` the reviewer, another agent, reports at the
 // conflicting head with no decision, and GitHub's read then asks the merge forward of the owner,
@@ -77,7 +91,7 @@ func TestAMergeForwardAskedOfTheOwnerWaitsForTheImplementApp(t *testing.T) {
 			t.Fatalf("the ask published %v while the owner's slot does not hold the implement App, want nothing", got)
 		}
 		want := []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}
-		if got := slotCalls(r.rt, r.owner); strings.Join(got, ",") != strings.Join(want, ",") {
+		if got := slotCalls(r.rt, r.owner); !slices.Equal(got, want) {
 			t.Fatalf("the ask asked the runtime %q of the owner's slot, want %q", got, want)
 		}
 
@@ -88,18 +102,18 @@ func TestAMergeForwardAskedOfTheOwnerWaitsForTheImplementApp(t *testing.T) {
 			t.Fatalf("the ask published %v once the owner's slot holds the implement App, want one to the owner's topic", got)
 		}
 		want = append(want, "WriteSlotCredential", "SlotHoldsCredential implementer")
-		if got := slotCalls(r.rt, r.owner); strings.Join(got, ",") != strings.Join(want, ",") {
+		if got := slotCalls(r.rt, r.owner); !slices.Equal(got, want) {
 			t.Fatalf("the ask asked the runtime %q of the owner's slot, want %q", got, want)
 		}
 
 		r.writtenBack(t)
-		if got := slotCalls(r.rt, r.owner); strings.Join(got, ",") != strings.Join(want, ",") {
+		if got := slotCalls(r.rt, r.owner); !slices.Equal(got, want) {
 			t.Fatalf("a write-back while the ask is open asked the runtime %q of the owner's slot, want nothing more than %q", got, want)
 		}
 		r.mergeLands(t)
 		r.ran(t, r.queuedRow(t, "the write-back the landing queued", ownersWriteBack(r.owner)), "the write-back the landing queued")
 		want = append(want, "WriteSlotCredential")
-		if got := slotCalls(r.rt, r.owner); strings.Join(got, ",") != strings.Join(want, ",") {
+		if got := slotCalls(r.rt, r.owner); !slices.Equal(got, want) {
 			t.Fatalf("the landing's write-back asked the runtime %q of the owner's slot, want %q", got, want)
 		}
 	})
@@ -257,10 +271,8 @@ func TestTheLandedReachesTheOwnerAtItsOwnStepOnceItsSlotHoldsTheStepsApp(t *test
 	r.approved(t, phase.Accepting, claim.RoleAcceptance)
 	r.carried(t)
 	r.mergeLands(t)
-	var writeBacks int
-	if err := r.pool.QueryRow(ctx, "select count(*) from outbox where kind = $1 and payload->>'op' = 'slot_credential'",
-		string(record.OutboxKindSupervise)).Scan(&writeBacks); err != nil || writeBacks != 0 {
-		t.Fatalf("the landing queued %d write-backs (%v), want none: the ask was the fresh implementer's", writeBacks, err)
+	if writeBacks := slotCredentialRows(t, r.pool); writeBacks != 0 {
+		t.Fatalf("the landing queued %d write-backs, want none: the ask was the fresh implementer's", writeBacks)
 	}
 	var message record.MergeForwardMessage
 	landed := r.queuedRow(t, "the landed to the owner's acceptance", mergeForwardStep(record.MergeForwardLanded, &message))

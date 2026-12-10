@@ -128,10 +128,14 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
 	}
-	if open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key); err != nil {
+	// The owner's open retro is read once: the telling after the catch-up reads the owner's work
+	// from it (ownerWorkOn), and nothing below writes a retro.
+	retro, err := e.ownersOpenRetro(ctx, tx, *issue)
+	if err != nil {
 		return intake.Result{}, err
-	} else if owner, err := record.OwnerClaim(*issue); err == nil && open != nil && open.Agent == owner {
-		return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
+	}
+	if retro != nil {
+		return intake.Result{}, e.tellOwedOnRetro(ctx, tx, *issue, retro, fact.Launch)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -154,7 +158,17 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
+	return intake.Result{}, e.tellOwedOnRetro(ctx, tx, *issue, nil, fact.Launch)
+}
+
+// tellOwedOnRetro is the ready's telling after its catch-up (tellOwedAfterCatchUp, toldByCatchUp)
+// on retro, the owner's open retro of issue the ready read (ownersOpenRetro), nil for none.
+func (e *Engine) tellOwedOnRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, retro *record.RunRetro, launch uint64) error {
+	work, err := e.ownerWorkOn(ctx, tx, issue, retro)
+	if err != nil {
+		return err
+	}
+	return e.tellOwedAfterCatchUp(ctx, tx, issue, &work, launch, toldByCatchUp)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
@@ -709,17 +723,13 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	if len(awaiting) > 0 {
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
 	}
-	if record.InWorkflow(issue) && issue.Hold == nil {
+	if issue.ActiveInWorkflow() {
 		for _, step := range issue.Running {
 			if step.Role != claim.RoleArchitect || step.Phase == phase.Accepting ||
 				(step.Place.Kind != record.PlaceStep && step.Place.Kind != record.PlaceRetro) {
 				continue
 			}
-			place := step.Place.Kind
-			if step.Place.Kind == record.PlaceStep {
-				place = fmt.Sprintf("step %d", step.Place.Position)
-			}
-			reason += fmt.Sprintf("; your own %s of task %s is running: read its owner-step and report the task and run it names with complete_step", place, step.Task)
+			reason += fmt.Sprintf("; your own %s of task %s is running: read its owner-step and report the task and run it names with complete_step", placeWords(step.Place), step.Task)
 		}
 	}
 	for _, key := range live {

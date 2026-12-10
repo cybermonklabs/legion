@@ -791,9 +791,9 @@ type Assignment struct {
 	// tree it left, whether that answer was an arm or no arm at all (Store.CarryAssignments).
 	Carried bool
 	// Plan is how the issue drawn is done, a config.PlanGroup word taken as a string for the
-	// reason Unit is: `owner` or `default`, the `plan` of the arm drawn, and "" where the arm
-	// names none, the draw was made under mode off, a hand-over wrote the row, or the row was
-	// drawn before the column existed. The loader refuses `owner-alone`, so no draw writes it. An
+	// reason Unit is: `owner`, `default` or `owner-alone`, the `plan` of the arm drawn, and ""
+	// where the arm names none, the draw was made under mode off, a hand-over wrote the row, or
+	// the row was drawn before the column existed. An
 	// issue keeps it for its whole life, whatever the project's file says later
 	// (internal/experiment's GroupOf reads it).
 	Plan string
@@ -3564,12 +3564,12 @@ type Store interface {
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
-	// IssueStanding is the issue's key, project, phase, status and hold (with no reason), and no
+	// IssuePhaseAndHold is the issue's key, project, phase, status and hold (with no reason), and no
 	// other field, nil where the issue is not recorded: a read for a reader that judges only
 	// whether the issue is in the workflow and held by nothing (Issue.ActiveInWorkflow), as the
 	// workflow's half of the owner's merge-forward writes judges each write of an issue
 	// (ownerMergeIssueWritten).
-	IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	IssuePhaseAndHold(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
@@ -4561,6 +4561,12 @@ type Store interface {
 	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
+	// FirstPlanRows is, for each of issues whose own generation holds plan rows, the newest version
+	// of that generation's plan and the role of the first step of its first task with no needs and
+	// a step (FirstPlanRow), by issue key, in one read; an issue whose generation holds none has no
+	// entry. It is what the prediction of where each issue's first step starts reads first
+	// (ReadFirstPhases).
+	FirstPlanRows(ctx context.Context, tx pgx.Tx, issues []Issue) (map[string]FirstPlanRow, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.

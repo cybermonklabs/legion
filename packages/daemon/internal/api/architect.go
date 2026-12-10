@@ -1741,14 +1741,23 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	}
 	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task,
 		Commit: commit, Direct: true, CommitRequired: s.commitRequired(grant.Claim)}
+	s.acceptSignOff(w, r, "sign_off", "signoff", fact, SignOffResponse{})
+}
+
+// acceptSignOff writes the sign-off fact accepts in Dispatch and applies it (acceptStatus), judged
+// as the workflow judges a sign-off (SignOffRefusal) where the server has a workflow: the one
+// carrying-out of a sign-off, whether the architect's route (sign_off) or the owner's pass of its
+// acceptance (complete_step) sends it. act names it in a refusal, route names its fact's id, and
+// response is its answer.
+func (s *server) acceptSignOff(w http.ResponseWriter, r *http.Request, act, route string, fact intake.SignOff, response any) {
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
 			return s.acceptance.SignOffRefusal(ctx, tx, fact)
 		}
 	}
-	s.acceptStatus(w, r, acceptAct{act: "sign_off", issue: req.Issue, status: "retro", judge: judge, written: s.signOffWritten,
-		route: "signoff", fact: fact, response: SignOffResponse{}})
+	s.acceptStatus(w, r, acceptAct{act: act, issue: fact.Issue, status: "retro", judge: judge, written: s.signOffWritten,
+		route: route, fact: fact, response: response})
 }
 
 // closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting

@@ -286,7 +286,7 @@ func TestTheFirstPlanOfARunReadsOnlyAnOwnersGift(t *testing.T) {
 		putPlan(t, tx, another, anotherTasks, anotherSteps)
 		putPlan(t, tx, defaults, defaultTasks, defaultSteps)
 	})
-	newest := func(t *testing.T, issue Issue) *StoredPlan {
+	first := func(t *testing.T, issue Issue) *StoredPlan {
 		t.Helper()
 		run := issue
 		run.Generation = 3
@@ -299,18 +299,18 @@ func TestTheFirstPlanOfARunReadsOnlyAnOwnersGift(t *testing.T) {
 		return got
 	}
 
-	if got, want := newest(t, issue), storedOf(given, givenTasks, givenSteps); !reflect.DeepEqual(got, want) {
+	if got, want := first(t, issue), storedOf(given, givenTasks, givenSteps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the first plan of a run at generation 3 = %#v, want the one the root's architect gave at generation 0: %#v", got, want)
 	}
 	member := issueFixture("LEGION-300")
 	member.Tree = planIssue
 	inTx(t, st, func(tx pgx.Tx) { must(t, NewStore().PutIssue(ctx, tx, member)) })
-	if got, want := newest(t, issue), storedOf(another, anotherTasks, anotherSteps); !reflect.DeepEqual(got, want) {
+	if got, want := first(t, issue), storedOf(another, anotherTasks, anotherSteps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the first plan with LEGION-300 a member = %#v, want the one its sub-architect gave at generation 1: %#v", got, want)
 	}
 	elsewhere := issue
 	elsewhere.Tree = "LEGION-400"
-	if got := newest(t, elsewhere); got != nil {
+	if got := first(t, elsewhere); got != nil {
 		t.Fatalf("the first plan of %s in tree LEGION-400 = %#v, want none: no architect of that tree gave one", planIssue, got)
 	}
 }

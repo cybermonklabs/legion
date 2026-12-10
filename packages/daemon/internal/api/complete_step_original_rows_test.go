@@ -24,8 +24,9 @@ func ownerReportCounts(t *testing.T, h *harness) (facts, outbox int) {
 	return facts, outboxRowsOf(t, h, "LEGION-208")
 }
 
-// These rows supplement the task/attempt/race matrix with the original hierarchy,
-// no-plan and first-acceptance cases. The named route inventory calls this helper.
+// testOriginalOwnerRouteRows covers an acceptance fail with no implementation before it, a
+// sub-architect above the owner, a child's restarted architect, and the default acceptance with no
+// plan rows. TestCompleteStepIsTheOwnersReportOfItsOwnStep calls it.
 func testOriginalOwnerRouteRows(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -39,7 +40,7 @@ func testOriginalOwnerRouteRows(t *testing.T) {
 			run := restartOwnerRun(t, h, ownerRunAt(t, h, key, "a", tc.position), 4)
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
 			body := ownerReportBody(t, owner, run, map[string]any{"verdict": "fail", "commit": headSHA, "summary": "the widget does not render"})
-			ownerAnswer(t, completeStep(h, body))
+			taken(t, "complete_step", completeStep(h, body))
 			fact, ok := oneOwnerFact(t, facts).(intake.HandoffComplete)
 			if !ok || fact.Issue != key || fact.Role != claim.RoleAcceptance || fact.OwnerRun != run.Ref || fact.Claim != owner.token || fact.OwnerRun.Position() != tc.position || fact.Entry != 4 || fact.ReturnTo != 0 || fact.Verdict != "fail" || fact.Commit != headSHA || fact.Summary != "the widget does not render" {
 				t.Fatalf("first/no-implementation acceptance fail = %#v", fact)
@@ -85,7 +86,7 @@ func testOriginalOwnerRouteRows(t *testing.T) {
 			t.Fatalf("root changed %+v", current)
 		}
 		own := newLiveClaimIn(t, h, root, key, claim.RoleArchitect)
-		ownerAnswer(t, completeStep(h, ownerReportBody(t, own, run, map[string]any{"commit": headSHA, "handoffId": own.writeHandoff("implement", 1), "handoffVersion": 1})))
+		taken(t, "complete_step", completeStep(h, ownerReportBody(t, own, run, map[string]any{"commit": headSHA, "handoffId": own.writeHandoff("implement", 1), "handoffVersion": 1})))
 		if at := issuePhaseOf(t, h, key); at != phase.Reviewing {
 			t.Fatalf("child stands in %s, want reviewing", at)
 		}
@@ -126,7 +127,7 @@ func testOriginalOwnerRouteRows(t *testing.T) {
 					t.Fatalf("refusal changed %+v", current)
 				}
 			default:
-				ownerAnswer(t, answer)
+				taken(t, "complete_step", answer)
 				after := phase.Retro
 				if mode == "fail" {
 					after = phase.Implementing
@@ -154,7 +155,7 @@ func testOwnersReportWithChangedTreeGeneration(t *testing.T) {
 		report := func() map[string]any {
 			return ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "handoffId": handoff, "handoffVersion": 1})
 		}
-		ownerAnswer(t, completeStep(h, report()))
+		taken(t, "complete_step", completeStep(h, report()))
 		if current := ownerRunAt(t, h, child, "a", 1); current.Ref != run.Ref || current.Mark != record.RunOpen {
 			t.Fatalf("first report changed %+v", current)
 		}

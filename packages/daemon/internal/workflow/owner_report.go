@@ -45,8 +45,8 @@ func (e *Engine) ownerReportRefusal(ctx context.Context, tx pgx.Tx, s TaskScope,
 // ownerRunNotRunning is the refusal OWNER_STEP_NOT_RUNNING of fact, whose run is not the open step
 // of the owner's that it names, which records nothing.
 func ownerRunNotRunning(fact intake.HandoffComplete) *intake.Refusal {
-	return &intake.Refusal{Status: 409, Code: "OWNER_STEP_NOT_RUNNING", Message: fmt.Sprintf(
-		"the reported run of task %s of %s is not your open step; nothing was recorded", fact.Task, fact.Issue)}
+	return refused("OWNER_STEP_NOT_RUNNING", fmt.Sprintf(
+		"the reported run of task %s of %s is not your open step; nothing was recorded", fact.Task, fact.Issue)).Refusal
 }
 
 // ownerReport says whether fact is a report of a step of the owner's: one the route complete_step

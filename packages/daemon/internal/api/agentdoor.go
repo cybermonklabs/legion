@@ -3,9 +3,10 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -226,24 +227,17 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 // in claim.Roles' order, then ", or a role of this deployment", which stands for each role the
 // deployment defines, the role a claim of an issue's step is on. The list names none of the
 // deployment's roles.
-func roleList() string {
-	names := make([]string, 0, len(claim.Roles))
-	for _, role := range claim.Roles {
-		names = append(names, string(role))
-	}
-	return strings.Join(names, ", ") + ", or a role of this deployment"
-}
+func roleList() string { return roleNames() }
 
 // claimRoleList is the roles a claim can be on as the agent door's INVALID_ROLE names them (the
 // roles claim.IsRole takes): Legion's six, in claim.Roles' order, the role acceptance of the fresh
 // agent of a step `acceptance` with no key (claim.RoleAcceptance), then ", or a role of this
 // deployment", which stands for each role the deployment defines. The operator's spawn route
 // starts no claim of acceptance, so its refusal names the six alone (roleList).
-func claimRoleList() string {
-	names := make([]string, 0, len(claim.Roles)+1)
-	for _, role := range claim.Roles {
-		names = append(names, string(role))
-	}
-	names = append(names, string(claim.RoleAcceptance))
-	return strings.Join(names, ", ") + ", or a role of this deployment"
+func claimRoleList() string { return roleNames(claim.RoleAcceptance) }
+
+// roleNames is Legion's six roles in claim.Roles' order, then each of extra, joined, then ", or a
+// role of this deployment": the one spelling of the two lists of roles a refusal names.
+func roleNames(extra ...claim.Role) string {
+	return runtime.JoinRoles(append(slices.Clone(claim.Roles), extra...)) + ", or a role of this deployment"
 }

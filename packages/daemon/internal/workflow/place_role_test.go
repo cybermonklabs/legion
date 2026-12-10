@@ -47,10 +47,11 @@ var placeRoleCases = []placeRoleCase{
 // at no act.
 func seedPlaceRolePlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, c placeRoleCase) {
 	t.Helper()
-	seedStepsPlan(t, pool, key, generation, strings.Fields(c.steps)...)
+	steps := stepsOfWords(key, generation, plan.BuiltinRoles(), strings.Fields(c.steps))
 	for i, typ := range c.types {
-		execSQL(t, pool, `update plan_steps set type=$3 where issue=$1 and task='a' and position=$2`, key, i+1, string(typ))
+		steps[i].Type = typ
 	}
+	seedPlanSteps(t, pool, key, generation, steps)
 }
 
 // moveTaskTo moves key's task to place, running, standing in to, through the one writer of where a
@@ -114,7 +115,7 @@ func TestTheRunningRoleNamesTheClaimThatWorksThePlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		words        string
-		types        map[string]string
+		types        []plan.Type
 		to           phase.Phase
 		place        record.TaskPlace
 		worker, open claim.Role
@@ -123,15 +124,13 @@ func TestTheRunningRoleNamesTheClaimThatWorksThePlace(t *testing.T) {
 		{"implementer reviewer acceptance", nil, phase.Accepting, stepPlace(3), claim.RoleAcceptance, claim.RoleAcceptance},
 		{"tester", nil, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleArchitect, ""},
 		{"implementer tester", nil, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, claim.RoleImplementer},
-		{"coder checker", map[string]string{"coder": "implementation", "checker": "testing"}, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "coder", "coder"},
+		{"coder checker", []plan.Type{plan.TypeImplementation, plan.TypeTesting}, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "coder", "coder"},
 	} {
 		t.Run(tc.words, func(t *testing.T) {
+			t.Parallel()
 			pool, engine := migratedPool(t), coderEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, strings.Fields(tc.words)...)
-			for role, typ := range tc.types {
-				execSQL(t, pool, `update plan_steps set type=$3 where issue=$1 and task='a' and role=$2`, root.Key, role, typ)
-			}
+			seedPlaceRolePlan(t, pool, root.Key, root.Generation, placeRoleCase{steps: tc.words, types: tc.types})
 			moved := moveTaskTo(t, pool, engine, root.Key, tc.to, tc.place)
 			read, _ := issueAndWalkAt(t, pool, engine, root.Key)
 			for name, issue := range map[string]record.Issue{"move": moved, "read": read} {
@@ -150,6 +149,7 @@ func TestTheRunningRoleNamesTheClaimThatWorksThePlace(t *testing.T) {
 		})
 	}
 	t.Run("a hold keeps the role of the place it left", func(t *testing.T) {
+		t.Parallel()
 		pool, engine := migratedPool(t), coderEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:owner", "reviewer")
@@ -161,6 +161,7 @@ func TestTheRunningRoleNamesTheClaimThatWorksThePlace(t *testing.T) {
 		}
 	})
 	t.Run("converted default and genuinely unstarted no-plan scope", func(t *testing.T) {
+		t.Parallel()
 		pool, engine := migratedPool(t), coderEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedAt(t, pool, root, phase.Implementing)
@@ -190,6 +191,7 @@ func TestThePlaceRoleOfTheStoreIsTheWalks(t *testing.T) {
 	t.Parallel()
 	for _, c := range placeRoleCases {
 		t.Run(c.steps, func(t *testing.T) {
+			t.Parallel()
 			pool, engine := migratedPool(t), coderEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedPlaceRolePlan(t, pool, root.Key, root.Generation, c)

@@ -29,9 +29,7 @@ func reportsRoot(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, string)
 	t.Helper()
 	pool := migratedPool(t)
 	engine := withDeployment(textEngine())
-	root := stepRoot(t, pool, phase.Admitted)
-	removeFeaturePR(t, pool, root.Key)
-	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
+	root := rootWithNoPullRequest(t, pool, words...)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	return pool, engine, root.Key
 }
@@ -75,7 +73,7 @@ func TestALaterStepOfATaskWithNoPullRequestIsGivenTheReportsBeforeIt(t *testing.
 	t.Run("checker tester reviewer", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, key := reportsRoot(t, "checker", "tester", "reviewer")
-		reportsStep(t, pool, engine, key, "checker", "pass", checked, "")
+		stepVerdict(t, pool, engine, key, "checker", "pass", checked)
 		reportsStep(t, pool, engine, key, claim.RoleTester, "pass", "tests pass", "test-1")
 		assertWalksAt(t, pool, engine, key, phase.Reviewing, stepPlace(3))
 		holdsOnce(t, lastStart(t, pool, key, claim.RoleReviewer), " Step 1 (checker) reported: pass. "+checked, " Step 2 (tester) reported: test version 1.")
@@ -85,7 +83,7 @@ func TestALaterStepOfATaskWithNoPullRequestIsGivenTheReportsBeforeIt(t *testing.
 		t.Parallel()
 		pool, engine, key := reportsRoot(t, "tester", "checker", "reviewer")
 		reportsStep(t, pool, engine, key, claim.RoleTester, "pass", "tests pass", "test-1")
-		reportsStep(t, pool, engine, key, "checker", "pass", checked, "")
+		stepVerdict(t, pool, engine, key, "checker", "pass", checked)
 		assertWalksAt(t, pool, engine, key, phase.Reviewing, stepPlace(3))
 		holdsOnce(t, lastStart(t, pool, key, claim.RoleReviewer), " Step 1 (tester) reported: test version 1.", " Step 2 (checker) reported: pass. "+checked)
 	})

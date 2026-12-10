@@ -172,7 +172,8 @@ func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 	}
 }
 
-// Unsupported prerequisite-owned shapes retain their exact reasons.
+// Supported refuses each shape this release does not carry out, with one reason for each cause,
+// its exact text and its task.
 func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	t.Parallel()
 	implementer, _ := ParseSteps("implementer")
@@ -257,7 +258,7 @@ func TestAKeyOnAnyStepIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, steps := range []string{"implementer acceptance:r", "implementer:r acceptance:r", "implementer:owner reviewer", "implementer:a tester:a reviewer"} {
 		p := oneTask("t", steps)
-		if got := append(Supported(p, builtin), Validate(p, builtin)...); len(got) != 0 {
+		if got := Refusals(p, builtin); len(got) != 0 {
 			t.Errorf("%s refused: %+v, want it taken", steps, got)
 		}
 	}
@@ -608,7 +609,7 @@ func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 }
 
 // Review steps can precede implementation and can run on an existing change.
-func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
+func TestAStepThatReadsAPullRequestCanStandBeforeTheImplementer(t *testing.T) {
 	for _, steps := range []string{"tester implementer", "reviewer implementer", "acceptance:owner implementer",
 		"planner reviewer implementer", "implementer planner", "tester"} {
 		if r := Refusals(oneTask("a", steps), builtin); len(r) != 0 {
@@ -624,7 +625,7 @@ func withRole(name string, typ Type) Deployment {
 	return Deployment{Roles: roles}
 }
 
-// Deployment roles run at any place and the last implementation agent does the retro.
+// Deployment roles run at any place.
 func TestAStepOfAnyRoleStandsAnywhere(t *testing.T) {
 	t.Parallel()
 	d := withRole("coder", TypeImplementation)
@@ -651,7 +652,7 @@ func TestSupportedTakesARoleBlock(t *testing.T) {
 	}
 }
 
-// A plan-defined implementation role can be the task's last implementation agent.
+// A role a plan defines of the type implementation can stand at any step of a task.
 func TestARoleOfAPlanOfTheTypeImplementationStandsAnywhere(t *testing.T) {
 	withCoder := func(steps string, typ Type) Plan {
 		p := oneTask("a", steps)
@@ -666,7 +667,7 @@ func TestARoleOfAPlanOfTheTypeImplementationStandsAnywhere(t *testing.T) {
 }
 
 // Built-in and deployment review roles can both precede the implementer.
-func TestAStepThatReadsAPullRequestNamesARoleOfTheDeploymentThatNeedsNone(t *testing.T) {
+func TestAReviewRoleOfTheDeploymentCanStandBeforeTheImplementer(t *testing.T) {
 	d := withRole("critic", TypeReview)
 	if r := Supported(oneTask("a", "reviewer implementer"), d); len(r) != 0 {
 		t.Fatalf("Supported(reviewer implementer) = %+v, want none", r)

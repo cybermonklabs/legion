@@ -73,6 +73,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		}
 	}
 	t.Run("the first step runs the owner's one step", func(t *testing.T) {
+		t.Parallel()
 		pool, engine, root := drawn(t, "c", "owner-alone")
 		firstStep(t, pool, engine, root.Key)
 		assertOwnerAlonePlan(t, planStandingOf(t, pool, engine, root.Key, root.Generation).plan, root.Key, root.Generation)
@@ -86,6 +87,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		assertNode(t, pool, engine, root.Key)
 	})
 	t.Run("the owner's plan is not taken", func(t *testing.T) {
+		t.Parallel()
 		pool, engine, root := drawn(t, "c", "owner-alone")
 		key, gen := root.Key, root.Generation
 		id, given := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
@@ -101,6 +103,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		assertPlanRefusal(t, pool, engine, key, gen, id, applyFacts(t, pool, engine)(id, given), refused, inForce)
 	})
 	t.Run("only the running default task's text changes", func(t *testing.T) {
+		t.Parallel()
 		const now = "Start with the changelog entry."
 		pool, engine, root := drawn(t, "c", "owner-alone")
 		key, gen := root.Key, root.Generation
@@ -120,6 +123,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		assertNode(t, pool, engine, key)
 	})
 	t.Run("the owner's stop is refused and changes nothing", func(t *testing.T) {
+		t.Parallel()
 		pool, engine, root := drawn(t, "c", "owner-alone")
 		firstStep(t, pool, engine, root.Key)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
@@ -132,6 +136,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		}
 	})
 	t.Run("a plan given before the draw is passed over and told", func(t *testing.T) {
+		t.Parallel()
 		const child = "LEGION-209"
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -150,6 +155,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		}
 	})
 	t.Run("the owner does the step and rated retro beside the merge", func(t *testing.T) {
+		t.Parallel()
 		pool, engine, root := drawn(t, "c", "owner-alone")
 		key := root.Key
 		owner, _ := record.OwnerClaim(root)
@@ -191,6 +197,7 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		assertWalksAt(t, pool, engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	})
 	t.Run("the implementation App covers the step and retro, with exact restorations", func(t *testing.T) {
+		t.Parallel()
 		pool, engine, root := drawn(t, "c", "owner-alone")
 		owner, _ := record.OwnerClaim(root)
 		writtenBack := func(want int) {
@@ -233,15 +240,16 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 			}
 			return err
 		})
-		app, err := appauth.AppRoleFor(claim.RoleArchitect, nil, appauth.Planned{})
+		writtenBack(2)
+		rows := superviseRowsOf(t, pool, root.Key, "slot_credential")
+		app, err := appauth.AppRoleFor(rows[len(rows)-1].Role, nil, appauth.Planned{})
 		if err != nil || app != appauth.Review {
 			t.Fatalf("restored App = %s, %v", app, err)
 		}
-		writtenBack(2)
 	})
 	t.Run("arm b keeps the project's default steps", func(t *testing.T) {
-		pool, engine, root := drawn(t, "b", "default")
-		firstStep(t, pool, engine, root.Key)
+		t.Parallel()
+		pool, engine, root := drawnAndPlanning(t)
 		want := walkStanding{phase.Planning, atStep, record.TaskRunning, []string{"0 default"}, todaysStoredSteps}
 		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, want) {
 			t.Fatalf("control standing = %+v, want %+v", got, want)

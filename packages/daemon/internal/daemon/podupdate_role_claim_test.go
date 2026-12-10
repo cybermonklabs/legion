@@ -443,7 +443,7 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 				t.Fatalf("after the resume the pod's hold ended as %q, want it standing until the implementer is ready", end)
 			}
 			told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
-			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
+			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, nil, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
 				t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
 			}
 		})
@@ -487,7 +487,7 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.sweepsSettled(2)
 	told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
-	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
+	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, nil, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
 		t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
 	}
 }

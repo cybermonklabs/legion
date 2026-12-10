@@ -54,7 +54,7 @@ func NotTheOwner(issue string, owner, by claim.Token) string {
 // retro), and whether one started: the actual task and attempt the retro of the run that owes it was
 // started as, which a later plan or a later start of a task of the same name never replaces. A run
 // owes one retro, but a release before can replace a task by a task of another id at the same place
-// and count (Verification p7-no-pull-request, round 27), so the retro of each task is read: the open
+// and count, so the retro of each task is read: the open
 // one where one is open, the run's one retro, else the one that started last. Two open retros of one
 // run is an error.
 func (s *Postgres) RetroStepRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (Run, bool, error) {

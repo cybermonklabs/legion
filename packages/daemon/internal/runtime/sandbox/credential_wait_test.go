@@ -53,10 +53,7 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 			again := testSpec(t, keyed, tc.role, testTree)
 			again.Generation++
 			_, err := g.r.Spawn(g.ctx, again)
-			starts := slices.ContainsFunc(g.sent(keyed)[sent:], func(frame shimwire.Frame) bool {
-				start, ok := frame.(shimwire.LauncherStart)
-				return ok && start.Generation == again.Generation
-			})
+			starts := slices.ContainsFunc(startsSent(g, keyed, sent), func(start shimwire.LauncherStart) bool { return start.Generation == again.Generation })
 			if !tc.refused {
 				if err != nil || !starts {
 					t.Fatalf("the launch as the %s = %v, sending a start: %t; want it started", tc.role, err, starts)
@@ -140,10 +137,7 @@ func TestAFailedActsAsAskInALaunchIsRetriedNotHeldForThePodsRound(t *testing.T) 
 			again.Generation++
 			armed.Store(true)
 			_, err := g.r.Spawn(g.ctx, again)
-			starts := slices.ContainsFunc(g.sent(keyed)[sent:], func(frame shimwire.Frame) bool {
-				start, ok := frame.(shimwire.LauncherStart)
-				return ok && start.Generation == again.Generation
-			})
+			starts := slices.ContainsFunc(startsSent(g, keyed, sent), func(start shimwire.LauncherStart) bool { return start.Generation == again.Generation })
 			if tc.fails == "" {
 				if err != nil || !starts {
 					t.Fatalf("the launch with reads that never fail = %v, sending a start: %t; want it started", err, starts)

@@ -17,7 +17,6 @@ import (
 // that App. The pane holds that App only while its owner does an act whose role acts as it: a step,
 // or the retro of its own implementation step.
 func TestTheOwnersLaunchLogsTheRoleItsPaneActsAs(t *testing.T) {
-	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	var logs strings.Builder
 	f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.NewTextHandler(&logs, nil)), func(o *Options) {
 		o.ActsAs = func(context.Context, claim.Token) (claim.Role, bool, error) { return claim.RoleImplementer, true, nil }

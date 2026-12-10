@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,15 @@ type ownerHoldRig struct {
 
 func newOwnerHoldRig(t *testing.T, at phase.Phase, place record.TaskPlace, words ...string) *ownerHoldRig {
 	t.Helper()
+	r := ownerHoldRigOf(t, at, place, words...)
+	architectClaim(t, r.runner.supervisor, "LEGION-1", supervise.StateWorking)
+	return r
+}
+
+// ownerHoldRigOf is newOwnerHoldRig with no claim of its owner yet: a test makes the owner's claim
+// as its case needs it.
+func ownerHoldRigOf(t *testing.T, at phase.Phase, place record.TaskPlace, words ...string) *ownerHoldRig {
+	t.Helper()
 	ctx := context.Background()
 	r := &ownerHoldRig{pool: isolatedOutboxPool(t), records: record.NewStore(), owner: mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
 		now: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), pub: &holderPublisher{}, logged: &syncBuffer{}, words: words, runs: map[string]record.Run{}}
@@ -51,7 +61,6 @@ func newOwnerHoldRig(t *testing.T, at phase.Phase, place record.TaskPlace, words
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	r.rt = rt
-	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(r.logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.pub,
 		supervisor: sup, project: "legion", now: time.Now}
 	return r
@@ -90,20 +99,6 @@ func plannedSteps(issue record.Issue, words []string) []record.PlanStep {
 	return steps
 }
 
-// taskA is the stored identity of LEGION-1's task a (record.StoredPlan.TaskOf).
-func (r *ownerHoldRig) taskA(t *testing.T, ctx context.Context, tx pgx.Tx) record.TaskID {
-	t.Helper()
-	stored, err := r.records.Plan(ctx, tx, "LEGION-1", 1)
-	if err != nil || stored == nil {
-		t.Fatalf("read the plan of LEGION-1: %v (stored %t)", err, stored != nil)
-	}
-	task, ok := stored.TaskOf("a")
-	if !ok {
-		t.Fatal("the plan of LEGION-1 holds no task a")
-	}
-	return task.ID
-}
-
 // started opens a run of LEGION-1's place kind/at under the owner's claim, as a start does
 // (record.Store.StartRun), keeping the work the step does as the workflow's start keeps it: the
 // step's role and type, and at the retro the role of the task's last step of the type
@@ -126,7 +121,7 @@ func (r *ownerHoldRig) started(t *testing.T, kind string, at int, ended bool) {
 	startedAt := r.now
 	kept.StartedAt = &startedAt
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := r.records.StartRun(ctx, tx, r.taskA(t, ctx, tx), place, record.RunStart{Claim: r.owner, StartedAt: r.now,
+		run, err := r.records.StartRun(ctx, tx, storedTaskID(t, tx, r.records, "LEGION-1", 1, "a"), place, record.RunStart{Claim: r.owner, StartedAt: r.now,
 			Record: func(record.StepRef) record.StepRecord { return kept }})
 		r.runs[fmt.Sprintf("%s %d", kind, at)] = run
 		return err
@@ -221,7 +216,7 @@ func TestAStaleOwnerStepIsNotDelivered(t *testing.T) {
 			t.Fatalf("the notices published = %v after the retro ended, want the one of the running retro alone", got)
 		}
 		staleUnread(t, r.logged.String(), "the retro's notice after it ended")
-		if got, want := slotCalls(r.rt, r.owner), []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		if got, want := slotCalls(r.rt, r.owner), []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}; !slices.Equal(got, want) {
 			t.Fatalf("the retro's notices asked the runtime %q of the owner's slot, want the running retro's %q, and nothing of the ended retro's", got, want)
 		}
 	})
@@ -239,11 +234,12 @@ func TestAStaleOwnerStepIsNotDelivered(t *testing.T) {
 func TestAnOwnersStepWhoseAppTheSlotHoldsWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("the acceptance of the default steps", func(t *testing.T) {
-		r := newOwnerHoldRig(t, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 4}, "implementer", "tester", "reviewer", "acceptance:owner")
-		r.started(t, record.PlaceStep, 4, false)
+		t.Parallel()
+		r := newOwnerHoldRig(t, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, stepplan.DefaultStepWords...)
+		r.started(t, record.PlaceStep, 5, false)
 		r.rt.ScriptSlotHolds(runtime.ErrAwaitsPodUpdate)
-		if err := r.told(t, record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting, Reason: "Step 4 of 4: acceptance:owner.",
-			OwnerStep: &record.NoticeStep{Task: "a", Kind: record.PlaceStep, Place: 4, Starts: 1}}); err != nil {
+		if err := r.told(t, record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting, Reason: "Step 5 of 5: acceptance:owner.",
+			OwnerStep: &record.NoticeStep{Task: "a", Kind: record.PlaceStep, Place: 5, Starts: 1}}); err != nil {
 			t.Errorf("the acceptance's owner-step on a pod of the image before = %v, want it published", err)
 		}
 		if err := r.told(t, record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "approved"}); err != nil {
@@ -258,6 +254,7 @@ func TestAnOwnersStepWhoseAppTheSlotHoldsWaitsForNothing(t *testing.T) {
 	})
 
 	t.Run("a step of another App", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "implementer:owner", "reviewer")
 		r.started(t, record.PlaceStep, 1, false)
 		r.rt.ScriptSlotHolds(runtime.ErrAwaitsPodUpdate)
@@ -306,6 +303,59 @@ func TestAnOwnersStepOfItsOwnAppWaitsForTheSlotToHoldIt(t *testing.T) {
 	}
 }
 
+// An owner-step to an owner whose pod an idle release took wakes the owner before it asks the
+// owner's slot: a slot with no live pod behind it answers that it does not hold the App yet
+// (runtime.ErrSlotCredentialPending), so the slot is asked just before the publish, after the
+// wake (ownerSlotHolds). The owner's acceptance of `implementer:owner acceptance:owner`, its
+// architect released: the first attempt wakes the architect and waits for it as a notice held for
+// its architect, asking the slot nothing; once the woken launch has come up, the next attempt
+// waits on the slot, which does not hold the review App yet; once it holds it, the row publishes.
+//
+// The control: the slot asked before the wake held the row on the slot at every attempt, and the
+// released architect was never woken.
+func TestAnOwnerStepToAReleasedOwnerWakesItBeforeItWaitsForTheSlot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := ownerHoldRigOf(t, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "acceptance:owner")
+	trees := outboxTreeStore(t, r.pool, "LEGION-1")
+	r.runner.trees = trees
+	holdSlot(t, r.pool, "LEGION-1")
+	machine := releasedClaimOf(t, r.runner.supervisor, "LEGION-1", claim.RoleArchitect)
+	if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
+		t.Fatalf("record the released architect's claim: %v", err)
+	}
+	r.started(t, record.PlaceStep, 1, true)
+	r.started(t, record.PlaceStep, 2, false)
+	r.rt.ScriptSlotHolds(runtime.ErrSlotCredentialPending)
+	notice := record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting, Reason: "Step 2 of 2: acceptance:owner.",
+		OwnerStep: &record.NoticeStep{Task: "a", Kind: record.PlaceStep, Place: 2, Starts: 1}}
+	row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, "LEGION-1", notice, r.now))
+
+	if err := r.runner.execute(ctx, row); !errors.Is(err, errNoticeWaits) || errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the owner-step to the released owner = %v, want a notice held for its architect while the wake brings it back", err)
+	}
+	if held := machine.Claim(); held.Released() {
+		t.Fatalf("the architect is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
+	}
+	if calls := slotCalls(r.rt, r.owner); len(calls) != 0 {
+		t.Fatalf("the first attempt asked the runtime %q of the owner's slot, want nothing before the wake", calls)
+	}
+	r.runner.supervisor.deps.Conns.(*fake.Conns).Register(r.owner, fake.NewConn())
+	comesUp(t, machine, false)
+	row.LeaseToken = leaseOutboxRow(t, r.pool, row.ID)
+	if err := r.runner.execute(ctx, row); !errors.Is(err, errNoticeWaits) || !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the owner-step once the owner is back = %v, want it held for the slot", err)
+	}
+	r.rt.ScriptSlotHolds(nil)
+	row.LeaseToken = leaseOutboxRow(t, r.pool, row.ID)
+	if err := r.runner.execute(ctx, row); err != nil {
+		t.Fatalf("the owner-step once the slot holds the review App = %v", err)
+	}
+	if got := r.published(); len(got) != 1 {
+		t.Fatalf("the owner-step published %v, want one once the slot holds the review App", got)
+	}
+}
+
 // The end of an owner's step writes the owner's slot back to its own App once, and the next notice
 // to the owner waits for that write. At the reviewer's step of `implementer:owner reviewer`, once
 // the owner's implementer step ended, a notice queued after the slot_credential row that end queued
@@ -320,6 +370,7 @@ func TestAnOwnersStepOfItsOwnAppWaitsForTheSlotToHoldIt(t *testing.T) {
 func TestTheNextNoticeToTheOwnerWaitsForItsSlotWrittenBack(t *testing.T) {
 	t.Parallel()
 	t.Run("the notice after the write-back", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "reviewer")
 		r.started(t, record.PlaceStep, 1, true)
 		slot := r.slotCredentialRow(t)
@@ -343,6 +394,7 @@ func TestTheNextNoticeToTheOwnerWaitsForItsSlotWrittenBack(t *testing.T) {
 	})
 
 	t.Run("the owner's next step of another App", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 3}, "implementer:owner", "reviewer", "implementer:owner")
 		r.started(t, record.PlaceStep, 1, true)
 		r.started(t, record.PlaceStep, 3, false)
@@ -371,7 +423,7 @@ func (r *ownerHoldRig) stands(t *testing.T, at phase.Phase, place record.TaskPla
 		if err != nil {
 			return err
 		}
-		if err := r.records.MoveTask(ctx, tx, r.taskA(t, ctx, tx), place, record.TaskRunning); err != nil {
+		if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, "LEGION-1", 1, "a"), place, record.TaskRunning); err != nil {
 			return err
 		}
 		issue.Phase, issue.Hold = at, nil
@@ -434,12 +486,13 @@ func TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp(t *testing.
 	notice := record.Notice{Kind: record.OwnerStepNotice, Phase: phase.Retro, Reason: "LEGION-1 retro. Task: a.", OwnerStep: &retro}
 	asked := func(t *testing.T, r *ownerHoldRig, want []string, while string) {
 		t.Helper()
-		if got := slotCalls(r.rt, r.owner); strings.Join(got, ",") != strings.Join(want, ",") {
+		if got := slotCalls(r.rt, r.owner); !slices.Equal(got, want) {
 			t.Fatalf("%s the runtime was asked %q of the owner's slot, want %q", while, got, want)
 		}
 	}
 
 	t.Run("implementer:owner reviewer", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "implementer:owner", "reviewer")
 		r.started(t, record.PlaceStep, 1, true)
 		r.started(t, record.PlaceRetro, 0, false)
@@ -496,6 +549,7 @@ func TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp(t *testing.
 	// hold's retry puts the issue back in the retro, the retry tells the retro again (workflow's
 	// restart, an owner-step of the same run), which is told once the slot holds the implement App.
 	t.Run("implementer:owner reviewer, its retro held, then retried", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "implementer:owner", "reviewer")
 		r.started(t, record.PlaceStep, 1, true)
 		r.started(t, record.PlaceRetro, 0, false)
@@ -525,6 +579,7 @@ func TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp(t *testing.
 	// the retro's owner-step finishes undelivered and asks the runtime nothing, and once the hold's
 	// retry puts the issue back in the retro the retry's owner-step is told after one ask.
 	t.Run("acceptance:owner alone, its retro held, then retried", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "acceptance:owner")
 		r.started(t, record.PlaceStep, 1, true)
 		r.started(t, record.PlaceRetro, 0, false)
@@ -549,6 +604,7 @@ func TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp(t *testing.
 	})
 
 	t.Run("control: acceptance:owner alone", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "acceptance:owner")
 		r.started(t, record.PlaceStep, 1, true)
 		r.started(t, record.PlaceRetro, 0, false)
@@ -562,6 +618,7 @@ func TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp(t *testing.
 	})
 
 	t.Run("control: the retro of a fresh implementer", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "implementer", "reviewer")
 		r.writtenBack(t)
 		asked(t, r, []string{"WriteSlotCredential"}, "for a write-back of the owner's slot at its implementer's retro,")

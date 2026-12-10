@@ -139,13 +139,21 @@ func (r *retroOutboxRig) claimOf(issue record.Issue, role claim.Role, state supe
 func (r *retroOutboxRig) claimOfSession(issue record.Issue, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, session string) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
+	return r.claimOfToken(issue, token, role, state, by, session), token
+}
+
+// claimOfToken records the claim token of issue in role, in state by, in session, with a
+// connection the runtime holds.
+func (r *retroOutboxRig) claimOfToken(issue record.Issue, token claim.Token, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource,
+	session string) *supervise.Machine {
+	r.t.Helper()
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
 		Generation: 1, State: state, SuspendedBy: by, Session: session, SessionFile: sessionFileOf(session)}, "")
 	if err != nil {
-		r.t.Fatalf("record the %s %s of %s: %v", state, role, issue.Key, err)
+		r.t.Fatalf("record the %s %s %s of %s: %v", state, role, token, issue.Key, err)
 	}
 	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	return machine, token
+	return machine
 }
 
 // openRetroAfterClose records issue's current run as started, its retro step row as started a
@@ -1846,8 +1854,8 @@ func TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole(t *testi
 	_, owner := r.claimOfSession(closed, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased, retroArchitectSession)
 	r.seedRetroPlan(closed, owner, "implementer:owner reviewer")
 	run := r.openRetroAfterClose(closed, owner)
-	// The release's mark names the claim it suspended by its token, as its stops record them on the
-	// base (store.ReleaseSuspendedClaim).
+	// The release's mark names the claim it suspended by its token, as its stops record them
+	// (store.ReleaseSuspendedClaim).
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('legion', $1, $2, 18, 20, 22, 0, 'architect', $3, now())`, closed.Key, int64(closed.Generation), []string{string(owner)}); err != nil {
@@ -1859,21 +1867,11 @@ func TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole(t *testi
 	if err != nil || len(cancelled.Resumed) != 1 || cancelled.Resumed[0] != claim.RoleArchitect {
 		t.Fatalf("the cancel of %s's release = %+v, %v; want the owner's claim resumed in the architect's role", closed.Key, cancelled, err)
 	}
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, closed.Key)
-	if err != nil {
-		t.Fatalf("read the starts of %s: %v", closed.Key, err)
+	starts := entryStartRows(t, r.pool, closed.Key)
+	if len(starts) != 1 {
+		t.Fatalf("the cancel queued %d starts of %s, want the one resume", len(starts), closed.Key)
 	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the starts of %s: %v", closed.Key, err)
-	}
-	if len(payloads) != 1 {
-		t.Fatalf("the cancel queued %d starts of %s, want the one resume", len(payloads), closed.Key)
-	}
-	var start record.SuperviseRequest
-	if err := json.Unmarshal(payloads[0], &start); err != nil {
-		t.Fatalf("decode the cancel's resume %s: %v", payloads[0], err)
-	}
+	start := starts[0].request
 	started, err := start.ClaimOf("legion", closed.Key)
 	if err != nil {
 		t.Fatal(err)

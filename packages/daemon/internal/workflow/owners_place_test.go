@@ -17,6 +17,7 @@ func TestAnAcceptanceStartNamesTheAgentThatDoesIt(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fresh acceptance", true: "owner acceptance"}[owner], func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Accepting)
@@ -49,6 +50,7 @@ func TestASignOffEndsOnlyTheOwnersOwnAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fresh acceptance", true: "owner acceptance"}[owner], func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Accepting)
@@ -57,17 +59,13 @@ func TestASignOffEndsOnlyTheOwnersOwnAcceptance(t *testing.T) {
 				word = "acceptance:owner"
 			}
 			seedStepsAt(t, pool, root.Key, root.Generation, 3, nil, "implementer", "reviewer", word)
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.markRunStarted(ctx, tx, root)
-			})
+			markedRunStarted(t, pool, engine, root)
 			result := signsOff(t, pool, engine, root.Key)
 			if owner {
 				mustTake(t, "owner's own sign-off", result)
 				assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 			} else {
-				if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "SIGNOFF_NOT_THE_OWNERS" {
-					t.Fatalf("fresh acceptance sign-off = %+v", result)
-				}
+				refusedWith(t, result, "SIGNOFF_NOT_THE_OWNERS")
 				assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(3))
 			}
 		})
@@ -78,8 +76,6 @@ func TestACatchUpNamesOnlyTheChildrenWhoseAcceptanceIsTheOwners(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)
-	root.Phase = phase.Implementing
-	seedIssue(t, pool, root)
 	for key, word := range map[string]string{"LEGION-2": "acceptance", "LEGION-3": "acceptance:owner"} {
 		parent := root.Key
 		seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root.Key, Project: "LEGION", Title: "Child", Parent: &parent, Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "V"})
@@ -157,7 +153,7 @@ func TestAPhaseReminderIsArmedForTheClaimThatWorksThePlace(t *testing.T) {
 	owners := pods.IdleView{Issue: "LEGION-208", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Implementing}, Generation: 3}
 	bare := owners
 	coderSteps := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceRetro}, Phase: phase.Retro, Role: "coder"}}
-	ownerSteps := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Phase: phase.Implementing, Role: claim.RoleArchitect}}
+	ownersOpen := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Phase: phase.Implementing, Role: claim.RoleArchitect}}
 	for _, tc := range []struct {
 		name  string
 		view  pods.IdleView
@@ -168,7 +164,7 @@ func TestAPhaseReminderIsArmedForTheClaimThatWorksThePlace(t *testing.T) {
 		{"coder retro", retro, coderSteps, pods.IdleClaim{Token: coder, Role: "coder", ServingGeneration: 3}, true},
 		{"coder on another generation", retro, coderSteps, pods.IdleClaim{Token: coder, Role: "coder", ServingGeneration: 2}, false},
 		{"implementer at coder retro", retro, coderSteps, pods.IdleClaim{Token: implementer, Role: claim.RoleImplementer, ServingGeneration: 3}, false},
-		{"implementer at owner step", owners, ownerSteps, pods.IdleClaim{Token: implementer, Role: claim.RoleImplementer, ServingGeneration: 3}, false},
+		{"implementer at owner step", owners, ownersOpen, pods.IdleClaim{Token: implementer, Role: claim.RoleImplementer, ServingGeneration: 3}, false},
 		{"legacy implementer", bare, IdleOpenSteps(bare), pods.IdleClaim{Token: implementer, Role: claim.RoleImplementer, ServingGeneration: 3}, true},
 	} {
 		if got := idlePhaseOpen(tc.view, tc.open, tc.claim); got != tc.want {

@@ -109,18 +109,12 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		if err != nil || issue == nil {
 			return err
 		}
-		place := &ownerPlace{issue: *issue, treeGeneration: issue.TreeRun()}
-		at = place
-		if issue.Tree != issue.Key {
-			root, err := s.records.Issue(ctx, tx, issue.Tree)
-			if err != nil {
-				return err
-			}
-			if root == nil {
-				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, key)
-			}
-			place.treeGeneration = root.TreeRun()
+		root, err := s.treeRoot(ctx, tx, issue)
+		if err != nil {
+			return err
 		}
+		place := &ownerPlace{issue: *issue, treeGeneration: root.TreeRun()}
+		at = place
 		generation := issue.Generation
 		if named.Kind == record.PlaceRetro {
 			if place.retro, err = s.records.OpenRetroOfIssue(ctx, tx, key); err != nil {
@@ -159,25 +153,24 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		reported := place.retro != nil && place.retro.EndedAt != nil
 		place.valid = run.Ref.Generation() == generation && (run.Mark == record.RunOpen || reported) &&
 			run.Role == claim.RoleArchitect && run.Claim == owner
+		// completeStep refuses a place that is not valid, and answers an owner's retro (retroReport)
+		// from the retro and its run alone, so neither reads the plan or the pull request.
+		if !place.valid {
+			return nil
+		}
+		if named.Kind == record.PlaceRetro && place.retro != nil {
+			place.valid = place.retro.Agent == owner
+			return nil
+		}
 		stored, err := s.records.Plan(ctx, tx, key, generation)
 		if err != nil {
 			return err
 		}
-		if named.Kind == record.PlaceRetro && place.retro != nil {
-			place.task = record.PlanTask{ID: run.Ref.Task(), Task: task}
-			if stored != nil {
-				place.steps = stored.Steps[task]
-			}
-			place.valid = place.valid && place.retro.Agent == owner
-		} else if stored == nil {
+		if stored == nil {
 			place.legacy = true
 			place.steps = record.TodaysSteps
 			place.task = record.PlanTask{ID: run.Ref.Task(), Task: task}
-			position := named.Position
-			if named.Kind == record.PlaceRetro {
-				position = 0
-			}
-			_, own := record.OwnerStepRuns(*issue, task, false, "", position, record.TaskPlace{}, nil)
+			_, own := record.OwnerStepRuns(*issue, task, false, "", named.Position, record.TaskPlace{}, nil)
 			place.valid = place.valid && task == plan.DefaultTask && own && record.InWorkflow(*issue)
 		} else {
 			var found bool
@@ -190,11 +183,7 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 			merging, merges := stored.MergingTask()
 			scoped := *issue
 			scoped.Phase, scoped.Hold = record.StandingOfTask(*issue, place.task, record.Line(place.steps, merges && task == merging))
-			position := named.Position
-			if named.Kind == record.PlaceRetro {
-				position = 0
-			}
-			_, own := record.OwnerStepRuns(scoped, task, true, place.task.State, position, place.task.Place, place.steps)
+			_, own := record.OwnerStepRuns(scoped, task, true, place.task.State, named.Position, place.task.Place, place.steps)
 			place.valid = place.valid && run.Ref.Task() == place.task.ID && record.InWorkflow(*issue) && own
 		}
 		place.role = claim.Role(run.Kept.Role)
@@ -202,7 +191,10 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 			place.role = record.ReportRole(place.steps, named)
 		}
 		place.phase, _ = run.Phase()
-		place.pr, err = s.records.PullRequestRowOfRun(ctx, tx, run.Ref)
+		// Only the implementer's report at implementing reads the pull request (completeStep).
+		if place.role == claim.RoleImplementer && place.phase == phase.Implementing {
+			place.pr, err = s.records.PullRequestRowOfRun(ctx, tx, run.Ref)
+		}
 		return err
 	})
 	return at, err
@@ -298,8 +290,10 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	completion := req.completion()
-	if at.retro != nil && at.retro.Agent == owner {
-		s.retroReport(w, r, grant, at.issue, at.retro, at.retro.Generation, at.run.Ref, completion, AnswerEmptyObject, CompleteStepResponse{})
+	if at.retro != nil {
+		if s.retroReport(w, r, grant, at.issue, at.retro, at.retro.Generation, at.run.Ref, completion) {
+			s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, CompleteStepResponse{})
+		}
 		return
 	}
 	if refusal := stepReportRefusal(at.role, *req.Step == 0, true, taskOfNoImplementation(req.Task, at.steps), req.Verdict, req.Commit, req.Issue); refusal != nil {
@@ -343,14 +337,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Verdict == "pass" {
 			fact := intake.SignOff{Issue: req.Issue, Task: task, By: owner, Generation: at.issue.Generation, Entry: entry, Commit: req.Commit, Summary: req.Summary}
-			var judge acceptJudge
-			if s.acceptance != nil {
-				judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
-					return s.acceptance.SignOffRefusal(ctx, tx, fact)
-				}
-			}
-			s.acceptStatus(w, r, acceptAct{act: "complete_step", issue: req.Issue, status: "retro", judge: judge, written: s.signOffWritten,
-				route: "steps/complete", fact: fact, response: CompleteStepResponse{}})
+			s.acceptSignOff(w, r, "complete_step", "steps/complete", fact, CompleteStepResponse{})
 			return
 		}
 		target := 0
@@ -371,7 +358,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	unread := false
 	if at.role == claim.RoleImplementer && at.phase == phase.Implementing {
 		var goesOn bool
-		opened, goesOn, unread = s.implementationPullRequestRead(w, r, &at.issue, at.task.BranchOf(req.Issue), at.pr, req.Commit, id)
+		opened, _, goesOn, unread = s.implementationPullRequestRead(w, r, &at.issue, at.task.BranchOf(req.Issue), at.pr, req.Commit, id)
 		if !goesOn {
 			return
 		}

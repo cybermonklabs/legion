@@ -40,8 +40,9 @@ func stepStartsAt(t *testing.T, pool *pgxpool.Pool, key, kind string, place int)
 // owns the issue (here the root's own), as one notice owner-step that carries the step's task, from
 // each path that starts a step: a transition (the gate's opening into `implementer:owner`), a task
 // started again after its stop, the retro of a parent held for its child, and the move into the
-// owner's planned and source-default acceptance. Each writes the run's one start record under the
-// owner's claim and its entry on the stored run, and starts no claim for that owner's work. A
+// owner's planned and source-default acceptance. None starts a claim for that owner's work, and
+// the transition writes the run's one start record under the owner's claim and its entry on the
+// stored run. A
 // PR-present parent's return starts the merger beside its owner's retro; it starts
 // no worker for that retro. A parent's return from awaiting_children to the owner's implementation
 // tells the whole task the wait held, unchanged.
@@ -59,6 +60,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 	t.Parallel()
 	owner := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 	t.Run("a transition", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -77,6 +79,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 		}
 	})
 	t.Run("a task started again after its stop", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -93,14 +96,13 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 		assertNoClaimStarts(t, pool, root.Key)
 	})
 	t.Run("the retro of a parent held for its child", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Testing)
 		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "tester")
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.markRunStarted(ctx, tx, root)
-		})
+		markedRunStarted(t, pool, engine, root)
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: "tester-claim", HandoffCommit: stepHead, Verdict: "pass", StepTask: "a", StepPlace: 1})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
@@ -117,6 +119,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 		}
 	})
 	t.Run("the owner's planned acceptance", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
@@ -131,6 +134,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 		assertNoClaimStarts(t, pool, root.Key)
 	})
 	t.Run("the source-default acceptance", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Reviewing)
 		seedAt(t, pool, root, phase.Reviewing)
@@ -144,6 +148,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 		assertNoClaimStarts(t, pool, root.Key)
 	})
 	t.Run("a parent returns from its children to an owner implementation", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		parent := cwSeedWaitingOn(t, pool, cwParent, phase.Implementing, func() { seedStepsAt(t, pool, cwParent, 1, 1, nil, "implementer:owner", "reviewer") })
@@ -165,6 +170,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 	})
 	for _, published := range []bool{false, true} {
 		t.Run(fmt.Sprint("retry after publication: ", published), func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
@@ -191,16 +197,7 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 // LatestRun rather than reconstructing an identity from a phase row.
 func ownerReportAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, by claim.Token, role claim.Role, position int, handoff string) intake.HandoffComplete {
 	t.Helper()
-	var run record.Run
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = engine.store.LatestRun(ctx, tx, key, record.ReportedPlace(position).StepPlace("a"))
-		if err == nil && !found {
-			return fmt.Errorf("the real step run is absent")
-		}
-		return err
-	})
+	run := featureRun(t, pool, engine, key, "a", position)
 	return intake.HandoffComplete{Issue: key, Task: "a", Role: role, Claim: by, Generation: run.Ref.Generation(), Entry: run.Entry.Entry, OwnerRun: run.Ref,
 		Summary: "implemented", Commit: stepHead, HandoffRecord: handoff, HandoffVersion: 1}
 }
@@ -219,12 +216,13 @@ func TestTheEngineTakesTheOwnersReportOnlyForTheStepThatRuns(t *testing.T) {
 	t.Parallel()
 	for _, wrongOwner := range []bool{false, true} {
 		t.Run(fmt.Sprint("wrong owner: ", wrongOwner), func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:owner", "tester:owner")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+			owner := subArchitect(t, root.Key)
 			report := ownerReportAt(t, pool, engine, root.Key, owner, claim.RoleImplementer, 1, "implement-LEGION-208")
 			code := "OWNER_STEP_NOT_RUNNING"
 			if wrongOwner {
@@ -248,4 +246,12 @@ func TestTheEngineTakesTheOwnersReportOnlyForTheStepThatRuns(t *testing.T) {
 			}
 		})
 	}
+}
+
+// markedRunStarted marks root's current run started, in a fact's transaction (markRunStarted).
+func markedRunStarted(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
+	t.Helper()
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.markRunStarted(ctx, tx, root)
+	})
 }

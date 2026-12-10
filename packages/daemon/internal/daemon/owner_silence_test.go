@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,10 +30,7 @@ func beginOwnersStep(t *testing.T, pool *store.Pool, records record.Store, key s
 			return err
 		}
 		if stored == nil {
-			steps := []record.PlanStep{
-				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: planwords.TypeImplementation, AgentKey: "owner"},
-				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: planwords.TypeTesting},
-			}
+			steps := plannedSteps(record.Issue{Key: key, Generation: 1}, []string{"implementer:owner", "tester"})
 			if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
 				Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: started},
 				[]record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}},
@@ -119,8 +115,8 @@ func TestTheSweepMintsAnOwnersSilenceOverAnOpenRunPastTheBound(t *testing.T) {
 	wantOwner := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, workflow.OwnerSilentSince(owner.Step.At, runs["LEGION-1"]), runs["LEGION-1"]),
 		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: bound}}
 	tester := claims[4]
-	// The tester's silence names the claim the sweep read it off, as every worker's silence does on
-	// the base (intake.WorkerSilent.Claim); the owner's names none, since ownerSilent reads no claim.
+	// The tester's silence names the claim the sweep read it off (intake.WorkerSilent.Claim); the
+	// owner's names none, since ownerSilent reads no claim.
 	wantTester := sweptFact{ID: workerSilentEventID(tester.Token, tester.Generation, tester.Step.At),
 		Fact: intake.WorkerSilent{Issue: "LEGION-5", Role: claim.RoleTester, Claim: tester.Token, Generation: tester.ServingRun(), LastStep: tester.Step.At, Bound: bound}}
 	if len(minted) != 2 || minted[0] != wantTester || minted[1] != wantOwner {

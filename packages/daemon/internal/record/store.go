@@ -208,10 +208,10 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
-// IssueStanding is Store.IssueStanding: one read of the issue's key, project, phase, status and
+// IssuePhaseAndHold is Store.IssuePhaseAndHold: one read of the issue's key, project, phase, status and
 // hold, by its key, as the record with no other field set. The hold is held_from alone, the column
 // whose null is no hold (scanIssue), so the hold it answers carries no reason.
-func (s *Postgres) IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
+func (s *Postgres) IssuePhaseAndHold(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var heldFrom *string
@@ -2651,6 +2651,23 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	noteIssueWrite(ctx, issue)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
+	}
+	return s.nameRunsPullRequest(ctx, tx, issue, pr.Branch)
+}
+
+// nameRunsPullRequest names the branch's own pull request on open runs of the issue's current
+// generation that name none yet. An ended run keeps the pull request it worked on, and a run that
+// already names one never takes a later pull request opened on the same branch.
+func (s *Postgres) nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch string) error {
+	pr, err := s.PullRequestRowOnBranch(ctx, tx, issue, branch)
+	if err != nil || pr == nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update step_starts set pr_repo = $3, pr_number = $4
+		where issue = $1 and branch = $2 and run = 'open' and pr_number is null
+		and generation = (select generation from issues where key = $1)`, issue, branch, pr.Repo, pr.Number)
+	if err != nil {
+		return fmt.Errorf("name the pull request of %s's open runs on %s: %w", issue, branch, err)
 	}
 	return nil
 }
@@ -5522,9 +5539,7 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 // finishes it undelivered when it runs (the daemon's ownerStepRuns).
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+ownerStepRowOf+`)`,
 		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}

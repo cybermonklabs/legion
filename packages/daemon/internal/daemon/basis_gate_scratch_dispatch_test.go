@@ -50,7 +50,7 @@ const basisOpenedLine = "Design gate opened on an ancestor's approval."
 // basisSignOffHead is the commit an owner's sign-off that this file expects taken names as the one
 // it read: the issue it signs off was moved into accepting with no step before the acceptance
 // reporting a commit, so a claim on the plugin contract that sends `commit` names one, or is
-// refused OWNER_COMMIT_REQUIRED (workflow's ownersReviewedCommit). A sign-off this file expects
+// refused OWNER_COMMIT_REQUIRED (workflow's reviewedCommit). A sign-off this file expects
 // refused names none, so its refusal is the route's own.
 const basisSignOffHead = "ba515000000000000000000000000000000000a1"
 

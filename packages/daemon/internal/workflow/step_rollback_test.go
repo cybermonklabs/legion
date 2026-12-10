@@ -231,7 +231,8 @@ const stepRunsMigration = 20261207052831
 // holds the two to one text). The way back of the step runs runs first, as a rollback runs the
 // ways back newest first (docs/rollbacks/20261207052831_step_runs.md): it folds step_starts back
 // to one row for each place, the latest run of each, in the shape the roll forward reads, and
-// deletes its version row.
+// deletes its version row, and drops the owner's steps' (20261208192307) columns and deletes that
+// migration's version row too.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for _, version := range []int{stepRunsMigration, migrations.StepRecordsRollForward} {
@@ -244,8 +245,9 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the two migrations the ways back re-armed, the roll forward and the step
-// runs, in that order, and those alone, and the boot that follows it (rebooted).
+// Migrate, which applies the three migrations the ways back re-armed, the roll forward, the step
+// runs and the owner's steps, in that order, and those alone, and the boot that follows it
+// (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := store.Open(t.Context(), pool.Config().ConnString())
@@ -253,8 +255,8 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 2 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the two the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 3 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the three the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
 }

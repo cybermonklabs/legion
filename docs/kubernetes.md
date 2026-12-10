@@ -15,8 +15,6 @@ Historical guide headings preserve existing anchors and link to moved procedures
 Other inline rollback prose and general guide references remain in the guide.
 [`docs/rollbacks/README.md`](rollbacks/README.md) says where a new migration entry or `Rolling back …` section goes.
 
-The launcher's credential-check protocol and its rollback are in [Credential-check rollback](rollbacks/sections/rolling-back-the-release-whose-launcher-answers-a-credential-check.md).
-
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox.
 The TypeScript daemon no longer runs on Kubernetes:
 it refuses `runtime: kubernetes` at config load and names the Go daemon (LEGION-286), and its sources were deleted on 2026-10-03.

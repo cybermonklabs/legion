@@ -16,6 +16,7 @@ import {
   LegionP0BoundNumber,
   LegionPlanRegisterRequest,
   type LegionState,
+  legionReviewedCommit,
 } from "@legion/contracts/legion-api";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -159,7 +160,18 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   sign_off: ["issue", "task", "commit"],
-  complete_step: ["issue", "step", "task", "run", "summary", "verdict", "commit", "return_to", "plan_rating", "plan_reason"],
+  complete_step: [
+    "issue",
+    "step",
+    "task",
+    "run",
+    "summary",
+    "verdict",
+    "commit",
+    "return_to",
+    "plan_rating",
+    "plan_reason",
+  ],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
@@ -944,9 +956,7 @@ export function createLegionTool(deps: {
   /** Told of each `ready_for_update` that succeeded: the session has answered the daemon's
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
-  /** Captures raw evidence before the first daemon request. The returned resolver
-   * uses the daemon's authoritative completion phase. Owner step 0 and checks
-   * read no handoff or workspace. */
+  /** The pane's `HandoffReporter` (`paneHandoffReport`). */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
@@ -1622,22 +1632,34 @@ export function createLegionTool(deps: {
             return jsonSuccess({});
           }
           case "complete_step":
-            return jsonSuccess(await completeOwnerStep(client, active, handoffReport, parameters,
-              context.sessionManager.getBranch?.() ?? context.sessionManager.getEntries(), restart));
+            return jsonSuccess(
+              await completeOwnerStep(
+                client,
+                active,
+                handoffReport,
+                parameters,
+                context.sessionManager.getBranch?.() ?? context.sessionManager.getEntries(),
+                restart
+              )
+            );
           case "sign_off": {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
             // step, in merging, or in retro on a run that started before this release, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
             const commit = parameters.commit;
-            if (commit !== undefined && (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit))) {
+            if (commit !== undefined && !legionReviewedCommit.safeParse(commit).success) {
               throw new Error("sign_off's commit is the full lower-case SHA you read");
             }
             await retryWhileDaemonRestarts(
               "sign_off",
               async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task,
-                  ...(typeof commit === "string" ? { commit } : {}) }),
+                client.signOff({
+                  grantId: await mintClaimGrant(client, active),
+                  issue,
+                  ...task,
+                  ...(typeof commit === "string" ? { commit } : {}),
+                }),
               restart
             );
             return jsonSuccess({});

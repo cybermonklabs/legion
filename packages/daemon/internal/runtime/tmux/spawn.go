@@ -665,21 +665,17 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, err
 		}
 		r.launchMu.Lock()
-		if credential.root != "" && spec.Role != claim.RoleController {
-			role, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
-			if err != nil {
-				r.launchMu.Unlock()
-				return runtime.Locator{}, err
-			}
-			if role != credential.role {
-				r.launchMu.Unlock()
-				if err := ctx.Err(); err != nil {
-					return runtime.Locator{}, err
-				}
-				continue
-			}
+		current, err := r.mintedForSlotRole(ctx, spec, credential)
+		if err == nil && current {
+			break
 		}
-		break
+		r.launchMu.Unlock()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return runtime.Locator{}, err
+		}
 	}
 	defer r.launchMu.Unlock()
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
@@ -792,6 +788,20 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
 	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, role: role, noOwner: noOwner}, nil
+}
+
+// mintedForSlotRole is whether credential, which mintGitHubCredential minted for spec before the
+// launch lock, is still of the App role spec's slot works as (runtime.SlotRole), its caller
+// holding that lock. An owner whose step started or ended during the mint works as another role
+// now, and the launch mints again rather than write over a credential a step was already told its
+// slot holds. A runtime that mints nothing, and the controller, whose App no step decides, keep
+// what was minted.
+func (r *Runtime) mintedForSlotRole(ctx context.Context, spec runtime.SpawnSpec, credential launchGitHubCredential) (bool, error) {
+	if credential.root == "" || spec.Role == claim.RoleController {
+		return true, nil
+	}
+	role, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+	return err == nil && role == credential.role, err
 }
 
 // writeGitHubCredential writes credential, which mintGitHubCredential minted for spec, into the

@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -124,15 +125,10 @@ func OwnerActOfRun(issue Issue, owner claim.Token, run Run, stored *StoredPlan, 
 			role, typ = claim.Role(step.Role), step.Type
 		}
 	}
-	if stored != nil && !plan.IsLegionName(string(role)) {
-		for _, defined := range stored.Roles {
-			if defined.Role == string(role) {
-				role = claim.RoleArchitect
-				if typ == plan.TypeImplementation {
-					role = claim.RoleImplementer
-				}
-				break
-			}
+	if stored != nil && !plan.IsLegionName(string(role)) && slices.ContainsFunc(stored.Roles, func(d PlanRole) bool { return d.Role == string(role) }) {
+		role = claim.RoleArchitect
+		if typ == plan.TypeImplementation {
+			role = claim.RoleImplementer
 		}
 	}
 	if role == "" {

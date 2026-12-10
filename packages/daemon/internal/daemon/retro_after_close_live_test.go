@@ -88,7 +88,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1804,15 +1803,7 @@ func (r *retroLive) heldChild(parent string) string {
 // rows through the store's plan writer (record.Store.PutPlan).
 func (r *retroLive) ownersPlan(root, key, words string) {
 	r.t.Helper()
-	named, err := planwords.ParseSteps(words)
-	if err != nil {
-		r.fail("parse the steps %q: %v", words, err)
-	}
-	roles := planwords.BuiltinRoles()
-	steps := make([]record.PlanStep, len(named))
-	for i, step := range named {
-		steps[i] = record.PlanStep{Issue: key, Generation: 0, Task: "a", Position: i + 1, Role: step.Role, Type: roles[step.Role].Type, AgentKey: step.Key}
-	}
+	steps := plannedSteps(record.Issue{Key: key, Generation: 0}, strings.Fields(words))
 	version := record.PlanVersion{Issue: key, Generation: 0, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: r.token(root, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	task := record.PlanTask{Issue: key, Generation: 0, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}

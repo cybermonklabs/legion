@@ -108,7 +108,7 @@ func TestAnOwnerStepTheListenerMayHaveStoredIsRetriedUnderItsKey(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
 	r := newOwnersStepRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour)})
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownersStepOf(1, 0), base))
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownersStepOf(), base))
 	mayBeStored := []string{"503-maybe-stored-in-process", "503-stored-copy-unreadable", "503-stored-copy-unreadable-maybe-stored",
 		"503-bus-unanswered", "504-delivery-failed"}
 	listener := &replayListener{}

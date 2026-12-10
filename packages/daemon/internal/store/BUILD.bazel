@@ -96,6 +96,7 @@ go_test(
         "design_news_told_test.go",
         "dsn_spill_test.go",
         "every_claim_walk_test.go",
+        "export_test.go",
         "fleet_alerts_test.go",
         "followed_topic_way_back_test.go",
         "idle_kept_told_test.go",

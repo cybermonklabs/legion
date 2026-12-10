@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -11,21 +10,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 func TestAWalkWithNoPlanRowsAndNoPullRequestRecordEndsAtItsRetro(t *testing.T) {
 	t.Parallel()
 	for _, present := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a merged record appears after the final pass", true: "record present at the final pass"}[present], func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Accepting)
 			seedAt(t, pool, root, phase.Accepting)
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.markRunStarted(ctx, tx, root)
-			})
+			markedRunStarted(t, pool, engine, root)
 			if !present {
-				removeFeaturePR(t, pool, root.Key)
+				dropPullRequest(t, pool, root.Key)
 			}
 			if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
 				t.Fatalf("sign-off = %+v", result)
@@ -78,6 +77,7 @@ func TestAStepOfTheTypeReviewWithNoPullRequestEndsByItsVerdict(t *testing.T) {
 	t.Parallel()
 	for _, verdict := range []string{"pass", "fail"} {
 		t.Run(verdict, func(t *testing.T) {
+			t.Parallel()
 			pool, engine, root := featureNoPRTask(t, "planner", "reviewer")
 			mustTake(t, "planner report", featureReport(t, pool, engine, "planned", root.Key, "a", claim.RolePlanner, 1, "", stepHead))
 			mustTake(t, "reviewer verdict", featureReport(t, pool, engine, "The plan names no rollback.", root.Key, "a", claim.RoleReviewer, 2, verdict, stepHead))
@@ -104,13 +104,14 @@ func TestAStepOfTheTypeReviewWithNoPullRequestEndsByItsVerdict(t *testing.T) {
 		})
 	}
 	t.Run("explicit return to planner preserves the reviewed head", func(t *testing.T) {
+		t.Parallel()
 		pool, engine, root := featureNoPRTask(t, "planner", "reviewer")
 		mustTake(t, "planner X", featureReport(t, pool, engine, "planned", root.Key, "a", claim.RolePlanner, 1, "", stepHead))
 		run := featureRun(t, pool, engine, root.Key, "a", 2)
 		mustTake(t, "reviewer return", applyFacts(t, pool, engine)("return", intake.HandoffComplete{Issue: root.Key, Task: "a", Generation: run.Ref.Generation(), Role: claim.RoleReviewer, Claim: run.Claim, Entry: run.Entry.Entry, Verdict: "fail", Commit: stepHead, Summary: "The rollback is missing.", ReturnTo: 1, HandoffRecord: "review-1", HandoffVersion: 1}))
-		assertWalksAt(t, pool, engine, root.Key, phase.Planning, record.ReportedPlace(1))
-		mustTake(t, "planner Y", featureReport(t, pool, engine, "planned-again", root.Key, "a", claim.RolePlanner, 1, "", "6666666666666666666666666666666666666666"))
-		if next := lastStartOf(t, pool, root.Key, claim.RoleReviewer); !strings.Contains(next.Task, "Last reviewed commit: "+stepHead+".") {
+		assertWalksAt(t, pool, engine, root.Key, phase.Planning, stepPlace(1))
+		mustTake(t, "planner Y", featureReport(t, pool, engine, "planned-again", root.Key, "a", claim.RolePlanner, 1, "", commitY))
+		if next := lastStartOf(t, pool, root.Key, claim.RoleReviewer); !strings.Contains(next.Task, reviewround.CommitLabel+": "+stepHead+".") {
 			t.Fatalf("next review forgot actual head: %+v", next)
 		}
 	})

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
 	"reflect"
 	"slices"
@@ -39,16 +38,6 @@ func sentOf(t *testing.T, messages []record.MergeForwardMessage) []sent {
 	return out
 }
 
-// sortedSent is sent by claim and then by step: what each claim gets, whatever order the rows of
-// two claims were written in.
-func sortedSent(messages []sent) []sent {
-	sorted := slices.Clone(messages)
-	slices.SortFunc(sorted, func(a, b sent) int {
-		return cmp.Or(cmp.Compare(a.claim, b.claim), cmp.Compare(a.step, b.step))
-	})
-	return sorted
-}
-
 // standingSteps is the role of each step of words.
 func standingSteps(words []string) []claim.Role {
 	roles := make([]claim.Role, len(words))
@@ -57,16 +46,6 @@ func standingSteps(words []string) []claim.Role {
 		roles[i] = claim.Role(role)
 	}
 	return roles
-}
-
-// agentToken is the claim token of agent on LEGION-208.
-func agentToken(t *testing.T, agent claim.Agent) claim.Token {
-	t.Helper()
-	token, err := claim.AgentToken("legion", "LEGION-208", agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return token
 }
 
 // standsWithNoAsk is LEGION-208, a tree root, standing in at at step place of the plan whose steps
@@ -79,24 +58,36 @@ func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 // (reviewedAtTheConflict). A step a fact starts later runs on the agent the plan names it.
 func standsWithNoAsk(t *testing.T, at phase.Phase, place int, words []string, agents []claim.Token) *pgxpool.Pool {
 	t.Helper()
+	pool := rootStandingAt(t, at, place, words, agents, func(pool *pgxpool.Pool) {
+		seedNamedStepsPlan(t, pool, "LEGION-208", 4, words...)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 4, "a"), stepPlace(place), record.TaskRunning)
+		})
+		standAsRows(t, pool, "LEGION-208")
+	})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: conflictHead, Failing: []string{}})
+	return pool
+}
+
+// rootStandingAt is LEGION-208, a tree root at generation 4 with its slot, standing in at at step place
+// of the plan plan writes, whose steps are words, with each step's phases row naming the claim
+// agents gives its place, and each step up to place run under that claim: the runs before place
+// ended and the run at place open (seedRun).
+func rootStandingAt(t *testing.T, at phase.Phase, place int, words []string, agents []claim.Token, plan func(*pgxpool.Pool)) *pgxpool.Pool {
+	t.Helper()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 4, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
-	seedNamedStepsPlan(t, pool, "LEGION-208", 4, words...)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 4, "a"), stepPlace(place), record.TaskRunning)
-	})
-	standAsRows(t, pool, "LEGION-208")
+	plan(pool)
 	for i, role := range standingSteps(words) {
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: agents[i], StepTask: "a", StepPlace: i + 1, Entry: 1})
 		if i+1 <= place {
 			seedRun(t, pool, "LEGION-208", 4, "a", i+1, agents[i], i+1 == place)
 		}
 	}
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: conflictHead, Failing: []string{}})
 	return pool
 }
 
@@ -201,28 +192,18 @@ func mergeForwardDelivered(t *testing.T, pool *pgxpool.Pool, key string, kept re
 // standsAtStep is LEGION-208, a tree root, standing in at at step place of the plan whose steps
 // are words (seedStepsAt), with each step's phases row naming the claim agents gives its place
 // (agents[0] for step 1, and so on), and its pull request #42 at head-42, whose merge forward was
-// asked in at of pusher (record.MergeForward.Agent) and has not landed: the record of an ask the
-// release before wrote, which its test reshapes as that release left it, or the values a function
-// under test reads. A step's agent is the claim its run was started under, so each step up to place
-// has a run under the claim agents gives it: the runs before place ended, the run at place open
-// (seedRun).
-func standsAtStep(t *testing.T, at phase.Phase, place int, words []string, agents []claim.Token, pusher claim.Token) *pgxpool.Pool {
+// asked in at and has not landed: the record of an ask the release before wrote, which its test
+// reshapes as that release left it, or the values a function under test reads. A step's agent is
+// the claim its run was started under, so each step up to place has a run under the claim agents
+// gives it: the runs before place ended, the run at place open (seedRun).
+func standsAtStep(t *testing.T, at phase.Phase, place int, words []string, agents []claim.Token) *pgxpool.Pool {
 	t.Helper()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 4, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
-	seedStepsAt(t, pool, "LEGION-208", 4, place, nil, words...)
-	steps := standingSteps(words)
-	for i, role := range steps {
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: agents[i], StepTask: "a", StepPlace: i + 1, Entry: 1})
-		if i+1 <= place {
-			seedRun(t, pool, "LEGION-208", 4, "a", i+1, agents[i], i+1 == place)
-		}
-	}
+	pool := rootStandingAt(t, at, place, words, agents, func(pool *pgxpool.Pool) {
+		seedStepsAt(t, pool, "LEGION-208", 4, place, nil, words...)
+	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head-42", Failing: []string{},
-		MergeForward: &record.MergeForward{Head: "head-42", Base: "main", Phase: at, Agent: pusher, Role: steps[0], Why: record.ConflictCheckNotGreen, AskedAt: stepClock}})
+		MergeForward: &record.MergeForward{Head: "head-42", Base: "main", Phase: at, Role: standingSteps(words)[0], Why: record.ConflictCheckNotGreen, AskedAt: stepClock}})
 	return pool
 }
 
@@ -261,12 +242,12 @@ func assertOwnerStepsAtLanding(t *testing.T, pool *pgxpool.Pool, key, landed str
 // owner-step.
 func TestOneClaimGetsTheReviewOfAMergeThatLandedPastReviewAndItCoversTheLanded(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer))
 	acceptance := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleAcceptance))
 	// keyed is the one agent of the key x, named for its first step's role (record.NameAgents).
-	keyed := agentToken(t, "reviewer")
+	keyed := agentClaim(t, "LEGION-208", "reviewer")
 	for _, tc := range []struct {
 		name      string
 		words     []string
@@ -291,6 +272,7 @@ func TestOneClaimGetsTheReviewOfAMergeThatLandedPastReviewAndItCoversTheLanded(t
 			want:   []sent{{step: record.MergeForwardLanded, role: claim.RoleAcceptance, claim: acceptance}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := standsWithNoAsk(t, phase.Reviewing, 2, tc.words, tc.agents)
 			engine := returnEngine()
 			reviewedAtTheConflict(t, pool, engine, "LEGION-208", 2)
@@ -301,7 +283,7 @@ func TestOneClaimGetsTheReviewOfAMergeThatLandedPastReviewAndItCoversTheLanded(t
 			if tc.runAt > 0 {
 				want[0].claim = stepRunOf(t, pool, "LEGION-208", tc.runAt).Claim
 			}
-			if got := sentOf(t, mergeForwardMessages(t, pool)[before:]); !reflect.DeepEqual(sortedSent(got), sortedSent(want)) {
+			if got := sentOf(t, mergeForwardMessages(t, pool)[before:]); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the landing sent %+v, want %+v", got, want)
 			}
 			assertOwnerStepsAtLanding(t, pool, "LEGION-208", forwardHead, tc.ownerStep)
@@ -329,8 +311,8 @@ func TestALandingOfAnAskTheReleaseBeforeRecordedSendsNoLandedToTheAgentThatPushe
 	implementer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer))
 	// Each key's agent is named for its first step's role (record.NameAgents).
-	pushedAndAccepts := agentToken(t, "implementer")
-	accepts := agentToken(t, "acceptance")
+	pushedAndAccepts := agentClaim(t, "LEGION-208", "implementer")
+	accepts := agentClaim(t, "LEGION-208", "acceptance")
 	for _, tc := range []struct {
 		name   string
 		words  []string
@@ -347,7 +329,8 @@ func TestALandingOfAnAskTheReleaseBeforeRecordedSendsNoLandedToTheAgentThatPushe
 			want:   []sent{{step: record.MergeForwardLanded, role: claim.RoleAcceptance, claim: accepts}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := standsAtStep(t, phase.Accepting, 3, tc.words, tc.agents, "")
+			t.Parallel()
+			pool := standsAtStep(t, phase.Accepting, 3, tc.words, tc.agents)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				_, err := tx.Exec(t.Context(), "update pull_requests set merge_forward = merge_forward - 'agent' - 'role' where issue = 'LEGION-208'")
 				return err
@@ -375,7 +358,7 @@ func TestALandingOfAnAskTheReleaseBeforeRecordedSendsNoLandedToTheAgentThatPushe
 // the owner held.
 func TestTheAgentAskedToMergeThatWorksTheStepGetsTheAskAndItCoversTheHold(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
 	tester := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester))
 	for _, tc := range []struct {
@@ -391,6 +374,7 @@ func TestTheAgentAskedToMergeThatWorksTheStepGetsTheAskAndItCoversTheHold(t *tes
 				{step: record.MergeForwardHold, role: claim.RoleAcceptance, claim: owner}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := standsWithNoAsk(t, phase.Accepting, 2, tc.words, tc.agents)
 			conflictsAtTheStep(t, pool, returnEngine(), "LEGION-208")
 			if got := sentOf(t, mergeForwardMessages(t, pool)); !reflect.DeepEqual(got, tc.want) {
@@ -407,7 +391,7 @@ func TestTheAgentAskedToMergeThatWorksTheStepGetsTheAskAndItCoversTheHold(t *tes
 // is sent whole beside the ask.
 func TestACoveringMessageStandsInForTheOneItCoversInEitherOrder(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	tester := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester))
 	hold := func(to claim.Token) mergeForwardSend {
 		return mergeForwardSend{step: record.MergeForwardHold, to: roleRecipient{issue: "LEGION-208", role: claim.RoleTester, row: "LEGION-208", worker: to}}
@@ -426,13 +410,14 @@ func TestACoveringMessageStandsInForTheOneItCoversInEitherOrder(t *testing.T) {
 				{step: record.MergeForwardAsk, role: claim.RoleImplementer, claim: owner}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			template := record.MergeForwardMessage{Head: "head-42", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen, Checks: []string{"ci"}}
 			var got []record.MergeForwardMessage
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				got, err = engine.addressMergeForward(ctx, tx, "LEGION", template, tc.sends, nil, nil)
+				got, err = engine.addressMergeForward(ctx, tx, "LEGION", template, tc.sends, nil)
 				return err
 			})
 			if !reflect.DeepEqual(sentOf(t, got), tc.want) {
@@ -460,7 +445,7 @@ func TestACoveringMessageStandsInForTheOneItCoversInEitherOrder(t *testing.T) {
 // sent again either.
 func TestTheAskAgainOfTheOwnerCoversTheHoldWhereTheOwnerWorksTheStep(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer))
 	tester := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester))
 	for _, tc := range []struct {
@@ -484,6 +469,7 @@ func TestTheAskAgainOfTheOwnerCoversTheHoldWhereTheOwnerWorksTheStep(t *testing.
 			want: []sent{{step: record.MergeForwardAsk, role: claim.RoleImplementer, claim: owner}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := standsWithNoAsk(t, tc.at, 2, tc.words, tc.agents)
 			engine := returnEngine()
 			tc.asked(t, pool, engine)
@@ -521,10 +507,10 @@ func TestTheAskAgainOfTheOwnerCoversTheHoldWhereTheOwnerWorksTheStep(t *testing.
 // (standsAtStep), which the fence reads from the issue's open runs.
 func TestARefusedCompletionWaitsForTheLandingOnlyWhereItsClaimWasSentTheHold(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer))
-	keyed := agentToken(t, "implementer")
+	keyed := agentClaim(t, "LEGION-208", "implementer")
 	for _, tc := range []struct {
 		name   string
 		words  []string
@@ -542,12 +528,12 @@ func TestARefusedCompletionWaitsForTheLandingOnlyWhereItsClaimWasSentTheHold(t *
 			agents: []claim.Token{keyed, keyed}, asked: keyed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := standsAtStep(t, phase.Reviewing, 2, tc.words, tc.agents, tc.asked)
+			t.Parallel()
+			pool := standsAtStep(t, phase.Reviewing, 2, tc.words, tc.agents)
 			pr := &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 				Base: "main", HeadSHA: "h2", Failing: []string{},
 				MergeForward: &record.MergeForward{Head: "h2", Base: "main", Phase: phase.Reviewing, Agent: tc.asked, Why: record.ConflictCheckNotGreen,
 					Earlier: []record.LandedMergeForward{{Head: "h1", Landed: "h2"}}}}
-			seedPR(t, pool, *pr)
 			engine := returnEngine()
 			var fence mergedForwardFence
 			var fenced bool

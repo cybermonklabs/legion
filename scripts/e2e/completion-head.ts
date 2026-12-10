@@ -55,8 +55,10 @@ const reporter = paneHandoffReport(
 );
 
 try {
-  // This driver has no daemon record, so the supplied phase keeps its existing
-  // record-first lookup and refusal behavior.
+  // This driver reads no daemon record, so it names no pull request and no completion phase: the
+  // phase given, which the role works, is the record (findHandoffReport's reading of a daemon that
+  // names none). Given a record and a role, the reporter reads at once, and its resolver answers
+  // that report.
   const fields = { phase: phase as LegionPhase };
   const report = await reporter(role as LegionRole, fields);
   console.log(JSON.stringify(await report(fields, role as LegionRole)));

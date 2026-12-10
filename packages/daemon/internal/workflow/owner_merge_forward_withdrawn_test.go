@@ -35,7 +35,7 @@ func TestAWithdrawnMergeForwardAskedOfTheOwnerIsAnEndOfIt(t *testing.T) {
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:owner", "acceptance:owner")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-	owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+	owner := subArchitect(t, root.Key)
 	pr := recordedPR(t, pool, root.Key)
 	pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing, Own: true,
 		Agent: owner, Why: record.ConflictCheckNotGreen, AskedAt: stepClock}

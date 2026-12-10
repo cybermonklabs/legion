@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,11 +22,7 @@ import (
 func TestAnOwnersFailedAcceptanceReturnsTheTaskToTheStepItNames(t *testing.T) {
 	t.Parallel()
 	const report = "the widget renders, but its tests skip the empty case"
-	pool, engine := migratedPool(t), returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester", "acceptance:owner")
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	pool, engine, root := ownersAcceptanceAtStepThree(t)
 	assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(3))
 	fail := rootsMoveBack(t, pool, engine, root.Key, phase.Testing, report)
 	fail.ReturnTo, fail.Commit = 2, stepHead
@@ -80,11 +78,7 @@ func TestAnOwnersReportRecordsOnlyACommitSpelledAsAHead(t *testing.T) {
 	for _, tc := range []struct{ name, commit, recorded string }{{"abbreviated", "abc1234", ""}, {"full head", stepHead, stepHead}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool, engine := migratedPool(t), returnEngine()
-			root := stepRoot(t, pool, phase.Implementing)
-			seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester", "acceptance:owner")
-			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+			pool, engine, root := ownersAcceptanceAtStepThree(t)
 			fail := rootsMoveBack(t, pool, engine, root.Key, phase.Testing, report)
 			fail.ReturnTo, fail.Commit = 2, tc.commit
 			mustTake(t, "owner fail", applyFacts(t, pool, engine)("owner-fails", fail))
@@ -95,4 +89,16 @@ func TestAnOwnersReportRecordsOnlyACommitSpelledAsAHead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ownersAcceptanceAtStepThree is a root on `implementer tester acceptance:owner`, walked from
+// implementing past the implementer's readiness and the tester's pass to its owner's acceptance.
+func ownersAcceptanceAtStepThree(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester", "acceptance:owner")
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	return pool, engine, root
 }

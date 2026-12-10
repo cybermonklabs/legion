@@ -288,7 +288,7 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase

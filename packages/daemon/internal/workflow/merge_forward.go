@@ -123,7 +123,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	}
 	pr.MergeForward = next
 	template := record.MergeForwardMessage{Head: next.Head, Base: next.Base, Phase: at, PullRequest: pr.Number, Why: why, Checks: checks}
-	messages, err := e.addressMergeForward(ctx, tx, issue.Project, template, sends, nil, runs)
+	messages, err := e.addressMergeForward(ctx, tx, issue.Project, template, sends, runs)
 	if err != nil {
 		return err
 	}
@@ -540,7 +540,7 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 			return nil, err
 		}
 	}
-	if queued, err := queueAsk(ctx, store, tx, issue, *pr, asked, token, launch, now); err != nil || !queued {
+	if queued, err := queueAsk(ctx, store, tx, issue, *pr, asked, token, launch, now, runs); err != nil || !queued {
 		return nil, err
 	}
 	return pr, nil
@@ -556,9 +556,10 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // delivery tells no launch below that one. Its callers are askAgain, which sends at a known launch
 // of token, the claim of the worker on the asked role's step, and askAtReopen, which reads that
 // claim from the issue's open runs (RoleWorker) and sends at the launch after the one last told.
-// It writes through store, as askAgain must.
+// It writes through store, as askAgain must. runs is the issue's open runs where the caller read
+// them, nil for none (askAgainCover).
 func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token,
-	launch uint64, now time.Time) (bool, error) {
+	launch uint64, now time.Time, runs []record.Run) (bool, error) {
 	role := asked.Asked()
 	if queued, err := store.QueuedMergeForwardAsk(ctx, tx, issue.Key, role, asked.Head); err != nil || queued {
 		return false, err
@@ -571,7 +572,7 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		return false, err
 	}
 	ask.SentLaunch = launch
-	if ask.Covers, err = askAgainCover(ctx, store, tx, issue, pr, asked, token); err != nil {
+	if ask.Covers, err = askAgainCover(ctx, store, tx, issue, pr, asked, token, runs); err != nil {
 		return false, err
 	}
 	row, err := queuedRow(ctx, tx, store, issue.Key, ask, now)
@@ -620,7 +621,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return err
 	}
-	queued, err := queueAsk(ctx, e.store, tx, issue, pr, asked, token, asked.SentLaunch+1, e.now())
+	queued, err := queueAsk(ctx, e.store, tx, issue, pr, asked, token, asked.SentLaunch+1, e.now(), runs)
 	if err != nil {
 		return err
 	}
@@ -970,9 +971,11 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // tester, the reviewer, the merger or, at step, the role of the running step, a role the
 // deployment or the plan defines (mergeForwardWorker, record.MergeForwardWorker) - is told the old
 // head and the new one and to read what the merge changed before it goes on
-// (record.MergeForwardLanded), unless that worker's claim is the claim of the agent of the task's
-// implementation step (pushedMerge): that agent was asked for the merge and pushed it, at its own
-// step or at another step its key works. The reviewer is asked for no review of
+// (record.MergeForwardLanded), unless that worker pushed the merge: for an ask that names its
+// agent (record.MergeForward.Agent) of a role other than the merger, the worker this task's own
+// runs give it (taskWorker) is that agent; otherwise the worker's claim is the claim of the agent
+// of the task's implementation step (pushedMerge), asked for the merge, at its own step or at
+// another step its key works. The reviewer is asked for no review of
 // the new head: a forward merge after the reviewer's approval needs none. Before the sign-off the
 // architect reads the head the merge left, and after it the merger merges that head once the
 // checks the repository requires pass, as the landed tells it in merging and its task says
@@ -1476,8 +1479,9 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 	}
 	asked := pr.MergeForward
 	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base}
+	landing := landingOf(pr)
 	if commit == "" {
-		fence.Landed = landingOf(asked.Head, pr)
+		fence.Landed = landing
 		if fence.Landed == "" && len(asked.Earlier) > 0 {
 			fence.Landed = asked.Earlier[len(asked.Earlier)-1].Landed
 		}
@@ -1485,7 +1489,7 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 			return mergedForwardFence{}, false
 		}
 	} else {
-		replaced, ok := mergedForwardOf(asked, landingOf(asked.Head, pr), commit)
+		replaced, ok := mergedForwardOf(asked, landing, commit)
 		if !ok {
 			return mergedForwardFence{}, false
 		}
@@ -1533,7 +1537,7 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue re
 // (record.MergeForward.Agent), so an ask of the owner, which the owner's claim works whatever the
 // role of the step it stands at, is the owner's own merge there; and, for an ask a release before
 // recorded with no agent, the worker on the asked role's step, one agent on both steps (oneAgent).
-// It is the rule the landing's pusher reads too (mergeForwardLanded).
+// The landing's pusher is judged apart (mergeForwardLanded), by this task's runs alone.
 func askedClaimWorks(issue record.Issue, runs []record.Run, role claim.Role, asked record.MergeForward) (bool, error) {
 	if asked.Agent == "" {
 		return oneAgent(issue, runs, role, asked.Asked())

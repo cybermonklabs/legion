@@ -68,14 +68,12 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 		return err
 	}
 	owner, err := record.OwnerClaim(*issue)
-	if err != nil {
-		return err
-	}
 	// The record this write replaces is judged on its open ask alone (MergeForwardOpen, read above):
 	// a synchronize writes the moved head before it records the landing (pullRequestSynchronized,
 	// then mergeForwardLanded), so that record holds the ask beside a head past it in one
-	// transaction, and the owner's slot acted for the ask until this write.
-	wasOwners := issue.ActiveInWorkflow() && asked.Agent == owner && record.MergeForwardOwedAt(*asked, *issue, record.StandsAt(*issue))
+	// transaction, and the owner's slot acted for the ask until this write. An issue whose key makes
+	// no claim token has no owner, so no ask of its was the owner's.
+	wasOwners := err == nil && issue.ActiveInWorkflow() && asked.Agent == owner && record.MergeForwardOwedAt(*asked, *issue, record.StandsAt(*issue))
 	if wasOwners && !record.OwnerActsForMerge(*issue, &after, owner) {
 		if err := e.ownerSlotCredential(ctx, tx, *issue, owner); err != nil {
 			return err
@@ -84,8 +82,10 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 	if asked.Own || after.MergeForward == nil {
 		return nil
 	}
-	s, found, err := e.issueOfPullRequest(ctx, tx, after)
-	if err != nil || !found {
+	// The issue read above is the one the pull request is recorded for, and its scope carries the
+	// run of its task (pullRequestScope); nothing between here and the telling writes a run.
+	s, err := pullRequestScope(ctx, e.store, tx, *issue, after)
+	if err != nil {
 		return err
 	}
 	step, own := ownersStep(s)
@@ -95,9 +95,8 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	if err != nil || s.run.Task().String() == "" {
-		return err
+	if s.run.Task().String() == "" {
+		return nil
 	}
 	work, err := e.resumeTaskOfStep(ctx, tx, s, nil)
 	if err != nil {
@@ -118,19 +117,17 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 // ownerMergeIssueWritten is the issue's half of the owner's merge-forward writes, for a write of
 // after over the issue the record holds (putStanding): a write that leaves the issue's half of the
 // predicate as it found it (record.Issue.ActiveInWorkflow) reads nothing more than the issue's
-// standing (record.Store.IssueStanding), one narrow read for each write of an issue. Otherwise it
-// reads the whole record, and for the pull request of each task of the issue
-// (record.Store.TaskPullRequestRows), a write that ends an ask of the owner
-// (record.OwnerActsForMerge) writes the owner's slot back to its own App once, and one that opens
-// it again, a hold's retry or a stopped task's restart, asks the owner again (askOwnerAgain). An
-// issue whose key makes no claim token has no owner's slot.
+// standing (record.Store.IssuePhaseAndHold), one narrow read for each write of an issue. Otherwise, for
+// the pull request of each task of the issue (record.Store.TaskPullRequestRows), a write that opens
+// an ask of the owner again (record.OwnerActsForMerge), a hold's retry or a stopped task's restart,
+// asks the owner again (askOwnerAgain); and a write that ends one reads the whole record the issue
+// stood at, whose running steps the predicate reads, and writes the owner's slot back to its own
+// App once. No ask of the owner holds for an issue that is not active in the workflow, so only the
+// write that ends the issue's activity can end one, and only the one that begins it can open one.
+// An issue whose key makes no claim token has no owner's slot.
 func (e *Engine) ownerMergeIssueWritten(ctx context.Context, tx pgx.Tx, after record.Issue) error {
-	standing, err := e.store.IssueStanding(ctx, tx, after.Key)
+	standing, err := e.store.IssuePhaseAndHold(ctx, tx, after.Key)
 	if err != nil || standing == nil || standing.ActiveInWorkflow() == after.ActiveInWorkflow() {
-		return err
-	}
-	before, err := e.store.Issue(ctx, tx, after.Key)
-	if err != nil || before == nil {
 		return err
 	}
 	owner, err := record.OwnerClaim(after)
@@ -141,22 +138,26 @@ func (e *Engine) ownerMergeIssueWritten(ctx context.Context, tx pgx.Tx, after re
 	if err != nil {
 		return err
 	}
-	ended := false
-	for _, pr := range prs {
-		was, is := record.OwnerActsForMerge(*before, &pr, owner), record.OwnerActsForMerge(after, &pr, owner)
-		switch {
-		case was && !is:
-			ended = true
-		case is && !was:
-			if err := e.askOwnerAgain(ctx, tx, after, pr); err != nil {
-				return err
+	if !standing.ActiveInWorkflow() {
+		for _, pr := range prs {
+			if record.OwnerActsForMerge(after, &pr, owner) {
+				if err := e.askOwnerAgain(ctx, tx, after, pr); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	if !ended {
 		return nil
 	}
-	return e.ownerSlotCredential(ctx, tx, after, owner)
+	before, err := e.store.Issue(ctx, tx, after.Key)
+	if err != nil || before == nil {
+		return err
+	}
+	for _, pr := range prs {
+		if record.OwnerActsForMerge(*before, &pr, owner) {
+			return e.ownerSlotCredential(ctx, tx, after, owner)
+		}
+	}
+	return nil
 }
 
 // askOwnerAgain asks the owner of issue again for the merge forward pr holds, where a write of the
@@ -175,7 +176,7 @@ func (e *Engine) ownerMergeIssueWritten(ctx context.Context, tx pgx.Tx, after re
 // that lingers has every role suspended and is asked nothing, as mergeForward asks it nothing.
 func (e *Engine) askOwnerAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) error {
 	asked := pr.MergeForward
-	queued, err := queueAsk(ctx, e.store, tx, issue, pr, *asked, asked.Agent, 0, e.now())
+	queued, err := queueAsk(ctx, e.store, tx, issue, pr, *asked, asked.Agent, 0, e.now(), nil)
 	if err != nil || !queued {
 		return err
 	}
@@ -192,8 +193,9 @@ func (e *Engine) askOwnerAgain(ctx context.Context, tx pgx.Tx, issue record.Issu
 // merge replaced, as one that started at the head a landing left, is told nothing of the merge. The
 // end of the ask tells the step that waits for it itself (ownerMergeWritten). An open ask, an ask
 // made at the implementation step (MergeForward.Own), the owner's retro and a place the owner does
-// not work add nothing.
-func (e *Engine) ownerMergeResume(ctx context.Context, tx pgx.Tx, s TaskScope, work string) (string, error) {
+// not work add nothing. rows is the issue's phases rows where the caller read them in this
+// transaction, nil for none, which it reads then.
+func (e *Engine) ownerMergeResume(ctx context.Context, tx pgx.Tx, s TaskScope, work string, rows []record.PhaseRow) (string, error) {
 	step, own := ownersStep(s)
 	if !own || step.place.Kind == record.PlaceRetro {
 		return work, nil
@@ -205,9 +207,10 @@ func (e *Engine) ownerMergeResume(ctx context.Context, tx pgx.Tx, s TaskScope, w
 	if pr.MergeForward.Own || pr.MergeForwardOpen() {
 		return work, nil
 	}
-	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
-	if err != nil {
-		return work, err
+	if rows == nil {
+		if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
+			return work, err
+		}
 	}
 	if !replacedByMerge(ownersReadCommit(s.walk, rows, s.walk.Place.Position), *pr.MergeForward) {
 		return work, nil
@@ -233,7 +236,7 @@ func replacedByMerge(head string, asked record.MergeForward) bool {
 // head it waited at.
 func ownerMergeEnded(key string, step standing, pr record.PullRequest, work string) string {
 	asked := pr.MergeForward
-	head := landingOf(asked.Head, &pr)
+	head := landingOf(&pr)
 	if head == "" {
 		return fmt.Sprintf("The forward merge of %s onto %s ended without landing; pull request #%d is %s. Your step goes on at %s. %s",
 			asked.Base, asked.Head, pr.Number, pr.State, asked.Head, work)
@@ -243,21 +246,21 @@ func ownerMergeEnded(key string, step standing, pr record.PullRequest, work stri
 	return message.Message(key, pr) + " Your step waited for this merge. Review the new head and name that commit when you report. " + work
 }
 
-// landingOf is the head the merge forward of head landed at as pr, its pull request's record, holds
-// it, "" for none and for no record: the landing the record's ask of head holds
-// (mergeForwardLanded); else, for a pull request that merged at a head other than head, the head it
-// merged at. The merge's push moved the pull request there, and its synchronize came after the
-// merge or never came: the merge records the head it names, and the synchronize handler drops a
-// merged record. It is the one rule of that head: the head the owner's step that waited is told to
-// go on at (ownerMergeEnded), the head an end of the owner's review step is judged at
-// (ownersReviewedCommit), and the head the completion fence names (mergedForwardRefusal).
-func landingOf(head string, pr *record.PullRequest) string {
+// landingOf is the head the merge forward pr's record holds landed at, "" for none, for no record
+// and for no merge forward: the landing the record's ask holds (mergeForwardLanded); else, for a
+// pull request that merged at a head other than the one the ask was made at, the head it merged at.
+// The merge's push moved the pull request there, and its synchronize came after the merge or never
+// came: the merge records the head it names, and the synchronize handler drops a merged record. It
+// is the one rule of that head: the head the owner's step that waited is told to go on at
+// (ownerMergeEnded), the head an end of a review step that its verdict ends is judged at
+// (reviewedCommit), and the head the completion fence names (mergedForwardRefusal).
+func landingOf(pr *record.PullRequest) string {
 	switch {
-	case pr == nil:
+	case pr == nil || pr.MergeForward == nil:
 		return ""
-	case pr.MergeForward != nil && pr.MergeForward.Head == head && pr.MergeForward.Landed != "":
+	case pr.MergeForward.Landed != "":
 		return pr.MergeForward.Landed
-	case pr.State == record.PullRequestMerged && pr.HeadSHA != "" && pr.HeadSHA != head:
+	case pr.State == record.PullRequestMerged && pr.HeadSHA != "" && pr.HeadSHA != pr.MergeForward.Head:
 		return pr.HeadSHA
 	}
 	return ""

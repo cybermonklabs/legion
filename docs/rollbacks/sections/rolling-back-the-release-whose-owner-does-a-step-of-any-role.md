@@ -16,8 +16,10 @@ A retro with no implementation and no pull request can wait forever in its merge
 
 Before pinning the earlier image, change each project's `default_steps` to shapes its loader accepts.
 Change or remove each experiment arm whose `plan` is `owner-alone`; the earlier loader accepts only `owner` and `default`.
+If removing an arm leaves one under a mode that needs several, change the mode too.
 Keep a record of each configuration change for the roll-forward.
 Do not clear persisted assignments to make the configuration load: the task inventory below includes the plans they selected.
+The earlier release reads a persisted `owner-alone` assignment but carries out no rule for that word, so it takes later plans and stops as for `owner`; rolling forward does not undo those plans or runs.
 
 Run the four statements below in order: list, acts, unpublished count, check.
 Run the list, acts and check on the daemon's database and the unpublished count on Dispatch's database.
@@ -63,15 +65,15 @@ Replace `<INTAKE_PENDING>` with all five observations:
 Zero is an observed count, not a value to assume.
 
 - `unpublished` is the third statement below, run on Dispatch's database.
-  It includes unpublished issue events and events for the project's project-level `merge-holds-md`, including retries, but excludes pending subscription commands, which Dispatch never publishes.
+  It includes unpublished issue events, including retries, but excludes pending subscription commands, which Dispatch never publishes.
 
 - `num_pending` and `num_ack_pending` come from `nats consumer info ENVOY_NOTIFICATIONS legion-go-<PROJECT>-dispatch --json`.
   Keep its `delivered.stream_seq` too.
 
-- If both consumer counts are zero, inspect the stream itself after that delivered sequence on both subjects: `notifications.dispatch.issue.>` and `notifications.dispatch.document.<PROJECT>.merge-holds-md.>`.
-  For each, use `nats request '$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS' '{"seq":<delivered + 1>,"next_by_subj":"<subject>"}'`.
+- If both consumer counts are zero, inspect the stream itself after that delivered sequence on `notifications.dispatch.issue.>`, the subject the consumer reads:
+  use `nats request '$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS' '{"seq":<delivered + 1>,"next_by_subj":"notifications.dispatch.issue.>"}'`.
   A stored message can precede the update of a consumer's pending count.
-  Use `store: "message"` if either response holds a message, `"none"` only if both return no message found, code 404, and `"failed"` for another answer or no answer.
+  Use `store: "message"` if the response holds a message, `"none"` only if it returns no message found, code 404, and `"failed"` for another answer or no answer.
   When either pending count is positive, use `"none"`; the positive count already holds the check.
 
 - `give_ups` is the sum of open counts under `intakeGiveUps.consumers` in `GET /legion/v1/state`.
@@ -168,8 +170,7 @@ select count(*) as unpublished
 from events e
 where e.published_at is null
   and (e.payload ->> 'pending') is distinct from 'true'
-  and (split_part(e.issue_key, '-', 1) = '<PROJECT>'
-    or e.artifact_id in (select a.id from artifacts a where a.project_key = '<PROJECT>' and a.issue_key is null and a.slug = 'merge-holds-md'));
+  and split_part(e.issue_key, '-', 1) = '<PROJECT>';
 
 -- 4. The check, on this release's database: each line that still holds the rollback, with the clauses that select it.
 with listed as (
@@ -280,6 +281,14 @@ A deleted acceptance hold or landed no longer tells that waiting agent the merge
 An ask whose `covers` was stripped still reaches its named claim, but no longer tells that claim the duty of the unqueued hold.
 This cleanup does not restore a policy that asks for a new GitHub review after an already-approved forward merge.
 
+## A launcher and a daemon of different releases
+
+This release's launcher advertises `credentialCheck` in its hello and answers `launcher_credential_check`: it reads a slot's `hosts.yml` once, as a bounded regular file, and compares the token's SHA-256 digest with the digest the daemon supplies.
+An earlier daemon ignores the hello's `credentialCheck` member and sends no check.
+An earlier worker image's launcher advertises no `credentialCheck` capability.
+For that launcher, sandbox's `SlotHoldsCredential` returns `ErrAwaitsPodUpdate` without sending the new frame.
+A capable launcher's lost or replaced connection returns `ErrSlotCredentialPending`, not `ErrAwaitsPodUpdate`.
+
 ## Retain last-pass decisions and immutable run identities
 
 `20261208192307_owner_steps.up.sql` adds nullable `step_starts.passed_with_pull_request` and the task's `last_pass_generation`, `last_pass_place` and `last_pass_starts` pointer.
@@ -295,7 +304,8 @@ The PR-present branch retains the current retro-beside-merge schedule, including
 Leave these nullable columns and this migration's version in place during rollback.
 The earlier image does not name them and its later starts have no decision.
 A roll-forward does not run a recorded migration twice, so the old values remain available only to their original runs.
-An older rollback that drops the plan tables also discards the last-pass pointers and their matching run decisions, then deletes this migration's version.
-The roll-forward recreates both sets of columns; the deleted plans and their decisions are lost.
+Two older ways back drop these columns and delete this migration's version, so the roll-forward runs it again:
+the step-run way back ([Rolling back the release that stores one row for each run of a step](../20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step)) drops `step_run_role`, whose owner rule only this migration writes, and the issue-plans way back ([Rolling back the release whose owner's plan picks the steps](../20261117034837_issue_plans.md#rolling-back-the-release-whose-owners-plan-picks-the-steps)) drops the plan tables and the last-pass pointers with them.
+The roll-forward recreates the columns and recovers a decision only for a task already past its last step, from the pull request records then present; every other decision, and each plan the issue-plans way back drops, is lost.
 The migration changes future run-role selection, not the immutable role or claim of existing runs.
 Upgrade or roll back every daemon sharing the database in the same change: one migration serves the whole database, and an earlier daemon cannot freeze new decisions while another runs this release.

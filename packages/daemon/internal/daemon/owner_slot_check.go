@@ -170,11 +170,8 @@ func credentialCheckReason(slot claim.Agent, pod string) string {
 }
 
 // ownerCheckWaits is ownerCheckWaitsOn for s's runtime and supervisor at the clock of s's plan
-// (planNow); nil without a supervisor.
+// (planNow); nil without a supervisor (ownerCheckWaitsOn).
 func (s *supervision) ownerCheckWaits(issue, pod string) []ownerCheckWait {
-	if s.supervisor == nil {
-		return nil
-	}
 	return ownerCheckWaitsOn(s.runtime, s.supervisor, issue, pod, s.planNow())
 }
 

@@ -8,8 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The current classifier takes the selected review row, not an issue-wide role
-// copy. Its claim distinguishes an owner review from the registered reviewer's.
+// RoundWaitsOnMergeState reads the claim on the review row it is given. A review under the owner's
+// claim (`reviewer:owner`) waits on no merge state. A review under the reviewer's claim, or with
+// no claim recorded, does.
 func TestNoRoundWaitsOnTheMergeStateAtAReviewStepTheOwnerDoes(t *testing.T) {
 	t.Parallel()
 	const key, head = "LEGION-208", "h2"

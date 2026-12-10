@@ -1452,7 +1452,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, fmt.Errorf("list admission issues: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
+	facts, err := a.lineFacts(ctx, tx, issues, record.FirstSteps{})
 	if err != nil {
 		return nil, err
 	}
@@ -3624,24 +3624,19 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 // and the repair passes are all judged from (readProject), with the one of them only the line and
 // the grant read, the phase each issue whose promotion starts its first step starts in
 // (record.LineFacts.FirstPhases, over the project's default steps and the experiment group each
-// issue was drawn into). Every pass reads through reread, so the grant, its count and the wait and
-// held judgements read each entry by one fact (record.LineFacts.KeepsSlot).
+// issue was drawn into, workflow.Engine.FirstSteps). Every pass reads through reread, so the
+// grant, its count and the wait and held judgements read each entry by one fact
+// (record.LineFacts.KeepsSlot).
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
-	issues, slots, facts, err := a.readProject(ctx, tx)
-	if err != nil {
-		return nil, nil, record.LineFacts{}, err
-	}
-	if facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.StepsByDefault, workflow.TakesNoPlan); err != nil {
-		return nil, nil, record.LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
-	}
-	return issues, slots, facts, nil
+	return a.readProject(ctx, tx, a.engine.FirstSteps())
 }
 
-// readProject is the project's live records, the slots, and the project's line facts (lineFacts)
-// with no FirstPhases: the reads of a reader that builds no line and grants no slot, so it reads
-// none of the plans FirstPhases is judged from. The gate of entry work (OwesEntryWork) and the arms
-// the state route serves (ArchitectStallArms) read it; every pass reads reread.
-func (a *Admission) readProject(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
+// readProject is the project's live records, the slots, and the project's line facts (lineFacts),
+// with the first phases first predicts (record.LineFacts.FirstPhases). The gate of entry work
+// (OwesEntryWork) and the arms the state route serves (ArchitectStallArms) read it with the zero
+// first: they build no line and grant no slot, so they read none of the plans FirstPhases is judged
+// from. Every pass reads it through reread.
+func (a *Admission) readProject(ctx context.Context, tx pgx.Tx, first record.FirstSteps) ([]record.Issue, []record.Slot, record.LineFacts, error) {
 	issues, err := a.store.LiveIssues(ctx, tx, a.project)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission issues: %w", err)
@@ -3650,18 +3645,17 @@ func (a *Admission) readProject(ctx context.Context, tx pgx.Tx) ([]record.Issue,
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
+	facts, err := a.lineFacts(ctx, tx, issues, first)
 	return issues, slots, facts, err
 }
 
 // lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), under the
-// pass's own slot rule, its engine's (record.ReadLineFactsUnder, workflow.Engine.SlotRule): every
-// read of the facts the pass judges comes through here, so the release, the line, the waits, the
-// held words, the grant and the repair all answer under the one rule the engine runs, and none of
-// them reads the daemon's own in its place. It reads no FirstPhases, which only the passes read
-// (reread).
-func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
-	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
+// pass's own slot rule, its engine's (record.ReadLineFactsUnder, workflow.Engine.SlotRule), with the
+// first phases first predicts: every read of the facts the pass judges comes through here, so the
+// release, the line, the waits, the held words, the grant and the repair all answer under the one
+// rule the engine runs, and none of them reads the daemon's own in its place.
+func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue, first record.FirstSteps) (record.LineFacts, error) {
+	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule(), first)
 }
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it
@@ -4090,7 +4084,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
 		}
-		facts, err := a.lineFacts(ctx, tx, issues)
+		facts, err := a.lineFacts(ctx, tx, issues, record.FirstSteps{})
 		if err != nil {
 			return nil, err
 		}
@@ -4769,7 +4763,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil || paused {
 		return false, err
 	}
-	issues, slots, facts, err := a.readProject(ctx, tx)
+	issues, slots, facts, err := a.readProject(ctx, tx, record.FirstSteps{})
 	if err != nil {
 		return false, err
 	}

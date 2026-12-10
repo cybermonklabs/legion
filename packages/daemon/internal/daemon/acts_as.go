@@ -44,8 +44,7 @@ func ownerActsAs(pool *store.Pool, records record.Store) runtime.ActsAs {
 // so the linger is the daemon's to read beside the one predicate of the ask, which reads none.
 func ownerSlotRole(ctx context.Context, pool *store.Pool, records record.Store, token claim.Token) (role claim.Role, found bool, err error) {
 	key, issueToken := token.IssueKey()
-	_, agent, named := token.Cut()
-	if !issueToken || !named || agent != claim.Agent(claim.RoleArchitect) {
+	if !issueToken || !record.IsArchitectClaim(token) {
 		return "", false, nil
 	}
 	err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
@@ -53,49 +52,66 @@ func ownerSlotRole(ctx context.Context, pool *store.Pool, records record.Store, 
 		if err != nil || issue == nil {
 			return err
 		}
-		owner, err := record.OwnerClaim(*issue)
-		if err != nil || owner != token {
-			return err
-		}
-		prs, err := records.TaskPullRequestRows(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		for _, pr := range prs {
-			if !record.OwnerActsForMerge(*issue, &pr, owner) {
-				continue
-			}
-			lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree)
-			if err != nil {
-				return err
-			}
-			if !lingers {
-				role, found = pr.MergeForward.Asked(), true
-				return nil
-			}
-			break
-		}
-		retro, err := records.OpenRetroOfIssue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		runs, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		for _, run := range runs {
-			if run.Claim != owner || run.Role != claim.RoleArchitect {
-				continue
-			}
-			stored, err := records.Plan(ctx, tx, key, run.Ref.Generation())
-			if err != nil {
-				return err
-			}
-			if role, found = record.OwnerActOfRun(*issue, owner, run, stored, retro); found {
-				return nil
-			}
-		}
-		return nil
+		role, found, err = ownerSlotRoleTx(ctx, tx, records, *issue, token)
+		return err
 	})
 	return role, found, err
+}
+
+// ownerSlotRoleTx is ownerSlotRole's read in tx, over issue as the caller read it there: the
+// owner-step's own read of its slot (ownerSlotHolds) makes it in the transaction it reads the
+// owner's act in, so both come from one snapshot.
+func ownerSlotRoleTx(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, token claim.Token) (claim.Role, bool, error) {
+	owner, err := record.OwnerClaim(issue)
+	if err != nil || owner != token {
+		return "", false, err
+	}
+	prs, err := records.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return "", false, err
+	}
+	for _, pr := range prs {
+		if !record.OwnerActsForMerge(issue, &pr, owner) {
+			continue
+		}
+		lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree)
+		if err != nil {
+			return "", false, err
+		}
+		if !lingers {
+			return pr.MergeForward.Asked(), true, nil
+		}
+		break
+	}
+	retro, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return "", false, err
+	}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return "", false, err
+	}
+	for _, run := range runs {
+		if run.Claim != owner || run.Role != claim.RoleArchitect {
+			continue
+		}
+		if role, found, err := ownerRunRoleTx(ctx, tx, records, issue, owner, run, retro); err != nil || found {
+			return role, found, err
+		}
+	}
+	return "", false, nil
+}
+
+// ownerRunRoleTx is the role whose App owner's slot holds for run, an open run of owner's claim as
+// issue's architect, and whether run is an act of the owner at all (record.OwnerActOfRun), read in
+// tx over the plan of run's own generation and retro, the owner's open retro of issue as the caller
+// read it: the one read of an owner's act that the ask for a role's App (ownerSlotRole) and the
+// owner-step's slot (ownerSlotHolds) share.
+func ownerRunRoleTx(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, owner claim.Token, run record.Run, retro *record.RunRetro) (claim.Role, bool, error) {
+	stored, err := records.Plan(ctx, tx, issue.Key, run.Ref.Generation())
+	if err != nil {
+		return "", false, err
+	}
+	role, found := record.OwnerActOfRun(issue, owner, run, stored, retro)
+	return role, found, nil
 }

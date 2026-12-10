@@ -27,8 +27,9 @@ import (
 
 // The whole daemon draws the group of each new issue of a project that declares an experiment
 // whose arms set `plan`, and the group sets how the issue is done: an issue of the arm `owner`
-// takes its owner's plan as an issue of no experiment does, and one of the arm `default` runs the
-// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN. The rig is the
+// takes its owner's plan as an issue of no experiment does, one of the arm `default` runs the
+// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN, and one of the arm
+// `owner-alone` runs the one step its owner does itself (plan.OwnerAloneSteps). The rig is the
 // person's handover proof's (personHandoverRig): the real Dispatch server with its events on a
 // real NATS, a real Postgres, and the daemon in process on the fake runtime, which its admission
 // cap of ten lets take every issue at once. The daemon draws `random` from seeded(11), so the
@@ -52,9 +53,12 @@ import (
 //   - default: mode on at the arm b, so ten rows b/default; both sends of each owner's plan are
 //     answered 409 PLAN_NOT_TAKEN, since the workflow judges every give of a plan whatever its
 //     id's mark (intake's factApplies), and each issue runs the default steps from planning;
-//   - shares: mode random, a and b of weight 1 each, so the ten recorded arms, in the order of
-//     creation, are the ten arms experiment.Draw gives over a fresh seeded(11), both arms are
-//     drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
+//   - owner-alone: mode on at the arm c, so ten rows c/owner-alone; each issue's owner is given its
+//     group's one step at implementing, reports it with complete_step, and is given its retro
+//     beside the merge;
+//   - shares: mode random, a, b and c of weights 2, 1 and 1, so the ten recorded arms, in the order
+//     of creation, are the ten arms experiment.Draw gives over a fresh seeded(11), all three arms
+//     are drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
 //     group, and the check must then fail;
 //   - children: the settings of shares, one root handed to Legion and ten children put to todo
 //     under it one at a time: admission draws the root and the workflow draws each child it
@@ -128,9 +132,9 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 		if err := ranAsTheirGroups(issues); err != nil {
 			t.Fatal(err)
 		}
-		// Control: the same runs, with one issue's recorded group swapped to the other arm's, must
+		// Control: the same runs, with one issue's recorded group swapped to another arm's, must
 		// fail the check, so the check reads each issue's run against its own group. The issue is
-		// the first after the first of the arm a, or else of the arm b.
+		// the first after the first of the arm a, or else of the arm b, or else of the arm c.
 		swapped := slices.Clone(issues)
 		k := swappable(swapped)
 		if k < 0 {
@@ -187,7 +191,10 @@ func seeded(seed uint64) func(uint64) (uint64, error) {
 	}
 }
 
-// planningExperiment gives owner/default/owner-alone weights 2:1:1.
+// planningExperiment is the experiment planning, drawn for each issue at mode: its arm a runs each
+// issue as its owner gives it (plan owner), its arm b runs the project's default steps (plan
+// default), and its arm c runs the one step its owner does itself (plan owner-alone), weighted 2, 1
+// and 1. onVariant is the arm mode on gives every issue.
 func planningExperiment(mode config.ExperimentMode, onVariant string) config.Experiment {
 	return config.Experiment{Name: "planning", Mode: mode, Unit: config.ExperimentIssue, OnVariant: onVariant,
 		Variants: []config.Variant{
@@ -487,7 +494,8 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 	return nil
 }
 
-// swappable finds a recorded group after the first issue for the independent control.
+// swappable is the index of the first issue after the first whose group is owner, or else of the
+// first after the first whose group is default, or else owner-alone, or -1 where none stands.
 func swappable(issues []drawnIssue) int {
 	for _, plan := range []config.PlanGroup{config.PlanGroupOwner, config.PlanGroupDefault, config.PlanGroupOwnerAlone} {
 		for k := 1; k < len(issues); k++ {

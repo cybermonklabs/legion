@@ -264,7 +264,7 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 	if err != nil || paused {
 		return nil, err
 	}
-	issues, slots, facts, err := a.readProject(ctx, tx)
+	issues, slots, facts, err := a.readProject(ctx, tx, record.FirstSteps{})
 	if err != nil {
 		return nil, err
 	}

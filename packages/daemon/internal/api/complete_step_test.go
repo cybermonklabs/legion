@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,23 +126,11 @@ func restartOwnerRun(t *testing.T, h *harness, old record.Run, entry int64) reco
 
 func ownerReportBody(t *testing.T, owner liveClaim, run record.Run, fields map[string]any) map[string]any {
 	t.Helper()
-	step := run.Ref.Position()
-	if run.Ref.Kind() == record.PlaceRetro {
-		step = 0
-	}
-	body := map[string]any{"grantId": owner.grant(t), "issue": run.Ref.Issue(), "task": run.Ref.Task().String(), "step": step, "run": run.Ref.Starts(), "summary": "the step's report"}
-	for field, value := range fields {
-		body[field] = value
-	}
+	body := map[string]any{"grantId": owner.grant(t), "issue": run.Ref.Issue(), "task": run.Ref.Task().String(), "step": run.Ref.Position(), "run": run.Ref.Starts(), "summary": "the step's report"}
+	maps.Copy(body, fields)
 	return body
 }
 
-func ownerAnswer(t *testing.T, response *httptest.ResponseRecorder) {
-	t.Helper()
-	if response.Code != http.StatusOK {
-		t.Fatalf("complete_step = %d %s, want 200", response.Code, response.Body)
-	}
-}
 func noOwnerFact(t *testing.T, facts *factRecorder) {
 	t.Helper()
 	if got := facts.recorded(); len(got) != 0 {
@@ -169,7 +158,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedPullRequest(t, h, key, headSHA)
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
 		handoff := owner.writeHandoff("implement", 1)
-		ownerAnswer(t, completeStep(h, ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "handoffId": handoff, "handoffVersion": 1})))
+		taken(t, "complete_step", completeStep(h, ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "handoffId": handoff, "handoffVersion": 1})))
 		fact, ok := oneOwnerFact(t, facts).(intake.HandoffComplete)
 		if !ok || fact.OwnerRun != run.Ref || fact.Task != "a" || fact.Role != claim.RoleImplementer || fact.Claim != owner.token || fact.Entry != 3 || fact.Commit != headSHA || fact.HandoffRecord != handoff || fact.Opened != nil {
 			t.Fatalf("report = %#v, want the owner's stored run, entry, commit and handoff", fact)
@@ -220,7 +209,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			if tc.position > 1 {
 				fields["returnTo"] = 1
 			}
-			ownerAnswer(t, completeStep(h, ownerReportBody(t, owner, run, fields)))
+			taken(t, "complete_step", completeStep(h, ownerReportBody(t, owner, run, fields)))
 			fact, ok := oneOwnerFact(t, facts).(intake.HandoffComplete)
 			if !ok || fact.OwnerRun != run.Ref || fact.Claim != owner.token || fact.Commit != headSHA || fact.Verdict != "fail" {
 				t.Fatalf("verdict report = %#v", fact)
@@ -234,7 +223,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
 			run := ownerRunAt(t, h, key, "a", 2)
-			ownerAnswer(t, completeStep(h, ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "verdict": verdict})))
+			taken(t, "complete_step", completeStep(h, ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "verdict": verdict})))
 			entry := record.StepEntry{Place: run.Ref.Place(), Starts: run.Ref.Starts()}
 			switch fact := oneOwnerFact(t, facts).(type) {
 			case intake.SignOff:
@@ -276,10 +265,10 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 				h.supervisor.mu.Unlock()
 			}
 			h.supervisor.mu.Unlock()
-			response := completeStep(h, body)
-			if response.Code == 200 {
-				t.Fatalf("overtaken report accepted: %s", response.Body)
-			}
+			// The report read run 1, and run 2 started before the act's fence (the sign-off's or the
+			// move's) read the entry, which refuses the stale entry by its own code.
+			stale := map[string]string{"pass": "SIGNOFF_STALE_ENTRY", "fail": "BACKWARD_STALE_ENTRY"}[verdict]
+			refused(t, completeStep(h, body), 409, stale)
 			if got := ownerRunAt(t, h, key, "a", 2); got.Mark != record.RunOpen || got.Ref.Starts() != old.Ref.Starts()+1 {
 				t.Fatalf("new acceptance changed: %+v", got)
 			}
@@ -318,7 +307,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
 		run := ownerRunAt(t, h, key, "a", 0)
 		refused(t, completeStep(h, ownerReportBody(t, owner, run, nil)), 400, "PLAN_RATING_REQUIRED")
-		ownerAnswer(t, completeStep(h, ownerReportBody(t, owner, run, map[string]any{"planRating": 4, "planReason": "The steps fit the work."})))
+		taken(t, "complete_step", completeStep(h, ownerReportBody(t, owner, run, map[string]any{"planRating": 4, "planReason": "The steps fit the work."})))
 		assertIssuePhase(t, h, phase.Done)
 	})
 }
@@ -342,7 +331,7 @@ func TestCompleteStepRouteGolden(t *testing.T) {
 	}
 	noOwnerFact(t, facts)
 	response := completeStep(h, ownerReportBody(t, owner, run, map[string]any{"commit": headSHA, "verdict": "pass"}))
-	ownerAnswer(t, response)
+	taken(t, "complete_step", response)
 	var answer CompleteStepResponse
 	decodeInto(t, response, &answer)
 	golden(t, "step-complete.json", answer)

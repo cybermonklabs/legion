@@ -185,6 +185,8 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // will not reach its agent (mergeForwardMessage). reached, where set, records whom a delivered
 // message reached before the row ends (told, the claim as it was read before the publish, and
 // recipient, the session the listener names): an ask to the owner (mergeForwardTold).
+// beforePublish, where set, runs just before the publish, and its error holds the row: the gate of
+// an act told to the owner, which waits until the owner's slot holds the act's App (ownerSlotActs).
 type heldMessage struct {
 	issue               record.Issue
 	token               claim.Token

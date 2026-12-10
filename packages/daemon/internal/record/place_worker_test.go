@@ -25,7 +25,7 @@ func planSteps(t *testing.T, words string, types ...plan.Type) []PlanStep {
 	return NameAgents(nil, nil, nil, rows)
 }
 
-// StepOfPlace selects the work; PlaceRole and StepRunClaim select its worker.
+// StepOfPlace selects the work; PlaceRoleAt and StepRunClaim select its worker.
 // The merge has its merger but no plan step, unlike the retro's fallback owner.
 func TestOneRuleNamesWhoWorksEachPlaceOfATask(t *testing.T) {
 	t.Parallel()

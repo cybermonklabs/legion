@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -67,12 +66,7 @@ func TestAReviewerReportsAVerdictWhereNoReviewOfGitHubDecides(t *testing.T) {
 				return
 			}
 			completion(t, answer)
-			var taken []intake.HandoffComplete
-			for _, fact := range facts.recorded() {
-				if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == tc.role {
-					taken = append(taken, completed)
-				}
-			}
+			taken := completionsOf(facts, tc.role)
 			if len(taken) != 1 || taken[0].Verdict != tc.verdict || taken[0].Commit != tc.commit {
 				t.Fatalf("completions = %+v", taken)
 			}

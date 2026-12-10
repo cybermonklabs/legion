@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -27,10 +26,11 @@ func quietRunningByDefault(t *testing.T, cap int, defaults []plan.Step) *Admissi
 	return admission
 }
 
-func seedPlanOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, givenBy claim.Token, roles ...string) {
+// seedPlanOf replaces key's plan at generation with the plan root's architect gave
+// (ownersPlanRows), its task a waiting, whose steps are roles.
+func seedPlanOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, root string, roles ...string) {
 	t.Helper()
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner, GivenBy: givenBy, GivenAt: fixedNow.Add(-time.Hour)}
-	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Read the widget.", State: record.TaskWaiting}
+	v, tasks, _ := ownersPlanRows(t, key, root, generation, record.PlanTask{State: record.TaskWaiting})
 	builtin := plan.BuiltinRoles()
 	steps := make([]record.PlanStep, len(roles))
 	for i, role := range roles {
@@ -41,7 +41,7 @@ func seedPlanOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64,
 		if err := records.DeletePlan(t.Context(), tx, key, generation); err != nil {
 			t.Fatal(err)
 		}
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+		if err := records.PutPlan(t.Context(), tx, v, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -107,33 +107,33 @@ func TestAFirstStepThatKeepsNoSlotStartsOnNoRow(t *testing.T) {
 	}{
 		{"root whose wait ended", pathsRoot, func(t *testing.T, pool *pgxpool.Pool) {
 			rootWhoseWaitEnded(t, pool, pathsRoot, blocker)
-			seedPlanOf(t, pool, pathsRoot, 1, architectClaim(t, pathsRoot), "acceptance")
+			seedPlanOf(t, pool, pathsRoot, 1, pathsRoot, "acceptance")
 		}, nil, phase.Accepting, false},
 		{"released child", pathsChild, func(t *testing.T, pool *pgxpool.Pool) {
 			releasedChild(t, pool, pathsRoot, pathsChild)
-			seedPlanOf(t, pool, pathsChild, 1, architectClaim(t, pathsRoot), "acceptance")
+			seedPlanOf(t, pool, pathsChild, 1, pathsRoot, "acceptance")
 		}, nil, phase.Accepting, false},
 		{"plan given before the child's record", pathsChild, func(t *testing.T, pool *pgxpool.Pool) {
-			seedPlanOf(t, pool, pathsChild, 0, architectClaim(t, pathsRoot), "acceptance")
+			seedPlanOf(t, pool, pathsChild, 0, pathsRoot, "acceptance")
 			releasedChild(t, pool, pathsRoot, pathsChild)
 		}, nil, phase.Accepting, false},
 		{"default owner acceptance first", pathsChild, func(t *testing.T, pool *pgxpool.Pool) { releasedChild(t, pool, pathsRoot, pathsChild) }, acceptanceFirst, phase.Accepting, false},
 		{"control: implementation keeps a slot", pathsRoot, func(t *testing.T, pool *pgxpool.Pool) {
 			rootWhoseWaitEnded(t, pool, pathsRoot, blocker)
-			seedPlanOf(t, pool, pathsRoot, 1, architectClaim(t, pathsRoot), "implementer", "reviewer")
+			seedPlanOf(t, pool, pathsRoot, 1, pathsRoot, "implementer", "reviewer")
 		}, nil, phase.Implementing, true},
 		{"control: an earlier owner's acceptance is passed over", pathsChild, func(t *testing.T, pool *pgxpool.Pool) {
 			releasedChild(t, pool, pathsRoot, pathsChild)
-			seedPlanOf(t, pool, pathsChild, 1, architectClaim(t, "LEGION-900"), "acceptance")
+			seedPlanOf(t, pool, pathsChild, 1, "LEGION-900", "acceptance")
 		}, nil, phase.Planning, true},
 		{"default group chooses the project's acceptance", pathsChild, func(t *testing.T, pool *pgxpool.Pool) {
 			releasedChild(t, pool, pathsRoot, pathsChild)
-			seedPlanOf(t, pool, pathsChild, 1, architectClaim(t, pathsRoot), "implementer", "reviewer")
+			seedPlanOf(t, pool, pathsChild, 1, pathsRoot, "implementer", "reviewer")
 			drawnIntoGroup(t, pool, pathsChild, "b", config.PlanGroupDefault)
 		}, acceptanceFirst, phase.Accepting, false},
 		{"control: default group passes over the owner's acceptance", pathsChild, func(t *testing.T, pool *pgxpool.Pool) {
 			releasedChild(t, pool, pathsRoot, pathsChild)
-			seedPlanOf(t, pool, pathsChild, 1, architectClaim(t, pathsRoot), "acceptance")
+			seedPlanOf(t, pool, pathsChild, 1, pathsRoot, "acceptance")
 			drawnIntoGroup(t, pool, pathsChild, "b", config.PlanGroupDefault)
 		}, nil, phase.Planning, true},
 		{"control: owner-alone starts implementation, not the default acceptance", pathsChild, func(t *testing.T, pool *pgxpool.Pool) {

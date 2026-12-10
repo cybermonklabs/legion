@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// coderToken is the claim token of the agent coder of key, the agent of its step coder.
-func coderToken(t *testing.T, key string) claim.Token {
-	t.Helper()
-	return claim.Token(treeRoleToken(t, key, "coder"))
-}
-
 // coderCheckerAtStep2 is the root standing at step 2 of `coder checker`, coder of the type
 // implementation and checker of the type testing, its checker's report of pass on the checker's
 // row, with heldParentChild beneath it in implementing where child is true. Its run was seeded at
@@ -49,8 +43,8 @@ func assertRetroStartsCoder(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 		t.Fatalf("the retro of %s wrote %d starts of the implementer, want none: its agent is the coder", key, len(starts))
 	}
 	run := featureRun(t, pool, engine, key, "a", 0)
-	if run.Claim != coderToken(t, key) || run.Role != "coder" || run.Kept.Role != "coder" || run.Entry.Entry == 0 {
-		t.Fatalf("the retro's run of %s = %+v, want the coder's claim %s as the coder, with an entry", key, run, coderToken(t, key))
+	if coder := wakeTokenOf(t, key, "coder"); run.Claim != coder || run.Role != "coder" || run.Kept.Role != "coder" || run.Entry.Entry == 0 {
+		t.Fatalf("the retro's run of %s = %+v, want the coder's claim %s as the coder, with an entry", key, run, coder)
 	}
 	return run
 }

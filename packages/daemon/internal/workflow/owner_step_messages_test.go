@@ -32,6 +32,7 @@ func TestTheOwnerAtItsOwnStepIsHeldAndToldTheMergeLanded(t *testing.T) {
 		{name: "control: a fresh acceptance", steps: []string{"implementer", "acceptance", "tester"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
@@ -42,7 +43,7 @@ func TestTheOwnerAtItsOwnStepIsHeldAndToldTheMergeLanded(t *testing.T) {
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(2))
-			owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+			owner := subArchitect(t, root.Key)
 			// worker is the claim the case's worker works under: the owner's, or the fresh acceptance's own.
 			worker := claim.Token(treeRoleToken(t, root.Key, claim.RoleAcceptance))
 			if tc.owner {
@@ -82,7 +83,7 @@ func askedOfChild(t *testing.T, engine *Engine, agent claim.Token) *pgxpool.Pool
 		Tree: "LEGION-208", Project: "LEGION", Title: "LEGION-209", Parent: new("LEGION-208"), Phase: phase.Reviewing, Generation: 4,
 		Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	seedStepsAt(t, pool, "LEGION-209", 4, 2, nil, "implementer:owner", "reviewer")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: agent, StepTask: "a", StepPlace: 1, Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: agent, StepTask: "a", StepPlace: 1})
 	seedRun(t, pool, "LEGION-209", 4, "a", 1, agent, false)
 	seedRun(t, pool, "LEGION-209", 4, "a", 2, claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleReviewer)), true)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
@@ -99,7 +100,7 @@ func askedOfChild(t *testing.T, engine *Engine, agent claim.Token) *pgxpool.Pool
 // The control: the ask of a fresh implementer leaves the owner's slot alone.
 func TestAChildSetBackToTodoGivesItsOwnersSlotItsOwnAppBack(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
+	owner := subArchitect(t, "LEGION-209")
 	for _, tc := range []struct {
 		name   string
 		agent  claim.Token
@@ -109,6 +110,7 @@ func TestAChildSetBackToTodoGivesItsOwnersSlotItsOwnAppBack(t *testing.T) {
 		{name: "control: an ask of a fresh implementer", agent: claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			engine := returnEngine()
 			pool := askedOfChild(t, engine, tc.agent)
 			personsTodoOnChild(t, pool, engine, "LEGION-209", "LEGION-208")

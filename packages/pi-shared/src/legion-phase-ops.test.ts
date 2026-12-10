@@ -14,6 +14,7 @@ import {
   type HandoffReport,
   type HandoffReporter,
   type JjRunner,
+  type LatestHandoff,
 } from "./handoff-record";
 import {
   type ClaimCapability,
@@ -611,7 +612,8 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   await executePhaseOp(
     {
       ...ops,
-      handoffReport: async () => async (issue, role) => findHandoffReport({ ...issue, role, env, jj, latestHandoff }),
+      handoffReport: async () => async (issue, role) =>
+        findHandoffReport({ ...issue, role, env, jj, latestHandoff }),
     },
     { op: "handoff_complete", summary: "Done." }
   );
@@ -883,6 +885,12 @@ test("a deployment role's completion sends its verdict and the commit it stands 
 /** The pane's environment every capture below reads its jj and its issue branch from. */
 const PANE_ENV = { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" };
 
+/** The real capture (`captureHandoffReport`) in a pane of `PANE_ENV` over `jj` and Dispatch's
+ * `latestHandoff`. */
+function paneCapture(jj: JjRunner, latestHandoff: LatestHandoff): HandoffReporter {
+  return (role, record) => captureHandoffReport({ env: PANE_ENV, jj, latestHandoff }, role, record);
+}
+
 /** The tester's pane on `tester acceptance:owner`: its newest test record, whose version and head
  * the case moves (`write`), read through the real capture (`captureHandoffReport`), and a
  * workspace whose `@-` the capture asks for and no report of the tester uses: its failure stays
@@ -893,18 +901,12 @@ function testersPane(head: string) {
     version: 1,
     body: JSON.stringify({ head }),
   };
-  const handoffReport: HandoffReporter = (role, issue) =>
-    captureHandoffReport(
-      {
-        env: PANE_ENV,
-        jj: async () => {
-          throw new Error("no workspace read expected of the tester's report");
-        },
-        latestHandoff: async () => record,
-      },
-      role,
-      issue
-    );
+  const handoffReport = paneCapture(
+    async () => {
+      throw new Error("no workspace read expected of the tester's report");
+    },
+    async () => record
+  );
   return {
     write: (next: string) => {
       record = { ...record, version: record.version + 1, body: JSON.stringify({ head: next }) };
@@ -924,9 +926,13 @@ test("a retried handoff_complete sends the report its call built, whichever requ
   const y = "2".repeat(40);
   for (const failing of ["/legion/v1/handoff/complete", "/legion/v1/issues/LEGION-208/record"]) {
     const pane = testersPane(x);
-    const { ops, routes, posted } = runtime({ ...implementer, role: "tester" }, stateAtPhase("testing"), {
-      outage: { route: failing, before: () => pane.write(y) },
-    });
+    const { ops, routes, posted } = runtime(
+      { ...implementer, role: "tester" },
+      stateAtPhase("testing"),
+      {
+        outage: { route: failing, before: () => pane.write(y) },
+      }
+    );
     const waits: number[] = [];
     await executePhaseOp(
       {
@@ -977,18 +983,12 @@ test("the implementer's retried handoff_complete sends the commit its workspace 
     await executePhaseOp(
       {
         ...ops,
-        handoffReport: (role, issue) =>
-          captureHandoffReport(
-            {
-              env: PANE_ENV,
-              // `@-` is the working copy's parent as it stands; any other read is the push check,
-              // whose answer is the branch's tip at origin, which carries every commit here.
-              jj: async (args) => (args[2] === "@-" ? stands : y),
-              latestHandoff: async () => record,
-            },
-            role,
-            issue
-          ),
+        handoffReport: paneCapture(
+          // `@-` is the working copy's parent as it stands; any other read is the push check,
+          // whose answer is the branch's tip at origin, which carries every commit here.
+          async (args) => (args[2] === "@-" ? stands : y),
+          async () => record
+        ),
         restart: { now: () => 0, sleep: async (ms) => void waits.push(ms) },
       },
       { op: "handoff_complete", summary: "Done." }
@@ -1024,18 +1024,12 @@ test("the implementer's completion fails on its @- read only where its report us
     "jj log -r @- --no-graph -T commit_id failed: Error: The lockfile at '/workspace/.jj/working_copy/working_copy.lock' might need manual deletion";
   const pane = (ops: PhaseOpRuntime): PhaseOpRuntime => ({
     ...ops,
-    handoffReport: (role, issue) =>
-      captureHandoffReport(
-        {
-          env: PANE_ENV,
-          jj: async () => {
-            throw new Error(failure);
-          },
-          latestHandoff: async () => record,
-        },
-        role,
-        issue
-      ),
+    handoffReport: paneCapture(
+      async () => {
+        throw new Error(failure);
+      },
+      async () => record
+    ),
   });
   for (const phase of ["testing", "reviewing", "accepting"] as const) {
     const { ops, posted } = runtime(implementer, stateAtPhase(phase), {
@@ -1070,18 +1064,9 @@ test("the fresh agent of acceptance's handoff_complete posts the commit it names
   await executePhaseOp(
     {
       ...named.ops,
-      handoffReport: (role, issue) =>
-        captureHandoffReport(
-          {
-            env: PANE_ENV,
-            jj: workspace,
-            latestHandoff: async () => {
-              throw new Error("the fresh agent of acceptance writes no handoff record");
-            },
-          },
-          role,
-          issue
-        ),
+      handoffReport: paneCapture(workspace, async () => {
+        throw new Error("the fresh agent of acceptance writes no handoff record");
+      }),
     },
     { op: "handoff_complete", summary: "Accepted.", verdict: "pass", commit: x }
   );

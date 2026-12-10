@@ -25,12 +25,12 @@ type mergeForwardSend struct {
 // holds and of which one covers the other (record.MergeForwardCovers), the claim gets the covering
 // one alone, whichever of the two sends names first, and it carries in Covers the step of the one it
 // stands in for, so the agent gets each thing it is asked for, once. A pair no cover joins is sent
-// whole. A message skip refuses for its claim is not sent and is covered by none. Covers are decided
-// on the claim each recipient resolves to, before the sender narrows the claim a row names to none
-// for the role's own token (record.SuperviseClaimNamed). It answers the messages in the order of
-// sends, a covering message in the place of the first of its two, for its sender to queue.
+// whole. Covers are decided on the claim each recipient resolves to, before the sender narrows the
+// claim a row names to none for the role's own token (record.SuperviseClaimNamed). It answers the
+// messages in the order of sends, a covering message in the place of the first of its two, for its
+// sender to queue.
 func (e *Engine) addressMergeForward(ctx context.Context, tx pgx.Tx, project string, template record.MergeForwardMessage,
-	sends []mergeForwardSend, skip func(record.MergeForwardStep, claim.Token) (bool, error), runs []record.Run) ([]record.MergeForwardMessage, error) {
+	sends []mergeForwardSend, runs []record.Run) ([]record.MergeForwardMessage, error) {
 	var messages []record.MergeForwardMessage
 	for _, send := range sends {
 		addressed, err := e.addressRoles(ctx, tx, project, []roleRecipient{send.to}, nil, runs)
@@ -41,13 +41,6 @@ func (e *Engine) addressMergeForward(ctx context.Context, tx pgx.Tx, project str
 			continue
 		}
 		to := addressed[0]
-		if skip != nil {
-			if skipped, err := skip(send.step, to.token); err != nil {
-				return nil, err
-			} else if skipped {
-				continue
-			}
-		}
 		message := template
 		message.Role, message.Claim, message.Step, message.Covers = to.role, to.token, send.step, ""
 		at := slices.IndexFunc(messages, func(other record.MergeForwardMessage) bool {
@@ -74,12 +67,14 @@ func (e *Engine) addressMergeForward(ctx context.Context, tx pgx.Tx, project str
 // none where another claim works that step, where no hold goes: where that worker's role is the
 // role asked (record.MergeForward.Asked), as the merger is in merging, to which mergeForward sends
 // no hold, and for an ask made at the implementation step (record.MergeForward.Own), whose agent's
-// own step and completion stand.
-func askAgainCover(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token) (record.MergeForwardStep, error) {
+// own step and completion stand. runs is the issue's open runs where the caller read them, nil
+// for none, which it reads then (openRunsOrRead).
+func askAgainCover(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token,
+	runs []record.Run) (record.MergeForwardStep, error) {
 	if asked.Own {
 		return "", nil
 	}
-	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	runs, err := openRunsOrRead(ctx, records, tx, issue.Key, runs)
 	if err != nil {
 		return "", err
 	}
