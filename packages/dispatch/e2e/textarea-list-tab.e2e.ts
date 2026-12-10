@@ -886,6 +886,96 @@ for (const [before, items] of [
   });
 }
 
+// SLOW(>=2s): Opens a real spec and a real comment holding a line of two markers indented under
+// Alpha, and presses Shift+Tab with the caret at the start of Bravo's words, the inner item, in
+// each one. The editor lifts Bravo beside the emptied outer item under Alpha and writes a blank
+// line before that empty item, which cannot interrupt Alpha's words; the box must keep the same
+// items, depths and words, Alpha's words among them, keep the focus, and one undo takes back the
+// key.
+test("comment: Shift+Tab on the inner item of an indented line of two markers keeps the items, as the editor does", async ({
+  page,
+}) => {
+  const before = "- Alpha\n  - - Bravo\n  - Charlie\n- Delta";
+  const world = await seedWritingBoxes();
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${before}\n`,
+    title: "Lift the inner item of two markers",
+  });
+  const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  await openSpec(page, issue.key, "Delta");
+  const editor = documentEditor(page);
+  await placeCaretIn(editor, "before", "Bravo");
+  const unmoved = gfmItems(await stored());
+  await page.keyboard.press("Shift+Tab");
+  let editorItems = unmoved;
+  await expect
+    .poll(async () => {
+      editorItems = gfmItems(await stored());
+      return editorItems;
+    })
+    .not.toEqual(unmoved);
+  expect(editorItems).toEqual([
+    ["Alpha", null, 1, null],
+    ["", "Alpha", 2, null],
+    ["Bravo", "Alpha", 2, null],
+    ["Charlie", "Alpha", 2, null],
+    ["Delta", null, 1, null],
+  ]);
+
+  const { field } = await openBox(page, world, "comment");
+  await field.fill(before);
+  await caret(field, before.indexOf("Bravo"));
+  await field.press("Shift+Tab");
+  expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+  await expect(field).toBeFocused();
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+});
+
+for (const before of [
+  "- Alpha\n- Zed\n\n  - \n- Charlie",
+  "- Alpha\n- Zed\n\n  2. Kid\n- Charlie",
+] as const) {
+  // SLOW(>=2s): Opens a real spec and a real comment and presses Enter at the end of Zed's words
+  // in each one. Zed goes on after a blank line with a sublist whose first item cannot interrupt
+  // a paragraph. The editor's Enter gives the new item that sublist, and right after the key
+  // CommonMark reads the box's text as the items, depths and words of the Markdown the editor
+  // stores; the box keeps the focus, and one undo takes back the key.
+  test(`comment: the newline key at the end of an item's words that a blank line and a sublist follow gives the new item that sublist, as the editor does: ${JSON.stringify(before)}`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: "Split before a sublist after a blank line",
+    });
+    const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+    await openSpec(page, issue.key, "Charlie");
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "after", "Zed");
+    const unsplit = gfmItems(await stored());
+    await page.keyboard.press("Enter");
+    let editorItems = unsplit;
+    await expect
+      .poll(async () => {
+        editorItems = gfmItems(await stored());
+        return editorItems;
+      })
+      .not.toEqual(unsplit);
+
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, before.indexOf("Zed") + "Zed".length);
+    await field.press("Enter");
+    expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+    await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
 // SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the
 // mouse to the start of a line of two markers and to the place before its inner marker. Dropped
 // words are words put in at the caret too, so they go on the outer item's line as typed words do.
