@@ -325,7 +325,7 @@ The e2e run of a kind proof makes sure a build of its own commit runs, whether o
 When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.
 That job builds the image, runs `legion probe-image` on it and pushes its tag.
 The script does not wait for the run's `attest` job, which gives the proof nothing it reads: the proof reads the `sha-` tag by digest and verifies no attestation.
-While the run's jobs list a `build` job that has not started, that job waits in its commit's build group, and the success of the `build` job of the run that holds the group, or a run of `$SHA` listed completed with success, ends the wait with success too, as the end of this section says.
+While the run's jobs list a `build` job that has not started, that job waits in its commit's build group or for a runner, and a run of `$SHA` listed completed with success, or the success of the `build` job of the oldest other run of `$SHA` queued or in progress that the script has not waited on, ends the wait with success too, as the end of this section says.
 The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
 
@@ -341,7 +341,7 @@ When GitHub refuses every read of that list, the script cannot tell whether a bu
 Only a run of `$SHA` itself can stand in for the build.
 A build pushes the `sha-` tag of the commit it checked out, and the proof reads the tag of its own commit, so a run of any other commit, an older head of the branch or main's, builds an image the proof never reads.
 The list query names `$SHA` as its `head_sha`, and the run's `head_sha` check below holds a reused run, and one the script moves to after a cancelled build, to `$SHA` as it holds a dispatched one.
-A success the list names after the script has taken its run, and the success of the `build` job of the run that holds the group, are taken on the list query's `head_sha=$SHA` filter alone, since no read of that run follows them.
+A success the list names after the script has taken its run, and the success of the holder's `build` job (the end of this section), are taken on the list query's `head_sha=$SHA` filter alone, since no read of that run follows them.
 
 Two proofs at one head dispatched within the same few seconds can both find no run and both dispatch a build.
 [`scripts/e2e/docs/issue-pod-start-kind.md`](../../scripts/e2e/docs/issue-pod-start-kind.md) therefore dispatches the second proof at a head only once the first e2e run's `head-worker-image` job has printed its build run, which the second then finds and waits on.
@@ -377,9 +377,10 @@ The build job's concurrency group is the built commit ([above](#why-the-build-is
 A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
 
 That wait can outlast the step's limit, and the run that holds the group completes only after its `attest` job, so the script does not wait for that run to complete.
-Once the run's jobs list a `build` job that has not started, the script reads the list of runs again: a run of `$SHA` there completed with success ends the wait, and else the oldest one there queued or in progress that the script has not waited on is the run that holds the group.
-From the next round the script reads that run's jobs instead of the list, and that run's `build` job's success ends the wait with success, whatever the run's own status, naming the run and the job.
+Once the run's jobs list a `build` job that has not started, the script reads the list of runs again: a run of `$SHA` there completed with success ends the wait, and else the script takes the holder, the oldest one there queued or in progress that it has not waited on, since a `build` job of any run of `$SHA` that succeeded built the image.
+The holder's build need not hold the group: a `build` job queued for a runner holds its commit's group, so when the script's own run is the oldest live run of `$SHA`, its own build holds the group while it waits for a runner, and the holder's waits behind it.
+From the next round the script reads the holder's jobs instead of the list, and the success of the holder's `build` job ends the wait with success, whatever the holder's own status, naming the holder and the job.
 That job's end without success, or jobs that list no `build` job, send the script back to the list.
 While the run's jobs list no `build` job, none waits in the group yet, and the script reads the run alone, to tell whether it ended.
-So each round reads the run's jobs and at most one more: the run, the list, or the jobs of the run that holds the group.
+So each round reads the run's jobs and at most one more, the run, the list or the holder's jobs, except a round that reads the `build` job completed cancelled: that round reads the list again up to `MOVE_READS` times, `WAIT_SECONDS` apart, then the run it moves to once, if it moves to one.
 
