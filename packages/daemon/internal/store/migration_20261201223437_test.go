@@ -357,8 +357,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. Thirty migrations stand
 // above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge by stamp, so it lacks only
-// 20261207052802_status_write_ids and 20261208143936_step_commits.
+// 20261207001429_production_check_of_each_merge by stamp, so it lacks
+// 20261207052802_status_write_ids, 20261208143936_step_commits and
+// 20261209121943_production_close_notice.
 // Stamps do not give release order. Of the newer releases this fixture holds, their ways back
 // run before this one's as the guide orders them: 20261206031656_next_change_follows_repo's, which
 // drops issues.next_change_follows_repo, next_change_start_number, next_change_start_base and
