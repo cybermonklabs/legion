@@ -3454,6 +3454,7 @@ The release moves a recorded issue's repository onto the one Dispatch resolves t
 While GitHub does not answer them, nothing waits on the record, and the daemon reads the issue again until GitHub answers.
 Each pair is present or absent together, and an issue no correction has reached and nothing waits on carries none of the four.
 The issue's `pullRequest` is read beside them and takes no new key: a correction moves the issue's record alone, so `pullRequest.repo` is the repository the pull request was opened on, and an issue whose `repo` and `pullRequest.repo` name two repositories has open work on a repository it has left, which the daemon applies no GitHub event of to the issue any more.
+From the release of migration `20261204192929_pull_requests_by_repository_and_number`, the state serves such a pull request in no view, neither as the issue's `pullRequest` nor in its `pullRequests`, and the issue's next task names it.
 A caller below that entry's number is served every issue with the four stripped (`withoutRepositoryCorrection`), so a pod of the release before this one reads the state as it always did.
 The daemon places a plugin that states its contract in the `Legion-Plugin-Contract` header by that contract, as every plugin from contract 193 on does, and one that states none by the claims of its pod.
 
@@ -11049,7 +11050,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Running the daemon off the cluster (the Stage 4a live proof), `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of the proof's own that `BROKER_SERVICE_LOGINS` lists for `legion-daemon` and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
   each account holds one credential, so a proof logging in as a running daemon's account would take that daemon's credential.
 
-- A broker that cannot read the key set of the cluster's token issuer answers each route that checks a token against it `503 ISSUER_UNAVAILABLE` with `Retry-After`: the token is not refused, only not checked yet.
+- A broker that cannot read the discovery document or the key set of the token's issuer answers each route that checks a token of that issuer `503 ISSUER_UNAVAILABLE` with `Retry-After`: the token is not refused, only not checked yet.
   The daemon then sends nothing to the route that answered so before that wait, read as at most a minute, has passed: its token login, a pod's enrollment or its renewal, a session's registration and a release each keep their own route's wait, and a call whose RPC bound ends before the wait is not sent and is retried as any transient failure is, the pod keeping its key.
 
 - A held enrollment can come long after the shim's hello, which carries the pod's projected token as the shim read it then, and that token lives `token_expiry_seconds` from when the kubelet wrote it;
@@ -11069,7 +11070,8 @@ each issue's pod (every role of it alike) and the image probe's.
   — hands the enrollment id back to the shim, and revokes it wherever it lets the pod go (a death, the registration deadline, a suspension, a stop, the tree's close).
   That person decides each of those requests on the secrets broker's own page, `<broker>/approve/<record>`, signed in to the broker itself: the agent's output names that page, their Dispatch Inbox links it, and Dispatch decides no secret request at all.
   A broker that is not given its four `BROKER_SIGNIN_*` settings does not start, so a pin move that drops them stops at its first new pod while the old pods go on serving.
-  The shim's renewer, `agent-secrets renew --pod-token-file <the projected token>`, sends the pod's current token with every renewal, and the broker refuses a renewal whose token names another pod UID or service account than the enrollment's (`POD_IDENTITY_MISMATCH`, which the renewer retries until the lease ends, as it does every refusal but `POD_TOKEN_REQUIRED` and `ENROLLMENT_NOT_LIVE`; while the issuer's key set cannot be read the broker answers a renewal `503 ISSUER_UNAVAILABLE`, not this).
+  The shim's renewer, `agent-secrets renew --pod-token-file <the projected token>`, sends the pod's current token with every renewal, and the broker refuses a renewal whose token names another pod UID or service account than the enrollment's (`POD_IDENTITY_MISMATCH`, which the renewer retries until the lease ends, as it does every refusal but `POD_TOKEN_REQUIRED` and `ENROLLMENT_NOT_LIVE`).
+  While the broker cannot read the issuer of the pod's cluster, it answers the renewal `503 ISSUER_UNAVAILABLE` with `Retry-After`, and the renewer sends its next renewal no sooner than that wait, read as at most a minute.
   The token is not yet required: once any enrollment naming a pod UID has renewed with that pod's token, the broker refuses a renewal without one (`POD_TOKEN_REQUIRED`, on which the renewer stops) from every enrollment naming that pod, whichever machine login made it, so the copied-token gap closes for every pod UID a current-image pod has renewed under.
   A pod on an older worker image never sends one and renews as before, each renewal logged at WARN, so the gap stays open for old-image UIDs until the release that requires the token (the broker's operate page, "The renew token check").
   A renewer that cannot read its token file sends nothing and prints `ERROR: enrollment <id> cannot read its pod token`, which the shim relays into the pod's log.
@@ -11222,6 +11224,8 @@ each issue's pod (every role of it alike) and the image probe's.
   So before changing `service_account`, give the broker both settings and redeploy it:
   the new account's `legion-daemon=` entry in `BROKER_SERVICES` (above), without which the broker refuses each pod of that account `403 POD_NOT_LAUNCHED`, and the pair, which its start line then names, `session account pairs state=on pairs=<pairs>`.
   Where `runtime.kubernetes.agent_secrets.exchange_audience` is set (below), the new account also needs an entry of its own in `BROKER_EXCHANGE_ACCOUNTS`, or in `BROKER_EXCHANGE_JOB_ACCOUNTS` where its pods write as a job and for no person, without which the broker refuses the daemon's registration of each of its pods' sessions `403 POD_ACCOUNT_NOT_LISTED`, and refuses each token those pods trade.
+  A pair names its accounts by name alone, as the broker holds a session name, and reaches a pod only with a token the broker took where it came in: from an issuer `BROKER_K8S_OIDC_ISSUER` names at an enrollment, and from an issuer the account's own `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_JOB_ACCOUNTS` entry names at the exchange.
+  So on a broker of several clusters, a pod of the new account enrolls under the paired name with a token of any issuer `BROKER_K8S_OIDC_ISSUER` names, while its trade of a token its entry does not take is refused and takes no name.
   A pair works both ways, so moving the pods back needs no change of the setting.
   A pair added after a role's enrollment was refused takes effect at that role's next enrollment, which the daemon makes at the shim's next hello, on a redial of its connection or at the claim's next generation (above):
   the old enrollment's grants and pending requests come across while the broker still keeps them, `BROKER_SESSION_CARRY_SECONDS` (12 hours by default) after that enrollment ended, and its withheld secrets come across at that next enrollment whenever it comes.
@@ -11453,7 +11457,7 @@ an entry that gives neither mints a token that names its service and no person a
 A request under an entry that names a person may name that entry's project or nothing, and is refused when it names any other;
 a machine's token that names no person is refused any project.
 A job entry gives each of those three kinds a job's list in place of a person and a project (`exchange.JobProjects`):
-`BROKER_EXCHANGE_JOB_ACCOUNTS` for a pod (`<service account>=<projects>[=<session>]`), `BROKER_EXCHANGE_JOB_WORKFLOWS` for a workflow run (`<repository>=<workflow path>=<ref>=<projects>[=<session>]`) and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` for a machine (`<service account email>=<projects>[=<session>]`, of an account `BROKER_VM_SERVICES` lists).
+`BROKER_EXCHANGE_JOB_ACCOUNTS` for a pod (`<service account>=<projects>[=<session>]`, or `<service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…]` beside named issuers in `BROKER_K8S_OIDC_ISSUER`, for a token of an issuer the entry names, the first issuer alone where it names none, as a `BROKER_EXCHANGE_ACCOUNTS` entry; beside one bare issuer URL an entry gives no issuer field and its session is everything after the second `=`), `BROKER_EXCHANGE_JOB_WORKFLOWS` for a workflow run (`<repository>=<workflow path>=<ref>=<projects>[=<session>]`) and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` for a machine (`<service account email>=<projects>[=<session>]`, of an account `BROKER_VM_SERVICES` lists).
 `<projects>` is one project key, or `public` followed by `,<key>` for each of at most 16 private projects; `public` counts toward none.
 The token a job entry mints names the listed identity as its service and no person, holds no OAuth scope, and carries the entry's project scope and whole list, whatever the request names:
 `named` and its one project, or `public` and its private projects.
@@ -11484,6 +11488,7 @@ A restricted member's token reaches Envoy and Dispatch and no secret: with `BROK
 While Dispatch cannot say what kind of member a person is, every enrollment under that person's login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`, and nothing is released.
 
 A session name belongs to one principal: a service account, workflow, result entry's workflow, Google account or person.
+A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
 Another principal naming that session gets `invalid_grant`, except for the transfers below (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
 
@@ -11575,7 +11580,7 @@ From then on every Dispatch call of the daemon carries `Authorization: DPoP <tok
 Once `whoami` passes, the daemon renews its token in the background, with no restart (`renewBrokerCredential`): it trades again when the boot's token comes due, five minutes before it expires or halfway through the life of a token that lives less than five minutes, and likewise for each token after it.
 It asks a broker that does not answer again from 15 s, doubling to 5 minutes, and meanwhile each Dispatch call presents the token in hand, without waiting on that trade, until 10 s before the token expires (`cipherclient.NewTokenTransport`).
 Only a call that finds no token good for that long trades for one itself.
-After a `503` with `Retry-After`, which the broker answers while it cannot read the key set of the cluster's token issuer, no trade goes before that wait, read as at most a minute, has passed: the renewal waits the longer of its own step and the wait, and a call with no unexpired token in hand waits the wait out within its own deadline.
+After a `503` with `Retry-After`, which the broker answers while it cannot read the discovery document or the key set of the token's issuer, no trade goes before that wait, read as at most a minute, has passed: the renewal waits the longer of its own step and the wait, and a call with no unexpired token in hand waits the wait out within its own deadline.
 A refusal that no retry cures stops the renewal, logged at Error as `legion daemon's broker credential renewal stopped` with the `session` and the `error`, and each call then trades for itself.
 After a Dispatch answer of `401 BROKER_TOKEN_NOT_ACTIVE` the daemon drops that token, so the next call trades again.
 After the boot, a failed trade is a failed Dispatch call that sent nothing, and the outbox waits it out as it waits out a Dispatch outage.
