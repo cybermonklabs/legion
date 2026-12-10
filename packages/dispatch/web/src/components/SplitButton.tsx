@@ -306,8 +306,6 @@ export function SplitButton({
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
                       aria-haspopup={item["aria-haspopup"]}
-                      // The name includes the visible shortcut hint, and aria-keyshortcuts
-                      // exposes the binding. A refused item's reason stays its description.
                       aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
                       aria-label={`${item.label} ${item.hotkey}`}
                       className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm focus-visible:outline-hidden sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}

@@ -584,8 +584,7 @@ async function selectAskWords(card: Locator): Promise<string> {
 
 const REVIEW_DEFINITION = "The selected words identify the subject of this question.";
 export const REVIEW_REWRITE_QUESTION = "Which sign-in path should the browser use?";
-export const REVIEW_REWRITTEN_QUESTION =
-  "Which sign-in path should the browser use for this review?";
+const REVIEW_REWRITTEN_QUESTION = "Which sign-in path should the browser use for this review?";
 
 /** The settled definition, including a settled agent answer wherever Define asked a live session. */
 function definedAsk(page: Page): Locator {
@@ -674,7 +673,6 @@ function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
       },
       coversOn,
       // Focus can leave the field without ending Ask back.
-      // Its presence is the lifetime witness. The flag preserves each scan's focus check.
       focusInWitness: true,
       name: `${prefix}ask-back-open`,
       open: async (page) => {
@@ -972,7 +970,6 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       await expect(paneScroller(page)).toBeFocused();
     },
     // Moving focus does not close the pane.
-    // Its scroller remains the witness. The flag checks focus before each scan.
     opened: paneScroller,
     opens: [],
   },

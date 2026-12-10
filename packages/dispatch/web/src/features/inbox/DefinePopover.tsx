@@ -208,7 +208,8 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
  *
  * Each press of Define is one definition (a new `rect`, the selection's box as it was pressed),
  * which Dispatch records as the reader's question about those words. Opening preserves focus
- * and selection. Tab enters its links (Shift+Tab the last), or its own frame when it has none.
+ * and selection. Tab enters its links (Shift+Tab the last), or its own frame when it has none;
+ * a Tab that the focused field or editor takes itself, as a list's indent does, stays its own.
  * Tab past either end closes it and returns focus, as an `AnchoredPanel` does; Escape from inside
  * does the same, while Escape outside and an outside pointer press leave focus where it is.
  * It is nonmodal: the page still scrolls, the popover follows the selected words, and it closes
@@ -356,15 +357,21 @@ export function DefinePopover({
     return closeUnderDialogs(panel, returnFocusRef, new Set(), () => close.current());
   }, [rect]);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      // An input method's Escape or Tab, in a page field or here, is its own (`inputMethodKey`).
-      if (inputMethodKey(event)) return;
+    // The popover, where `event` is a key it may answer. An input method's Escape or Tab, in a
+    // page field or here, is its own (`inputMethodKey`), and keys in another open panel belong to
+    // that panel.
+    const answering = (event: KeyboardEvent): HTMLDivElement | null => {
+      if (inputMethodKey(event)) return null;
       const panel = panelRef.current;
-      if (panel === null) return;
-      if (event.key !== "Escape" && event.key !== "Tab") return;
-      // Keys in another open panel belong to that panel.
+      if (panel === null) return null;
       const owner = event.target instanceof Element ? event.target.closest(PANEL_SELECTOR) : null;
-      if (owner !== null && owner !== panel) return;
+      return owner === null || owner === panel ? panel : null;
+    };
+    // Escape from anywhere, and Tab inside the popover, in capture: before the page hears them.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      const panel = answering(event);
+      if (panel === null) return;
       const active = document.activeElement;
       const inside = panel.contains(active);
       if (event.key === "Escape") {
@@ -374,12 +381,12 @@ export function DefinePopover({
         close.current();
         return;
       }
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!inside || event.altKey || event.ctrlKey || event.metaKey) return;
       const controls = focusableIn(panel);
-      if (!inside || (active === panel && !event.shiftKey && controls.length > 0)) {
+      if (active === panel && !event.shiftKey && controls.length > 0) {
         event.preventDefault();
         event.stopPropagation();
-        ((event.shiftKey ? controls.at(-1) : controls[0]) ?? panel).focus();
+        controls[0]?.focus();
         return;
       }
       // Keep native Tab order between links. At either edge, close before the browser can put
@@ -391,14 +398,30 @@ export function DefinePopover({
       returnFocusRef.current?.focus({ preventScroll: true });
       close.current();
     };
+    // Tab from the page, as it bubbles: the focused field or editor hears it first, and a Tab it
+    // takes itself (`defaultPrevented`), as a list's indent or a reference pick does, stays its
+    // own. Any other Tab enters the popover's first link, Shift+Tab its last, and either its own
+    // frame where it has none.
+    const onTabIn = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const panel = answering(event);
+      if (panel === null || panel.contains(document.activeElement)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const controls = focusableIn(panel);
+      ((event.shiftKey ? controls.at(-1) : controls[0]) ?? panel).focus();
+    };
     const onPointer = (event: PointerEvent) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       close.current();
     };
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keydown", onTabIn);
     document.addEventListener("pointerdown", onPointer, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("keydown", onTabIn);
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);

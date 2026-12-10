@@ -1,7 +1,7 @@
 /** Opens a route state of `e2e/review-routes.ts` for a row of the scan (`e2e/accessibility.e2e.ts`)
  *  or of the focus walk: the entry's and the state's data written through the server's
  *  interfaces, the page loaded and settled, then the state opened and its witness held, with
- *  the focus inside it where the state says its popup closes when the focus leaves.
+ *  the focus inside it where the state requires that (`focusInWitness`).
  *
  *  The settle of the page and the readiness of the state stay apart: a modal or a folded band
  *  can hide a locator of the entry's `ready`, so `waitForRouteSettled` runs only before the state

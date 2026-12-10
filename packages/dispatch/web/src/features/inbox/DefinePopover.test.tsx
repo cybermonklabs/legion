@@ -95,7 +95,7 @@ test("a document edit-view error names Ctrl+Alt+Y instead of d", async () => {
   expect(dialog.textContent).not.toContain("Press d");
 });
 
-test("a scroll that leaves the selected words in view keeps the popover open, and one that takes them out of the window closes it", async () => {
+test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {
   restores.push(
     spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
   );
@@ -110,13 +110,17 @@ test("a scroll that leaves the selected words in view keeps the popover open, an
   renderPopover({ onClose, range });
   const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
+  const placed = () => [dialog.style.left, dialog.style.top];
+  // On the column's left edge, 6 px under the words.
+  expect(placed()).toEqual(["16px", "66px"]);
 
-  // The page scrolls by itself, and the words stay in view: the popover stays open.
+  // The page scrolls by itself, and the words stay in view: the popover follows them.
   words = new DOMRect(200, 300, 80, 20);
   act(() => {
     window.dispatchEvent(new Event("scroll"));
   });
   expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
+  expect(placed()).toEqual(["200px", "326px"]);
   expect(onClose).not.toHaveBeenCalled();
 
   // A scroll that takes the words above the window closes it.
@@ -313,4 +317,41 @@ test("an input method's Escape or Tab in a page field leaves the popover and the
     pressAsInputMethod(field, "Tab", { beforePlain: () => expect(field).toHaveFocus() })
   ).toEqual({ composing: true, plain: false, safari: true });
   expect(link).toHaveFocus();
+});
+
+// A page field that takes Tab and Shift+Tab itself, as an editor's list indent and outdent do,
+// hears them before the popover, which leaves each key the field took and the field's focus alone.
+test("a page field that takes Tab and Shift+Tab itself keeps each key and the focus, and the popover stays open", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(
+      definitionOf("lease", "A timed claim on a shard.", ["dispatch://CORE-1/spec"])
+    )
+  );
+  const taken: string[] = [];
+  render(
+    <textarea
+      aria-label="Your answer"
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        event.preventDefault();
+        taken.push(event.shiftKey ? "Shift+Tab" : "Tab");
+      }}
+    />
+  );
+  const field = screen.getByRole("textbox", { name: "Your answer" });
+  act(() => field.focus());
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  expect(await within(dialog).findByRole("link")).toBeTruthy();
+
+  await user.tab();
+  expect(taken).toEqual(["Tab"]);
+  expect(field).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(taken).toEqual(["Tab", "Shift+Tab"]);
+  expect(field).toHaveFocus();
+  expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
+  expect(onClose).not.toHaveBeenCalled();
 });

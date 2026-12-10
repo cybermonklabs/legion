@@ -228,6 +228,7 @@ Each row prints a `FOCUS` line and attaches its element readings.
 An ask-card menu item's accessible name includes its visible shortcut hint, and `aria-keyshortcuts` also gives the key binding.
 The chevron row in `web/src/components/SplitButton.test.tsx` checks both.
 The definition popover is non-modal: Tab reaches its links, then leaves and closes it.
+A Tab or Shift+Tab that the focused field or editor handles itself, such as a list indent or a reference pick, stays that field's, and the popover stays open.
 The Tab rows in `web/src/features/inbox/DefinePopover.test.tsx` check this.
 The popover leaves Tab and Escape from another open `data-anchored-panel` to that panel's handlers.
 The noninteractive `Rewriting…` status keeps full text opacity so its badge colours retain AA contrast while the rewrite runs.
