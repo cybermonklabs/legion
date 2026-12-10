@@ -263,6 +263,38 @@ func TestReadsAlikeInEitherGrammarIsTheStoredReadWithoutADollar(t *testing.T) {
 	}
 }
 
+// A paragraph holding a formula is written in the math grammar and keeps the paragraph writer's
+// escape of a line the browser editor's reading refuses as a directive
+// (refusedByTheBrowserReading): the colon that opens such a line past a no-break space is escaped,
+// whether the formula stands on that line or on the line before it, and the rendering reads back
+// in the math grammar as the tree it was written from. Read with that colon bare, each line is
+// refused.
+func TestMathParagraphWritesADirectiveLikeLineEscaped(t *testing.T) {
+	for _, markdown := range []string{
+		"\u00a0\\:0{x} $y$\n",
+		"$y$ then\\\n\u00a0\\:0{x}\n",
+	} {
+		tree, err := ParseRendered(markdown, true)
+		if err != nil {
+			t.Fatalf("ParseRendered(%q, true) = %v, want the paragraph read", markdown, err)
+		}
+		if !WritesMath(tree) {
+			t.Fatalf("%q reads with no formula in the math grammar, want one", markdown)
+		}
+		rendered, err := Render(tree)
+		if err != nil || rendered != markdown {
+			t.Fatalf("Render(ParseRendered(%q, true)) = %q, %v; want the colon escaped as it was read", markdown, rendered, err)
+		}
+		read, err := ParseRendered(rendered, true)
+		if err != nil || !read.Equal(tree) {
+			t.Fatalf("ParseRendered(%q, true) = %v; want the tree it was written from", rendered, err)
+		}
+		if bare := strings.Replace(markdown, `\:`, ":", 1); func() bool { _, err := Parse(bare); return err == nil }() {
+			t.Fatalf("Parse(%q) read the line with its colon bare, want it refused as a directive", bare)
+		}
+	}
+}
+
 // crossBuildDocuments are new documents a build writes from Markdown. formula says that a build
 // that creates math writes a formula from the markdown; a build that does not reads its dollars as
 // text. Markdown that holds no formula on either build spells its text dollars escaped, so both

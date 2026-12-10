@@ -786,16 +786,26 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 
 // blockReferenceNode is the block node ref names (query addresses it), with its whole current
 // text and the grammar that text is written in (model.GraphNode.TextMath), the renderer stamp of
-// the version its row was cut from, read with it (refs.CurrentBlockText). A block no current
-// version of its document holds is the block its moved_to tuples reach (movedBlockNode), and
-// answers 404 where they reach none, unless ref is pinned to a version N that held it: the node
-// then carries what N recorded (model.BlockPin), "unchanged" or "changed" by comparing the
-// current text with N's, or "removed" with the version that deleted it, as a node with no text or
-// changed version whose facts are a removed block's (refs.RemovedBlockNode); a pin to a current
-// block carries the current block's facts. A pin to a version the document lacks, to one whose
-// blocks are not on record (an older build wrote it and none indexed it) or to one that did not
-// hold the block answers 404, each saying which. A block who may not see answers, pinned or not,
-// what an address nobody holds answers (refs/visibility.go).
+// the version its bytes were cut from, read with it (blockWithText). A block no current version of
+// its document holds is the block its moved_to tuples reach (movedBlockNode), and answers 404 where
+// they reach none, unless ref is pinned to a version N that held it: the node then carries what N
+// recorded (model.BlockPin), "unchanged" or "changed" by comparing the current text with N's, or
+// "removed" with the version that deleted it, as a node with no text or changed version whose
+// facts are a removed block's (refs.RemovedBlockNode); a pin to a current block carries the
+// current block's facts. A pin to a version the document lacks, to one whose blocks are not on
+// record (an older build wrote it and none indexed it) or to one that did not hold the block
+// answers 404, each saying which. A block who may not see answers, pinned or not, what an address
+// nobody holds answers (refs/visibility.go).
+//
+// An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
+// the node of a decision or a reading the store holds and the owed version holds, with its whole
+// text as that version holds it and the last change the index records for it when it indexes that
+// version, or 409 BLOCK_INDEX_OWED; a block who may not see, of a document who may see, answers
+// that 409 as a block id the document does not hold answers it, and once the document is indexed
+// both answer as a block no current version holds. A pinned one is read as pinnedBlockNode reads
+// any, from the record the index holds of the version it pins: a pin at the owed version itself,
+// which the index has not recorded, is its 404 of a version with no record of its blocks until an
+// index pass records that version.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -806,18 +816,71 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
-	node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
-	if err != nil {
-		return model.GraphNode{}, err
-	}
-	if ref.Pin == 0 {
-		if !current {
-			return s.movedBlockNode(ctx, who, query.ID, ref, document)
+	if ref.Pin != 0 {
+		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
+		if err != nil {
+			return model.GraphNode{}, err
 		}
-		node.Text, node.TextMath, err = refs.CurrentBlockText(ctx, pool, document.ID, ref.Block)
+		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+	}
+	node, current, err := s.blockWithText(ctx, who, query.ID)
+	if err != nil || current {
 		return node, err
 	}
-	return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
+}
+
+// blockWithText is the block of a document whose node id is address, read for who as every route
+// reads one (documentBlockNode), with its whole text and the grammar that text is written in
+// (model.GraphNode.TextMath), and found false where who may see no such block. Where the
+// document's block index stands that text is the index's (refs.CurrentBlockText); where it is owed
+// it is the owed version's (owedBlockText), and the block takes the last change the index records
+// for it when it indexes that version (refs.KeepUnchangedVersion). A block whose node the store
+// holds but which the owed version does not hold - a decision or a reading an earlier version's
+// typed-node pass left standing, where the owed version's write ran none (refs'
+// writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that
+// version the store holds no node of is, where its node alone would answer it with no text.
+func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
+	pool := s.deps.Store.Pool
+	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
+	if err != nil || !found || node.Parent == nil {
+		return model.GraphNode{}, false, err
+	}
+	if !owed {
+		node.Text, node.TextMath, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
+		return node, true, err
+	}
+	text, math, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	if err != nil {
+		return model.GraphNode{}, false, err
+	}
+	if !held {
+		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
+	}
+	node.Text, node.TextMath = text, math
+	err = refs.KeepUnchangedVersion(ctx, pool, &node)
+	return node, true, err
+}
+
+// owedBlockText is the whole text of block blockID of the document artifactID at version, the
+// version its block index owes, math whether that text is written in the math grammar, and held
+// false where that version does not hold the block: the block's text in the version's stored
+// markdown (artifact_versions.markdown), read by the version's renderer stamp and cut as the block
+// index cuts a version's stored markdown, in the grammar of the rendering it is cut from
+// (refs.VersionTexts). The server parses each version once for its process and holds the versions
+// it read last, so the first read of each owed version pays the parse and a later one reads
+// nothing.
+//
+// The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
+// the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
+// pending and the served document differs from the version, indexes the version's stored markdown
+// where the served document does not read or is empty, and otherwise indexes the served document,
+// differing from the version or not. This read answers the stored version alone: edits the served
+// document holds that no version holds yet answer nothing here, and where the served document
+// differs from the version with no settlement pending, the reconciliation records the served
+// document's text and this read the version's until it runs.
+func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (text string, math, held bool, err error) {
+	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as
@@ -884,14 +947,16 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 
 // movedBlockNode is the block an address no current version holds moved to: the block the
 // address's moved_to tuples reach (graphstore.MovedTo), named by its own address and carrying its
-// whole current text with that text's grammar (refs.CurrentBlockText), so a citation written
-// before the block moved reads the block where it stands now. A chain that ends at an ask - the
-// heading of a decisions document's section that cites an answered ask a person removed from its
-// spec - answers that ask's own node, as a reference of the ask's address reads it, which holds its
-// question and the person's answer. Where no move reaches a block or an ask, and where who may not
-// see the one it reaches, it answers the 404 of a block no current version holds, naming the
-// address asked, so a move says nothing of a node the reader may not see. The edges the read lists
-// beside it are those at the address asked: the citations of that address.
+// whole current text with that text's grammar, so a citation written before the block moved reads
+// the block where it stands now. A chain that ends at an ask - the heading of a decisions
+// document's section that cites an answered ask a person removed from its spec - answers that
+// ask's own node, as a reference of the ask's address reads it, which holds its question and the
+// person's answer. Where no move reaches a block or an ask, and where who may not see the one it
+// reaches, it answers the 404 of a block no current version holds, naming the address asked, so a
+// move says nothing of a node the reader may not see. The edges the read lists beside it are
+// those at the address asked: the citations of that address. The block a move reaches is read as
+// an address of it is (blockWithText), so one of a document whose block index is owed answers as
+// it does there: a decision or a reading through its node, any other block 409 BLOCK_INDEX_OWED.
 func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	noBlock := errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
@@ -912,15 +977,14 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 		}
 		return node, nil
 	}
-	node, found, err := refs.Node(ctx, pool, who, refs.BlockNodeKind, reached.Address, true)
+	node, found, err := s.blockWithText(ctx, who, reached.Address)
 	if err != nil {
 		return model.GraphNode{}, err
 	}
-	if !found || node.Parent == nil {
+	if !found {
 		return model.GraphNode{}, noBlock
 	}
-	node.Text, node.TextMath, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
-	return node, err
+	return node, nil
 }
 
 // movedDocumentNode is the lens the address of the document stored at refKey moved to: the lens

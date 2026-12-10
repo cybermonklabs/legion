@@ -40,6 +40,7 @@ import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";
 import type { Pluggable, PluggableList } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
+import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
@@ -231,9 +232,10 @@ interface ParseStep {
 }
 
 /**
- * One plugin of the list that extends the Markdown syntax, which the headless serializer
- * registers too, since it writes the syntax it reads: its `fromPolicy` reads only what a write's
- * policy holds too.
+ * One plugin of the list that extends the Markdown syntax or how it is written, which the
+ * headless serializer registers too, since it writes the syntax it reads: its `fromPolicy` reads
+ * only what a write's policy holds too. The live editor parses and writes through one processor,
+ * which registers the whole list.
  */
 interface SyntaxStep {
   readonly plugin: RemarkPlugin;
@@ -251,6 +253,9 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkMath, fromPolicy: ({ math }) => ({ enabled: math }), writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkContainerDirectives, writesSyntax: true },
+  // The writer's escape of a paragraph's or a heading's line that a reader would refuse as a
+  // directive. It reads nothing (./directive-like-lines.ts).
+  { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
@@ -267,7 +272,8 @@ export const MARKDOWN_REMARK_PLUGINS: readonly RemarkPlugin[] = STEPS.map((step)
 
 const SERIALIZER_STEPS = STEPS.filter((step): step is SyntaxStep => step.writesSyntax === true);
 
-/** The list's extensions of the Markdown syntax, in its order: the headless serializer's. */
+/** The list's extensions of the Markdown syntax and of how it is written, in its order: the
+ *  headless serializer's. */
 export const SERIALIZER_REMARK_PLUGINS: readonly RemarkPlugin[] = SERIALIZER_STEPS.map(
   (step) => step.plugin
 );

@@ -206,6 +206,28 @@ test("the release parser stays off, while stored math still reads, renders and e
   );
 });
 
+test("a paragraph holding a formula escapes a line the readers refuse as a directive", async () => {
+  // The paragraph writer's escape (src/directive-like-lines.ts) and the math writer compose, on an
+  // engine that creates math and on one that only writes stored math: the colon opening a line
+  // past a no-break space is escaped whether the formula stands on that line or on the line before
+  // it, and the formula reads back, as pmdoc's TestMathParagraphWritesADirectiveLikeLineEscaped
+  // holds Go's writer to.
+  const ordinary = await createHeadlessProof({ blockSchema });
+  const staged = await createHeadlessProof({ blockSchema: stagedSchema });
+  for (const markdown of ["\u00a0\\:0{x} $y$\n", "$y$ then\\\n\u00a0\\:0{x}\n"]) {
+    const stored = staged.parseMarkdown(markdown);
+    expect(formulas(stored)).toEqual(["y"]);
+    for (const engine of [ordinary, staged]) {
+      const written = engine.serializeMarkdown(stored);
+      expect(written).toContain("\\:0{x}");
+      const read = staged.parseMarkdown(written);
+      expect(formulas(read)).toEqual(["y"]);
+      expect(read.textContent).toBe(stored.textContent);
+    }
+    expect(() => staged.parseMarkdown(markdown.replace("\\:", ":"))).toThrow();
+  }
+});
+
 test("mixed stored code and native display math keep their kinds and source through edits", async () => {
   const ordinary = await createHeadlessProof({ blockSchema });
   const staged = await createHeadlessProof({ blockSchema: stagedSchema });
