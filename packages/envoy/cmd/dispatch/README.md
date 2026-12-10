@@ -6254,6 +6254,7 @@ An email that has never signed in can be pre-registered as either kind.
 Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
 Pre-registration neither grants a sign-in nor puts the person in the assignee picker.
 The admin member list includes pre-registered rows and answers `signed_in: false` for them.
+Rolled back to an image before this change, a person registered but never signed in shows in that image's assignee picker and spec form until the release runs again.
 
 A full member can see public projects.
 A limited member can see only projects they own or whose access list names them directly or through a group.
