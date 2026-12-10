@@ -1,0 +1,206 @@
+//go:build unix
+
+package processor_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// revisionsStream is the stream of the fold's revisions, INFRA-8376's ENVOY_CI_REVISIONS, whose
+// subjects begin bus.CIRevisionSubjectPrefix.
+const revisionsStream = "ENVOY_CI_REVISIONS"
+
+// head is the pull request head a CI delivery's observation names.
+type head struct{ owner, repo, number, sha string }
+
+// ciHead is the head of d's one CI observation.
+func ciHead(t testing.TB, d githubDelivery) head {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(d.body, &body))
+	obs := contracts.GithubCIObservations(d.event, body, "")
+	require.Len(t, obs, 1, "the CI delivery maps to %d observations", len(obs))
+	require.NotEmpty(t, obs[0].Number, "the CI delivery's observation names no pull request")
+	return head{owner: obs[0].Owner, repo: obs[0].Repo, number: obs[0].Number, sha: obs[0].SHA}
+}
+
+// topic is the head's settled checks topic.
+func (h head) topic() string {
+	return contracts.GithubSubject(h.owner, h.repo, "pr."+h.number+".checks")
+}
+
+// settlementsOf is each settled checks envelope of h the notification stream holds, in order.
+func settlementsOf(t testing.TB, rig *intaketest.Rig, h head) []contracts.Envelope {
+	t.Helper()
+	var settled []contracts.Envelope
+	for _, msg := range rig.Published(t) {
+		if msg.Subject != h.topic() {
+			continue
+		}
+		var item contracts.Envelope
+		require.NoError(t, json.Unmarshal(msg.Data, &item))
+		settled = append(settled, item)
+	}
+	return settled
+}
+
+// awaitSettlements waits until the notification stream holds n settled checks envelopes of h.
+func awaitSettlements(t testing.TB, rig *intaketest.Rig, h head, n int) []contracts.Envelope {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("%d settlements of %s", n, h.topic()), func() ([]contracts.Envelope, bool) {
+		settled := settlementsOf(t, rig, h)
+		return settled, len(settled) >= n
+	})
+}
+
+// record is h's record in envoy_ci_state and its revision; a nil record where the bucket holds
+// none.
+func record(t testing.TB, rig *intaketest.Rig, h head) (*cistore.State, uint64) {
+	t.Helper()
+	kv, err := rig.JS.KeyValue(bus.CIStateBucket)
+	require.NoError(t, err)
+	entry, err := kv.Get(cistore.Key(h.owner, h.repo, h.number, h.sha))
+	if err != nil {
+		require.ErrorIs(t, err, natsgo.ErrKeyNotFound)
+		return nil, 0
+	}
+	var state cistore.State
+	require.NoError(t, json.Unmarshal(entry.Value(), &state))
+	return &state, entry.Revision()
+}
+
+// recordRevision is the revision of h's record in envoy_ci_state.
+func recordRevision(t testing.TB, rig *intaketest.Rig, h head) uint64 {
+	t.Helper()
+	_, revision := record(t, rig, h)
+	return revision
+}
+
+// awaitRecordSettled waits until h's record is marked settled and holds no claim, and answers its
+// revision.
+func awaitRecordSettled(t testing.TB, rig *intaketest.Rig, h head) uint64 {
+	t.Helper()
+	return testwait.Until(t, "the head's record marked settled", func() (uint64, bool) {
+		state, revision := record(t, rig, h)
+		return revision, state != nil && state.SettledEmitted && state.Claim == nil
+	})
+}
+
+// requireRevisions requires that ENVOY_CI_REVISIONS holds n revisions of the fold.
+func requireRevisions(t testing.TB, rig *intaketest.Rig, h head, n uint64) {
+	t.Helper()
+	info, err := rig.JS.StreamInfo(revisionsStream, &natsgo.StreamInfoRequest{SubjectsFilter: bus.CIRevisionSubjectPrefix + ">"})
+	require.NoError(t, err, "read the fold's revisions of %s/%s#%s: the fold publishes each change of a head's record on %s", h.owner, h.repo, h.number, revisionsStream)
+	var held uint64
+	for subject, count := range info.State.Subjects {
+		if strings.Contains(subject, h.sha) {
+			held += count
+		}
+	}
+	require.Equal(t, n, held, "the revisions of the head %s", h.sha)
+}
+
+// settlementStop is a processor's publisher that publishes as the one under it does, but stops at
+// its first settled checks envelope after the publish: the call waits for the processor's kill,
+// so the processor never marks the settlement it published.
+type settlementStop struct {
+	under     processor.Publisher
+	once      sync.Once
+	published chan struct{}
+}
+
+func (p *settlementStop) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
+	if !strings.HasSuffix(item.Topic, ".checks") {
+		return p.under.PublishEachWithin(ctx, item, published)
+	}
+	if err := p.under.PublishEachWithin(ctx, item, published); err != nil {
+		return err
+	}
+	p.once.Do(func() { close(p.published) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// The settlements the processor publishes from the fold it hosts on envoy_ci_state, one row for
+// each state of a head's settlement: a check run recorded, then settled once and marked; and its
+// row "crash after publish", a processor killed between its settlement's publish and its mark,
+// after which the next processor settles the head again under the same identity, so the stream
+// holds one settlement and its identity fields are the first's.
+func TestTheSettlementStateTable(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a check run recorded: settled once and marked", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000000401", body: intaketest.GitHubFixture(t, ciFixture)}
+		h := ciHead(t, d)
+		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
+		rig.StartProcessor(t, intaketest.ProcessorSetup{Fold: true})
+		awaitAcknowledged(t, rig)
+		awaitSettlements(t, rig, h, 1)
+		awaitRecordSettled(t, rig, h)
+		require.Len(t, settlementsOf(t, rig, h), 1)
+	})
+
+	t.Run("crash after publish: the next processor settles under the same identity", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000000402", body: intaketest.GitHubFixture(t, ciFixture)}
+		h := ciHead(t, d)
+		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
+		stop := &settlementStop{published: make(chan struct{})}
+		crashed := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "crashed", Fold: true, Publisher: func(under processor.Publisher) processor.Publisher {
+			stop.under = under
+			return stop
+		}})
+		testwait.Receive(t, "the settlement published and not marked", stop.published)
+		crashed.Kill(t)
+		first := settlementsOf(t, rig, h)
+		require.Len(t, first, 1)
+		rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "next", Fold: true})
+		awaitRecordSettled(t, rig, h)
+		settled := settlementsOf(t, rig, h)
+		require.Len(t, settled, 1, "the next processor's settlement took a new identity: %+v", settled)
+		require.Equal(t, first[0].EventID, settled[0].EventID)
+		require.Equal(t, first[0].DedupeKey, settled[0].DedupeKey)
+	})
+}
+
+// After a restart, the processor finds each record that owes a revision or a settlement, with no
+// new delivery (R9): a processor records a check run and is killed before its summary loop settles
+// the head; the next processor, given no delivery, publishes the head's settlement and its
+// revision.
+func TestTheProcessorFindsOwedRevisionsAfterARestart(t *testing.T) {
+	t.Parallel()
+	rig := stateRig(t)
+	d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000000501", body: intaketest.GitHubFixture(t, ciFixture)}
+	h := ciHead(t, d)
+	requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
+	recorded := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "recorded", Fold: true})
+	awaitAcknowledged(t, rig)
+	recorded.Kill(t)
+	state, _ := record(t, rig, h)
+	require.NotNil(t, state, "the killed processor recorded nothing")
+	require.False(t, state.SettledEmitted, "the head settled before the kill, so the restart owes nothing")
+	require.Empty(t, settlementsOf(t, rig, h))
+
+	rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "restarted", Fold: true})
+	awaitSettlements(t, rig, h, 1)
+	awaitRecordSettled(t, rig, h)
+	requireRevisions(t, rig, h, 1)
+}

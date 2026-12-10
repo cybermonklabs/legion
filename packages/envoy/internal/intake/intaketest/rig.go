@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -33,9 +35,11 @@ import (
 )
 
 // Rig is one test's webhook intake on a NATS account of its own (testnats.URL): the stores of
-// stores.Declared (MakeStores), the notification stream the processors publish to, made as a
-// listener makes it, and the receivers and processors the test starts on them. Every line they
-// write goes to Logs, and every CI observation the processors record to CI.
+// stores.Declared (MakeStores), the CI fold's bucket envoy_ci_state as its provisioning makes it,
+// the notification stream the processors publish to, made as a listener makes it, and the
+// receivers and processors the test starts on them. Every line they write goes to Logs, as JSON,
+// and every CI observation the processors record to CI, but for a processor that records into the
+// fold it hosts (ProcessorSetup.Fold).
 type Rig struct {
 	URL  string
 	Conn *natsgo.Conn
@@ -57,13 +61,39 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	notifications, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	r := &Rig{URL: url, Conn: conn, JS: js, Logs: &logtest.Buffer{}, CI: &CIRecords{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the lines the rig's receivers and processors wrote:\n%s", r.Logs.String())
+		}
+	})
+	r.Notifications, err = bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithLogger(r.logger()))
 	if err != nil {
 		t.Fatalf("make the notification stream: %v", err)
 	}
-	t.Cleanup(notifications.Close)
+	t.Cleanup(r.Notifications.Close)
 	MakeStores(t, conn, options...)
-	return &Rig{URL: url, Conn: conn, JS: js, Notifications: notifications, Logs: &logtest.Buffer{}, CI: &CIRecords{}}
+	makeCIState(t, conn, options...)
+	return r
+}
+
+// ciStateTTL is the age the fold's bucket removes a record at, as cistore.Open makes it.
+const ciStateTTL = 7 * 24 * time.Hour
+
+// makeCIState makes envoy_ci_state on conn as the hub's provisioning makes the CI fold's bucket,
+// which the processor opens and never makes: file storage, one copy on the test's one-server NATS,
+// the fold's age, a byte limit within the test server, changed by options (CIStateLimit).
+func makeCIState(t testing.TB, conn *natsgo.Conn, options ...Option) {
+	t.Helper()
+	store := stores.Store{
+		Name:     bus.CIStateBucket,
+		KeyValue: &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage, Replicas: 1, TTL: ciStateTTL},
+	}
+	withinTheTestServer(&store)
+	for _, option := range options {
+		option(&store)
+	}
+	testnats.CreateKeyValueOn(t, conn, store.KeyValue)
 }
 
 // logger is a JSON logger of the rig's Logs.
@@ -143,63 +173,72 @@ func Send(t testing.TB, request *http.Request) int {
 
 // ProcessorSetup is what a row changes of the processor it starts.
 type ProcessorSetup struct {
-	// Holder names the process in its leases; the test's name where empty.
+	// Holder names the process in its leases and its lines; the test's name where empty.
 	Holder string
 	// Publisher wraps the processor's publisher, as a row that plants a kill or a refusal between
 	// two publishes does.
 	Publisher func(processor.Publisher) processor.Publisher
+	// CI records the processor's CI observations in place of the rig's CI, as a row that plants a
+	// refused record does.
+	CI processor.CIRecorder
+	// Fold has the processor record its CI observations into the fold it hosts on envoy_ci_state,
+	// as in production, rather than into the rig's CI.
+	Fold bool
 	// Clock is the processor's clock; the wall clock where nil.
 	Clock clock.Clock
 }
 
-// Processor is a processor the rig runs, on NATS connections of its own.
+// Processor is a processor the rig runs, on a NATS client of its own.
 type Processor struct {
 	*processor.Processor
 	Metrics *metrics.Registry
-	conn    *natsgo.Conn
 	client  *bus.Client
 	cancel  context.CancelFunc
 	ran     chan error
 }
 
-// NewProcessor is a processor on the rig's stores, on connections of its own, not yet running:
-// a row that drives its reclaim or its held records' timer pass by pass calls them itself.
+// NewProcessor is a processor on the rig's stores, on a client of its own built as the program
+// builds its one client (bus.WithStreamMessageReads), with the listener's publisher over it, not
+// yet running: a row that drives its reclaim or its held records' timer pass by pass calls them
+// itself.
 func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	t.Helper()
 	holder := setup.Holder
 	if holder == "" {
 		holder = t.Name()
 	}
-	conn := testnats.Connect(t, r.URL)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	client, err := bus.Connect([]string{r.URL}, bus.WithStreamMessageReads(), bus.WithLogger(r.logger().With("holder", holder)))
 	if err != nil {
-		t.Fatalf("open the processor's JetStream: %v", err)
-	}
-	client, err := bus.Connect([]string{r.URL})
-	if err != nil {
-		t.Fatalf("connect the processor's publisher: %v", err)
+		t.Fatalf("connect the processor %s: %v", holder, err)
 	}
 	t.Cleanup(client.Close)
-	var publisher processor.Publisher = ghrename.Publishing(client, ghrename.Renames{}, logging.NewWithWriter(holder, r.Logs))
+	logger := logging.NewWithWriter(holder, r.Logs)
+	var publisher processor.Publisher = ghrename.Publishing(client, ghrename.Renames{}, logger)
 	if setup.Publisher != nil {
 		publisher = setup.Publisher(publisher)
 	}
+	var ci processor.CIRecorder = r.CI
+	switch {
+	case setup.Fold:
+		ci = nil
+	case setup.CI != nil:
+		ci = setup.CI
+	}
 	registry := metrics.New()
 	running, err := processor.New(processor.Config{
-		JS:        js,
+		Bus:       client,
 		Publisher: publisher,
-		CI:        r.CI,
+		CI:        ci,
 		Hooks:     HookList(),
 		Holder:    holder,
 		Clock:     orReal(setup.Clock),
-		Logger:    r.logger().With("holder", holder),
+		Logger:    logger,
 		Metrics:   registry,
 	})
 	if err != nil {
 		t.Fatalf("start the processor %s: %v", holder, err)
 	}
-	return &Processor{Processor: running, Metrics: registry, conn: conn, client: client}
+	return &Processor{Processor: running, Metrics: registry, client: client}
 }
 
 // StartProcessor is NewProcessor running until the test ends or the row kills it.
@@ -213,17 +252,18 @@ func (r *Rig) StartProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	return p
 }
 
-// Kill stops the processor as a kill does: its run ends and its connections close, with no
-// acknowledgement of what it holds.
+// Kill stops the processor as a kill does: its run ends and its connection closes, with no
+// acknowledgement of what it holds. A run that ended with an error fails the test.
 func (p *Processor) Kill(t testing.TB) {
 	t.Helper()
 	if p.cancel == nil {
 		return
 	}
 	p.cancel()
-	p.conn.Close()
 	p.client.Close()
-	testwait.Receive(t, "the killed processor's run to return", p.ran)
+	if err := testwait.Receive(t, "the killed processor's run to return", p.ran); err != nil {
+		t.Errorf("the processor's run ended: %v", err)
+	}
 	p.cancel = nil
 }
 
@@ -319,24 +359,38 @@ func (r *Rig) Durable(t testing.TB, route delivery.Route) *natsgo.ConsumerInfo {
 	return info
 }
 
-// Objects is the name of each object the body store holds.
+// Objects is the name of each object the body store holds, in order. It reads the store's meta
+// subjects from the stream's state and each one's meta record with the stream's message get, and
+// no consumer: nats.go's List watches the meta subjects with an ordered consumer and returns only
+// once that consumer has delivered the meta records its creation counted, with no deadline, so a
+// delete that purges a meta record between the two holds a List for good, which a test that
+// lists while a processor deletes would meet. A meta record that is a delete marker names no
+// object, as List leaves it out.
 func (r *Rig) Objects(t testing.TB) []string {
 	t.Helper()
-	store, err := r.JS.ObjectStore(bus.IntakeBodiesBucket)
+	stream, metas := "OBJ_"+bus.IntakeBodiesBucket, "$O."+bus.IntakeBodiesBucket+".M.>"
+	info, err := r.JS.StreamInfo(stream, &natsgo.StreamInfoRequest{SubjectsFilter: metas})
 	if err != nil {
-		t.Fatalf("open the body store: %v", err)
+		t.Fatalf("read the body store's meta subjects: %v", err)
 	}
-	listed, err := store.List()
-	if errors.Is(err, natsgo.ErrNoObjectsFound) {
-		return nil
+	var names []string
+	for subject := range info.State.Subjects {
+		record, err := r.JS.GetLastMsg(stream, subject)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read the meta record on %s: %v", subject, err)
+		}
+		var object natsgo.ObjectInfo
+		if err := json.Unmarshal(record.Data, &object); err != nil {
+			t.Fatalf("decode the meta record on %s: %v", subject, err)
+		}
+		if !object.Deleted {
+			names = append(names, object.Name)
+		}
 	}
-	if err != nil {
-		t.Fatalf("list the body store: %v", err)
-	}
-	names := make([]string, 0, len(listed))
-	for _, object := range listed {
-		names = append(names, object.Name)
-	}
+	slices.Sort(names)
 	return names
 }
 

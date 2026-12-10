@@ -6,21 +6,26 @@
 // does not decode is acknowledged and counted malformed; a delivery an envelope of which NATS
 // refuses for good is written to the held bucket first (internal/intake/held). It deletes a
 // delivery's object once the delivery is processed, and once an hour each object that no stored
-// delivery and no held record names an hour after its put.
+// delivery and no held record names an hour after its put. It hosts the CI fold on envoy_ci_state
+// and its summary loop (internal/cistore), which publishes the settlements.
 package processor
 
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"fmt"
+	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/intake/bodies"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -54,6 +59,9 @@ const (
 	UnlistedHookMetric = "envoy_intake_unlisted_hook_deliveries_total"
 	// StoreFullMetric counts by store each write of the processor a full store refused.
 	StoreFullMetric = "envoy_intake_store_full_refusals_total"
+	// legacyHeldMetric is the gauge the summary loop sets to the records a head-gated listener left
+	// unsettled that its last pass held back, under the listener's name.
+	legacyHeldMetric = "envoy_ci_legacy_records_held"
 )
 
 // The outcomes ProcessedMetric counts.
@@ -71,38 +79,183 @@ const LateCopyAge = contracts.DeliveryDuplicateWindow
 // deleted.
 const ReclaimAge = time.Hour
 
+// MaxRetryBackoff is the longest a delivery waits between two tries of a step that failed: the
+// processor tries it again with a backoff that doubles from a second up to this, with no age limit.
+const MaxRetryBackoff = time.Minute
+
+// The summary loop's debounce and tick, the listener's defaults (ENVOY_CI_DEBOUNCE, ciSummaryTick):
+// a record is settled once it has been quiet for SummaryDebounce, at the next instant of a grid of
+// SummaryTick.
+const (
+	SummaryDebounce = 5 * time.Second
+	SummaryTick     = time.Second
+)
+
 // Config is one processor.
 type Config struct {
-	// JS reaches the delivery stream and its two durables, the body store and the held bucket,
-	// each opened, never made.
-	JS nats.JetStreamContext
-	// Publisher publishes the envelopes, and CI records the CI observations.
+	// Bus is the processor's one NATS client, built with bus.WithStreamMessageReads(): it pulls
+	// both durables, reads and deletes the body store's objects, and opens every bucket the
+	// processor uses (envoy_ci_state, envoy_webhook_redelivery, envoy_intake_state and
+	// envoy_intake_held), each opened, never made, so every key read is a stream message get from
+	// the bucket's leader and none is a direct get.
+	Bus *bus.Client
+	// Publisher publishes the envelopes, a delivery's and the fold's settlements alike, as the
+	// listener's one publisher does (ghrename.Publishing over Bus).
 	Publisher Publisher
-	CI        CIRecorder
+	// CI records the CI observations in place of the fold the processor hosts, as a test that reads
+	// the observations does; where it is nil, they are recorded into the fold.
+	CI CIRecorder
 	// Hooks is the hook list (ENVOY_INTAKE_HOOK_LIST).
 	Hooks hooks.List
 	// Holder names this process in the leases it takes, the held records' timer's among them.
 	Holder string
 	// VerdictAppID and MentionTrigger are the listener's ENVOY_VERDICT_APP_ID and
-	// ENVOY_GITHUB_MENTION_TRIGGER, which the mappers take.
+	// ENVOY_GITHUB_MENTION_TRIGGER, which the mappers take; an empty trigger is the listener's
+	// default, @legion.
 	VerdictAppID   string
 	MentionTrigger string
-	// Clock is the clock each copy's age, each held record's next try and each object's age are
-	// read on.
+	// Verify is the listener's ENVOY_CI_VERIFY: a settlement waits for a read of its head.
+	Verify bool
+	// Clock is the clock each copy's age, each wait before a step's next try, the fold's waits and
+	// its summary loop, each held record's next try and each object's age are read on.
 	Clock clock.Clock
-	// Logger takes the processor's lines and Metrics its metrics.
-	Logger  *slog.Logger
+	// Logger takes the processor's lines, each one JSON line, and Metrics its metrics.
+	Logger  *logging.Logger
 	Metrics *metrics.Registry
 }
 
 // Processor is one running processor.
-type Processor struct{}
+type Processor struct {
+	config Config
+	// buckets are the processor's key-value buckets, each opened on Config.Bus.
+	buckets buckets
+	// bodies is the body store, envoy_intake_bodies, which each object is read and deleted
+	// through.
+	bodies *bodies.Store
 
-// New is the processor config describes.
-func New(config Config) (*Processor, error) { return nil, errNotBuilt }
+	processed, lateCopies, storeFull *metrics.Counter
+	legacyHeld                       *metrics.Gauge
+	// failures remembers the failures this process has logged at ERROR (failureLines).
+	failures *failureLines
+	// fullStores remembers the stores this process has logged full (storeFull).
+	fullMu     sync.Mutex
+	fullStores map[string]bool
 
-// Run takes the stored deliveries of both durables and processes each, until ctx ends.
-func (p *Processor) Run(ctx context.Context) error { return errNotBuilt }
+	// heldStore is the held records' store, opened at the first refusal for good (holdStore).
+	heldMu    sync.Mutex
+	heldStore *held.Store
+}
+
+// buckets are the key-value buckets the processor opens on its one client.
+type buckets struct {
+	ciState, redelivery, state, held bus.KeyValue
+}
+
+// openWait bounds each open of a bucket or the body store at New.
+const openWait = bus.RequestTimeout
+
+// New is the processor config describes: it opens each bucket and the body store on config.Bus,
+// each of which the hub's provisioning made, and refuses a store that is absent.
+func New(config Config) (*Processor, error) {
+	if config.Bus == nil {
+		return nil, errors.New("intake processor: no NATS client")
+	}
+	if config.Publisher == nil {
+		return nil, errors.New("intake processor: no publisher")
+	}
+	if config.Clock == nil {
+		config.Clock = clock.Real()
+	}
+	if config.Logger == nil {
+		config.Logger = logging.New(config.Holder)
+	}
+	if config.Metrics == nil {
+		config.Metrics = metrics.New()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), openWait)
+	defer cancel()
+	conn, js := config.Bus.Connection(), config.Bus.JS()
+	open := func(bucket string) (bus.KeyValue, error) {
+		kv, err := bus.OpenKeyValue(ctx, conn, js, bucket)
+		if err != nil {
+			return bus.KeyValue{}, fmt.Errorf("intake processor: open the bucket %s: %w", bucket, err)
+		}
+		return kv, nil
+	}
+	var b buckets
+	var err error
+	for _, opened := range []struct {
+		name string
+		kv   *bus.KeyValue
+	}{
+		{bus.CIStateBucket, &b.ciState},
+		{bus.WebhookRedeliveryBucket, &b.redelivery},
+		{bus.IntakeStateBucket, &b.state},
+		{bus.IntakeHeldBucket, &b.held},
+	} {
+		if *opened.kv, err = open(opened.name); err != nil {
+			return nil, err
+		}
+	}
+	store, err := bodies.Open(js, bus.IntakeBodiesBucket)
+	if err != nil {
+		return nil, fmt.Errorf("intake processor: %w", err)
+	}
+	return &Processor{
+		config:     config,
+		buckets:    b,
+		bodies:     store,
+		processed:  config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
+		lateCopies: config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
+		storeFull:  config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
+		legacyHeld: config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
+		failures:   newFailureLines(failuresKept, LateCopyAge),
+		fullStores: map[string]bool{},
+	}, nil
+}
+
+// Run hosts the fold on envoy_ci_state and its summary loop, and takes the stored deliveries of
+// both durables and processes each, until ctx ends. It returns once its pulls, the deliveries in
+// hand and the summary loop have stopped; a delivery in hand when ctx ends is not acknowledged, so
+// its durable gives it again after its acknowledgement wait.
+func (p *Processor) Run(ctx context.Context) error {
+	fold, err := cistore.Open(ctx, p.config.Bus.Connection(), p.config.Logger,
+		cistore.WithKeyValue(p.buckets.ciState), cistore.WithVerify(p.config.Verify), cistore.WithClock(p.config.Clock))
+	if err != nil {
+		return fmt.Errorf("intake processor: host the CI fold on %s: %w", bus.CIStateBucket, err)
+	}
+	defer fold.StopWatch()
+	var ci CIRecorder = fold
+	if p.config.CI != nil {
+		ci = p.config.CI
+	}
+	summary := cistore.StartSummaryLoop(ctx, fold, settlements{ctx: ctx, publisher: p.config.Publisher}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
+	var pulls, handling sync.WaitGroup
+	for _, route := range delivery.Routes() {
+		pulls.Add(1)
+		go func() {
+			defer pulls.Done()
+			p.pull(ctx, route, ci, &handling)
+		}()
+	}
+	pulls.Wait()
+	handling.Wait()
+	<-summary
+	return nil
+}
+
+// settlements is the summary loop's publisher (cistore.Publisher) over the processor's one
+// publisher: each settlement is published as a delivery's envelope is, its copy under a renamed
+// repository's former name included, within the run's ctx, so a stop ends a publish in flight, and
+// within the bus's own publish bound.
+type settlements struct {
+	ctx       context.Context
+	publisher Publisher
+}
+
+func (s settlements) Publish(item contracts.Envelope) error {
+	return s.publisher.PublishEachWithin(s.ctx, item, nil)
+}
 
 // Reclaim is one pass of the object reclaim, which Run makes once an hour and once at its start:
 // it deletes each object of the body store that no stored delivery and no held record names and

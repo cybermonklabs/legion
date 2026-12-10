@@ -1,0 +1,486 @@
+package processor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/stores"
+)
+
+// pullWait is how long one pull waits for a delivery before it asks again, so a stop is seen
+// within it; pullBatch is the most deliveries one pull asks for.
+const (
+	pullWait  = 5 * time.Second
+	pullBatch = 100
+)
+
+// defaultMentionTrigger is the listener's mention trigger where ENVOY_GITHUB_MENTION_TRIGGER is
+// empty (webhook.GitHubHandler).
+const defaultMentionTrigger = "@legion"
+
+// The processor's lines beside the listener's words (failureLines, publishedLine).
+const (
+	// MalformedLine is written for each delivery whose body does not decode, with its sender's id.
+	MalformedLine = "intake delivery malformed"
+	// StoreFullLine is written at ERROR the first time in the process a write of the processor
+	// meets a full store, naming the store.
+	StoreFullLine = "intake store full"
+	// publishedLine is the listener's `github published` line, one for each topic an envelope of a
+	// GitHub delivery was published on.
+	publishedLine = "github published"
+)
+
+// errMalformed is wrapped by the error of a delivery that has no envelope to publish however often
+// it is tried: its body does not decode, or the mapper made an envelope that is not one.
+var errMalformed = errors.New("malformed")
+
+// pull takes route's stored deliveries through its durable until ctx ends, and hands each to a
+// handling of its own, which records into ci, so a delivery whose step waits to be tried again
+// holds no other delivery up; the durable's own bound of unacknowledged deliveries bounds how many
+// it holds. A pull that fails is bound again after a backoff.
+func (p *Processor) pull(ctx context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) {
+	for failures := 1; ctx.Err() == nil; failures++ {
+		err := p.pullFrom(ctx, route, ci, handling)
+		if ctx.Err() != nil {
+			return
+		}
+		wait := retryBackoff(failures)
+		p.config.Logger.Warn("intake pull failed",
+			slog.String("route", string(route)), slog.String("durable", delivery.Durable(route)),
+			slog.String("error", err.Error()), slog.Duration("retry_in", wait))
+		if p.config.Clock.Sleep(ctx, wait) != nil {
+			return
+		}
+	}
+}
+
+// pullFrom binds route's durable and pulls from it until ctx ends or a pull fails. It asks for as
+// many deliveries as it has room to hold, up to the durable's bound of unacknowledged deliveries.
+func (p *Processor) pullFrom(ctx context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) error {
+	js := p.config.Bus.JS()
+	durable := delivery.Durable(route)
+	info, err := js.ConsumerInfo(bus.IntakeDeliveriesStream, durable, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("read the durable %s: %w", durable, err)
+	}
+	sub, err := js.PullSubscribe(delivery.Filter(route), durable, nats.Bind(bus.IntakeDeliveriesStream, durable))
+	if err != nil {
+		return fmt.Errorf("bind the durable %s: %w", durable, err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	ackWait := info.Config.AckWait
+	if ackWait <= 0 {
+		ackWait = stores.AckWait
+	}
+	slots := make(chan struct{}, max(1, info.Config.MaxAckPending))
+	for {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		asked := 1
+		for asked < pullBatch && len(slots) < cap(slots) {
+			slots <- struct{}{}
+			asked++
+		}
+		waiting, cancel := context.WithTimeout(ctx, pullWait)
+		msgs, err := sub.Fetch(asked, nats.Context(waiting))
+		cancel()
+		for range asked - len(msgs) {
+			<-slots
+		}
+		for _, msg := range msgs {
+			handling.Add(1)
+			go func() {
+				defer handling.Done()
+				defer func() { <-slots }()
+				p.handle(ctx, route, msg, ci, ackWait)
+			}()
+		}
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err == nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
+		default:
+			return fmt.Errorf("pull from the durable %s: %w", durable, err)
+		}
+	}
+}
+
+// retryBackoff is how long a step waits after its tries-th failure: a second, doubled after each
+// failure, to at most MaxRetryBackoff.
+func retryBackoff(tries int) time.Duration {
+	if tries > 6 {
+		return MaxRetryBackoff
+	}
+	return min(time.Second<<(tries-1), MaxRetryBackoff)
+}
+
+// handling is one delivery the processor holds, from its take to its acknowledgement.
+type handling struct {
+	p     *Processor
+	route delivery.Route
+	msg   *nats.Msg
+	ci    CIRecorder
+	// read says the delivery has been read whole once, so its age was judged (lateCopy).
+	read bool
+}
+
+// handle processes msg, a delivery of route, to its acknowledgement, trying each step that fails
+// again after a backoff (retryBackoff), with no age limit, and sending a progress acknowledgement
+// each third of the durable's acknowledgement wait meanwhile, so the durable does not give the
+// delivery again while it is in hand. A ctx that ends leaves it unacknowledged.
+func (p *Processor) handle(ctx context.Context, route delivery.Route, msg *nats.Msg, ci CIRecorder, ackWait time.Duration) {
+	stop := keepInProgress(msg, ackWait)
+	defer stop()
+	h := &handling{p: p, route: route, msg: msg, ci: ci}
+	for tries := 1; ; tries++ {
+		if h.try(ctx) == nil || ctx.Err() != nil {
+			return
+		}
+		if p.config.Clock.Sleep(ctx, retryBackoff(tries)) != nil {
+			return
+		}
+	}
+}
+
+// keepInProgress sends msg's progress acknowledgement each third of ackWait until stop is called.
+// It runs on the wall clock, since the acknowledgement wait it holds off is the server's.
+func keepInProgress(msg *nats.Msg, ackWait time.Duration) (stop func()) {
+	ticker := time.NewTicker(ackWait / 3)
+	done := make(chan struct{})
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				_ = msg.InProgress()
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+// try is one try of the delivery: it reads it whole, maps it, records each CI observation and
+// publishes each envelope, and acknowledges it. A nil error is a delivery acknowledged:
+// processed, malformed, or held where an envelope was refused for good. Any other step that fails
+// is logged and answers its error, and the delivery is tried again.
+func (h *handling) try(ctx context.Context) error {
+	p := h.p
+	d, err := delivery.Read(ctx, h.msg, p.bodies.Objects())
+	if errors.Is(err, delivery.ErrUnreadable) {
+		return h.malformed(ctx, d, err)
+	}
+	if err != nil {
+		p.config.Logger.Warn("intake delivery read failed",
+			slog.String("route", string(h.route)), slog.String("subject", h.msg.Subject), slog.String("error", err.Error()))
+		return err
+	}
+	if !h.read {
+		h.read = true
+		p.judgeAge(d)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(d.Body, &payload); err != nil {
+		return h.malformed(ctx, d, fmt.Errorf("%w: the body does not decode: %w", errMalformed, err))
+	}
+	var refusal error
+	if d.Route == delivery.Slack {
+		refusal, err = h.slack(ctx, d, payload)
+	} else {
+		refusal, err = h.github(ctx, d, payload)
+	}
+	switch {
+	case errors.Is(err, errMalformed):
+		return h.malformed(ctx, d, err)
+	case err != nil:
+		return err
+	case refusal != nil:
+		return h.hold(ctx, d, refusal)
+	}
+	if err := h.acknowledge(ctx, d); err != nil {
+		return err
+	}
+	p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", Processed})
+	if d.Object != "" {
+		if err := p.bodies.Delete(ctx, d.Object); err != nil {
+			p.config.Logger.Warn("intake object delete failed", slog.String("route", string(d.Route)),
+				slog.String("delivery", d.SenderID), slog.String("object", d.Object), slog.String("error", err.Error()))
+		}
+	}
+	return nil
+}
+
+// judgeAge counts d by its hook where the processor takes it more than LateCopyAge after the
+// receiver stored it: ENVOY_NOTIFICATIONS keeps a publication id no longer than that, so such a
+// copy's envelopes can publish again.
+func (p *Processor) judgeAge(d delivery.Delivery) {
+	if age := p.config.Clock.Now().Sub(d.Received); age > LateCopyAge {
+		p.lateCopies.Inc([2]string{"hook", d.Hook})
+		p.config.Logger.Warn("intake late copy", slog.String("route", string(d.Route)), slog.String("delivery", d.SenderID),
+			slog.String("hook", d.Hook), slog.Duration("age", age))
+	}
+}
+
+// github maps a GitHub delivery as the listener's GitHub route does (webhook.GitHubHandler):
+// where the delivery carries CI observations it records each, a check suite's with RecordSuite
+// and a check run's with Record once the verdict App's rule keeps it, and publishes nothing;
+// otherwise it publishes each envelope of contracts.GithubEnvelopes. It answers the refusal of an
+// envelope NATS refuses for good, or the error of a step that failed, each logged.
+func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[string]any) (refusal, err error) {
+	p := h.p
+	verdictApp := p.config.VerdictAppID
+	if obs := contracts.GithubCIObservations(d.Event, payload, verdictApp); len(obs) > 0 {
+		for _, o := range obs {
+			if o.CheckName == "" {
+				if err := h.ci.RecordSuite(ctx, o); err != nil {
+					p.failed(d, "github ci suite record", bus.CIStateBucket, err)
+					return nil, err
+				}
+				continue
+			}
+			switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictApp) {
+			case contracts.VerdictNoVerdictApp:
+				p.config.Logger.Warn("github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured",
+					slog.String("check", o.CheckName), slog.String("app_id", o.AppID), slog.String("pr", o.Number))
+				continue
+			case contracts.VerdictUntrusted:
+				p.config.Logger.Warn("github ci verdict ignored: untrusted publisher", slog.String("check", o.CheckName),
+					slog.String("app_id", o.AppID), slog.String("expected_app_id", verdictApp), slog.String("pr", o.Number))
+				continue
+			case contracts.VerdictAppsOwnRun:
+				p.config.Logger.Info("ci: left out the verdict App's own legion-verdict run", slog.Uint64("check_run", o.CheckRunID),
+					slog.String("app_id", o.AppID), slog.String("repo", o.Owner+"/"+o.Repo), slog.String("sha", o.SHA), slog.String("pr", o.Number))
+				continue
+			}
+			if err := h.ci.Record(ctx, o); err != nil {
+				p.failed(d, "github ci record", bus.CIStateBucket, err)
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
+	trigger := p.config.MentionTrigger
+	if trigger == "" {
+		trigger = defaultMentionTrigger
+	}
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event:    d.Event,
+		Delivery: d.SenderID,
+		Body:     payload,
+		EventID:  id.New(),
+		TraceID:  id.New(),
+	}, trigger)
+	action, _ := payload["action"].(string)
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: its envelope on %s is not one: %w", errMalformed, item.Topic, err)
+		}
+		err := p.config.Publisher.PublishEachWithin(ctx, item, func(topic string, duplicate, resent bool) {
+			attrs := []slog.Attr{
+				slog.String("delivery", d.SenderID), slog.String("event", d.Event), slog.String("action", action),
+				slog.String("topic", topic), slog.String("key", item.DedupeKey), slog.String("hook", d.Hook),
+				slog.String("result", publishResult(duplicate, resent)), slog.Bool("resent", resent),
+			}
+			if d.Event == "merge_group" {
+				attrs = append(attrs, mergeGroupAttrs(item.Payload)...)
+			}
+			p.config.Logger.Info(publishedLine, attrs...)
+		})
+		if err != nil {
+			p.failed(d, "github publish", bus.Stream, err)
+			if refusedForGood(err) {
+				return err, nil
+			}
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// slack publishes each envelope of a Slack event_callback, as the listener's Slack route does
+// (webhook.SlackHandler): an envelope that is not one is left out, and any other event publishes
+// nothing.
+func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[string]any) (refusal, err error) {
+	p := h.p
+	kind, _ := payload["type"].(string)
+	eventID, _ := payload["event_id"].(string)
+	if kind != "event_callback" || eventID == "" {
+		return nil, nil
+	}
+	for _, item := range contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()}) {
+		if item.Validate() != nil {
+			continue
+		}
+		if err := p.config.Publisher.PublishEachWithin(ctx, item, nil); err != nil {
+			p.failed(d, "slack publish", bus.Stream, err)
+			if refusedForGood(err) {
+				return err, nil
+			}
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// refusedForGood reports whether err is a publish NATS refuses however often it is sent: too large,
+// or a subject NATS does not accept (bus.ErrRefused).
+func refusedForGood(err error) bool { return errors.Is(err, bus.ErrRefused) }
+
+// publishResult is how a `github published` line names the stream's answer to one publish, as the
+// listener's does: duplicate when the stream already held the message from an earlier publish, and
+// stored otherwise, a duplicate that answers the bus's resend included.
+func publishResult(duplicate, resent bool) string {
+	if duplicate && !resent {
+		return "duplicate"
+	}
+	return "stored"
+}
+
+// mergeGroupAttrs is what a merge_group envelope's `github published` line carries beside the
+// fields every line has, as the listener's does: the group's head and base SHA and ref, and the
+// reason GitHub gives for a destroyed group, read from the envelope's payload.
+func mergeGroupAttrs(payload string) []slog.Attr {
+	var group struct {
+		HeadSHA string `json:"head_sha"`
+		HeadRef string `json:"head_ref"`
+		BaseSHA string `json:"base_sha"`
+		BaseRef string `json:"base_ref"`
+		Reason  string `json:"reason"`
+	}
+	_ = json.Unmarshal([]byte(payload), &group)
+	return []slog.Attr{
+		slog.String("head_sha", group.HeadSHA), slog.String("head_ref", group.HeadRef),
+		slog.String("base_sha", group.BaseSHA), slog.String("base_ref", group.BaseRef), slog.String("reason", group.Reason),
+	}
+}
+
+// malformed acknowledges a delivery that has no envelope to publish, counts it malformed and not
+// processed, and logs it with its sender's id where it was read; d is the zero delivery for a
+// message no receiver stored.
+func (h *handling) malformed(ctx context.Context, d delivery.Delivery, why error) error {
+	p := h.p
+	p.config.Logger.Warn(MalformedLine, slog.String("route", string(h.route)), slog.String("delivery", d.SenderID),
+		slog.String("event", d.Event), slog.String("subject", h.msg.Subject), slog.String("error", why.Error()))
+	if err := h.acknowledge(ctx, d); err != nil {
+		return err
+	}
+	p.processed.Inc([2]string{"route", string(h.route)}, [2]string{"outcome", Malformed})
+	return nil
+}
+
+// hold writes d to the held bucket for the refusal of one of its envelopes for good, and
+// acknowledges it only once the bucket has acknowledged that write, or found the delivery held
+// already, counting it held. A write the bucket did not take is a step that failed.
+func (h *handling) hold(ctx context.Context, d delivery.Delivery, refusal error) error {
+	p := h.p
+	store, err := p.holdStore(ctx)
+	if err == nil {
+		_, err = store.Hold(ctx, d, refusal.Error())
+	}
+	if err != nil {
+		if stores.Full(err) {
+			p.full(bus.IntakeHeldBucket, err)
+		}
+		p.config.Logger.Warn("intake hold failed", slog.String("route", string(d.Route)), slog.String("delivery", d.SenderID),
+			slog.String("reason", refusal.Error()), slog.String("error", err.Error()))
+		return err
+	}
+	if err := h.acknowledge(ctx, d); err != nil {
+		return err
+	}
+	p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", Held})
+	return nil
+}
+
+// holdStore is the held bucket's store (held.Open), opened at the first refusal for good on the
+// processor's one client and kept.
+func (p *Processor) holdStore(ctx context.Context) (*held.Store, error) {
+	p.heldMu.Lock()
+	defer p.heldMu.Unlock()
+	if p.heldStore != nil {
+		return p.heldStore, nil
+	}
+	store, err := held.Open(ctx, p.config.Bus.JS())
+	if err != nil {
+		return nil, fmt.Errorf("open the held bucket %s: %w", bus.IntakeHeldBucket, err)
+	}
+	p.heldStore = store
+	return store, nil
+}
+
+// acknowledge acknowledges the delivery and waits for the server's answer, so a delivery is
+// counted only once its durable has taken the acknowledgement.
+func (h *handling) acknowledge(ctx context.Context, d delivery.Delivery) error {
+	if err := h.msg.AckSync(nats.Context(ctx)); err != nil {
+		h.p.config.Logger.Warn("intake acknowledgement failed", slog.String("route", string(h.route)),
+			slog.String("delivery", d.SenderID), slog.String("error", err.Error()))
+		return err
+	}
+	return nil
+}
+
+// failed logs a delivery's step that failed in the listener's words, `<action> refused`,
+// `<action> failed` or `<action> in process` (failureLines), and counts a write that store, the
+// store the step writes, refused for want of room (full).
+func (p *Processor) failed(d delivery.Delivery, action, store string, err error) {
+	if errors.Is(err, bus.ErrStreamFull) || stores.Full(err) {
+		p.full(store, err)
+	}
+	result := failureResult(err)
+	msg := action + " " + result
+	level := slog.LevelWarn
+	if result != resultInProcess && p.failures.first(d.Route, d.SenderID, msg) {
+		level = slog.LevelError
+	}
+	p.config.Logger.LogEvent(level, msg, slog.String("error", err.Error()), slog.String("delivery", d.SenderID),
+		slog.String("route", string(d.Route)))
+}
+
+// The results a failed step is logged with, the listener's (webhook's failureOutcome).
+const (
+	resultRefused   = "refused"
+	resultFailed    = "failed"
+	resultInProcess = "in process"
+)
+
+// failureResult is how a failed step is named: refused where NATS refuses it however often it is
+// sent (refusedForGood), in process where a clustered stream is still storing an earlier publish
+// under the same id, which stores the one copy (bus.ErrDuplicateInProcess), and failed otherwise.
+func failureResult(err error) string {
+	switch {
+	case refusedForGood(err):
+		return resultRefused
+	case errors.Is(err, bus.ErrDuplicateInProcess):
+		return resultInProcess
+	}
+	return resultFailed
+}
+
+// full counts a write store refused for want of room, and logs it at ERROR the first time in the
+// process that store refuses one; the write is tried again.
+func (p *Processor) full(store string, err error) {
+	p.storeFull.Inc([2]string{"store", store})
+	p.fullMu.Lock()
+	first := !p.fullStores[store]
+	p.fullStores[store] = true
+	p.fullMu.Unlock()
+	if first {
+		p.config.Logger.Error(StoreFullLine, slog.String("store", store), slog.String("error", err.Error()))
+	}
+}

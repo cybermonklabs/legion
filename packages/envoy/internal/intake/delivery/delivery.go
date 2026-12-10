@@ -52,13 +52,11 @@ const (
 // Routes is both routes, so a test that walks them covers a route added later.
 func Routes() []Route { return []Route{GitHub, Slack} }
 
-// Token is the subject token of a sender's id: the lowercase hex of the first 16 bytes of its
-// sha256, so any id GitHub or Slack sends is one token of a fixed length, and every attempt of
-// one delivery shares it.
-func Token(senderID string) string {
-	sum := sha256.Sum256([]byte(senderID))
-	return hex.EncodeToString(sum[:16])
-}
+// Token is the subject token of a sender's id, the sender's token (bus.SenderToken): the lowercase
+// hex of the first 16 bytes of its sha256, so any id GitHub or Slack sends is one token of a fixed
+// length, and every attempt of one delivery shares it. The bus spells it, since an envelope whose
+// listener key would not fit in a header is published under it too (bus.TokenMsgID).
+func Token(senderID string) string { return bus.SenderToken(senderID) }
 
 // tokenLength is the length of every Token.
 const tokenLength = 32

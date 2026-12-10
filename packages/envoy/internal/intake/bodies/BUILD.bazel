@@ -1,0 +1,94 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bodies",
+    srcs = ["bodies.go"],
+    importpath = "github.com/sjawhar/envoy/internal/intake/bodies",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+)
+
+go_test(
+    name = "bodies_test",
+    srcs = ["bodies_test.go"],
+    deps = select({
+        "@rules_go//go/platform:aix": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:android": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:darwin": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:illumos": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:ios": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:linux": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:solaris": [
+            ":bodies",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "//conditions:default": [],
+    }),
+)

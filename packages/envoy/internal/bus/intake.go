@@ -1,5 +1,10 @@
 package bus
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
 // Intake's stores are provisioned before either program starts. The receiver and processor use
 // these names, and natsgrant builds both programs' permissions from them.
 const (
@@ -50,6 +55,16 @@ const (
 	// CIRevisionSubjectPrefix begins the CI fold's revision subjects.
 	CIRevisionSubjectPrefix = "envoy.ci.revisions."
 )
+
+// SenderToken is the sender's token of a GitHub or Slack sender's id (X-GitHub-Delivery or Slack's
+// event_id): the lowercase hex of the first 16 bytes of its sha256, so any id a sender sends is one
+// subject token of a fixed length. Intake's subjects, message ids, held keys and object names hold
+// it in place of the id (internal/intake/delivery.Token), and so does the publication id of an
+// envelope whose listener key would not fit in a header (TokenMsgID).
+func SenderToken(senderID string) string {
+	sum := sha256.Sum256([]byte(senderID))
+	return hex.EncodeToString(sum[:16])
+}
 
 // IntakeCoverageReplyPrefix is the reply family of the Dispatch replica of machine machineID:
 // IntakeCoverageReplySubjects followed by the machine id in the listener's spelling

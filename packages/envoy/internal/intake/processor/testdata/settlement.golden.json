@@ -1,0 +1,11 @@
+{
+  "event_id": "event-id",
+  "source": "github",
+  "source_event_id": "source-event-id",
+  "topic": "notifications.github.scrubbed-login-2.Hello-World.pr.2.checks",
+  "dedupe_key": "github.checks.scrubbed-login-2/Hello-World.pr.2.ec26c3e57ca3a959ca5aad62de7213c562f8c821.g0",
+  "issued_at": 1,
+  "payload_summary": "checks settled on scrubbed-login-2/Hello-World#2 @ ec26c3e: 1 passed, 0 failed, 0 cancelled, 0 skipped",
+  "payload": "{\"kind\":\"checks\",\"repo\":\"scrubbed-login-2/Hello-World\",\"number\":\"2\",\"sha\":\"ec26c3e57ca3a959ca5aad62de7213c562f8c821\",\"check_runs\":[{\"name\":\"Octocoders-linter\",\"id\":1000001,\"conclusion\":\"success\"}],\"generation\":0,\"snapshot\":\"1cf06141b6d4854f5e96b1729e05706fc111c866d473d1064d14836b329ab74e\",\"failed\":{\"count\":0,\"checks\":[]},\"running\":{\"count\":0,\"checks\":[]},\"passed\":{\"count\":1,\"checks\":[\"Octocoders-linter\"]},\"queued\":{\"count\":0,\"checks\":[]},\"cancelled\":{\"count\":0,\"checks\":[]},\"skipped\":{\"count\":0,\"checks\":[]},\"failing_checks\":[]}",
+  "trace_id": "trace-id"
+}

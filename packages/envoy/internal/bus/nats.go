@@ -3725,9 +3725,11 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // where the envelope earns one, is the dedupe key and the topic together, because one upstream
 // event can be published on several topics under one key - a GitHub comment that mentions the
 // trigger is published on its mention topic beside its comment topic - and each of those must be
-// retained. The bound publishStoredEnvelope sets is the earlier of the caller's own deadline and
-// publishBound, since WithTimeout keeps the parent's deadline when that is the earlier one;
-// publishBound is what bounds a caller that passed none.
+// retained; a GitHub or Slack envelope whose whole header block would pass the 65,535 bytes
+// nats-server stores under that key takes its token key instead (envelopeMsgID), so every key that
+// fits stays the listener's. The bound publishStoredEnvelope sets is the earlier of the caller's
+// own deadline and publishBound, since WithTimeout keeps the parent's deadline when that is the
+// earlier one; publishBound is what bounds a caller that passed none.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
 // js.Publish is held by nats.go's connection lock (sendStored).
@@ -3758,7 +3760,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
 	msgID := ""
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
+		msgID = envelopeMsgID(item, header)
 	}
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err

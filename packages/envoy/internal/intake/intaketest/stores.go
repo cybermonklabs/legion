@@ -52,6 +52,16 @@ func HeldLimit(bytes int64) Option {
 	}
 }
 
+// CIStateLimit is the byte limit of the CI fold's bucket envoy_ci_state, which the rig makes beside
+// the declaration's stores (NewRig), so a test can fill it.
+func CIStateLimit(bytes int64) Option {
+	return func(store *stores.Store) {
+		if store.KeyValue != nil && store.KeyValue.Bucket == bus.CIStateBucket {
+			store.KeyValue.MaxBytes = bytes
+		}
+	}
+}
+
 // DeliveriesLimit is the delivery stream's byte limit, so a test can fill it to its bytes.
 func DeliveriesLimit(bytes int64) Option {
 	return func(store *stores.Store) {

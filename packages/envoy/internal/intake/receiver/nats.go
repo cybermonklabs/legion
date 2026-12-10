@@ -7,41 +7,37 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 )
 
 type natsStore struct {
 	js     nats.JetStreamContext
-	bodies nats.ObjectStore
+	bodies *bodies.Store
 }
 
 // NATSStore binds the provisioned body store. It creates neither a store nor a
 // consumer. The program checks the delivery stream and both durables before use.
 func NATSStore(js nats.JetStreamContext) (Store, error) {
-	bodies, err := js.ObjectStore(bus.IntakeBodiesBucket)
+	store, err := bodies.Open(js, bus.IntakeBodiesBucket)
 	if err != nil {
 		return nil, err
 	}
-	return &natsStore{js: js, bodies: bodies}, nil
+	return &natsStore{js: js, bodies: store}, nil
 }
 
+// PutBody puts body whole through the one put of a body store (bodies.Store.Put).
 func (s *natsStore) PutBody(ctx context.Context, name string, body []byte) error {
-	_, err := s.bodies.PutBytes(name, body, nats.Context(ctx))
-	return storeError(err)
+	return storeError(s.bodies.Put(ctx, name, body))
 }
+
+// DeleteBody deletes the object with two purges and no write (bodies.Store.Delete), never
+// nats.go's Delete, whose delete marker a full store refuses. The caller races the whole store
+// operation against its request bound and keeps the body's budget charge until this call ends.
 func (s *natsStore) DeleteBody(ctx context.Context, name string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// The legacy ObjectStore API has no per-call delete option. The caller races
-	// the whole store operation against its request bound and keeps the body's
-	// budget charge until this call ends.
-	err := s.bodies.Delete(name)
-	if errors.Is(err, nats.ErrObjectNotFound) {
-		return nil
-	}
-	return err
+	return s.bodies.Delete(ctx, name)
 }
+
 func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
 	ack, err := s.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(bus.IntakeDeliveriesStream))
 	if err != nil {
@@ -49,6 +45,7 @@ func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
 	}
 	return ack.Duplicate, nil
 }
+
 func storeError(err error) error {
 	if stores.Full(err) {
 		return errors.Join(ErrStoreFull, err)
