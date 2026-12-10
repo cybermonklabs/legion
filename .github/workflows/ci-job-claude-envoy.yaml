@@ -72,19 +72,27 @@ jobs:
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
+      # A reused pass keeps its tarball too, so a pack result that passed, executed or reused, with
+      # no tarball fails here rather than skip the private-name check.
+      # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - id: packed
         name: Find the pack target's tarballs
         env:
-          OUTPUTS: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs
+          LEG: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1
         run: |
-          if compgen -G "$OUTPUTS/sjawhar-claude-envoy-*.tgz" > /dev/null; then
+          outputs="$LEG/testlogs/packages/claude-envoy/pack/test.outputs"
+          if compgen -G "$outputs/sjawhar-claude-envoy-*.tgz" > /dev/null; then
             echo "packed=true" >> "$GITHUB_OUTPUT"
-            echo "directory=$OUTPUTS" >> "$GITHUB_OUTPUT"
+            echo "directory=$outputs" >> "$GITHUB_OUTPUT"
+          elif [ -f "$LEG/test-results.jsonl" ] && jq -es 'any(.[]; (.id.label | ltrimstr("@@")) == "//packages/claude-envoy:pack" and .status == "PASSED")' "$LEG/test-results.jsonl" > /dev/null; then
+            echo "::error:://packages/claude-envoy:pack passed in this run and left no sjawhar-claude-envoy-*.tgz under $outputs, so there is no tarball to check for private names" >&2
+            exit 1
           else
-            echo "the pack target did not run in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
+            echo "the pack target was not reached in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
             echo "packed=false" >> "$GITHUB_OUTPUT"
           fi
       # The packed plugin's dist/ and legion/ name nothing private: the private-name check that

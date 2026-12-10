@@ -261,9 +261,9 @@ function withFields<T extends IssueFields>(issue: T, fields: Partial<IssueFields
 /** `row` with `showing` over it, where the row is of its issue: `row` itself where it shows it
  *  already. A priority shows on a row with the priority it resolves to, as the look carries them.
  *  A row is judged by the person it waits on, which Dispatch answers as
- *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: so a row whose ask nobody has handed on
- *  follows the assignee here, and one somebody handed to a person keeps that person whoever holds
- *  its issue. An unassign moves a row nobody handed on to its project's default assignee, taken
+ *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: a row without an explicit recipient
+ *  follows the assignee here; one with an explicit recipient keeps that person whoever holds
+ *  its issue. An unassign moves a row without an explicit recipient to its project's default assignee, taken
  *  from the defaults read the Settings page holds (`projectDefaultAssigneesQuery`, `fallback`)
  *  where the client has it; where it does not, the row keeps the person it waited on until the
  *  read again names the default. It never names nobody: every project names a default, so no row

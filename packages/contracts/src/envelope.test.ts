@@ -5,6 +5,7 @@ import {
   dispatchDocumentSubject,
   GHOSTWISPR_TOPIC_PREFIX,
   ghostWisprSubject,
+  githubDefaultBranchWorkflowAction,
   githubDefaultBranchWorkflowSubject,
   githubJobSubject,
   githubPushSubject,
@@ -519,6 +520,7 @@ describe("githubDefaultBranchWorkflowSubject", () => {
       )
     ).toBe(true);
     for (const subject of [
+      "",
       githubWorkflowSubject("acme", "widgets", "ci.yml", "completed"),
       githubJobSubject("acme", "widgets", 500, "completed"),
       githubSubject("acme", "widgets", "default_branch"),
@@ -528,7 +530,52 @@ describe("githubDefaultBranchWorkflowSubject", () => {
       "notifications.github.acme..default_branch.workflow.ci_yml.completed.schedule",
       "notifications.github.acme.widgets.default_branch.push.ci_yml.completed.schedule",
       "notifications.slack.acme.widgets.default_branch.workflow.ci_yml.completed.schedule",
+      "notifications.slack.T0.C0.mention",
+      "events.github.acme.widgets.default_branch.workflow.ci_yml.completed.schedule",
+      "notifications.github.acme.widgets.branch.workflow.ci_yml.completed.schedule",
     ]) {
+      expect([subject, isGithubDefaultBranchWorkflowSubject(subject)]).toEqual([subject, false]);
+      expect([subject, githubDefaultBranchWorkflowAction(subject)]).toEqual([subject, undefined]);
+    }
+  });
+
+  test("githubDefaultBranchWorkflowAction reads known and unknown nonempty actions", () => {
+    for (const action of ["requested", "in_progress", "completed"] as const) {
+      const subject = githubDefaultBranchWorkflowSubject(
+        "acme",
+        "widgets",
+        "nightly.yaml",
+        action,
+        "schedule"
+      );
+      expect(githubDefaultBranchWorkflowAction(subject)).toBe(action);
+      expect(isGithubDefaultBranchWorkflowSubject(subject)).toBe(true);
+    }
+    expect(
+      githubDefaultBranchWorkflowAction(
+        githubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "push")
+      )
+    ).toBe("completed");
+
+    const subject =
+      "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.unknown_future_action.schedule";
+    expect(githubDefaultBranchWorkflowAction(subject)).toBe("unknown_future_action");
+    expect(isGithubDefaultBranchWorkflowSubject(subject)).toBe(true);
+  });
+
+  test("githubDefaultBranchWorkflowAction rejects every empty token like the subject guard", () => {
+    const tokens = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "nightly.yaml",
+      "completed",
+      "schedule"
+    ).split(".");
+    for (let index = 0; index < tokens.length; index++) {
+      const invalidTokens = [...tokens];
+      invalidTokens[index] = "";
+      const subject = invalidTokens.join(".");
+      expect([subject, githubDefaultBranchWorkflowAction(subject)]).toEqual([subject, undefined]);
       expect([subject, isGithubDefaultBranchWorkflowSubject(subject)]).toEqual([subject, false]);
     }
   });

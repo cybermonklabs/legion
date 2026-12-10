@@ -40,6 +40,9 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
+// MaxSessionQueryIDs bounds the distinct ids in a GET /v1/sessions query.
+const MaxSessionQueryIDs = 200
+
 // FaultStatus is the one outage status the listener answers its API routes with for its own
 // lasting answer, so its clients read it as the listener answering, not as an outage, though it
 // is a 5xx: the listener gives it the same way however often it is asked, and with no Retry-After.
@@ -223,7 +226,8 @@ type MessageBody struct {
 	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
 	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
 	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
-	// otherwise keepable role publish without a source session unless it explicitly sets true.
+	// otherwise keepable role publish that names no source session, no Dispatch post and no keep
+	// time unless it explicitly sets true.
 	Handoff *bool `json:"handoff,omitempty"`
 }
 
@@ -241,27 +245,52 @@ type SendRequest struct {
 	// then carries (Envelope.Role): the target is the session the role's claim named when
 	// Dispatch resolved the route. The listener takes it from Dispatch's own verified principal
 	// alone (its dispatchFieldRefusal), since the body's source is the caller's own word, and refuses
-	// every other caller carrying it 403 naming the field. A send that carries it is answered 200
-	// SendResponse while the role's claim still names the target, and 202 KeptSendResponse when
-	// the claim names another session that holds the role live. With no live holder it is handed
-	// to the role's Legion daemon where one answers (200), and otherwise answered 202 when it names
-	// a SourceSession and 404, with nothing kept, when it names none, as a role publish that names
-	// no source session is, its RoleRefusal carrying Code CodeRoleNotKept. Absent, nothing changes.
+	// every other caller carrying it 403 naming the field. A send that carries it takes the
+	// ordinary send path while the role's claim still names the target, normally a 200
+	// SendResponse. With KeepFor, a target that is not live instead takes the same path as
+	// a send with no live holder. Without ConnectedOnly, a send whose role moved to another
+	// live session is answered 202 KeptSendResponse. With no live holder, the listener hands it
+	// to the role's Legion daemon where one answers (200), otherwise keeps it (202) when it
+	// names a SourceSession or asks for KeepFor, and answers 404 with nothing kept when it names
+	// neither, as such a role publish is. Its RoleRefusal carries CodeRoleNotKept.
+	// ConnectedOnly refuses with 409 if the target no longer holds the role or, with KeepFor,
+	// is not live, without handing it off or keeping it. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
+	// KeepFor asks the listener to keep a role-marked send for a Go duration in whole minutes
+	// from 1 minute to 3 hours. The listener first refuses it with 403 from any caller other
+	// than Dispatch's own verified principal, including when no principal is configured. It
+	// then refuses an unmarked send with 400, then a bad duration with 400 naming both bounds.
+	// A marked send with no live holder can be handed off or kept (202); ConnectedOnly instead
+	// refuses it with 409 and keeps nothing. An empty value keeps the default.
+	KeepFor string `json:"keep_for,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
 // successful handoff, Keep false asks the listener to return 404 without keeping the message.
 // Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
-// keep with no SourceSession and no DispatchPost returns 404 by default: no session can receive
-// a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1, the listener
-// can keep that publish and return 202.
-// DispatchPost can already be kept without a source session because Dispatch receives the expiry
-// notice.
+// keep with no SourceSession, no DispatchPost and no KeepFor returns 404 by default: no session
+// can receive a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1,
+// the listener can keep that publish and return 202.
+// DispatchPost and KeepFor can already be kept without a source session because Dispatch
+// receives the expiry notice.
 type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
 	Keep  *bool  `json:"keep,omitempty"`
+	// ConnectedOnly asks for a role with no live holder to be refused (409), with nothing
+	// handed off or kept, as SendRequest.ConnectedOnly refuses a stopped target. Only a
+	// role publish can set it; absent, nothing changes.
+	ConnectedOnly bool `json:"connected_only,omitempty"`
+	// KeepFor asks the listener to keep a role publish for a Go duration in whole minutes from
+	// 1 minute to 3 hours. The listener first refuses it with 403 from any caller other than
+	// Dispatch's own verified principal, including when no principal is configured. It then
+	// refuses a publish to a non-role topic with 400, then a bad duration with 400 naming both
+	// bounds. With a live holder, a successful publish answers 200 and the frame carries
+	// Envoy-Keep-For and Envoy-Keep-Key, even with ConnectedOnly. With no live holder,
+	// ConnectedOnly refuses the publish with 409 and keeps nothing. Otherwise, Keep false
+	// still refuses it with 404 and keeps nothing if no hand-off takes it. An empty value keeps
+	// the default.
+	KeepFor string `json:"keep_for,omitempty"`
 	// DispatchPost names the Dispatch post this publish is a delivery of: Dispatch's publish of a
 	// person's message or mention for a role no session holds, kept for the role's first holder
 	// (Dispatch's PublishToRole). The listener takes it from Dispatch's own verified principal
@@ -270,7 +299,7 @@ type PublishRequest struct {
 	// refuses 400, naming the field, a publish that carries it to a topic that is not a role's,
 	// whose source is not dispatch, that names a source_session, or whose post is no comment or
 	// message named by its UUID. A publish that carries it is kept for the role's next holder
-	// though it names no source session, and the end of its copy's hour is told to Dispatch, which
+	// though it names no source session, and the end of its keep window is told to Dispatch, which
 	// settles the delivery's attempt undelivered. Absent, nothing changes: a listener of an
 	// earlier release ignores it and answers such a publish its 404.
 	DispatchPost *DispatchPost `json:"dispatch_post,omitempty"`
@@ -363,7 +392,7 @@ type SendResponse struct {
 // claim named another session than the target, or none, when the send arrived: the send's
 // envelope as the role's kept lane holds it, its recipient as the request named it, the session
 // the claim names (Holder, absent for a role nobody claims), and Kept and KeptUntil, the end of the
-// kept copy's hour in Unix milliseconds, named as the publish route's kept answer names them
+// kept copy's window in Unix milliseconds, named as the publish route's kept answer names them
 // (PublishResponse). The message reaches the session that holds the role then, live, through the
 // lane's walk. It carries no recipient_state and no state: the message was not stored for the
 // target, so nothing about the target was read. The envelope is the copy the lane holds, as
@@ -379,7 +408,9 @@ type KeptSendResponse struct {
 	Recipient    string          `json:"recipient"`
 	Holder       string          `json:"holder,omitempty"`
 	Kept         bool            `json:"kept"`
-	KeptUntil    int64           `json:"kept_until"`
+	// KeptUntil is the store time plus the copy's keep window, in Unix milliseconds. The
+	// window is keep_for when requested, or one hour otherwise.
+	KeptUntil int64 `json:"kept_until"`
 	// Duplicate reports that the kept copy is another request's, as PublishResponse.Duplicate
 	// reports it for the publish route's kept answer. Absent means false, which is what an older
 	// listener's answer reads as.
@@ -406,10 +437,11 @@ type NoLiveSessionRefusal struct {
 // live, that holder and its state, unresponsive or gone, with LastSeen beside them as the 404
 // holder_lapsed names it. Kept, KeptReason and KeptUntil name a role send the listener could not
 // deliver and kept on the role's kept lane instead (the listener's roleSend.kept), and are absent
-// from every other answer, a delivered role send's included. A role send has three answers and a
-// sender tells them apart by status: 200, a live holder took the message; 202, no live session
-// holds the role and the message waits on the role's kept lane until KeptUntil for the next
-// session that holds it live; 404, nothing was kept. Each field is left out when it is empty, so
+// from every other answer, a delivered role send's included. A sender tells the answers apart
+// by status: 200, a live holder took the message or a daemon took its hand-off; 202, the message
+// waits on the role's kept lane until KeptUntil for the next session that holds it live; 404,
+// nothing was kept; 409, a connected-only publish found no live holder and was neither handed
+// off nor kept. Each field is left out when it is empty, so
 // a role send carries no recipient count and a publish to a topic the stream captures carries the
 // envelope and its counts alone, and Duplicate where the stream already held the message.
 type PublishResponse struct {
@@ -429,10 +461,11 @@ type PublishResponse struct {
 	// listener's handOffToLegion), in place of the holder a delivered one names, and is absent
 	// from every other answer.
 	Recipient string `json:"recipient,omitempty"`
-	// KeptUntil is when the kept copy's hour ends, in milliseconds since the epoch: the time the
-	// stream stored the copy plus the listener's roleKeepWindow, against which the walk measures
-	// its age. A repeat of a dedupe key whose copy is still on the lane inside its hour stores
-	// nothing new and names that copy's, beside that copy's envelope and event id.
+	// KeptUntil is when the kept copy's window ends, in milliseconds since the epoch: the time
+	// the stream stored the copy plus keep_for when requested, or one hour otherwise, against
+	// which the walk measures its age. A repeat of a dedupe key whose copy is still on the
+	// lane inside its window stores nothing new and names that copy's end, beside that copy's
+	// envelope and event id.
 	KeptUntil int64 `json:"kept_until,omitempty"`
 	// LastSeen is when a lapsed holder last registered (roles.Resolution.LastSeen), as the 404
 	// holder_lapsed names it, and absent when nothing can date that holder.
