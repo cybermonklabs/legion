@@ -271,8 +271,8 @@ type eventReplay struct {
 }
 
 // replayLag is what a replay's reads counted of the backlog they cover: its events, and the bytes
-// of their encodings (encodeLiveEvent, display trees included), which are the bytes the page's
-// event frames carry. A read that meets its bound stops just past it rather than read on for a
+// of their encodings (encodeLiveEvent, display trees included), which are the bytes of the frames'
+// `event` members. A read that meets its bound stops just past it rather than read on for a
 // log line, so each count is exact, a lower bound, or was never taken. It logs as a group, lag:
 // events and bytes, each with its measure beside it (events_measure, bytes_measure), which is
 // exact, at_least or unknown, and an unknown count logs no number.

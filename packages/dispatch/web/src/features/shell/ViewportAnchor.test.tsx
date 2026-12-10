@@ -3795,8 +3795,8 @@ for (const owns of [false, true] as const) {
       control.focus({ preventScroll: true });
       const top = control.getBoundingClientRect().top;
       await list.grow();
-      // happy-dom performs no native anchoring. This route is deliberately left to the browser,
-      // as it was before document ownership; only the root itself is observed.
+      // happy-dom performs no native anchoring. This route is deliberately left to the browser;
+      // only the root itself is observed.
       expect(window.scrollY).toBe(300);
       expect(control.getBoundingClientRect().top).toBe(top + 300);
       expect(list.sizes.observed()).toHaveLength(1);

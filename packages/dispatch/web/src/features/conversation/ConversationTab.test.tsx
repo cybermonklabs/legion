@@ -3620,9 +3620,7 @@ for (const point of ["button", "textbox"] as const) {
   // The Inbox's reading column carries the Conversation only once its turns overflow it
   // (`whatScrolls`). The cards fill this one exactly, so the reader, at its top, follows the
   // newest card, and the first reply read into that card lands in place and makes the column
-  // scroll. From then on the column carries the turns. A box read once, as the turns were first
-  // drawn, stayed the window: the column's scroll was then no scroll of the rows, and the anchor
-  // moved the window in the column's stead.
+  // scroll. From then on the column carries the turns.
   test(
     `a focused ask reply ${point} in a reading column the cards first fit stays in place once a card's own read makes the column scroll, and the window does not move`,
     withScrollY(async () => {
