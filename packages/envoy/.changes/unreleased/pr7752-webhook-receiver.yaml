@@ -5,7 +5,5 @@ body: |-
   for Slack within one total memory budget, and keeps attempt objects after ambiguous store timeouts.
   The receiver checks provisioned stores without creating them, exposes health and metrics separately,
   and degrades readiness before its bounded shutdown. The session listener keeps its existing body-budget policy.
-  The intake-hooks command lists repository and organization hooks across every GitHub page,
-  keeping only hooks addressed to the configured relay or receiver and returning no partial list after a refused read.
 custom:
   Issue: pr7752

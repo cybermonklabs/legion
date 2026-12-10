@@ -456,6 +456,12 @@ filegroup(
     ],
 )
 
+filegroup(
+    name = "files_fixtures_github_recorded_any",
+    srcs = glob(["fixtures/github/recorded/*"]),
+    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+)
+
 # The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
 # target (//.github/ci/jobs:formal-models_steps).
 exports_files(

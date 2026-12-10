@@ -244,6 +244,7 @@ packages/envoy:
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - internal/bodybudget
+      - internal/intake/bodies
       - internal/intake/delivery
       - internal/intake/handover
       - internal/intake/held
@@ -252,6 +253,7 @@ packages/envoy:
       - internal/intake/intaketest
       - internal/intake/lease
       - internal/intake/processor
+      - internal/intake/proctest
       - internal/intake/receiver
       - internal/intake/stores
       - cmd/intake-receiver

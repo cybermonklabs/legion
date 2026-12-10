@@ -22,8 +22,7 @@ const receiverProgram = "cmd/intake-receiver"
 // names the read reads: a reader that reads a table of its own, or one whose lookup its packages
 // hand on to code that reads names of its own choosing, whose names are then every setting name
 // those packages hand a call (callConstants). A read the walk finds that neither its constants
-// nor this table nor readByHand resolve fails the test, naming it, until it is listed. The
-// processor's own reader is added to it in processor_settings_test.go.
+// nor this table nor readByHand resolve fails the test, naming it, until it is listed.
 var settingsTables = map[string]func(t *testing.T) []string{
 	// Dispatch reads its environment in one place, processSettings, over its settings table and
 	// its removed settings (TestNoReaderBypassesTheSettingsTable).

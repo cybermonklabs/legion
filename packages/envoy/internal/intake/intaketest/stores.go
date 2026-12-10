@@ -3,8 +3,7 @@
 // Package intaketest is the test support webhook intake's packages share: the stores a test makes
 // from stores.Declared on a NATS account of its own, a signed GitHub or Slack request from the
 // example Apps, and the rig that runs receivers on those stores. A test of a package under
-// internal/intake takes these rather than writing them again; the processor's test support
-// (proctest) builds its rig, its processors and its hook list on them.
+// internal/intake takes these rather than writing them again.
 package intaketest
 
 import (

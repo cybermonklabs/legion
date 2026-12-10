@@ -277,9 +277,8 @@ func headerKeeps(v string) bool {
 
 // Read is the delivery msg stores, with its body read back whole from bodies where it is an
 // object; an inline body shares msg's Data. A message that is no delivery a receiver stored, or
-// whose body is not the one its digest and its size name, is refused with ErrUnreadable.
-// When the object's read fails, Read returns the validated delivery metadata
-// without Body beside the error.
+// whose body is not the one its digest and its size name, is refused with ErrUnreadable. When
+// reading the object fails, Read returns the validated delivery metadata without Body beside err.
 func Read(ctx context.Context, msg *nats.Msg, bodies nats.ObjectStore) (Delivery, error) {
 	d, token, rest, err := parse(msg)
 	if err != nil {

@@ -223,15 +223,15 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 	t.Run("the processor's read of an object the body store does not hold", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		d := large()
-		msg, err := d.Message()
+		want := large()
+		msg, err := want.Message()
 		require.NoError(t, err)
 		got, err := delivery.Read(testnats.Context(t), msg, r.bodies)
 		require.ErrorIs(t, err, natsgo.ErrObjectNotFound)
-		require.Equal(t, d.SenderID, got.SenderID)
-		require.Equal(t, d.Route, got.Route)
-		require.Equal(t, d.Object, got.Object)
 		require.Nil(t, got.Body)
+		require.Equal(t, want.Route, got.Route)
+		require.Equal(t, want.SenderID, got.SenderID)
+		require.Equal(t, want.Object, got.Object)
 	})
 
 	t.Run("the processor's read of an object whose body its digest does not name", func(t *testing.T) {

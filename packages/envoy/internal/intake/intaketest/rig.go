@@ -28,8 +28,7 @@ import (
 
 // Rig is one test's webhook intake on a NATS account of its own (testnats.URL): the stores of
 // stores.Declared (MakeStores) and the receivers the test starts on them. Every line they write
-// goes to Logs, as JSON. The processor's test support (proctest) wraps it with what processors
-// need beside the declaration's stores.
+// goes to Logs, as JSON.
 type Rig struct {
 	URL  string
 	Conn *natsgo.Conn

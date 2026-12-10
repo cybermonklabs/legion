@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // envoyModule is this module's import path.
@@ -27,7 +29,7 @@ var envoyRoot = filepath.Join("..", "..", "..")
 func goList(t *testing.T, args ...string) []string {
 	t.Helper()
 	command := exec.Command("go", append([]string{"list"}, args...)...)
-	command.Dir = envoyRoot
+	command.Dir = testcheckout.In(t, envoyRoot)
 	command.Env = append(os.Environ(), "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -mod=readonly"))
 	out, err := command.Output()
 	if err != nil {

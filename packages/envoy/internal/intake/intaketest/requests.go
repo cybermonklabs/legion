@@ -30,8 +30,7 @@ const (
 // each has a slug (Owner), a webhook id (HookID), an App id (ID), a Cipher profile entry (Profile)
 // and a webhook secret of its own, and each App id differs from its webhook id. The second App's
 // id is the first App's webhook id, so a test that reads both reads an App id equal to another
-// hook's webhook id. Each GitHubRequest comes from the first App, signed under GitHubSecret; the
-// processor's test support makes the hook list's entries of both from these (proctest.FirstApp).
+// hook's webhook id. Each GitHubRequest comes from the first App, signed under GitHubSecret.
 const (
 	FirstAppOwner   = "example-app-one"
 	FirstAppHookID  = "500000001"

@@ -383,8 +383,7 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	}
 }
 
-// The receiver stores both deliveries, each under its own route. The processor's test of the same
-// name also processes both (internal/intake/processor).
+// The receiver stores both deliveries, each under its own route.
 func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil)
