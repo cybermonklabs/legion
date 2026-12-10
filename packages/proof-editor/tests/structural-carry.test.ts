@@ -69,7 +69,7 @@ import {
 } from "./carry-documents";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
-import { bytes, readCapture, replay } from "./structural-carry-fixture";
+import { bytes, readCapture, replay, SYNC_STEP2_CAPTURE } from "./structural-carry-fixture";
 import { placeInCell, tableContext } from "./table-actions";
 import { type Room, withTwoEditors } from "./two-editors";
 
@@ -1157,6 +1157,21 @@ describe("plans the carry of an item Tab or Shift-Tab moved", () => {
       });
     }
   }
+});
+
+test("carries through a captured SyncStep2", () => {
+  // This is a ygo room's captured reconnect, not Yjs's encodeStateAsUpdate standing in for it.
+  // readCapture names the missing file until the witness K-tab b-offline run produces it.
+  const capture = readCapture(SYNC_STEP2_CAPTURE);
+  expect(
+    capture.pages.B.frames.some(
+      (frame) => frame.direction === "in" && frame.fate === "released" && frame.step === "step2"
+    )
+  ).toBe(true);
+  expect(
+    capture.pages.B.frames.some((frame) => frame.direction === "out" && frame.fate === "never sent")
+  ).toBe(true);
+  expectRecordCarried(SYNC_STEP2_CAPTURE, "KTARGET", TYPED_ITEM);
 });
 
 describe("plans the carry of an item of a retyped list", () => {

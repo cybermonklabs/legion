@@ -9,11 +9,15 @@ import * as Y from "yjs";
 
 export const FIXTURES = join(import.meta.dir, "fixtures", "structural-carry");
 
+/** Saved from the witness's K-tab b-offline row once a real run produces its reconnect frames. */
+export const SYNC_STEP2_CAPTURE = "K-tab-b-offline-1-process.json";
+
 export interface Frame {
   direction: "in" | "out";
   at: number;
   fate: string;
   hex: string;
+  step?: "update" | "step2";
 }
 
 export interface Capture {
@@ -47,26 +51,32 @@ export function bytes(hex: string): Uint8Array {
 }
 
 /**
- * `page`'s frames in the order the page applied them. The page applied its own edit as it sent
- * each outgoing frame, since the hold delayed only the wire, so an outgoing frame is placed at its
- * own moment. An incoming frame reached the page when the harness released the page's incoming
- * frames, so it is placed at the first `released <page>'s incoming frames` at or after its moment.
+ * `page`'s frames in the order the page applied them. An outgoing frame is the page's own local
+ * edit at its own moment, even if a sever left it never sent. A never-sent incoming frame never
+ * reached the page and is skipped. Every other incoming frame reached the page when the harness
+ * released its incoming frames, the first such release at or after the frame's moment.
  */
 function pageOrder(capture: Capture, page: string): Frame[] {
   const releases = capture.events
     .filter(({ what }) => what === `released ${page}'s incoming frames`)
     .map(({ at }) => at)
     .sort((a, b) => a - b);
-  const placed = capture.pages[page].frames.map((frame, index) => {
+  const severs = capture.events
+    .filter(({ what }) => what === `severed ${page}'s connections while its step was held`)
+    .map(({ at }) => at);
+  const placed = capture.pages[page].frames.flatMap((frame, index) => {
+    if (frame.fate === "never sent" && severs.some((at) => at >= frame.at)) {
+      return frame.direction === "out" ? [{ at: frame.at, frame, index }] : [];
+    }
     if (frame.fate !== "released") {
       throw new Error(`${page}'s frame of ${frame.at} has the fate ${frame.fate}, not released`);
     }
-    if (frame.direction === "out") return { at: frame.at, frame, index };
+    if (frame.direction === "out") return [{ at: frame.at, frame, index }];
     const release = releases.find((at) => at >= frame.at);
     if (release === undefined) {
       throw new Error(`${page}'s incoming frame of ${frame.at} has no release at or after it`);
     }
-    return { at: release, frame, index };
+    return [{ at: release, frame, index }];
   });
   return placed.sort((a, b) => a.at - b.at || a.index - b.index).map(({ frame }) => frame);
 }

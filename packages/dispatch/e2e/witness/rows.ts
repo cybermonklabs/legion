@@ -74,13 +74,13 @@ export async function witnessRow(
   processes: 1 | 2
 ): Promise<void> {
   const rowStartedAt = Date.now();
-  const steps = await prepareSteps(fixtures, witnessCase, topologyOf(witnessCase, processes));
+  const prepared = await prepareSteps(fixtures, witnessCase, topologyOf(witnessCase, processes));
   // The whole-table control can select an API producer instead of a page gesture. Record that
   // actual writer and its topology rather than pretending the API write came from page A.
-  const actual = { ...witnessCase, steps: steps.map((prepared) => prepared.step) };
+  const actual = { ...witnessCase, steps: prepared.steps.map(({ step }) => step) };
   const record = await runWitness(
     { ...fixtures, rowStartedAt },
-    { case: actual, order, steps, topology: topologyOf(actual, processes) }
+    { ...prepared, case: actual, order, topology: topologyOf(actual, processes) }
   );
   const { judgement } = record;
   expect(judgement, "the attached record has no judgement").not.toBeNull();

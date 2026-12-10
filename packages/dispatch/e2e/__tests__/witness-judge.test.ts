@@ -7,9 +7,11 @@ import {
   type CellContentRule,
   type Deletion,
   expectationOf,
+  expected,
   judge,
   judgeNotProducible,
   NOTHING,
+  netChange,
   type SurfaceRead,
 } from "../witness/judge";
 import { type PlacementExpectation, placementOf } from "../witness/placement";
@@ -400,6 +402,20 @@ test("KEPT carried without its strong mark, strong on half of it, or with anothe
   }
 });
 
+test("KEPT that carries the editor's authorship mark beside strong: placed; without strong: still a mark of KEPT", () => {
+  const placement = placementFor("T-menu-delete-type", "a-first");
+  const authored: DocumentMarkJSON = {
+    attrs: { by: "human:bob", id: null },
+    type: "proofAuthored",
+  };
+  const typedBy = (marks: DocumentMarkJSON[]) =>
+    typedAt(promotedTable([]), "A1", "before", [{ marks, text: "KEPT", type: "text" }]);
+  expect(placementOf(typedBy([authored, strong]), placement)).toEqual([]);
+  const unstrong = placementOf(typedBy([authored]), placement);
+  expect(unstrong.map(({ kind }) => kind)).toEqual(["mark"]);
+  expect(unstrong[0]?.detail).toContain("carries K no mark");
+});
+
 test("KEPT in the promoted header and again in a paragraph after the table: a duplicate outside the target", () => {
   const again: DocumentJSON = { content: [keptRun], type: "paragraph" };
   const twice = { ...promotedWithKept, content: [...(promotedWithKept.content ?? []), again] };
@@ -614,4 +630,56 @@ test("the schema result refuses absent evidence or a rule that can admit two par
   expect(() => judgeNotProducible("source", [{ ...rule, oneParagraph: false }])).toThrow(
     "no longer establishes"
   );
+});
+
+test("a box the page deliberately toggled is expected flipped, not lost; a stale copy still loses the changed box", () => {
+  const entry = witnessCases.find(({ id }) => id === "K-tab-toggle");
+  if (entry === undefined) throw new Error("no task-toggle case");
+  const before = fixture(entry.seed).pm_json;
+  const changed = rewrite(before, (node) =>
+    node.type === "list_item" && textOf(node.content?.[0] ?? node) === "KTARGET"
+      ? [{ ...node, attrs: { ...node.attrs, checked: true } }]
+      : [node]
+  );
+  const change = netChange(entry.steps);
+  const judged = (tree: DocumentJSON) =>
+    judge({ ...change, fixture: entry.fixture, surfaces: [{ name: "stored", tree }] });
+  expect(judged(changed).verdict).toBe("no loss");
+  expect(judged(before).lost.map(({ kind, what }) => ({ kind, what }))).toEqual([
+    { kind: "box", what: "checked=true of the item holding KTARGET" },
+  ]);
+  // Without the explicit toggle the changed box would be counted as a loss of its old state.
+  expect(
+    judge({
+      added: [],
+      deleted: [],
+      fixture: entry.fixture,
+      surfaces: [{ name: "stored", tree: changed }],
+    }).lost
+  ).toContainEqual(expect.objectContaining({ kind: "box" }));
+});
+
+test("a typed word undone is not still expected, and Redo expects it back exactly once", () => {
+  const typed = { adds: ["KEPT"], deletes: NOTHING };
+  const undo = { adds: [], deletes: deleting(["KEPT"]) };
+  const redo = { adds: ["KEPT"], deletes: NOTHING };
+  const original = expectationOf(kBullet.pm_json);
+  const undone = netChange([typed, undo]);
+  expect(expected(original, undone.deleted, undone.added)).toEqual(original);
+  expect(
+    judge({ ...undone, fixture: original, surfaces: [{ name: "stored", tree: kBullet.pm_json }] })
+      .verdict
+  ).toBe("no loss");
+  const redone = netChange([typed, undo, redo]);
+  expect(redone.added).toEqual(["KEPT"]);
+  expect(
+    judge({ ...redone, fixture: original, surfaces: [{ name: "stored", tree: flatTyped }] }).verdict
+  ).toBe("no loss");
+  expect(
+    judge({
+      ...redone,
+      fixture: original,
+      surfaces: [{ name: "stored", tree: kBullet.pm_json }],
+    }).lost.map(({ what }) => what)
+  ).toEqual(["KEPT"]);
 });

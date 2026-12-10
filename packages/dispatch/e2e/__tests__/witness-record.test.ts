@@ -51,6 +51,7 @@ const FIELDS = [
   "verdict",
   "refusals",
   "stored",
+  "sequence",
   "markdown",
   "reloaded",
   "judgement",
@@ -332,6 +333,7 @@ test("a record document holds each record as compact JSON, every field kept but 
     frames: [frame(1, "baseline"), frame(2, "held"), frame(3, "released")],
     gate: [{ at: 4, what: "acquired" }],
     navigations: [{ at: 5, by: "harness", page: "A", url: "/WIT/issues/WIT-1" }],
+    severed: [],
     sockets: [{ process: "a", url: "/doc/WIT-1" }],
   };
   const [document] = recordDocuments([record]);
@@ -343,7 +345,13 @@ test("a record document holds each record as compact JSON, every field kept but 
   const { logs, ...fields } = record;
   expect(JSON.parse(lines[opened + 1] ?? "")).toEqual({
     ...fields,
-    logs: { frameCount: 3, gate: logs.gate, navigations: logs.navigations, sockets: logs.sockets },
+    logs: {
+      frameCount: 3,
+      gate: logs.gate,
+      navigations: logs.navigations,
+      severed: logs.severed,
+      sockets: logs.sockets,
+    },
   });
   // The record the report was handed keeps every frame.
   expect(record.logs.frames).toHaveLength(3);
@@ -674,4 +682,62 @@ test("a drag's record names its table-shape change in its producer entry, apart 
   const written = await writeWitnessRecord(sink("drag-failed"), failed, []);
   expect(written.record.producer.A?.tableShape).toBeNull();
   expect(written.record.errors).toEqual(["A's producer text-drag did not make its step"]);
+});
+
+test("a written record keeps each before and after step in order, and its sever apart from the refusals", async () => {
+  const entry = witnessCases.find(({ id }) => id === "K-tab-redo");
+  if (entry === undefined) throw new Error("no typist Redo case");
+  const record = emptyRecord(entry, "a-first", "A first", fixture(entry.seed).markdown);
+  const [undo, redo] = entry.after ?? [];
+  if (undo === undefined || redo === undefined) throw new Error("no Undo and Redo sequence");
+  record.sequence.push(
+    {
+      at: 10,
+      does: undo.does,
+      edit: undo.edit,
+      phase: "after",
+      producer: "keyboard-undo",
+      tree: fixture("witness-K-nested").pm_json,
+      writer: "B",
+    },
+    {
+      at: 20,
+      does: redo.does,
+      edit: redo.edit,
+      phase: "after",
+      producer: "keyboard-redo",
+      tree: null,
+      writer: "B",
+    }
+  );
+  record.logs = {
+    ...record.logs,
+    severed: [
+      {
+        at: 5,
+        by: "harness",
+        code: 1012,
+        connection: "B#1",
+        page: "B",
+        reason: "witness transport blip",
+        unsent: 1,
+      },
+    ],
+  };
+  const written = await writeWitnessRecord(sink("sequence-and-sever"), record, []);
+  const read = JSON.parse(readFileSync(written.path, "utf8")) as WitnessRecord;
+  expect(read.errors).toEqual([]);
+  expect(read.sequence.map(({ edit, producer }) => [producer, edit.kind])).toEqual([
+    ["keyboard-undo", "untyped"],
+    ["keyboard-redo", "typed"],
+  ]);
+  expect(read.sequence[0]?.tree).toEqual(fixture("witness-K-nested").pm_json);
+  expect(read.logs.severed).toEqual(record.logs.severed);
+  expect(read.logs.severed.map(({ by }) => by)).toEqual(["harness"]);
+  const undoDelete = witnessCases.find(({ id }) => id === "K-undo-delete-tab");
+  if (undoDelete === undefined) throw new Error("no undone deliberate delete case");
+  const before = emptyRecord(undoDelete, "a-first", "A first", fixture(undoDelete.seed).markdown);
+  const edits = before.case.before.map(({ edit }) => edit.kind);
+  expect(edits).toEqual(["item-removed", "item-restored"]);
+  expect(before.case.after).toEqual([]);
 });

@@ -12,9 +12,11 @@ import {
   draggedTableShape,
   editShown,
   itemReading,
+  listTypeHolding,
   paragraphReading,
   tableHolding,
   textOf,
+  withListMarkers,
 } from "../witness/step-edits";
 
 function caseStep(id: string, writer = "A"): WitnessStep {
@@ -151,7 +153,7 @@ test("a cut removes its words but keeps the table's cells, including empty parag
     node.type === "table_cell" && textOf(node) === "" ? null : node
   );
   expect(editShown(caseStep("C-cut-selection"), table, removedCell)).toContain(
-    "cut changed the table's cells"
+    "cut changed the tree's blocks"
   );
 });
 
@@ -358,4 +360,117 @@ test("a record's first report line identifies a programmatic producer", () => {
     programmatic: true,
   };
   expect(recordHeading(record)).toContain("— programmatic (A: programmatic-set-node-markup)");
+});
+
+test("every marker-only write changes just its list markers, keeps boxes, strong text and the released typed word, and retypes back byte for byte", () => {
+  for (const seed of [
+    "witness-K-bullet",
+    "witness-K-strong-run",
+    "witness-K-task-checked",
+    "witness-K-task-unchecked",
+  ]) {
+    const markdown = fixture(seed).markdown.replace("KTARGET", "KTARGETKEPT");
+    const ordered = withListMarkers(markdown, "KTARGET", "ordered_list");
+    expect(ordered, seed).not.toBe(markdown);
+    // The markers are the whole difference, not a rewrite of any item's text or checkbox.
+    expect(ordered.replace(/^\d+\.\s/gmu, "- "), seed).toBe(markdown);
+    expect(withListMarkers(ordered, "KTARGET", "bullet_list"), seed).toBe(markdown);
+    expect(ordered, seed).toContain("KTARGETKEPT");
+  }
+  const bulletMarkdown = fixture("witness-K-bullet").markdown;
+  expect(() => withListMarkers(bulletMarkdown, "absent", "ordered_list")).toThrow(
+    "no list item line"
+  );
+});
+
+test("a retype and retype back shows its final type, while each write is checked against the type that it names", () => {
+  const step = caseStep("K-markdown-markers", "api");
+  const ordered = fixture("witness-K-ordered").pm_json;
+  expect(apiEditShown(step, bullet, bullet)).toBeUndefined();
+  expect(apiEditShown(step, bullet, ordered)).toContain("not a bullet_list");
+  expect(listTypeHolding(ordered, "KTARGET")).toBe("ordered_list");
+  expect(listTypeHolding(bullet, "KTARGET")).toBe("bullet_list");
+  expect(listTypeHolding(bullet, "absent")).toBeUndefined();
+});
+
+test("each outliner and API move qualifies only with the item beside its named neighbour at the same depth", () => {
+  const moved = (order: readonly number[]) =>
+    rewrite(bullet, (node) =>
+      node.type === "bullet_list"
+        ? { ...node, content: order.flatMap((index) => node.content?.[index] ?? []) }
+        : node
+    );
+  for (const [id, writer, order] of [
+    ["K-drag", "A", [1, 0, 2]],
+    ["K-move-up", "A", [1, 0, 2]],
+    ["K-move-down", "A", [0, 2, 1]],
+    ["K-api-move", "api", [0, 2, 1]],
+  ] as const) {
+    const step = caseStep(id, writer);
+    expect(editShown(step, bullet, moved(order)), id).toBeUndefined();
+    expect(editShown(step, bullet, bullet), id).toContain("where");
+    expect(editShown(step, bullet, nested), id).toContain("where");
+    // The API's move may read back the page's released typing, but it must still move the item.
+    const typed = rewrite(moved(order), (node) =>
+      node.type === "text" && node.text === "KTARGET" ? { ...node, text: "KTARGETKEPT" } : node
+    );
+    expect(apiEditShown(step, bullet, typed), id).toBeUndefined();
+  }
+});
+
+test("a task toggle qualifies only when that task's checked attribute alone flips", () => {
+  const step = caseStep("K-tab-toggle", "B");
+  const before = fixture("witness-K-task-unchecked").pm_json;
+  const toggle = (tree: DocumentJSON) =>
+    rewrite(tree, (node) =>
+      node.type === "list_item" && textOf(node.content?.[0]) === "KTARGET"
+        ? { ...node, attrs: { ...node.attrs, checked: true } }
+        : node
+    );
+  const checked = toggle(before);
+  expect(editShown(step, before, checked)).toBeUndefined();
+  expect(editShown(step, before, before)).toContain("box of KTARGET flipped");
+  const otherGone = rewrite(checked, (node) =>
+    node.type === "list_item" && textOf(node.content?.[0]) === "KLAST" ? null : node
+  );
+  expect(editShown(step, before, otherGone)).toContain("lost KLAST");
+  expect(editShown(step, bullet, bullet)).toContain("is no task");
+});
+
+test("one Undo removes the carried text in its own block, not the same word in another block, and Redo restores it once", () => {
+  const entry = witnessCases.find(({ id }) => id === "K-tab-redo");
+  const [undo, redo] = entry?.after ?? [];
+  if (undo === undefined || redo === undefined) throw new Error("no typist Undo and Redo");
+  const typed = rewrite(nested, (node) =>
+    node.type === "text" && node.text === "KTARGET" ? { ...node, text: "KTARGETKEPT" } : node
+  );
+  expect(editShown(undo, typed, nested)).toBeUndefined();
+  expect(editShown(undo, typed, typed)).toContain("still holds KEPT");
+  const elsewhere = rewrite(nested, (node) =>
+    node.type === "text" && node.text === "Intro" ? { ...node, text: "IntroKEPT" } : node
+  );
+  expect(editShown(undo, elsewhere, nested)).toContain("no KTARGETKEPT");
+  expect(editShown(redo, nested, typed)).toBeUndefined();
+  expect(editShown(redo, nested, nested)).toContain("holds no KEPT");
+});
+
+test("an Undo of an item delete qualifies only when the absent item is back once; a Milkdown list-order retype needs the changed list", () => {
+  const entry = witnessCases.find(({ id }) => id === "K-undo-delete-tab");
+  const restore = entry?.before?.[1];
+  if (restore === undefined) throw new Error("no Undo of the item delete");
+  const removed = rewrite(bullet, (node) =>
+    node.type === "list_item" && textOf(node.content?.[0]) === "KTARGET" ? null : node
+  );
+  expect(editShown(restore, removed, bullet)).toBeUndefined();
+  expect(editShown(restore, removed, removed)).toContain("holds no KTARGET");
+  expect(editShown(restore, bullet, bullet)).toContain("already holds");
+  const twice = rewrite(bullet, (node) =>
+    node.type === "bullet_list"
+      ? { ...node, content: [...(node.content ?? []), ...(node.content?.slice(1, 2) ?? [])] }
+      : node
+  );
+  expect(editShown(restore, removed, twice)).toContain("2 items reading KTARGET");
+  const listOrder = caseStep("K-list-order");
+  expect(editShown(listOrder, bullet, fixture("witness-K-ordered").pm_json)).toBeUndefined();
+  expect(editShown(listOrder, bullet, bullet)).toContain("not a ordered_list");
 });

@@ -11,10 +11,19 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
-import { bytes, FIXTURES, type RecordNode, readCapture, replay } from "./structural-carry-fixture";
+import {
+  bytes,
+  type Capture,
+  FIXTURES,
+  type RecordNode,
+  readCapture,
+  replay,
+  SYNC_STEP2_CAPTURE,
+} from "./structural-carry-fixture";
 import { withTwoEditors } from "./two-editors";
 
-/** The records of the six classes, every order and process count the witness documents hold. */
+/** The 28 original records are all required; the captured reconnect is added once a browser run
+ *  produces it. Its own carry row fails, naming the file, until that capture is saved. */
 const RECORDS = 28;
 
 interface DeltaOp {
@@ -59,7 +68,7 @@ test("TestCaptureReplaysTheRecord", () => {
   const files = readdirSync(FIXTURES)
     .filter((name) => name.endsWith(".json"))
     .sort();
-  expect(files.length).toBe(RECORDS);
+  expect(files.filter((name) => name !== SYNC_STEP2_CAPTURE)).toHaveLength(RECORDS);
   // Every page whose frames the record holds, the typist among them: both pages of a
   // `T-two-header-deletes` record, where neither types, and page B alone beside an API write.
   const replayed: Record<string, unknown> = {};
@@ -85,6 +94,46 @@ test("TestCaptureReplaysTheRecord", () => {
     }
   }
   expect(replayed).toStrictEqual(recorded);
+});
+
+test("a severed connection's never-sent local edit is replayed, but its never-sent incoming frame is not", () => {
+  const seed = new Y.Doc();
+  seed.getText("t").insert(0, "seed");
+  const state = Y.encodeStateAsUpdate(seed);
+  const vector = Y.encodeStateVector(seed);
+  const own = new Y.Doc();
+  const remote = new Y.Doc();
+  const lost = new Y.Doc();
+  for (const doc of [own, remote, lost]) Y.applyUpdate(doc, state);
+  own.getText("t").insert(4, "-own");
+  remote.getText("t").insert(0, "kept-");
+  lost.getText("t").insert(0, "dropped-");
+  const hex = (doc: Y.Doc) => Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("hex");
+  const capture: Capture = {
+    document: "synthetic wire ordering",
+    events: [
+      { at: 3, what: "severed B's connections while its step was held" },
+      { at: 6, what: "released B's incoming frames" },
+    ],
+    heading: "the local edit survives a sever; the queued incoming frame does not",
+    pages: {
+      B: {
+        client: own.clientID,
+        frames: [
+          { at: 1, direction: "out", fate: "never sent", hex: hex(own) },
+          { at: 2, direction: "in", fate: "never sent", hex: hex(lost) },
+          { at: 5, direction: "in", fate: "released", hex: hex(remote), step: "step2" },
+        ],
+      },
+    },
+    seed: Buffer.from(state).toString("hex"),
+    tree: { type: "doc" },
+  };
+  const doc = replay(capture, "B");
+  expect(doc.getText("t").toString()).toBe("kept-seed-own");
+  expect(doc.clientID).toBe(own.clientID);
+  expect(() => replay({ ...capture, events: [] }, "B")).toThrow("not released");
+  for (const item of [seed, own, remote, lost, doc]) item.destroy();
 });
 
 function clockRange(from: number, to: number): number[] {

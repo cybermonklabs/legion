@@ -14,7 +14,7 @@ import {
   witnessCases,
   witnessControls,
 } from "../witness/cases";
-import { expectationOf } from "../witness/judge";
+import { expectationOf, expected, netChange } from "../witness/judge";
 import { knownLoss } from "../witness/known-losses";
 import { placementOf } from "../witness/placement";
 import { docOf, treeOf } from "../witness/shadow";
@@ -201,7 +201,12 @@ test("line 5: a case for each list-kind and Tab step, the other page typing in t
     expected.map(([id, seed, writer, producer]) => ({
       id,
       line: 5,
-      orders: writer === "api" ? API_ORDERS : PAGE_ORDERS,
+      orders:
+        id === "K-tab"
+          ? { one: [...PAGE_ORDERS.one, "b-offline"], two: [...PAGE_ORDERS.two, "b-offline"] }
+          : writer === "api"
+            ? API_ORDERS
+            : PAGE_ORDERS,
       seed,
       steps: [
         { adds: [], deletes: [], producers: [producer], writer },
@@ -268,13 +273,22 @@ test("every case names a seed of the corpus, which holds the words, marks and bo
   }
   for (const entry of everyCase) {
     for (const used of entry.uses) {
-      expect({ id: entry.id, used: expectationOf(fixture(used).pm_json).words }).toEqual({
+      const original = entry.control === undefined ? entry : byId.get(entry.control.of);
+      const writer = original?.steps.find(
+        (step) => step.edit.kind === "document-replaced" && step.edit.with.includes(used)
+      );
+      if (writer === undefined) throw new Error(`${entry.id} names no step that writes ${used}`);
+      const wanted = expected(entry.fixture, [writer.deletes], writer.adds);
+      const words = [...expectationOf(fixture(used).pm_json).words].sort();
+      expect({ id: entry.id, used: words }).toEqual({
         id: entry.id,
-        used: entry.fixture.words,
+        used: [...wanted.words].sort(),
       });
     }
-    for (const step of entry.steps) {
-      const strays = step.deletes.words.filter((word) => !entry.fixture.words.includes(word));
+    const steps = [...(entry.before ?? []), ...entry.steps, ...(entry.after ?? [])];
+    const known = [...entry.fixture.words, ...steps.flatMap((step) => step.adds)];
+    for (const step of steps) {
+      const strays = step.deletes.words.filter((word) => !known.includes(word));
       expect({ id: entry.id, strays, writer: step.writer }).toEqual({
         id: entry.id,
         strays: [],
@@ -286,7 +300,7 @@ test("every case names a seed of the corpus, which holds the words, marks and bo
 
 test("every producer targets its step's edit, with API fallback confined to whole-table controls", () => {
   for (const entry of everyCase) {
-    for (const step of entry.steps) {
+    for (const step of [...(entry.before ?? []), ...entry.steps, ...(entry.after ?? [])]) {
       expect(step.producers.length, `${entry.id} ${step.writer}`).toBeGreaterThan(0);
       for (const name of step.producers) {
         const producer: ProducerSpec = producers[name];
@@ -441,7 +455,7 @@ test("each case that replaces a typed word's block names a placement in every or
   }
 });
 
-test("a placement stands only in an order its case runs in, and none deletes a word but the fixture replace's once the page's KEPT reached the room", () => {
+test("a placement stands only in an order its case runs in, and names the words its fixture replace deliberately drops", () => {
   const deleting: string[] = [];
   for (const entry of everyCase) {
     const orders = [...ordersOf(entry, 1), ...ordersOf(entry, 2)];
@@ -452,7 +466,13 @@ test("a placement stands only in an order its case runs in, and none deletes a w
       if (deleted.length > 0) deleting.push(`${entry.id} ${order}: ${deleted.join(" ")}`);
     }
   }
-  expect(deleting).toEqual(["K-markdown-replace page-before-api: KEPT"]);
+  expect(deleting).toEqual([
+    "K-markdown-replace page-before-api: KEPT",
+    "K-markdown-replace-delete-item api-while-held: KEPT",
+    "K-markdown-replace-delete-item page-before-api: KEPT",
+    "K-markdown-replace-rewrite api-while-held: KEPT",
+    "K-markdown-replace-rewrite page-before-api: KEPT",
+  ]);
 });
 
 test("every placement names a target its own table or list holds, and words that make up that target's text", () => {
@@ -483,5 +503,135 @@ test("a list step alone holds the corpus tree it makes, as a page parses it and 
       stored: placementOf(treeOf(docOf([update])), placement),
     };
     expect(read).toEqual({ id, page: [], stored: [] });
+  }
+});
+
+/** The new scenarios as the structural and ordinary checks name them, not computed from the table
+ *  under test: dropping a case drops a requested variant, not its assertion. */
+const SCENARIOS = [
+  "T-menu-delete-type-strong",
+  "T-api-delete-row-strong",
+  "T-two-header-deletes-api",
+  "T-menu-delete-last-row",
+  "T-api-delete-last-row",
+  "K-tab-strong",
+  "K-shift-tab-strong",
+  "K-markdown-markers-strong",
+  "K-tab-checked",
+  "K-shift-tab-checked",
+  "K-markdown-markers-checked",
+  "K-tab-unchecked",
+  "K-shift-tab-unchecked",
+  "K-markdown-markers-unchecked",
+  "K-markdown-markers",
+  "K-markdown-replace-delete-item",
+  "K-markdown-replace-rewrite",
+  "K-tab-delete-word",
+  "K-tab-delete-item",
+  "K-tab-toggle",
+  "K-tab-undo",
+  "K-tab-redo",
+  "K-undo-delete-tab",
+  "K-redo-delete-tab",
+  "K-undo-delete-drag",
+  "K-redo-delete-drag",
+  "K-undo-delete-retype",
+  "K-redo-delete-retype",
+  "K-drag",
+  "K-move-up",
+  "K-move-down",
+  "K-api-move",
+  "K-list-order",
+  "K-delete-last-item",
+  "K-api-delete-last-item",
+];
+
+test("every new scenario has its corpus seed's expectation, a placement in every order on one process and two, no known loss and each writer's control alone", () => {
+  expect(missing(SCENARIOS)).toEqual([]);
+  for (const entry of cases(SCENARIOS)) {
+    expect(entry.fixture, entry.id).toEqual(expectationOf(fixture(entry.seed).pm_json));
+    expect(knownLoss.has(entry.id), entry.id).toBe(false);
+    const orders = [...new Set([...ordersOf(entry, 1), ...ordersOf(entry, 2)])].sort();
+    expect(Object.keys(entry.placement ?? {}).sort(), entry.id).toEqual(orders);
+    const all = [...entry.steps, ...(entry.before ?? []), ...(entry.after ?? [])];
+    for (const writer of new Set(all.map((step) => step.writer))) {
+      const control = byId.get(`control:${entry.id}:${writer}-alone`);
+      expect(control?.steps, entry.id).toEqual(
+        entry.steps.filter((step) => step.writer === writer)
+      );
+      expect(control?.before ?? [], entry.id).toEqual(
+        (entry.before ?? []).filter((step) => step.writer === writer)
+      );
+      expect(control?.after ?? [], entry.id).toEqual(
+        (entry.after ?? []).filter((step) => step.writer === writer)
+      );
+      expect(control?.placement?.alone, entry.id).toBeDefined();
+      expect(control?.orders, entry.id).toEqual({
+        oneProcess: ["alone"],
+        twoProcesses: ["alone"],
+      });
+    }
+  }
+});
+
+test("strong-run seeds continue past the typing quote, and the placement keeps every character of KEPT strong", () => {
+  for (const id of SCENARIOS.filter((name) => name.endsWith("-strong"))) {
+    const entry = byId.get(id);
+    if (entry === undefined) throw new Error(`no case ${id}`);
+    const edit = entry.steps.find((step) => step.edit.kind === "typed")?.edit;
+    if (edit?.kind !== "typed") throw new Error(`${id} has no typing step`);
+    const text = expectationOf(fixture(entry.seed).pm_json);
+    expect(text.words.indexOf("STRONGTAIL"), id).toBe(text.words.indexOf(edit.quote) + 1);
+    expect(text.marks, id).toContainEqual({ mark: "strong", word: "STRONGTAIL" });
+    for (const placement of Object.values(entry.placement ?? {})) {
+      expect(placement?.words, id).toContainEqual({ marks: ["strong"], word: "KEPT" });
+    }
+  }
+});
+
+test("the marker-only retype keeps KEPT in both orders, while the fixture replacements name only the typed KEPT as deliberately lost", () => {
+  const markers = byId.get("K-markdown-markers");
+  expect(markers?.steps[0]?.edit).toEqual({
+    kind: "list-retyped-in-turn",
+    text: "KTARGET",
+    types: ["ordered_list", "bullet_list"],
+  });
+  for (const placement of Object.values(markers?.placement ?? {})) {
+    expect(placement?.deleted).toBeUndefined();
+    expect(placement?.words).toContainEqual({ marks: [], word: "KEPT" });
+  }
+  for (const id of ["K-markdown-replace-delete-item", "K-markdown-replace-rewrite"]) {
+    const entry = byId.get(id);
+    if (entry === undefined) throw new Error(`no case ${id}`);
+    for (const placement of Object.values(entry.placement ?? {})) {
+      expect(placement?.deleted, id).toEqual(["KEPT"]);
+      expect(
+        placement?.words.some(({ word }) => word === "KEPT"),
+        id
+      ).toBe(false);
+    }
+  }
+});
+
+test("before and after steps leave the judge net words: one Undo removes KEPT, Redo brings it back once, and the undone item stays until Redo deletes it again", () => {
+  for (const [id, kept] of [
+    ["K-tab-undo", false],
+    ["K-tab-redo", true],
+    ["K-undo-delete-tab", true],
+    ["K-redo-delete-tab", false],
+    ["K-undo-delete-drag", true],
+    ["K-redo-delete-drag", false],
+    ["K-undo-delete-retype", true],
+    ["K-redo-delete-retype", false],
+  ] as const) {
+    const entry = byId.get(id);
+    if (entry === undefined) throw new Error(`no case ${id}`);
+    const change = netChange([...(entry.before ?? []), ...entry.steps, ...(entry.after ?? [])]);
+    const words = expected(entry.fixture, change.deleted, change.added).words;
+    const word = id === "K-tab-undo" || id === "K-tab-redo" ? "KEPT" : "KTARGET";
+    expect(
+      words.filter((candidate) => candidate === word),
+      id
+    ).toEqual(kept ? [word] : []);
   }
 });
