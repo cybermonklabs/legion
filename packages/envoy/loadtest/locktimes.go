@@ -107,7 +107,7 @@ func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
 }
 
 // lockHistograms holds cumulative bucket deltas for one lock. Invalid bounds are retained for
-// lockHoldReading's strict validation; the report continues to ignore unparseable bounds.
+// lockHoldReading's strict validation; the report ignores unparseable and NaN bounds.
 type lockHistograms struct {
 	wait, hold []histBucket
 
@@ -138,9 +138,7 @@ func lockHistogramWindows(first, last map[string]float64) map[string]*lockHistog
 			} else {
 				h.badHoldBound = &bound
 			}
-			if err != nil {
-				continue
-			}
+			continue
 		}
 		bucket := histBucket{le: le, count: v - first[key]}
 		if metric == advisoryLockWaitMetric {

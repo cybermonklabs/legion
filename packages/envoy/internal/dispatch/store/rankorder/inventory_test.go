@@ -21,7 +21,7 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 		lockImport   = "github.com/sjawhar/envoy/" + rankLockDir
 	)
 	const rankColumn = `\brank(?:\s+collate\s+"c")?`
-	const rankAttribute = `'rank'\s+collate\s+"c"`
+	const rankAttribute = `'rank'(?:\s+collate\s+"c")?`
 	neighbourRead := regexp.MustCompile(`(?i)(?:` + rankColumn + `|` + rankAttribute + `)\s*(?:<=?|>=?)\s*\$\d+\b` +
 		`|\border\s+by\s+(?:\w+\.)?(?:` + rankColumn + `|\w+\s*->>\s*` + rankAttribute + `)\s+desc\s+limit\s+1\b`)
 
@@ -33,6 +33,16 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 	type pkg struct{ dir, name string }
 	var files []sourceFile
 	packages := map[pkg]map[string]*stringConstant{}
+	// These are the allocator's API and priority-store callers, not an arbitrary minimum
+	// source count. Without them this inventory can pass against only its own Bazel runfiles.
+	required := map[string]bool{
+		"internal/dispatch/api/issue_create.go":   false,
+		"internal/dispatch/api/issue_patch.go":    false,
+		"internal/dispatch/api/issue_rank.go":     false,
+		"internal/dispatch/api/priorities.go":     false,
+		"internal/dispatch/prioritystore/rank.go": false,
+		"internal/dispatch/prioritystore/read.go": false,
+	}
 	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -50,6 +60,9 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 		}
 		dir := filepath.ToSlash(filepath.Dir(relative))
 		files = append(files, sourceFile{filepath.ToSlash(relative), dir, file})
+		if _, needed := required[filepath.ToSlash(relative)]; needed {
+			required[filepath.ToSlash(relative)] = true
+		}
 		key := pkg{dir, file.Name.Name}
 		if packages[key] == nil {
 			packages[key] = map[string]*stringConstant{}
@@ -58,6 +71,11 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("parse non-test Go sources: %v", err)
+	}
+	for path, visited := range required {
+		if !visited {
+			t.Fatalf("rank allocator inventory did not visit %s; provide the module source tree in the test's data", path)
+		}
 	}
 
 	// Include the allocator's constants even though its reads are not checked.

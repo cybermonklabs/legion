@@ -223,3 +223,82 @@ func TestAdvisoryLockWindowsRejectCounterResets(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidAdvisoryLockBoundsCannotPoisonTheReport(t *testing.T) {
+	const lock = "owner-lock/project"
+	bucket := func(metric, bound string) string {
+		return metricKey(metric+"_bucket", map[string]string{"lock": lock, "le": bound})
+	}
+	series := func(metric, suffix string) string {
+		return metricKey(metric+suffix, map[string]string{"lock": lock})
+	}
+	for _, histogram := range []struct{ metric, what string }{
+		{advisoryLockWaitMetric, "wait"},
+		{advisoryLockHoldMetric, "hold"},
+	} {
+		for _, bound := range []string{"NaN", "not-a-number"} {
+			t.Run(histogram.what+"/"+bound, func(t *testing.T) {
+				first := map[string]float64{
+					bucket(advisoryLockWaitMetric, "0.05"):   8,
+					bucket(advisoryLockWaitMetric, "+Inf"):   10,
+					bucket(advisoryLockHoldMetric, "0.02"):   8,
+					bucket(advisoryLockHoldMetric, "+Inf"):   10,
+					series(advisoryLockWaitMetric, "_count"): 10,
+					series(advisoryLockHoldMetric, "_count"): 10,
+					series(advisoryLockWaitMetric, "_sum"):   0.5,
+					series(advisoryLockHoldMetric, "_sum"):   0.75,
+				}
+				last := map[string]float64{
+					bucket(advisoryLockWaitMetric, "0.05"):   10,
+					bucket(advisoryLockWaitMetric, "+Inf"):   14,
+					bucket(advisoryLockHoldMetric, "0.02"):   10,
+					bucket(advisoryLockHoldMetric, "+Inf"):   14,
+					series(advisoryLockWaitMetric, "_count"): 14,
+					series(advisoryLockHoldMetric, "_count"): 14,
+					series(advisoryLockWaitMetric, "_sum"):   1.5,
+					series(advisoryLockHoldMetric, "_sum"):   2,
+				}
+				// The valid observations straddle each histogram's last finite bound:
+				// p50 is in that bucket and p99 is above it, not an invented zero.
+				valid, err := lockHoldReading(first, last, lock)
+				if err != nil {
+					t.Fatalf("read the valid bracket: %v", err)
+				}
+				if valid.Count != 4 || valid.Sum != 1.25 || valid.P50 != 0.02 || !math.IsInf(valid.P99, 1) ||
+					valid.Waits != 4 || valid.WaitsWithinBound != 2 || valid.WaitShareWithinBound != 0.5 {
+					t.Fatalf("valid bracket = %+v, want four holds, sum 1.25 s, p50 0.02 s, p99 +Inf, and two of four waits at most 50 ms", valid)
+				}
+				first[bucket(histogram.metric, bound)] = 7
+				last[bucket(histogram.metric, bound)] = 11
+				got := summarizeAdvisoryLocks(lockScrapes{first: first, last: last})
+				ms := func(value float64) *float64 { return &value }
+				want := map[string]advisoryLockTimes{
+					lock: {
+						Wait:                lockTimer{Count: 4, P50Ms: ms(50), AboveMs: ms(50)},
+						Hold:                lockTimer{Count: 4, P50Ms: ms(20), AboveMs: ms(20)},
+						WaitsAtMost50Ms:     ms(2),
+						WaitShareAtMost50Ms: ms(0.5),
+					},
+				}
+				data, err := json.Marshal(summary{AdvisoryLocks: got})
+				if err != nil {
+					t.Fatalf("marshal the report with an invalid %s bound %q: %v", histogram.what, bound, err)
+				}
+				wantJSON, err := json.Marshal(summary{AdvisoryLocks: want})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != string(wantJSON) {
+					t.Errorf("report = %s, want %s", data, wantJSON)
+				}
+				md := renderTables([]stepData{{name: "invalid", sum: summary{AdvisoryLocks: got}}})
+				if row := "| invalid | owner-lock/project | 4 | 50 / >50 | 50.00% | 4 | 20 / >20 |"; !strings.Contains(section(md, "Advisory locks"), row+"\n") {
+					t.Errorf("the invalid bound changed valid observations in the report:\n%s", section(md, "Advisory locks"))
+				}
+				if _, err := lockHoldReading(first, last, lock); err == nil || !strings.Contains(err.Error(), "invalid "+histogram.what+" bucket bound") {
+					t.Errorf("strict bracket with %s bound %q returned %v, want an invalid-bound refusal", histogram.what, bound, err)
+				}
+			})
+		}
+	}
+}

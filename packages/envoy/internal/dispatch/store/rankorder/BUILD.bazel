@@ -19,6 +19,7 @@ go_test(
         "inventory_test.go",
         "rankorder_test.go",
     ],
+    data = ["//packages/envoy:tree"],  # keep
     embed = [":rankorder"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
