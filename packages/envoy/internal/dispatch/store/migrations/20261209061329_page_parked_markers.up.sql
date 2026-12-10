@@ -31,8 +31,7 @@
 --
 -- Both tables are new: the release before this one neither reads nor writes them, and loads,
 -- compacts and serves the stored rows as it did, a page's held-back structs among them, so it
--- serves beside this one while the release rolls. Neither holds a credential. The census answers
--- 0.
+-- serves beside this one while the release rolls. Neither holds a credential.
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: an earlier build then lands every held-back part it
