@@ -62,28 +62,22 @@ and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 ## Why the boundary step ends before the quality report starts
 
-The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint into
-`$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, then runs it.
-It reads `<goversion>` with `go env GOVERSION` and runs `go install` in a staging directory outside
-the repository, both with `GOWORK=off` and an empty `GOFLAGS`.
-This matches the quality report's cache key and Go context
-(`tools/quality/internal/run/env.go#DefaultCache` and
-`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report reuses the binary.
+The boundary step, "Dispatch reaches Envoy through public packages", and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>` under `$RUNNER_TEMP/quality-cache`, so the report finds the binary the step left and builds none (`tools/quality/internal/run/env.go#DefaultCache` and `tools/quality/internal/tools/golangci.go#golangciInstall`).
 A version-only directory, or one for another Go version, would not be reused.
-Both installers rename a staging directory into place only after the build succeeds, so the
-cached binary is complete.
-If they ran at once, either could replace that directory before the other starts its binary.
-Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
-temporary directory, and a second run that cannot take it within 5 seconds fails with "parallel
-golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`):
-neither the step nor the report passes `--allow-parallel-runners`. Run at once, the two could fail
-the required step. So the step is a plain step after every pooled command is queued and before the
-worktree and report steps, as the report's build is: it runs while the pool works, it ends before
-the report starts, and the report finds the binary it left and builds none. The pool holds no entry
-behind another (`.github/scripts/harness-pool.sh`), so a pooled step could not be held ahead of the
-report. The cost falls on a pull request, where the report runs: the report starts later by the
-step's time, 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
-A merge group runs no report, and there the step only overlaps the pool.
+The [boundary check's note](ci.md#dispatch-reaches-envoy-through-public-packages) describes the atomic install and Go settings.
+
+Atomic installation prevents a partial binary: both installers rename a staging directory into place only after the build succeeds.
+If the two ran at once, either could still replace that directory before the other starts its binary, and golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.
+Each run takes `golangci-lint.lock` in the temporary directory.
+A second run fails after 5 seconds with "parallel golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`).
+Neither the boundary step nor the quality report passes `--allow-parallel-runners`, so concurrent runs could fail the required step.
+The boundary step is a plain step after every pooled command is queued and before the worktree and report steps, as the report's build is: it runs while the pool works and ends before the report starts, running `prove` and then the lint.
+The pool holds no entry behind another (`.github/scripts/harness-pool.sh`), so a pooled step cannot enforce this order.
+
+On a pull request, the report starts later by the boundary step's duration.
+The step took 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
+Those timings measure the boundary step only, not the quality report.
+A merge group runs no report, so there the boundary step only overlaps the pool.
 
 ## Why every buildx step skips the builder's teardown
 

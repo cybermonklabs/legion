@@ -1227,6 +1227,8 @@ filegroup(
         "//tools/quality/internal/diag:all_files",
         "//tools/quality/internal/gitx:all_files",
         "//tools/quality/internal/plant:all_files",
+        "//tools/quality/internal/process:all_files",
+        "//tools/quality/internal/processtest:all_files",
         "//tools/quality/internal/replay:all_files",
         "//tools/quality/internal/report:all_files",
         "//tools/quality/internal/run:all_files",
