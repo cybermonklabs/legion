@@ -6076,10 +6076,11 @@ func kindNames(kinds []OutboxKind) []string {
 // claims only an id a list gave it, because a lease taken on another project's row is what would
 // take it from its own daemon.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
-	statement, args := dueRowsSQL, outboxDueArgs(now, project, kindNames(kinds))
+	statement, own := dueRowsSQL, []any{project, kindNames(kinds)}
 	if issue != "" {
-		statement, args = dueRowsOfIssueSQL, outboxDueArgs(now, project, issue, kindNames(kinds))
+		statement, own = dueRowsOfIssueSQL, []any{project, issue, own[1]}
 	}
+	args := outboxDueArgs(now, own...)
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list due outbox rows: %w", err)
@@ -6116,7 +6117,7 @@ var dueRowsSQL = `select ` + outboxColumns + ` from outbox
 // more than the plans it made for the arguments. A test of whether $9 is empty leaves the generic
 // plan no index condition on issue, so it reads every due row of the project, and PostgreSQL
 // planned the list again at every call; with `outbox.issue = $9` its generic plan reads the
-// issue's entries of outbox_issue, and the list is planned once.
+// issue's entries of outbox_issue, so after its first executions a connection can reuse that plan.
 var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from outbox
 		where outbox.issue = $9::text and split_part(outbox.issue, '-', 1) = $8
 		and (cardinality($10::text[]) = 0 or outbox.kind = any($10::text[]))

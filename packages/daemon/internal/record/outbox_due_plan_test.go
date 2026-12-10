@@ -14,8 +14,9 @@ import (
 // each row it runs, once more to find none, and at the sweep's wake of every lane that still holds
 // a row. pgx prepares the list's statement once on each connection, and PostgreSQL plans a prepared
 // statement for its arguments five times and then takes the statement's generic plan wherever that
-// plan costs no more. So the list of one issue is planned once on a connection, rather than at every
-// call, only if its generic plan reads the outbox by the issue it names.
+// plan costs no more. So the list of one issue can reuse a plan on a connection, rather than being
+// planned at every call, only if its generic plan reads the outbox by the issue it names. Each
+// connection warms on its own, and an invalidation or a new connection plans again.
 //
 // Over an outbox of 1,000 issues each holding a start that waits for its slot, beside rows backing
 // off and rows due, ten lists of different issues in one transaction (one connection, one prepared

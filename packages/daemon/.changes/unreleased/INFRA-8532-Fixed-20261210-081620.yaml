@@ -3,9 +3,10 @@ body: |-
     A lane's list of its issue's due outbox rows has a statement of its own, which names the issue
     as `outbox.issue = $9`. The one statement the list shared with the project-wide list tested
     whether an issue was named, so its generic plan read every due row of the project and
-    PostgreSQL planned the list again at every call; the list is now planned once on a connection
-    and reads only its issue's rows. Every lane makes the list at each wake, and the outbox's sweep
-    wakes every lane that still holds a row every 30 s.
+    PostgreSQL planned the list again at every call; now, after its first executions on a
+    connection, the list can reuse a generic plan that reads only its issue's rows. Every lane
+    makes the list at each wake, and the outbox's sweep wakes every lane that still holds a row
+    every 30 s.
 time: 2026-12-10T08:16:20Z
 custom:
     Issue: INFRA-8532
