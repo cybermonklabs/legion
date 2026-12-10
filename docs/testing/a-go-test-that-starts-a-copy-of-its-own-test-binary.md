@@ -26,4 +26,6 @@ With `GO_TEST_WRAP_TESTV=1`, as `.bazelrc`'s `ci` configuration sets it, the wra
 If a helper role needs stdin or unchanged arguments, set `GO_TEST_WRAP=0` for that start alone.
 Keep the marker that selects the helper role.
 `carrier_curl` in `.github/scripts/tool-fallback-carrier.sh` is the existing example: its launcher runs the test binary with `GO_TEST_WRAP=0 exec -a curl`, so argv0 stays `curl`.
+PATH searches for the real program must exclude every launcher directory, including those from an earlier `RUNNER_TEMP`.
+Comparing the candidate with the binary does not detect a launcher script.
 A reading of one named test keeps the wrapper, which writes that test's JUnit `test.xml`.

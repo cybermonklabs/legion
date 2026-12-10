@@ -46,7 +46,8 @@
 // (Observation records), cases.jsonl (one wfCaseRecord per passed reading) and cached.json (the
 // changed cached object of a cached corruption case).
 //
-// The copy of this binary on the job's PATH under the name curl is the stand-in curl (wfCurl).
+// The curl launcher on the job's PATH starts this binary with argv0 curl, selecting the
+// stand-in curl (wfCurl).
 package citoolsproof
 
 //ci:reads .github/ci-tools.yaml TestStagePayload and TestSingleSourceInstall read the manifest through Conftest's YAML parser
@@ -84,7 +85,8 @@ import (
 	"time"
 )
 
-// TestMain gives the copy of this binary named curl its one role. Every other start runs tests.
+// TestMain selects the stand-in curl role when this binary starts with argv0 curl.
+// Every other start runs tests.
 func TestMain(m *testing.M) {
 	if wfIsCurl() {
 		os.Exit(wfCurl(os.Args[1:]))
@@ -134,7 +136,7 @@ func TestCopyHelp(t *testing.T) {
 	if err := os.Symlink(self, copy); err != nil {
 		t.Fatal(err)
 	}
-	curl, err := wfRealCurl(root)
+	curl, err := wfRealCurl()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,12 +148,15 @@ func TestCopyHelp(t *testing.T) {
 	}
 }
 
+// wfDirName is the name of the work directory under RUNNER_TEMP (wfDir).
+const wfDirName = "ci-tools-proof"
+
 // wfDir is the work directory every step and test of a fallback job shares.
 func wfDir() string {
 	if os.Getenv("RUNNER_TEMP") == "" {
 		return ""
 	}
-	return filepath.Join(os.Getenv("RUNNER_TEMP"), "ci-tools-proof")
+	return filepath.Join(os.Getenv("RUNNER_TEMP"), wfDirName)
 }
 
 // wfMachine is the runner's machine word, the one the install actions pick their rows by.
@@ -1604,13 +1609,15 @@ func TestSourceRefusal(t *testing.T) {
 
 // ---------------------------------------------------------------- the stand-in curl
 
-// wfRealCurl is the first curl on PATH outside the stand-in's own directory that is not this
-// binary.
-func wfRealCurl(stand string) (string, error) {
+// wfRealCurl finds the real curl on PATH, skipping every ci-tools-proof/bin directory even
+// after RUNNER_TEMP changes. Script launchers are not the same file as this binary, so the
+// directory check also keeps a launcher from finding itself.
+func wfRealCurl() (string, error) {
 	self, _ := os.Executable()
 	selfInfo, _ := os.Stat(self)
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if dir == "" || filepath.Clean(dir) == filepath.Clean(stand) {
+		clean := filepath.Clean(dir)
+		if dir == "" || filepath.Base(clean) == "bin" && filepath.Base(filepath.Dir(clean)) == wfDirName {
 			continue
 		}
 		candidate := filepath.Join(dir, "curl")
@@ -1642,8 +1649,7 @@ func wfCurl(args []string) int {
 	}
 	faulted := strings.Split(hosts, ",")
 	dir := wfDir()
-	stand := filepath.Join(dir, "bin")
-	curl, err := wfRealCurl(stand)
+	curl, err := wfRealCurl()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ci-tools stand-in curl:", err)
 		return 2

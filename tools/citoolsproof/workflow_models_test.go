@@ -190,7 +190,7 @@ func pubPrepare(t *testing.T) *pubFixture {
 		}
 	}
 	var err error
-	f.realCurl, err = wfRealCurl(filepath.Join(wfDir(), "bin"))
+	f.realCurl, err = wfRealCurl()
 	if err != nil {
 		t.Fatal(err)
 	}
