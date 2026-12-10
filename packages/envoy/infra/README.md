@@ -1232,7 +1232,10 @@ A non-empty list requires the digest-pinned `mergeWindowImage` and is refused wi
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
 
-`mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its merge queue cap, a whole number of at least 1: the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
+`mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
+The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
+While it applies, the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
+Otherwise the effective cap is 0, and `envoy-dispatch merge-window-tail` and `GET /api/v1/merge-window/repos/{owner}/{name}/tail` plan no removal.
 The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/name=<cap>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and no repository has a cap.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
@@ -1701,7 +1704,7 @@ Its fields:
   `server`, the app Deployment's pods, is required, and is the `DISPATCH_CONNECTION_BUDGET` the app renders.
   A role the component runs no Deployment for counts in the instance's check alone and renders nothing.
 
-- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, the census Job and a file backfill Job.
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch and a file backfill Job.
 
 `DISPATCH_CONNECTION_PROCESSES` is the most app pods that hold connections at one time under the update rule the app Deployment renders with ([The pods](#the-pods)).
 Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and as many old pods as the replicas still in their grace period.
@@ -1715,7 +1718,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 620 in this build: raise it with that constant.
-The other Dispatch processes in this baseline are the migration runner's lock watch (1), `census` (1), `versions` (1) and the operator's read login (2), which are 5 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 64 (`store.sharedPoolSize`), one detached migration connection and one lock watch total at most 66, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
@@ -1723,7 +1726,6 @@ Declare each concurrently running operator in `otherProcesses`, with its command
 Use one conservative bound for each command's modes: 79 connections, the sum of shared 64, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
 Reserve the sender even when a run sends no room notification.
 The migration phase ends before the document service starts; that phase's shared pool, one detached migration connection and one lock watch total at most 66, within the same 79 bound.
-The dry run's one census connection closes before the shared pool opens, so it adds no connection to that bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 79 }`; keep the same bound when using `--dry-run`.
 `keyword-versions-restore` opens only the shared pool and the migration-phase connections, so declare it with `connections: 66`.
@@ -1732,7 +1734,7 @@ It starts no document service or permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 620 + 5 = 625 of it, and the component accepts:
+With no backfill Job or restore/conversion operator declared the account holds 620 + 4 = 624 of it, and the component accepts:
 
 ```yaml
 connectionBudget:
@@ -1742,14 +1744,13 @@ connectionBudget:
     server: 620
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
-    - { kind: census, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` takes the account to 691, 59 above the budget, and with both to 757, 125 above it; the preview refuses each such account, naming each kind with its count and connections, the total and the budget.
-The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which leaves a budget of 604 and puts even the 625 above it.
-So the deployment either raises the instance's `max_connections` to cover the account, 821 for 625 beside 193 and 3, 887 with one of the two Jobs and 953 with both;
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` takes the account to 690, 58 above the budget, and with both to 756, 124 above it; the preview refuses each such account, naming each kind with its count and connections, the total and the budget.
+The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which leaves a budget of 604 and puts even the 624 above it.
+So the deployment either raises the instance's `max_connections` to cover the account, 820 for 624 beside 193 and 3, 886 with one of the two Jobs and 952 with both;
 or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, since the load stack held at most 44 of the `requests` pool's 64 open and 12 of the `leases` pool's 32 (33 in this build);
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
@@ -2646,16 +2647,16 @@ resources. Keep `deletionProtection` enabled outside deliberate teardown-and-reb
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
 `deletionProtection: false` before `destroy`.
 
-Before an image update, run two of its subcommands against the database, neither of which writes:
-`envoy-dispatch census`, which reports what its pending migrations will touch, and
-`envoy-dispatch versions`, which says what its next boot would do with each recorded version and
-exits 1 where a version would be refused or has no file in that image. Each reaches the database
+Before an image update, you can run `envoy-dispatch versions` against the database, which writes
+nothing: it says what the image's next boot would do with each recorded version and exits 1
+where a version would be refused or has no file in that image. Dispatch has no pre-deploy
+migration census: `envoy-dispatch census` with no flag exits 2. The command reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the
 app's container reads it. The one-off pod mounts none of the app's volumes, so it takes that init
 container alone and not the seeded app's `seed-stat`, which mounts the seed. Run it with a login
 that may create pods in `<namespace>`, `IMG` the image by
-its digest, and `RUN` either subcommand. The pod gets a name of its own (`generateName`), so a pod
+its digest, and `RUN` the subcommand. The pod gets a name of its own (`generateName`), so a pod
 an earlier run left is never read as this one; nothing runs after a failed create; and once the
 pod exists, its logs and its exit code are printed and it is deleted:
 
@@ -5269,19 +5270,16 @@ receives nothing until that user's grant carries the session consumers.
 
 After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
-`legion_tasks`, which holds each Legion
-claim's current task number as the delivered copy of the daemon's record, with the daemon as its
-one writer: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks` (the open, and the
-bucket's epoch, the stream's creation time), its direct and stored-message gets
-`$JS.API.DIRECT.GET.KV_legion_tasks.>` and `$JS.API.STREAM.MSG.GET.KV_legion_tasks`, its watch's
-consumer create and delete `$JS.API.CONSUMER.CREATE.KV_legion_tasks.>` and
-`$JS.API.CONSUMER.DELETE.KV_legion_tasks.>`, and their flow-control replies
-`$JS.FC.KV_legion_tasks.>`. With them the listener that gives a session consumer delivery watches
-the bucket and relays each claim's value to the session holding the claim's role. They hold no
-create or update of the bucket's stream and no publish to its keys, so the server refuses the
-listener every write of a value. The bucket is not one of the listener's buckets above, so
-`HostPermissions`, `DispatchPermissions` and `SessionPermissions` hold nothing of it: a session
-reads its value from the relay frame its listener publishes, never from the bucket.
+`legion_tasks`: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks`, its direct and
+stored-message gets `$JS.API.DIRECT.GET.KV_legion_tasks.>` and
+`$JS.API.STREAM.MSG.GET.KV_legion_tasks`, its watch's consumer create and delete
+`$JS.API.CONSUMER.CREATE.KV_legion_tasks.>` and `$JS.API.CONSUMER.DELETE.KV_legion_tasks.>`, and
+their flow-control replies `$JS.FC.KV_legion_tasks.>`. No listener of this release reads the
+bucket: the reads stay for a listener of an earlier release, whose task relay read it, since the
+broker's NATS auth service answers every listener it admits with the grant of the broker's own
+release (`natsgrant.Listener`). They hold no create or update of the bucket's stream and no
+publish to its keys. The bucket is not one of the listener's buckets above, so `HostPermissions`,
+`DispatchPermissions` and `SessionPermissions` hold nothing of it.
 
 Last in those three sets come the session consumers' selection bucket's calls,
 `envoy_session_consumers`, which a listener in the fresh consumer naming mode
@@ -5426,8 +5424,7 @@ bucket, so it can change no stream's subjects, limits or republish:
   refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
   on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
 
-It holds none of the task bucket's reads that `ListenerPermissions` adds, and an edge listener runs no task relay: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
-So a session at the edge that holds a claim's role is relayed no task value.
+It holds none of the task bucket's reads that `ListenerPermissions` adds: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -5606,11 +5603,9 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries and that delete, for its project.
 
-The daemon is the one writer of the task bucket `legion_tasks` (`packages/envoy/legiontasks`),
-whose key for each Legion claim, the claim's token, holds the number of the claim's current task,
-the delivered copy of the daemon's record that the listeners relay to each claim's session. This
-set holds no subject of the bucket: a hub grants the bucket's reads to its listener alone, and the
-daemon code that writes the bucket brings the daemon's grant.
+This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`). A hub
+grants the bucket's reads to its listener alone, and the grant keeps them only for a listener of
+an earlier release.
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of

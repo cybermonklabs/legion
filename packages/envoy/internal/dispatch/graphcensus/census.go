@@ -328,10 +328,8 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
 	}
-	// The census reads the whole store in one snapshot, an operator's read-only pass that ran with
-	// no bound before the role's default statement_timeout and has no measurement, so its
-	// transaction runs with none. `envoy-dispatch census` alone (store.Census) keeps its own bound,
-	// pgmigrate.CensusStatementTimeout.
+	// This operator pass reads the whole store in one snapshot, and nothing measures how long
+	// that takes, so its transaction runs with no statement_timeout.
 	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}

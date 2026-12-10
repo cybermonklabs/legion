@@ -70,13 +70,11 @@ func requireStatementTimeout(t *testing.T, name, want string, query sessionQuery
 // second store opens (eachSessionDispatchOpens, the list TestEverySessionDispatchOpensRunsWithJITOff
 // reads), opened after Migrate because a setting reaches only the sessions that start after it.
 // The migration's text writes the value, which cannot read the constant, and this test holds the
-// two equal. A transaction that sets a bound of its own runs under that bound (StatementTimeoutSetting),
-// and so does the census's (pgmigrate.CensusStatementTimeout): the probe census answers 0 only
-// under it, and the census refuses a migration whose census answers anything else. The database is
-// one the test migrates itself, not a clone, since storetest gives each clone the setting itself.
+// two equal. A transaction that sets a bound of its own runs under that bound (StatementTimeoutSetting).
+// The database is one the test migrates itself, not a clone, since storetest gives each clone the setting itself.
 //
-// Control: move the migration's three files out of migrations/ and this fails: the catalog holds
-// no setting for the role in the database, and a new session answers 0.
+// Control: move the migration's up and down files out of migrations/ and this fails: the catalog
+// holds no setting for the role in the database, and a new session answers 0.
 func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,32 +122,17 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll the transaction back: %v", err)
 	}
-
-	probe := fstest.MapFS{
-		"migrations/20991231235959_probe.up.sql": {Data: []byte("select 1")},
-		"migrations/20991231235959_probe.census.sql": {Data: []byte("select case when current_setting('statement_timeout') = '" +
-			shownStatementTimeout(pgmigrate.CensusStatementTimeout) + "' then 0 else 1 end")},
-	}
-	report, err := census(ctx, url, probe, pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if got := refusals(report); len(got) != 0 {
-		t.Errorf("the census's transaction does not run under statement_timeout %s: refusals %v", shownStatementTimeout(pgmigrate.CensusStatementTimeout), got)
-	}
 }
 
-// A migration runs under the statement_timeout its session starts with, the role's default in
-// Dispatch's database, unless it declares a bound of its own (-- pgmigrate:statement-timeout):
-// each row is a fixture set applied to a fresh database whose role default is 200 ms. A statement
-// of half a second that declares no bound is ended at 200 ms (SQLSTATE 57014), and the error names
-// the migration; the same statement under a declaration of 2 s applies. A concurrent build that
-// waits half a second behind a transaction of another connection applies, under the build's own
-// bound (pgmigrate.IndexBuildStatementTimeout), whose wait the role's default would have ended.
-// After each row every connection of the store's pool of four answers 200ms: the runner leaves no
-// bound of its own on a pooled connection. Each row waits half a second of real time past a bound
-// of 200 ms, so the test runs serial.
-func TestAMigrationRunsUnderTheRolesDefaultUnlessItDeclaresALongerBound(t *testing.T) {
+// A migration uses the runner's bound (pgmigrate.MigrationStatementTimeout), unless it declares
+// its own (-- pgmigrate:statement-timeout). Each row applies a fixture to a fresh database whose
+// role default is 200 ms. An undeclared half-second statement applies under the runner's bound.
+// An explicit 200 ms declaration ends it with SQLSTATE 57014 and the migration's name; a
+// declaration of 2 s lets it apply. A concurrent build that waits half a second behind another
+// transaction applies under the build's bound (pgmigrate.IndexBuildStatementTimeout).
+// After each row every connection of the store's pool of four answers 200ms: the runner leaves
+// no bound of its own on a pooled connection. The real half-second waits make this test serial.
+func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	// Not parallel: each row waits half a second of real time past a role default of 200 ms (pg_sleep, a held lock), and its bound must end only the statements it names.
 	ctx := context.Background()
 	const (
@@ -165,12 +148,16 @@ func TestAMigrationRunsUnderTheRolesDefaultUnlessItDeclaresALongerBound(t *testi
 		// another connection writes things, which it ends once a statement of the migration has
 		// waited behind it for held.
 		behindAHolder bool
-		// refused is the migration the role's default ends, "" where every migration applies.
+		// refused is the migration its declared bound ends, "" where every migration applies.
 		refused string
 	}{
 		{
-			name:    "a migration that declares no bound runs under the role's default",
-			set:     fstest.MapFS{"migrations/0001_sleep.up.sql": {Data: []byte("select pg_sleep(0.5)")}},
+			name: "a migration that declares no bound uses the runner's bound",
+			set:  fstest.MapFS{"migrations/0001_sleep.up.sql": {Data: []byte("select pg_sleep(0.5)")}},
+		},
+		{
+			name:    "a migration's shorter declared bound ends its statement",
+			set:     fstest.MapFS{"migrations/0001_sleep.up.sql": {Data: []byte("-- pgmigrate:statement-timeout 200ms\nselect pg_sleep(0.5)")}},
 			refused: "0001_sleep.up.sql",
 		},
 		{
@@ -213,7 +200,7 @@ func TestAMigrationRunsUnderTheRolesDefaultUnlessItDeclaresALongerBound(t *testi
 			case row.refused == "" && err != nil:
 				t.Errorf("migrate = %v, want every migration applied", err)
 			case row.refused != "" && (!errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), row.refused)):
-				t.Errorf("migrate = %v, want %s ended by the role's statement_timeout (SQLSTATE 57014), naming it", err, row.refused)
+				t.Errorf("migrate = %v, want %s ended by its declared statement_timeout (SQLSTATE 57014), naming it", err, row.refused)
 			}
 
 			var conns []*pgxpool.Conn
