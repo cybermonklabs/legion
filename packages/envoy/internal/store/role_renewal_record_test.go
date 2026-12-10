@@ -132,10 +132,11 @@ func seedStaleInterest(t *testing.T, rig *repairRig, sessionID, topic string) In
 	return row
 }
 
-// settle runs the armed scheduled read of the role claims and returns once it has completed, so
-// the copy holds what the bucket holds and no delivery of a claim written before it can still
+// settle runs the role copy's check at the moment it comes due, once the copy has applied every
+// record of its bucket, and returns once what the check started has completed (repairRig.repair),
+// so the copy holds what the bucket holds and no delivery of a claim written before it can still
 // arrive: a test that then takes a claim out of the copy, or puts one in, is not undone by a
-// record the watcher had not yet handed over. It moves the registry's clock to the read's moment.
+// record the watcher had not yet handed over. It moves the registry's clock to the check's moment.
 func settle(rig *repairRig) { rig.repair() }
 
 // beat moves the registry's clock one heartbeat on and returns the moment it moved to, which a

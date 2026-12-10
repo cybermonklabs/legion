@@ -33,6 +33,7 @@ func (w *Watcher) Stop() {
 	w.clearProbeArm()
 	w.clearIdleArm()
 	w.clearDeadlineArm()
+	w.clearCandidatesLocked()
 	w.generation++
 	// A stopped watcher completes no read, so a caller waiting for a copy it can serve stops
 	// waiting (WaitComplete), and a barrier under way proves nothing (WaitCaughtUp).

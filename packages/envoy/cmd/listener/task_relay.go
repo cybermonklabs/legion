@@ -30,11 +30,10 @@ import (
 const taskRelayInterval = 30 * time.Second
 
 // taskRelayReadInterval is how long after each whole read of the task bucket that completed the
-// task relay's watcher reads the bucket whole again (kvwatch.WithScheduledRead): a minute, the
-// interval the role claim watcher reads its own bucket again at (internal/store's
-// roleClaimRepairInterval). The scheduled read is what takes a finished claim's record out of the
-// relay: the bucket keeps one revision of each key, on file, with no TTL, so a delete marker stays
-// until the bucket's writer purges it once it is old, and a purge sends a watch nothing, so only a
+// task relay's watcher reads the bucket whole again (kvwatch.WithScheduledRead): a minute. The
+// scheduled read is what takes a finished claim's record out of the relay: the bucket keeps one
+// revision of each key, on file, with no TTL, so a delete marker stays until the bucket's writer
+// purges it once it is old, and a purge sends a watch nothing, so only a
 // whole read that no longer finds the key drops its record and what was relayed of it
 // (taskCache.CompleteRead). Without it the relay would hold one record for each claim that ever
 // had a task until a rewatch.
@@ -98,11 +97,12 @@ type taskRelayed struct {
 // then. The copy's change only wakes the relay; the record decides where the value goes. A claim's
 // renewal, which every registration writes, is such a change too, so a session that becomes this
 // listener's after its claim was written gets its value at its next registration at the latest,
-// and so is each whole read of the role bucket the copy's repair makes once a minute
-// (store.Registry.RoleClaimRepair), which stores every claim the bucket holds again and takes out
-// each one it no longer holds, so a claim change the copy missed reaches the relay within that
-// minute. A record superseded before the relay reached it is not sent: a worker takes only its
-// claim's current value.
+// and so is each whole read of the role bucket the copy's repair makes when its check finds the
+// copy differs from the bucket or the copy stays behind a missed change
+// (store.Registry.StartRoleCopyCheck), which stores every claim the bucket holds again and takes
+// out each one it no longer holds, so a claim change the copy missed reaches the relay within the
+// repair's bound (store.RoleClaimRepairBound). A record superseded before the relay reached it is
+// not sent: a worker takes only its claim's current value.
 //
 // It runs only on a listener that gives its sessions consumer delivery: it opens the bucket once a
 // session consumer call of this listener has succeeded (sessionDelivery.consumerGrantHeld), which is

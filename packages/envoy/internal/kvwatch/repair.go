@@ -12,10 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// rereadDelay is how long a watcher waits before it reads its bucket again after the current
+// RereadDelay is how long a watcher waits before it reads its bucket again after the current
 // read's scan timed out, or a re-read failed to start, unless it has a re-read backoff
-// (WithRereadBackoff, armReread).
-const rereadDelay = 5 * time.Second
+// (WithRereadBackoff, armReread). The role copy's check waits it out too after a check that
+// failed (internal/store).
+const RereadDelay = 5 * time.Second
 
 // The causes a re-read names in the line it logs when it fails to start (reread), and the cause a
 // line about the same event carries as its "cause" attribute. A timed-out scan's wording is the
@@ -34,6 +35,9 @@ const (
 	// invalidatedCause is the read that replaces one an invalidation took the right to complete
 	// from, when nothing else replaces it (completeRead).
 	invalidatedCause = "a read whose resume proof was invalidated"
+	// missedChangeCause is the read a copy behind its bucket past its missed-change bound arms
+	// (WithMissedChangeRead, missedChangePassed).
+	missedChangeCause = "a missed change"
 )
 
 // unrepairedDelay is how long a stop nobody asked for waits for a repair before it is reported as
@@ -46,7 +50,7 @@ const unrepairedDelay = bus.RepairGrace
 
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
 // it read could not be confirmed (completeRead) -- so the cache removes nothing, and the watcher
-// reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
+// reads the bucket again after RereadDelay, or its re-read backoff's wait (armReread, reread),
 // rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
 // nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
 // line a failed one logs.
@@ -57,7 +61,7 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 		return
 	}
 	w.reading = false
-	w.armReread(generation, rereadDelay, cause)
+	w.armReread(generation, RereadDelay, cause)
 }
 
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
@@ -132,14 +136,14 @@ func (w *Watcher) retire() {
 
 // reread reads the bucket whole again for generation, whose read timed out, could not be confirmed,
 // was found to be of a bucket since recreated or of a stream that went back, missed its resume
-// deadline or was invalidated, or whose scheduled read is due (armScheduledRead) or a caller asked
-// for (ReadAgain): never a resumed read, since each of those says the copy needs a whole one. It
-// reads only while generation is still current and the watcher not stopped, since whatever moved
-// the generation began a read of its own, and through watch's expect, so a Rewatch that installs
-// first wins. A re-read whose setup fails (the stream read or the watcher's create; a recreated
-// bucket deleted again, say) logs a WARN naming cause and is armed again for the same generation
-// after rereadDelay, or its re-read backoff's next wait (armReread); the watcher it would have
-// replaced goes on, and so does whether its copy follows.
+// deadline or was invalidated, or whose scheduled read is due (armScheduledRead), a caller asked
+// for (ReadAgain) or a missed change is due (missedChangePassed): never a resumed read, since each
+// of those says the copy needs a whole one. It reads only while generation is still current and
+// the watcher not stopped, since whatever moved the generation began a read of its own, and through
+// watch's expect, so a Rewatch that installs first wins. A re-read whose setup fails (the stream
+// read or the watcher's create; a recreated bucket deleted again, say) logs a WARN naming cause and
+// is armed again for the same generation after RereadDelay, or its re-read backoff's next wait
+// (armReread); the watcher it would have replaced goes on, and so does whether its copy follows.
 //
 // A re-read that finds the handle's connection closed, which nats.go never opens again, is the
 // watcher's end instead: it records the terminal error and reports it, as closed does for a
@@ -183,7 +187,7 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if generation == w.generation && !w.stopped {
-		w.armReread(generation, rereadDelay, cause)
+		w.armReread(generation, RereadDelay, cause)
 	}
 }
 

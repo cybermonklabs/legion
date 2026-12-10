@@ -83,7 +83,25 @@ func ScanExistingKeysOn(ctx context.Context, kv bus.KeyValue, keys, what string,
 	if err != nil {
 		return KeyScan{}, err
 	}
-	return drainScan(watchCtx, watcher, what, idle, idleClock, log, visitLive)
+	return drainScan(watchCtx, watcher, what, idle, idleClock, log, false, visitLive)
+}
+
+// ScanExistingRecords is ScanExistingKeys handing visit every record its watch delivers, delete
+// and purge markers included, each with its key, revision, operation and the time the server
+// stored it (Entry.Created): what one watch of the bucket says of each key's last record, the
+// markers a live-key scan counts and never hands on among them. It reads the bucket and ends as
+// ScanExistingKeys does, through the same drain (drainScan), so its cancellation, its idle bound,
+// its refusal of a scan short of the bucket and its stop of the watch are that scan's. A caller
+// that needs no value passes jetstream.MetaOnly(): the role copy's check compares revisions alone
+// (internal/store).
+func ScanExistingRecords(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, log *slog.Logger, visit func(Entry) error, opts ...jetstream.WatchOpt) (KeyScan, error) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watcher, err := kv.WatchKeys(watchCtx, keys, opts...)
+	if err != nil {
+		return KeyScan{}, err
+	}
+	return drainScan(watchCtx, watcher, what, idle, clock.Real(), log, true, visit)
 }
 
 // ScanFilteredKeys is ScanExistingKeys over several key patterns at once, for a caller reading a
@@ -99,14 +117,15 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 	if err != nil {
 		return KeyScan{}, err
 	}
-	return drainScan(ctx, watcher, what, idle, clock.Real(), log, visitLive)
+	return drainScan(ctx, watcher, what, idle, clock.Real(), log, false, visitLive)
 }
 
 // drainScan reads watcher to the end of its existing keys, the one place the watcher's two endings
-// above, ctx's end and this scan's own idle bound are told apart, and is what both scans are. ctx
+// above, ctx's end and this scan's own idle bound are told apart, and is what every scan is. ctx
 // is the watch's own, so a scan it ends has its subscription ending with it. The idle bound's
 // timer runs on idleClock, the caller's (ScanExistingKeysOn). A nil idleClock is the real clock.
-func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
+// It hands visit each live key, and each marker too when markers is set (ScanExistingRecords).
+func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, markers bool, visit func(Entry) error) (KeyScan, error) {
 	done := func() {
 		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,
 		// so a stop that ran after that one is no fault of the scan's and says nothing worth a line.
@@ -133,11 +152,11 @@ func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, i
 				return scan, nil
 			}
 			timer.Reset(idle)
-			live := JetStreamEntry(entry)
-			if !scan.count(live) {
+			record := JetStreamEntry(entry)
+			if !scan.count(record) && !markers {
 				continue
 			}
-			if err := visitLive(live); err != nil {
+			if err := visit(record); err != nil {
 				done()
 				return KeyScan{}, err
 			}

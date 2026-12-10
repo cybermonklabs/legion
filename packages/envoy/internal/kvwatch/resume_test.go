@@ -1948,7 +1948,9 @@ func TestProbeANewEpochWriteBeforeBeginReadSurvivesTheSnapshot(t *testing.T) {
 // A read that began before an invalidation cannot establish a proof after it, whichever kind it is:
 // a whole read, and a resumed read, each held at its end while a rewatch's continuity check fails
 // and invalidates the proof, completes nothing once let go. The rewatch's own whole read, begun
-// after the invalidation, completes and sets the proof.
+// after the invalidation, completes and sets the proof. A role comparison's point taken before the
+// invalidation publishes no freshness after it (PublishWhileCurrent) and asks for no read
+// (ReadAgain), while one taken after the rewatch's read completed publishes.
 func TestAPreInvalidationReadCannotReestablishProof(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1996,6 +1998,31 @@ func TestAPreInvalidationReadCannotReestablishProof(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a role comparison", func(t *testing.T) {
+		r := newResumeRig(t, []string{"a"}, nil)
+		point := r.w.ReadPoint()
+		if !point.Following {
+			t.Fatalf("the comparison's point %+v does not follow the bucket", point)
+		}
+		// The rewatch comes 95 s after the copy was last shown complete: its check fails, which
+		// invalidates the proof the comparison's point was taken in, and it reads in full.
+		r.now.advance(95 * time.Second)
+		r.mono.advance(95 * time.Second)
+		r.rewatch(t)
+		published := false
+		if r.w.PublishWhileCurrent(point, func() { published = true }) || published {
+			t.Fatalf("a comparison whose point %+v predates the invalidation published its freshness", point)
+		}
+		if r.w.ReadAgain(point, "a comparison begun before the invalidation") {
+			t.Fatalf("a comparison whose point %+v predates the invalidation asked for a read", point)
+		}
+		if through, _, resumable := kvwatch.Through(r.w); !resumable || through != r.lastSeq(t) {
+			t.Fatalf("after the stale comparison: through %d, proof %v; want the rewatch's proof through %d", through, resumable, r.lastSeq(t))
+		}
+		if fresh := r.w.ReadPoint(); !r.w.PublishWhileCurrent(fresh, func() { published = true }) || !published {
+			t.Fatalf("a comparison whose point %+v was taken after the rewatch's whole read completed published nothing", fresh)
+		}
+	})
 }
 
 // A probe's answer held across a newer repair invalidates nothing: the probe was sent before a
@@ -2303,6 +2330,20 @@ func TestTheWatchersOwnReReadsStayFullReads(t *testing.T) {
 		}
 		requireWholeReRead(t, r, creates, r.timers.last(t, rereadNow).fire)
 	})
+	t.Run("a missed change", func(t *testing.T) {
+		delivery := newPaced(nil)
+		r := startResumeRig(t, []string{"a"}, []kvwatch.Option{kvwatch.WithResumeAge(resumeAge), kvwatch.WithMissedChangeRead(missedChangeBound)}, delivery.step())
+		delivery.let(2)
+		eventually(t, "the first read's completion", r.w.Following)
+		creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+		r.put(t, "b", "b")
+		r.timers.last(t, probeEvery).fire()
+		r.now.advance(missedChangeBound)
+		r.mono.advance(missedChangeBound)
+		r.timers.last(t, missedChangeBound).fire()
+		requireWholeReRead(t, r, creates, r.timers.last(t, rereadNow).fire)
+		r.holds(t, "b", "b")
+	})
 }
 
 // ReadAgain of a point a rewatch has since replaced reads nothing: it reports false and arms no
@@ -2323,6 +2364,183 @@ func TestReadAgainOfAReplacedGenerationReadsNothing(t *testing.T) {
 	if got := creates.Take(t); len(got) != 0 {
 		t.Fatalf("ReadAgain of a replaced generation created %+v, want nothing", got)
 	}
+}
+
+// missedChangeBound is the missed-change bound of the rows that give one (WithMissedChangeRead):
+// the role claim watcher's, 30 s.
+const missedChangeBound = 30 * time.Second
+
+// A copy that stays a few seconds behind its bucket under steady writes still advances its proof
+// time, and a missed change is measured from the oldest probe that found it behind. The copy's
+// delivery is held (paced) and let go 3 s after each write, with a probe 2 s apart: each probe that
+// finds the copy behind is kept in send order, the oldest arms the one missed-change wait at its
+// send plus the bound, and a newer probe arms no wait of its own. Each record delivered applies the
+// oldest kept probe, whose send moves the proof time, and the wait moves to the next oldest. Once
+// delivery stops, a wait that fires early arms again for what remains, and the one whole read
+// starts at the oldest pending send plus the bound, not the newest. A watcher without the bound
+// keeps one probe, so its proof time advances less under the same lag, and it starts no read.
+func TestSteadyLagAdvancesTheProofAndKeepsTheOldestMissedChangeDeadline(t *testing.T) {
+	// lag runs the steady lag on r, whose delivery is held, and returns the send of each probe it
+	// fired, in order.
+	lag := func(t *testing.T, r *resumeRig, delivery *paced, missed func(t *testing.T, step string)) []time.Time {
+		t.Helper()
+		advance := func(d time.Duration) {
+			r.now.advance(d)
+			r.mono.advance(d)
+		}
+		probe := func() time.Time {
+			sent := r.now.Now()
+			r.timers.last(t, probeEvery).fire()
+			return sent
+		}
+		deliver := func(key string, revision uint64) {
+			delivery.let(1)
+			eventually(t, "the copy to apply "+key, func() bool {
+				through, _, _ := kvwatch.Through(r.w)
+				return through >= revision
+			})
+		}
+		b := r.put(t, "b", "b")
+		sent := []time.Time{probe()}
+		missed(t, "the first probe that found the copy behind")
+		advance(2 * time.Second)
+		c := r.put(t, "c", "c")
+		sent = append(sent, probe())
+		missed(t, "a newer probe")
+		advance(time.Second)
+		deliver("b", b)
+		missed(t, "the oldest probe's sequence applied")
+		advance(time.Second)
+		r.put(t, "d", "d")
+		sent = append(sent, probe())
+		advance(time.Second)
+		deliver("c", c)
+		missed(t, "the next oldest probe's sequence applied")
+		return sent
+	}
+	// missedWaits is every wait r armed since mark that is neither a probe's nor a re-read's: the
+	// missed-change waits, and the resume deadline of no read here.
+	missedWaits := func(r *resumeRig, mark int) []*pendingWait {
+		var waits []*pendingWait
+		for _, wait := range r.timers.since(mark) {
+			if wait.delay != probeEvery && wait.delay != rereadNow && wait.delay != bus.RepairGrace {
+				waits = append(waits, wait)
+			}
+		}
+		return waits
+	}
+
+	t.Run("a watcher with a missed-change bound", func(t *testing.T) {
+		delivery := newPaced(nil)
+		r := startResumeRig(t, []string{"a"}, []kvwatch.Option{kvwatch.WithResumeAge(resumeAge), kvwatch.WithMissedChangeRead(missedChangeBound)}, delivery.step())
+		delivery.let(2)
+		eventually(t, "the first read's completion", r.w.Following)
+		mark := r.timers.count()
+		// want is the delay each missed-change wait the rows arm in order is armed for.
+		var want []time.Duration
+		requireMissed := func(t *testing.T, step string, delay time.Duration) {
+			t.Helper()
+			if delay > 0 {
+				want = append(want, delay)
+			}
+			waits := missedWaits(r, mark)
+			got := make([]time.Duration, len(waits))
+			for i, wait := range waits {
+				got[i] = wait.delay
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("after %s the watcher armed the missed-change waits %v, want %v", step, got, want)
+			}
+			for _, wait := range waits[:max(len(waits)-1, 0)] {
+				if !wait.stopped.Load() {
+					t.Fatalf("after %s an earlier missed-change wait of %v is still armed beside the newest", step, wait.delay)
+				}
+			}
+		}
+		var sent []time.Time
+		step := 0
+		sent = lag(t, r, delivery, func(t *testing.T, what string) {
+			t.Helper()
+			step++
+			switch step {
+			case 1:
+				requireMissed(t, what, missedChangeBound)
+			case 2:
+				requireMissed(t, what, 0)
+			case 3:
+				// The probe sent 2 s after the first is the oldest now, 1 s ago.
+				requireMissed(t, what, missedChangeBound-time.Second)
+				if shown := kvwatch.ShownAt(r.w); !shown.Equal(r.now.Now().Add(-3 * time.Second)) {
+					t.Fatalf("with the first probe's sequence applied the proof time is %s, want that probe's send %s", shown, r.now.Now().Add(-3*time.Second))
+				}
+			case 4:
+				requireMissed(t, what, missedChangeBound-time.Second)
+			}
+		})
+		if shown := kvwatch.ShownAt(r.w); !shown.Equal(sent[1]) {
+			t.Fatalf("under a steady 3 s lag the proof time is %s, want the send of the second probe %s: the proof did not advance", shown, sent[1])
+		}
+		oldest := sent[2]
+
+		// Delivery stops. A probe that finds the copy behind again arms nothing, and a wait that
+		// fires before the oldest pending send plus the bound arms again for what remains.
+		r.now.advance(time.Second)
+		r.mono.advance(time.Second)
+		r.timers.last(t, probeEvery).fire()
+		requireMissed(t, "a probe after delivery stopped", 0)
+		if kept := kvwatch.Candidates(r.w); kept != 2 {
+			t.Fatalf("with delivery stopped the watcher keeps %d answered probes, want the 2 the copy has not applied", kept)
+		}
+		reads := len(r.cache.reads())
+		r.timers.last(t, missedChangeBound-time.Second).fire()
+		requireMissed(t, "a missed-change wait that fired early", missedChangeBound-2*time.Second)
+		if waits := r.timers.armed(rereadNow); len(waits) != 0 {
+			t.Fatalf("a missed-change wait that fired %s after the oldest pending probe armed a read", r.now.Now().Sub(oldest))
+		}
+		r.now.advance(oldest.Add(missedChangeBound).Sub(r.now.Now()))
+		r.mono.advance(missedChangeBound - 2*time.Second)
+		r.timers.last(t, missedChangeBound-2*time.Second).fire()
+		if lines := causing(r.logs(), kvwatch.MissedChangeCause); len(lines) != 1 {
+			t.Fatalf("at the oldest pending probe's send plus the bound the watcher logged %d lines naming the missed change, want one", len(lines))
+		}
+		r.timers.last(t, rereadNow).fire()
+		eventually(t, "the missed change's whole read to complete", r.w.Following)
+		if begun := r.cache.reads()[reads:]; len(begun) != 1 || begun[0].Resumed {
+			t.Fatalf("the missed change began %+v, want one whole read", begun)
+		}
+		r.holds(t, "d", "d")
+		if kept := kvwatch.Candidates(r.w); kept != 0 {
+			t.Fatalf("after the whole read the watcher keeps %d answered probes, want none of the old generation", kept)
+		}
+	})
+
+	t.Run("control: a watcher with no missed-change bound", func(t *testing.T) {
+		delivery := newPaced(nil)
+		r := startResumeRig(t, []string{"a"}, []kvwatch.Option{kvwatch.WithResumeAge(resumeAge)}, delivery.step())
+		delivery.let(2)
+		eventually(t, "the first read's completion", r.w.Following)
+		mark := r.timers.count()
+		sent := lag(t, r, delivery, func(t *testing.T, what string) {
+			t.Helper()
+			if waits := missedWaits(r, mark); len(waits) != 0 {
+				t.Fatalf("after %s a watcher with no missed-change bound armed a wait of %v", what, waits[0].delay)
+			}
+			if kept := kvwatch.Candidates(r.w); kept > 1 {
+				t.Fatalf("after %s a watcher with no missed-change bound keeps %d answered probes, want one at most", what, kept)
+			}
+		})
+		if shown := kvwatch.ShownAt(r.w); !shown.Equal(sent[0]) {
+			t.Fatalf("under the same lag the proof time of a watcher that keeps one probe is %s, want the first probe's send %s", shown, sent[0])
+		}
+		reads := len(r.cache.reads())
+		r.now.advance(2 * missedChangeBound)
+		r.mono.advance(2 * missedChangeBound)
+		r.timers.last(t, probeEvery).fire()
+		if waits := r.timers.armed(rereadNow); len(waits) != 0 || len(r.cache.reads()) != reads || !r.w.Following() {
+			t.Fatalf("a watcher with no missed-change bound, behind for %s, armed %d reads and began %d (Following %v), want none and still following",
+				2*missedChangeBound, len(waits), len(r.cache.reads())-reads, r.w.Following())
+		}
+	})
 }
 
 // A whole read's scan does not move the resume point: it delivers each key's last record in no

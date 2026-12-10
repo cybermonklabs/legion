@@ -1,14 +1,15 @@
 // The grant guard: POST /v1/roles/set does not hand a role held under the claimant's own session id
 // to a second process while this listener cannot vouch that the holder stopped renewing it - its
-// own renewal of that claim failed inside the live window, its role claim copy's last whole read
-// is past the repair bound or none has completed, or the copy cannot be served
-// (roleOwnSessionVerdict). Every case drives the real routes over a registry whose clock the test
-// moves and whose role claim watcher keeps its scheduled read for the test to fire, so no whole
-// read of the role claims completes that a case did not ask for.
+// own renewal of that claim failed inside the live window, its role claim copy was last shown
+// complete longer ago than the repair bound or no whole read has completed, or the copy cannot be
+// served (roleOwnSessionVerdict). Every case drives the real routes over a registry whose clock the
+// test moves, whose role claim watcher keeps its long waits for the test, and whose copy's check
+// runs only when a case asks for it, so the copy is shown complete only where a case asked.
 
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -33,7 +35,7 @@ import (
 
 // grantGuardRig is one listener's registration and role routes over one account: a registry on a
 // clock the test moves (store.WithClock), whose role claim watcher measures on that clock too
-// (kvwatch.WithNow) and keeps its scheduled read for the test (kvwatchtest.Waits), the session
+// (kvwatch.WithNow) and keeps its long waits for the test (kvwatchtest.Waits), the session
 // registry the route reads its live window from, and the routes' shared log.
 type grantGuardRig struct {
 	client    *bus.Client
@@ -43,20 +45,31 @@ type grantGuardRig struct {
 	logs      *cmdtest.LockedBuffer
 	set       http.Handler
 	subscribe http.Handler
+	// checks is the fake clock the registry's check loop of its role copy runs on
+	// (store.Registry.StartRoleCopyCheck), as main starts it beside the role claim reaper; nil
+	// until a case first asks for a check (startChecks).
+	checks *clocktest.Fake
 }
 
 // newGrantGuardRig opens the rig and returns once the start's read of the role claims has
-// completed and armed the scheduled read, which the rig then holds: from here on a whole read
-// completes only when a case fires it. Each registry's cache is waited for as ready, the gate the
-// listener's own start runs, with the test binary's deadline as the wait's only bound
-// (testwait.Context).
-func newGrantGuardRig(t *testing.T) *grantGuardRig {
+// completed. Each registry's cache is waited for as ready, the gate the listener's own start runs,
+// with the test binary's deadline as the wait's only bound (testwait.Context).
+func newGrantGuardRig(t *testing.T, options ...store.OpenOption) *grantGuardRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
+	return newGrantGuardRigOn(t, setupPublishTestClient(t), options...)
+}
+
+// newGrantGuardRigOn is newGrantGuardRig over client, a listener's bus client its caller connected
+// (setupPublishTestClient with options of its own), whose connection the rig's registries open
+// their buckets on and which owns them: the bounds the bus arms for their reads run on client's
+// clock.
+func newGrantGuardRigOn(t *testing.T, client *bus.Client, options ...store.OpenOption) *grantGuardRig {
+	t.Helper()
 	clock := &listenerClock{now: time.Now()}
 	reads := &kvwatchtest.Waits{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
-		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t)))
+	options = append([]store.OpenOption{store.WithReplicas(1), store.WithClock(clock.Now),
+		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t))}, options...)
+	registry, err := store.Open(t.Context(), client.Conn, options...)
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
@@ -85,52 +98,107 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 		set:       roleSetHandler(deps, "test-machine", logger),
 		subscribe: subscribeHandler(deps, "test-machine", logger),
 	}
-	rig.scheduled(t)
+	testwait.Until(t, "the start's read of the role claims to complete", func() (store.RoleClaimRepairReport, bool) {
+		report := registry.RoleClaimRepair()
+		return report, report.Completed > 0 && registry.RoleViewErr() == nil
+	})
 	return rig
 }
 
-// scheduled is the scheduled read the role claim watcher armed last and has not stopped. It is
-// waited for (testwait.Until): a read records its completion a moment before the watcher arms the
-// next.
-func (r *grantGuardRig) scheduled(t *testing.T) *kvwatchtest.Wait {
+// startChecks starts the registry's check loop of its role copy on a fake clock of the rig's own,
+// once, and stops it when the test ends, and returns that fake. The loop's waits are on the fake
+// alone; what a check compares and the moment it shows the copy complete are on the registry's
+// clock (r.clock), which the case moves.
+func (r *grantGuardRig) startChecks(t *testing.T) *clocktest.Fake {
 	t.Helper()
-	return testwait.Until(t, "the role claim watcher to arm its scheduled read", func() (*kvwatchtest.Wait, bool) {
-		wait := r.reads.Armed()
-		return wait, wait != nil
+	if r.checks == nil {
+		r.checks = clocktest.New(r.clock.Now())
+		ctx, cancel := context.WithCancel(context.Background())
+		done := r.deps.registry.StartRoleCopyCheck(ctx, r.checks)
+		t.Cleanup(func() {
+			cancel()
+			testwait.Receive(t, "the role copy's check loop to return", done)
+		})
+	}
+	return r.checks
+}
+
+// checkDue is how long after the loop's last check, or its start, its next check comes due: the
+// wait the loop has armed on its fake.
+func (r *grantGuardRig) checkDue(t *testing.T) time.Duration {
+	t.Helper()
+	checks := r.startChecks(t)
+	armed := checks.AwaitArmed(t, "the role copy's check loop to arm its wait", 1)
+	return armed[0].Sub(checks.Now())
+}
+
+// caughtUp waits until the role claim watcher has applied every record its bucket's stream holds
+// and follows the bucket (kvwatch.Watcher.WaitCaughtUp), so a check the case runs next compares a
+// copy with nothing in flight.
+func (r *grantGuardRig) caughtUp(t *testing.T) {
+	t.Helper()
+	_, _, watcher := roleClaimCopy(t, r.deps.registry)
+	testwait.Until(t, "the role claim watcher to apply every record of its bucket and follow it", func() (string, bool) {
+		progress, err := watcher.WaitCaughtUp(testwait.Context(t), time.Second)
+		following := watcher.Following()
+		return fmt.Sprintf("%+v, %v, following %v", progress, err, following), err == nil && progress.CaughtUp && following
 	})
 }
 
-// repair fires the scheduled read the watcher holds and returns once the whole read it starts has
-// completed and armed the next (testwait.Until, whose failure prints the repair report it read
-// last), with the report of that read.
-func (r *grantGuardRig) repair(t *testing.T) store.RoleClaimRepairReport {
+// fireCheck has the loop run its next check now: it moves the loop's fake to the wait the loop
+// armed, and returns without waiting for what the check finds. The check sends its stream read at
+// the registry clock's present, which the case leaves where it is until the check has sent it.
+func (r *grantGuardRig) fireCheck(t *testing.T) {
 	t.Helper()
-	fired := r.scheduled(t)
+	checks := r.startChecks(t)
+	armed := checks.AwaitArmed(t, "the role copy's check loop to arm its wait", 1)
+	checks.Set(armed[0])
+}
+
+// check has the loop run its next check at the registry clock's current moment, once the copy has
+// caught up with its bucket, and returns once the check showed the copy complete at that moment,
+// or the whole read it asked for completed, with the report then (testwait.Until, whose failure
+// prints the report it read last). The case moves the clock past the copy's last showing first.
+func (r *grantGuardRig) check(t *testing.T) store.RoleClaimRepairReport {
+	t.Helper()
+	r.caughtUp(t)
 	before := r.deps.registry.RoleClaimRepair()
-	fired.Fire()
-	testwait.Until(t, "the fired scheduled read of the role claims to complete and arm the next", func() (store.RoleClaimRepairReport, bool) {
-		next := r.reads.Armed()
+	at := r.clock.Now()
+	if !at.After(before.CompletedAt) {
+		t.Fatalf("a check at %s, no later than the copy was last shown complete at %s, would show nothing new", at, before.CompletedAt)
+	}
+	_, _, watcher := roleClaimCopy(t, r.deps.registry)
+	r.fireCheck(t)
+	return testwait.Until(t, "the check to show the copy complete, or the whole read it asked for to complete", func() (store.RoleClaimRepairReport, bool) {
 		report := r.deps.registry.RoleClaimRepair()
-		return report, next != nil && next != fired && report.Completed > before.Completed
+		return report, (report.Completed > before.Completed && watcher.Following()) || report.CompletedAt.Equal(at)
 	})
-	return r.deps.registry.RoleClaimRepair()
 }
 
-// settle moves the registry's clock to the moment the armed scheduled read comes due, fires it, and
-// returns once that read has completed, with its report. The copy then holds what the bucket holds,
-// and no record the bucket stored before the read can still reach it: the read's watcher delivered
-// each key's latest record in its scan, and the watcher it replaced applies nothing once the read
-// is installed (kvwatch's watch and applyCurrent). A route's write reaches the copy twice, through
+// settle moves the registry's clock to the moment the loop's next check comes due and has the
+// role claim watcher read the bucket whole there (kvwatch.Watcher.ReadAgain), and returns once
+// that read has completed, with its report. The copy then holds what the bucket holds, and no
+// record the bucket stored before the read can still reach it: the read's watcher delivered each
+// key's latest record in its scan, and the watcher it replaced applies nothing once the read is
+// installed (kvwatch's watch and applyCurrent). A route's write reaches the copy twice, through
 // the registry's own write at once and through the watcher's delivery of the record a moment
 // later, so an edit a test makes to the copy right after a route's write can be undone by that
-// delivery. It is internal/store's settle (role_renewal_record_test.go) over this rig.
+// delivery. It is a whole read, not a check, because a case may hold the watcher's applying while
+// it settles (TestALostRoleClaimIsNotPutBackByARecordTheWatcherStillHeld): the read begins with a
+// read of the bucket's stream, which the case waits for, and installs only once the hold is let
+// go.
 func (r *grantGuardRig) settle(t *testing.T) store.RoleClaimRepairReport {
 	t.Helper()
-	due := r.deps.registry.RoleClaimRepair().CompletedAt.Add(r.scheduled(t).Delay())
-	if wait := due.Sub(r.clock.Now()); wait > 0 {
-		r.clock.Advance(wait)
+	r.clock.Advance(r.checkDue(t))
+	_, _, watcher := roleClaimCopy(t, r.deps.registry)
+	before := r.deps.registry.RoleClaimRepair()
+	if !watcher.ReadAgain(watcher.ReadPoint(), "a read the test asks for") {
+		t.Fatal("the role claim watcher refused a read of its own current point")
 	}
-	return r.repair(t)
+	return testwait.Until(t, "the whole read the test asked for to complete", func() (store.RoleClaimRepairReport, bool) {
+		report := r.deps.registry.RoleClaimRepair()
+		return report, report.Completed > before.Completed && watcher.Following()
+	})
 }
 
 // registerThrough is the heartbeat POST /v1/interests/subscribe a running client repeats, made
@@ -393,7 +461,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 
 		recorder := rig.claim(t, holder, role, secondProcess)
 
-		requireGuardRefusal(t, recorder, role, holder, "role claim repair: the last whole read of the role claims completed")
+		requireGuardRefusal(t, recorder, role, holder, "role claim repair: ")
 		rig.requireHeldBy(t, role, holdingProcess, "a claim refused writes nothing")
 	})
 
@@ -407,8 +475,8 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		restartedDeps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions}))
 		holdDeliveryBounds(restartedDeps.delivery)
 		set := roleSetHandler(restartedDeps, "test-machine", logging.NewWithWriter("test", rig.logs))
-		if err := restarted.RoleClaimRepair().Err(); err == nil || err.Error() != "no whole read of the role claims has completed" {
-			t.Fatalf("the restarted listener's repair error is %v, want that no whole read has completed", err)
+		if report := restarted.RoleClaimRepair(); report.Err() == nil || report.Completed != 0 {
+			t.Fatalf("the restarted listener's repair report is %+v with the error %v, want no whole read completed and an error", report, report.Err())
 		}
 		requireGuardState(t, restarted, role, holder, rig.liveWindow(), false, false, false)
 
@@ -479,11 +547,11 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig.seed(t, holder, role)
 		rig.ageClaim(t, role, 2*rig.liveWindow())
 		// The clock stands where case two's does, past the bound from the start's read, and a
-		// scheduled read completes there: the read's age is all that told the two apart.
+		// check shows the copy complete there: the showing's age is all that told the two apart.
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
 		rig.clock.Advance(completed.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
-		report := rig.repair(t)
-		t.Logf("the scheduled read completed at %s: %+v", report.CompletedAt.Format(time.RFC3339Nano), report)
+		report := rig.check(t)
+		t.Logf("the check showed the copy complete at %s: %+v", report.CompletedAt.Format(time.RFC3339Nano), report)
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, false)
 
 		recorder := rig.claim(t, holder, role, secondProcess)
@@ -493,6 +561,59 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		}
 		rig.requireHeldBy(t, role, secondProcess, "the role is given to the claimant")
 	})
+}
+
+// The grant guard reads the copy's freshness as /healthz does: when the copy was last shown
+// complete, by a whole read or by a check that found it equal to the bucket. A role held under the
+// claimant's own session id, whose holder stopped renewing it, is asked for by a second process of
+// that session. Over 10 fake minutes no whole read runs, and a check at each interval finds the
+// copy equal and shows it complete: the guard answers that the role may be given each time
+// (roleOwnSessionVerdict). Past 120 s with no check since, the copy not shown complete, the guard
+// refuses, and the route answers its 409 naming the repair and writes nothing. The next check that
+// finds the copy equal opens the guard again, and the route gives the role away.
+func TestTheGrantGuardStaysOpenWhileTheCopyIsShownComplete(t *testing.T) {
+	t.Parallel()
+	const (
+		holder = "ses_guard_shown_complete"
+		role   = "guard-shown-complete"
+	)
+	rig := newGrantGuardRig(t)
+	rig.seed(t, holder, role)
+	rig.ageClaim(t, role, 2*rig.liveWindow())
+	started := rig.deps.registry.RoleClaimRepair()
+	interval := rig.checkDue(t)
+	from := rig.clock.Now()
+	for checks := 1; rig.clock.Now().Sub(from) < 10*time.Minute; checks++ {
+		rig.clock.Advance(interval)
+		report := rig.check(t)
+		if report.Completed != started.Completed || !report.CompletedAt.Equal(rig.clock.Now()) {
+			t.Fatalf("check %d left the report %+v, want the copy shown complete at its send %s with no whole read since the start's %d",
+				checks, report, rig.clock.Now(), started.Completed)
+		}
+		claim := rig.storedClaim(t, role)
+		if verdict, err := roleOwnSessionVerdict(rig.deps.registry, role, claim, secondProcess, rig.liveWindow()); verdict != roleTakenFromHolder || err != nil {
+			t.Fatalf("%s after the start's read, with the copy shown complete by check %d, the guard answers %v (%v), want the role given away",
+				rig.clock.Now().Sub(from), checks, verdict, err)
+		}
+	}
+	t.Logf("for %s no whole read ran and the guard stayed open", rig.clock.Now().Sub(from))
+
+	rig.clock.Advance(store.RoleClaimRepairBound + time.Second)
+	requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, false, false)
+	if verdict, err := roleOwnSessionVerdict(rig.deps.registry, role, rig.storedClaim(t, role), secondProcess, rig.liveWindow()); verdict != roleGrantGuarded || err == nil {
+		t.Fatalf("past the bound with the copy not shown complete, the guard answers %v (%v), want it guarded", verdict, err)
+	}
+	recorder := rig.claim(t, holder, role, secondProcess)
+	requireGuardRefusal(t, recorder, role, holder, "role claim repair: ")
+	rig.requireHeldBy(t, role, holdingProcess, "a claim refused writes nothing")
+
+	if report := rig.check(t); report.Completed != started.Completed || !report.CompletedAt.Equal(rig.clock.Now()) {
+		t.Fatalf("the check past the bound left the report %+v, want the copy shown complete at %s with no whole read", report, rig.clock.Now())
+	}
+	if recorder := rig.claim(t, holder, role, secondProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("the second process's claim once a check showed the copy complete: status %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	rig.requireHeldBy(t, role, secondProcess, "the role is given to the claimant once the copy is shown complete")
 }
 
 // guardRefusalLogged is the line the role route logged when the grant guard refused a claim,
@@ -596,8 +717,8 @@ func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *
 // process's claim, with the 409 naming its own session, until one live window after the stopped
 // process's last failure, and grants it from then on. The relaunched process registers a heartbeat
 // apart while the registry's clock moves, every read answering, and after each registration the
-// record is still the stopped process's failure at the moment it was recorded; the scheduled read
-// is fired at each step, so the repair's bound is never the arm that refuses.
+// record is still the stopped process's failure at the moment it was recorded; the copy's check
+// runs at each step, so the repair's bound is never the arm that refuses.
 func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges(t *testing.T) {
 	t.Parallel()
 	const (
@@ -614,15 +735,15 @@ func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailu
 	arm := fmt.Sprintf("role %s's renewal for %s failed on this listener at %s", role, holder, failed.UTC().Format(time.RFC3339))
 
 	// registerAt moves the registry's clock to at, has the relaunched process register there and
-	// fires the scheduled read, then fails the test unless the record of the failure is still the
+	// runs the copy's check, then fails the test unless the record of the failure is still the
 	// stopped process's, recorded at failed, exactly when at is inside the window it opened.
 	registerAt := func(at time.Time) {
 		t.Helper()
 		rig.clock.Advance(at.Sub(rig.clock.Now()))
 		rig.register(t, holder, secondProcess)
-		report := rig.repair(t)
+		report := rig.check(t)
 		failure, recorded := rig.deps.registry.RenewalFailedWithin(role, holder, window)
-		t.Logf("at %s (%s after the failure) the relaunched process registered; the scheduled read completed at %s; the renewal failure recorded: %v at %s",
+		t.Logf("at %s (%s after the failure) the relaunched process registered; the check showed the copy complete at %s; the renewal failure recorded: %v at %s",
 			at.Format(time.RFC3339), at.Sub(failed), report.CompletedAt.Format(time.RFC3339), recorded, failure.At.Format(time.RFC3339Nano))
 		if inside := at.Before(ends); recorded != inside || (recorded && !failure.At.Equal(failed)) {
 			t.Fatalf("after the relaunched process registered at %s the record of %s's renewal for %s is %v at %s; want the stopped process's failure at %s recorded %v",

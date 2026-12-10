@@ -36,6 +36,7 @@ go_test(
         "keys_test.go",
         "kvwatch_test.go",
         "main_test.go",
+        "missed_change_order_test.go",
         "previous_stop_test.go",
         "probe_test.go",
         "recreated_under_watch_test.go",

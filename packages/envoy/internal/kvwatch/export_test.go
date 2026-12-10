@@ -7,18 +7,19 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The causes a line about a rollback, a resume deadline and a recreate carries as its "cause"
-// attribute, and the conditions of a Rewatch's continuity check, so a test reads which one a line
-// names rather than its wording.
+// The causes a line about a rollback, a resume deadline, a recreate and a missed change carries as
+// its "cause" attribute, and the conditions of a Rewatch's continuity check, so a test reads which
+// one a line names rather than its wording.
 const (
-	WentBackCause    = wentBackCause
-	DeadlineCause    = deadlineCause
-	RecreatedCause   = recreatedCause
-	NoProofCause     = noProofCause
-	OtherStreamCause = otherStreamCause
-	RemovedCause     = removedCause
-	EmptiedCause     = emptiedCause
-	OutageCause      = outageCause
+	WentBackCause     = wentBackCause
+	DeadlineCause     = deadlineCause
+	RecreatedCause    = recreatedCause
+	MissedChangeCause = missedChangeCause
+	NoProofCause      = noProofCause
+	OtherStreamCause  = otherStreamCause
+	RemovedCause      = removedCause
+	EmptiedCause      = emptiedCause
+	OutageCause       = outageCause
 )
 
 // WatchOn installs a new read on kv as Rewatch does once it has opened its handle: a move, which
@@ -96,6 +97,14 @@ func ShownAt(w *Watcher) time.Time {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.shownAt.wall
+}
+
+// Candidates is how many answered probes w keeps whose last sequence its copy has not applied yet
+// (proofCandidate): at most one without WithMissedChangeRead.
+func Candidates(w *Watcher) int {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return len(w.candidates)
 }
 
 // SetThrough has w's copy complete through revision in its current revision space, with no

@@ -30,9 +30,12 @@
 // cache that asks for it (WithScheduledRead) is also read whole again on a schedule, a set time
 // after each read that completed, beside the reads a watch, a timed-out scan, a recreated bucket,
 // a stream that went back and a stream that could not be confirmed cause: that read repairs a copy
-// that drifted from its bucket in either direction while it followed it. The watcher records
-// whether its copy can be served (Servable): never before its first complete read, and not once
-// the copy has stopped following the bucket for longer than a bound (the stale episode).
+// that drifted from its bucket in either direction while it followed it. A cache that asks for it
+// (WithMissedChangeRead) is read whole instead once its copy has stayed behind the stream's last
+// sequence, as a probe found it, for a bound: records it was to be delivered went missing. The
+// watcher records whether its copy can be served (Servable): never before its first complete read,
+// and not once the copy has stopped following the bucket for longer than a bound (the stale
+// episode).
 //
 // The watcher also finds by itself a bucket deleted, or deleted and created again, under it.
 // nats.go's ordered consumer does not end on a recreate: once its idle heartbeats stop it moves
@@ -161,12 +164,22 @@ type Watcher struct {
 	// staleBound is the longest stale episode served (defaultStaleBound unless WithStaleBound
 	// replaced it); a stream's MaxAge can shorten it (boundFor).
 	staleBound time.Duration
-	// probeInterval is how often the watcher reads its bucket's stream (probe): streamProbeInterval
+	// probeInterval is how often the watcher reads its bucket's stream (probe): StreamProbeInterval
 	// unless WithStreamProbeInterval replaced it, 0 for no periodic probe.
 	probeInterval time.Duration
 	// scheduledInterval is how long after a read that completed the watcher reads its bucket whole
 	// again (scheduledTimer): 0, for no scheduled read, unless WithScheduledRead set it.
 	scheduledInterval time.Duration
+	// missedChange is how long the copy may stay behind the last sequence a probe found before the
+	// watcher reads its bucket whole (WithMissedChangeRead, missedChangePassed): 0, for no such
+	// read, unless that option set it.
+	missedChange time.Duration
+	// completed is called with each read that completed, once the copy follows its bucket again
+	// (WithCompleted): nil, for no call, unless that option set it.
+	completed func(Read)
+	// wrapHandle decorates each handle the watcher reads through (WithHandleWrapper): nil, for
+	// none, unless that test seam set it.
+	wrapHandle func(bus.KeyValue) bus.KeyValue
 	// scanIdle is how long a read's scan may deliver nothing before the read ends as timed out
 	// (idleExpired): ScanIdleTimeout unless WithRereadBackoff or WithScanIdleTimeout replaced it.
 	scanIdle time.Duration
@@ -259,6 +272,11 @@ type Watcher struct {
 	// or probe the read applies moves its deadline.
 	deadlineTimer Timer
 	resumeFrom    instant
+	// missedTimer is the armed wait of the current generation's missed change, at the oldest kept
+	// probe's send plus the missed-change bound (armMissedLocked, missedChangePassed). The answer
+	// that becomes the oldest kept probe arms it, a record that applies the oldest moves it to the
+	// next, and whatever clears the kept probes clears it (clearCandidatesLocked).
+	missedTimer Timer
 	// stream is when the bucket's stream the current watcher reads was created, and raftGroup the
 	// Raft group it was read in (bus.StreamState.RaftGroup): the stream's identity. A different
 	// pair on a later read of the stream means the bucket was deleted and created again, or
@@ -308,16 +326,20 @@ type Watcher struct {
 	// complete through it: the send of that whole read's stream read, or of a later probe whose
 	// LastSeq the copy had applied. resumable is the resume proof, set only by a whole read that
 	// completed in the proof generation it began in, and proofGeneration counts its
-	// invalidations: a read, probe or check that began in an earlier one proves nothing. candidate
-	// is the one answered probe whose LastSeq the copy had not applied yet; once it has, the
-	// probe's send moves shownAt. resetPending records a stream found back at a lower sequence
-	// under the same identity: the next install begins a new revision space (Read.Recreated), and
-	// until then no record of the current generation reaches the cache.
+	// invalidations: a read, probe or check that began in an earlier one proves nothing.
+	// candidates are the answered probes whose LastSeq the copy had not applied yet, in send order
+	// on the monotonic clock (showLocked): once it has, each probe's send moves shownAt. Their
+	// backing is candidate, inline, for a watcher that keeps one, and otherwise one array of the
+	// bound's capacity (candidateCap), made at the first answer kept, so keeping answers never
+	// allocates again. resetPending records a stream found back at a lower sequence under the same
+	// identity: the next install begins a new revision space (Read.Recreated), and until then no
+	// record of the current generation reaches the cache.
 	through, throughEpoch uint64
 	shownAt               instant
 	resumable             bool
 	proofGeneration       uint64
-	candidate             proofCandidate
+	candidates            []proofCandidate
+	candidate             [1]proofCandidate
 	resetPending          bool
 	// read is the current generation's read, as its install handed it to the cache, and readSent
 	// its stream read's send on both clocks; readOpen is set from that install until the read
@@ -382,7 +404,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		now:             time.Now,
 		monotonic:       sinceProcessStart,
 		staleBound:      defaultStaleBound,
-		probeInterval:   streamProbeInterval,
+		probeInterval:   StreamProbeInterval,
 		scanIdle:        ScanIdleTimeout,
 		ready:           make(chan struct{}),
 		completeChanged: make(chan struct{}),
@@ -392,6 +414,10 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 	}
 	for _, option := range options {
 		option(w)
+	}
+	if w.wrapHandle != nil {
+		w.first = w.wrapHandle(kv)
+		w.kv = w.first
 	}
 	if w.idleAfter == nil {
 		w.idleAfter = w.after
@@ -488,6 +514,9 @@ func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	kv, err := bus.OpenKeyValue(ctx, conn, js, w.bucket)
 	if err != nil {
 		return fmt.Errorf("open %s KV bucket: %w", w.name, err)
+	}
+	if w.wrapHandle != nil {
+		kv = w.wrapHandle(kv)
 	}
 	if err := w.watch(ctx, kv, 0, true); err != nil {
 		return fmt.Errorf("watch %s KV bucket: %w", w.name, err)
@@ -740,7 +769,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		w.shownAt = instant{}
 		w.resumable = false
 	}
-	w.candidate = proofCandidate{}
+	w.clearCandidatesLocked()
 	w.applied = 0
 	if s.resume {
 		w.applied = s.from
@@ -948,6 +977,7 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 	// closed.
 	w.clearScheduledArm()
 	w.clearDeadlineArm()
+	w.clearCandidatesLocked()
 	w.err = err
 	w.stopFollowing()
 	// Nothing this watcher does will complete a read now, so a caller waiting for a copy it can
@@ -1030,7 +1060,8 @@ func (w *Watcher) clearIdleArm() {
 // already due or a watch is starting that replaces it. A read that completes has the cache forget
 // the fences its completion proved (Cache.CleanupFences), arms the generation's scheduled read
 // (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
-// again (WithRereadBackoff).
+// again (WithRereadBackoff). Once both locks are let go it hands the read to the completion call
+// (WithCompleted), so a caller that takes the watcher's point then finds the copy following.
 func (w *Watcher) completeRead(generation uint64, read Read) {
 	w.mu.RLock()
 	completes := w.completes(generation)
@@ -1045,7 +1076,6 @@ func (w *Watcher) completeRead(generation uint64, read Read) {
 		}
 	}
 	w.applyMu.Lock()
-	defer w.applyMu.Unlock()
 	w.mu.Lock()
 	late := w.lateLocked(generation)
 	if late {
@@ -1068,6 +1098,7 @@ func (w *Watcher) completeRead(generation uint64, read Read) {
 		w.logLate()
 	}
 	if !completes {
+		w.applyMu.Unlock()
 		return
 	}
 	w.cache.CompleteRead(read)
@@ -1092,6 +1123,10 @@ func (w *Watcher) completeRead(generation uint64, read Read) {
 	w.mu.Unlock()
 	if completed {
 		w.cache.CleanupFences(w)
+	}
+	w.applyMu.Unlock()
+	if completed && w.completed != nil {
+		w.completed(read)
 	}
 }
 

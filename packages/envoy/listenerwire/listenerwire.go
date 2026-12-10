@@ -1062,8 +1062,8 @@ type Health struct {
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
 	// service-account tokens are checked against: null on a listener that takes none.
 	OIDC *bool `json:"oidc"`
-	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
-	// degraded one that keeps its fields.
+	// RoleClaimRepair is when the role claim copy was last shown complete and what its last whole
+	// read repaired, on the healthy answer and every degraded one that keeps its fields.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
 	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
 	// keeps its fields.
@@ -1095,19 +1095,24 @@ type SessionCache struct {
 	SessionWatchError string `json:"session_watch_error"`
 }
 
-// RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: the role claim
-// watcher's last whole read of the role bucket that completed, which repairs the copy every claim
-// view answers from, beside the bound its age is held to. The two fields that name that read are
-// null until one has completed, so a reader never takes the zero time for a read; the counts are 0
-// then, as they are for the first read of an epoch, which fills the copy rather than repairing it.
+// RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: when the copy every
+// claim view answers from was last shown complete - by the role claim watcher's last whole read of
+// the role bucket that completed, or by a later check that found the copy equal to the bucket -
+// beside the bound its age is held to, and what the last whole read repaired. The two fields that
+// name that time are null until a whole read has completed, so a reader never takes the zero time
+// for one; the counts are 0 then, as they are for the first read of an epoch, which fills the copy
+// rather than repairing it.
 type RoleClaimRepair struct {
-	// CompletedAt is when the read completed, RFC 3339 in UTC.
+	// CompletedAt is when the copy was last shown complete, the send of the stream read of the
+	// whole read or check that showed it, RFC 3339 in UTC.
 	CompletedAt *string `json:"completed_at"`
-	// AgeSeconds is how long before the answer the read completed, on the listener's clock.
+	// AgeSeconds is how long before the answer the copy was last shown complete, on the
+	// listener's clock.
 	AgeSeconds *float64 `json:"age_seconds"`
 	// BoundSeconds is the age past which the answer is degraded.
 	BoundSeconds float64 `json:"bound_seconds"`
-	// PutBack and TookOut are the claims the read put back into the copy and took out of it.
+	// PutBack and TookOut are the claims the last whole read put back into the copy and took out
+	// of it.
 	PutBack int `json:"put_back"`
 	TookOut int `json:"took_out"`
 }

@@ -12,7 +12,9 @@ import (
 // Every call of a copy's local results in this package has its row in the table "The callers of a
 // copy's local results": whether it can carry a result for a key the copy holds no entry for, and
 // the forced-order row that proves such a result at or below the revision the copy is complete
-// through changes nothing. A read of the fence for a key the copy holds carries none.
+// through changes nothing. A read of the fence carries none: the reads beside a held key's write,
+// and the role copy's check, which reads the revision the copy holds of each role it compares and
+// of each entry a record or a release removes while it compares (checkRoleCopy).
 func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 	const (
 		put   = "kvwatch.TestAPutBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
@@ -29,10 +31,13 @@ func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 		{Call: kvwatchtest.LocalResult{File: "interest_writes.go", Function: "Registry.recordInterest", Method: "Put"}, Carries: true, Proof: put},
 		{Call: kvwatchtest.LocalResult{File: "interest_writes.go", Function: "Registry.removeInterestTopics", Method: "Put"}, Carries: true, Proof: put},
 		{Call: kvwatchtest.LocalResult{File: "reaper.go", Function: "Registry.reapInterest", Method: "FenceFor"}},
+		{Call: kvwatchtest.LocalResult{File: "role_claim_repair.go", Function: "Registry.roleCopyDiffersLocked", Method: "FenceFor"}},
 		{Call: kvwatchtest.LocalResult{File: "roles.go", Function: "Registry.forgetRoleHolder", Method: "Evict"}, Carries: true,
 			Proof: "TestADelayedReleaseResultBelowAForgottenMarkerSetsNoFence"},
+		{Call: kvwatchtest.LocalResult{File: "roles.go", Function: "Registry.forgetRoleHolder", Method: "FenceFor"}},
 		{Call: kvwatchtest.LocalResult{File: "roles.go", Function: "Registry.setOwnRoleHolder", Method: "Put"}, Carries: true,
 			Proof: "TestADelayedClaimResultBelowAForgottenMarkerDoesNotRestoreItsHolder"},
+		{Call: kvwatchtest.LocalResult{File: "roles.go", Function: "roleCache.Apply", Method: "FenceFor"}},
 	}, reflect.TypeFor[*kvchunk.Chunks]())
 }
 

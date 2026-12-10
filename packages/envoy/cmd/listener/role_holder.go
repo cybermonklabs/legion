@@ -316,10 +316,11 @@ const (
 	roleHolderUnread
 	// roleGrantGuarded: nothing is taken from the role held under the claimant's own session id,
 	// because the grant guard cannot tell a holder that stopped renewing its claim from a
-	// renewal of it that did not land, though every read it made answered: the role claim copy's
-	// last whole read is past the repair bound or none has completed, or this listener's own
-	// renewal of that claim failed inside the live window (roleOwnSessionVerdict). It comes with
-	// the error that names the arm. The route answers it as it answers roleHeldByAnotherProcess -
+	// renewal of it that did not land, though every read it made answered: the role claim copy
+	// was last shown complete longer ago than the repair bound or no whole read has completed, or
+	// this listener's own renewal of that claim failed inside the live window
+	// (roleOwnSessionVerdict). It comes with the error that names the arm. The route answers it
+	// as it answers roleHeldByAnotherProcess -
 	// the 409 naming the claimant's own session id as the holder, which the claimant waits out
 	// as it waits out a standing claim of another process - with that error under
 	// grantGuardPrefix (writeGrantGuardRefusal), and logs the refusal with the arm.
@@ -375,11 +376,11 @@ const (
 //     than the stale bound. A renewal then weighs the row's roles alone, so a role only the copy
 //     would have named goes unrenewed, and no other arm covers the window after the watcher ends
 //     terminally.
-//   - The copy's last whole read of the role bucket completed longer ago than
-//     store.RoleClaimRepairBound, or none has completed (store.RoleClaimRepairReport.Err). The
-//     repair is what puts back a claim the copy lost when the interest row does not name it
-//     either, so past the bound such a claim may have gone unrenewed for as long as the live
-//     window leaves its holder.
+//   - The copy was last shown complete - by a whole read of the role bucket that completed, or by
+//     a check that found it equal to the bucket - longer ago than store.RoleClaimRepairBound, or no
+//     whole read has completed (store.RoleClaimRepairReport.Err). The repair is what puts back a
+//     claim the copy lost when the interest row does not name it either, so past the bound such a
+//     claim may have gone unrenewed for as long as the live window leaves its holder.
 //   - This listener's own renewal of role's claim for the holder failed inside liveWindow
 //     (store.Registry.RenewalFailedWithin, which says what clears that record and how long it
 //     stands): a claim read or write that did not answer or failed, or a registration that

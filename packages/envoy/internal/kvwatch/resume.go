@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -84,11 +85,12 @@ func (i instant) notBefore(other instant) bool {
 
 // proofCandidate is one answered probe whose LastSeq the copy had not applied when its answer came:
 // once the copy is complete through lastSeq, the probe's send shows the copy complete (showLocked,
-// advanceThroughLocked). A watcher keeps one; a later probe waits until it is applied or cleared.
+// advanceThroughLocked). A watcher keeps them in send order (Watcher.candidates): one, so a later
+// probe waits until the first is applied or cleared, unless WithMissedChangeRead gives it a bound,
+// which keeps up to the bound's worth of probes, the oldest of them timing the missed change.
 type proofCandidate struct {
 	lastSeq uint64
 	sent    instant
-	set     bool
 }
 
 // ReadPoint is one reading, taken together under the watcher's lock, of what a stream read sent
@@ -179,7 +181,7 @@ func (w *Watcher) wentBackLocked(point ReadPoint, state bus.StreamState) bool {
 func (w *Watcher) invalidateLocked() {
 	w.resumable = false
 	w.proofGeneration++
-	w.candidate = proofCandidate{}
+	w.clearCandidatesLocked()
 }
 
 // rollBackLocked is the rollback transition, under mu: a stream read found the stream back at a
@@ -243,6 +245,43 @@ func (w *Watcher) ReadAgain(point ReadPoint, cause string) bool {
 	if w.rereadTimer == nil && !w.reading {
 		w.armReread(w.generation, 0, cause)
 	}
+	return true
+}
+
+// PublishWhileCurrent runs publish, and reports that it ran, only while point still holds as
+// ReadAgain reads it: the same read, proof generation, revision space, identity, disconnect count
+// and following. It runs publish under the watcher's read lock, so no install, invalidation,
+// disconnect or change of following lands between that reading and what publish records: a caller
+// that compared the copy at point records the freshness that comparison proved there, or nothing.
+// The caller holds its cache's own mutex first, the order Cache names, and publish writes only
+// what that mutex guards: it must not call the watcher.
+func (w *Watcher) PublishWhileCurrent(point ReadPoint, publish func()) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if !w.pointHoldsLocked(point) || point.Following != w.following {
+		return false
+	}
+	publish()
+	return true
+}
+
+// PublishCompletion runs publish, and reports that it ran, only while read - the read whose
+// completion the cache's CompleteRead is making - still holds the right to complete: it is the
+// current generation's read (Read.StreamRead), and no stop, terminal error, disconnect,
+// invalidation or pending reset of the revision space came since it began (completes). A cache
+// records what a read's completion proves - a count of whole reads, a freshness - through it from
+// inside CompleteRead, its own mutex held first, the order Cache names, so the check of the read's
+// right and the record are one step under the watcher's read lock: an invalidation that lands while
+// CompleteRead waits for the cache's mutex is never passed by a record that checked first. What
+// the read swept stands either way (completeRead says why). publish writes only what the cache's
+// mutex guards: it must not call the watcher.
+func (w *Watcher) PublishCompletion(read Read, publish func()) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.read.StreamRead != read.StreamRead || !w.completes(w.generation) {
+		return false
+	}
+	publish()
 	return true
 }
 
@@ -393,26 +432,38 @@ func (w *Watcher) proveLocked(read Read) {
 // read that generation's watcher applied, under mu, and reports whether it moved: only for the
 // current read of the current revision space and proof generation, while the copy follows its
 // bucket or the read is a resumed one, whose watcher delivers in stream order. A whole read's scan
-// delivers each key's last record in no such order, and moves nothing. A record that reaches the
-// sequence of the pending probe shows the copy complete at that probe's send.
+// delivers each key's last record in no such order, and moves nothing. Each kept probe whose last
+// sequence the record reaches shows the copy complete at that probe's send, oldest first, and the
+// missed change's wait moves to the oldest probe left (armMissedLocked).
 func (w *Watcher) advanceThroughLocked(generation uint64, read Read, revision uint64) bool {
 	if generation != w.generation || read.Epoch != w.epoch || read.ProofGeneration != w.proofGeneration ||
 		!(w.following || read.Resumed) || revision <= w.through {
 		return false
 	}
 	w.through, w.throughEpoch = revision, w.epoch
-	if w.candidate.set && w.through >= w.candidate.lastSeq {
-		w.showAtLocked(w.candidate.sent)
-		w.candidate = proofCandidate{}
+	applied := 0
+	for applied < len(w.candidates) && w.through >= w.candidates[applied].lastSeq {
+		w.showAtLocked(w.candidates[applied].sent)
+		applied++
+	}
+	if applied > 0 {
+		w.candidates = slices.Delete(w.candidates, 0, applied)
+		w.armMissedLocked(generation)
 	}
 	return true
 }
 
-// showLocked records, under mu, what a probe sent at sent found while the copy follows its bucket:
-// lastSeq, the stream's last sequence. A copy complete through it was complete at the send; one
-// behind keeps the answer as the pending probe, unless one is pending already, until it applies
-// that sequence (advanceThroughLocked).
-func (w *Watcher) showLocked(lastSeq uint64, sent instant) {
+// showLocked records, under mu, what a probe of generation sent at sent found while the copy
+// follows its bucket: lastSeq, the stream's last sequence. A copy complete through it was complete
+// at the send; one behind keeps the answer, in send order among the answers it keeps, until it
+// applies that sequence (advanceThroughLocked). Send order is the monotonic clock's, which a step
+// of the wall clock does not change, so a probe sent after the answers kept never takes the oldest
+// place however the wall clock moved between them. A watcher keeps as many as candidateCap allows
+// and drops an answer past them: the oldest kept answer is the one that shows the copy complete
+// first and times the missed change (armMissedLocked), so a newer answer changes neither. An
+// answer that takes the oldest place, one sent before the answers kept but answered after them,
+// arms the missed change's wait again from its earlier send.
+func (w *Watcher) showLocked(generation, lastSeq uint64, sent instant) {
 	if !w.resumable {
 		return
 	}
@@ -420,9 +471,101 @@ func (w *Watcher) showLocked(lastSeq uint64, sent instant) {
 		w.showAtLocked(sent)
 		return
 	}
-	if !w.candidate.set {
-		w.candidate = proofCandidate{lastSeq: lastSeq, sent: sent, set: true}
+	limit := w.candidateCap()
+	if len(w.candidates) >= limit {
+		return
 	}
+	if w.candidates == nil {
+		if limit == 1 {
+			w.candidates = w.candidate[:0]
+		} else {
+			w.candidates = make([]proofCandidate, 0, limit)
+		}
+	}
+	at := len(w.candidates)
+	for at > 0 && sent.mono < w.candidates[at-1].sent.mono {
+		at--
+	}
+	w.candidates = slices.Insert(w.candidates, at, proofCandidate{lastSeq: lastSeq, sent: sent})
+	if at == 0 {
+		w.armMissedLocked(generation)
+	}
+}
+
+// candidateCap is how many answered probes the copy has not applied the watcher keeps: one, or,
+// with a missed-change bound (WithMissedChangeRead), every probe sent within the bound at the
+// probe's spacing, and one more. A probe older than the bound has started the whole read that
+// clears them all, so the count is bounded by the bound and the spacing, never by the keys.
+func (w *Watcher) candidateCap() int {
+	if w.missedChange <= 0 {
+		return 1
+	}
+	return int(w.missedChange/w.confirmInterval()) + 1
+}
+
+// clearCandidatesLocked drops every answered probe the watcher keeps and the missed change's wait
+// they timed, under mu: an invalidation, an install, a disconnect, the watcher's own end and Stop
+// end the generation whose sequences they named.
+func (w *Watcher) clearCandidatesLocked() {
+	w.candidates = w.candidates[:0]
+	w.clearMissedArm()
+}
+
+// armMissedLocked arms generation's missed change, under mu, in place of any armed before: at the
+// oldest kept answer's send plus the missed-change bound, the moment the copy has stayed behind
+// that probe's last sequence for the whole bound (missedChangePassed). With no bound, or no answer
+// kept, it arms nothing.
+func (w *Watcher) armMissedLocked(generation uint64) {
+	w.clearMissedArm()
+	if w.missedChange <= 0 || len(w.candidates) == 0 {
+		return
+	}
+	remaining := max(w.missedChange-w.candidates[0].sent.elapsed(w.instantOf(w.now())), 0)
+	w.missedTimer = w.after(remaining, func() { w.missedChangePassed(generation) })
+}
+
+// clearMissedArm drops the armed missed change, under mu.
+func (w *Watcher) clearMissedArm() {
+	if w.missedTimer == nil {
+		return
+	}
+	w.missedTimer.Stop()
+	w.missedTimer = nil
+}
+
+// missedChangePassed is generation's missed change: the copy, which still follows its bucket, has
+// not applied the last sequence of the oldest probe it keeps for the missed-change bound since
+// that probe's send, measured on either clock. Records it was to be delivered went missing (an
+// ordered consumer the server lost, say), so the watcher reads its bucket whole, unless a re-read
+// is due or a read is under way already, which is the read it needs; the copy follows until that
+// read installs, as one a caller asks for (ReadAgain). A wait that ran before the bound passed on
+// both clocks waits again for what remains, and one of a generation since replaced, or of a copy
+// no longer following, reads nothing.
+func (w *Watcher) missedChangePassed(generation uint64) {
+	w.mu.Lock()
+	if generation != w.generation || w.stopped || w.missedTimer == nil || !w.following || len(w.candidates) == 0 {
+		w.mu.Unlock()
+		return
+	}
+	oldest := w.candidates[0]
+	if oldest.sent.elapsed(w.instantOf(w.now())) < w.missedChange {
+		w.armMissedLocked(generation)
+		w.mu.Unlock()
+		return
+	}
+	w.clearCandidatesLocked()
+	if w.rereadTimer == nil && !w.reading {
+		w.armReread(generation, 0, missedChangeCause)
+	}
+	through := w.through
+	w.mu.Unlock()
+	w.logger().Info(w.name+" copy stayed behind its bucket's stream past its missed-change bound; it reads its bucket whole",
+		slog.String("bucket", w.bucket),
+		slog.String("cause", missedChangeCause),
+		slog.Uint64("through", through),
+		slog.Uint64("last_seq", oldest.lastSeq),
+		slog.Duration("bound", w.missedChange),
+	)
 }
 
 // showAtLocked moves the proof time to at, under mu, never back on either clock.

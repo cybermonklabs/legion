@@ -19,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -76,12 +79,20 @@ func newTaskRigOn(t *testing.T, url, machineID string, readInterval time.Duratio
 // server that names its users, or none on a server with no users.
 func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duration, edge *edgeGrant, credentials ...bus.ConnectOption) *taskRig {
 	t.Helper()
+	return newTaskRigWith(t, url, machineID, readInterval, edge, nil, credentials...)
+}
+
+// newTaskRigWith is newTaskRigAs with stores on the Open of the listener's interest and role claim
+// registry (newListenerDeliveryHarnessWith), so a row reaches the role claim watcher's clock and
+// waits.
+func newTaskRigWith(t *testing.T, url, machineID string, readInterval time.Duration, edge *edgeGrant, stores []store.OpenOption, credentials ...bus.ConnectOption) *taskRig {
+	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, credentials...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	consumers := newSessionConsumerRigWithConnections(t, client, url, url, credentials, credentials)
+	consumers := newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessWith(t, client, stores), url, url, credentials, credentials)
 	config := consumers.harness.config
 	config.machineID = machineID
 	config.edge = edge
@@ -520,6 +531,92 @@ func TestTaskRelayRelaysToTheSessionTheClaimRecordNames(t *testing.T) {
 	holder.next(t, 5*time.Second).require(t, claim, legiontasks.OpPut, epoch, revision, encodedTask(t, 5))
 	bystander.none(t, time.Second)
 	holder.none(t, 0)
+}
+
+// A role claim the copy missed reaches the task relay after the whole read its missed change
+// starts. The listener's role claim watcher loses its consumer and is held so
+// (testnats.HoldConsumerLost), so another listener's claim of a role whose value the task bucket
+// holds never reaches the copy, and the relay, which the copy's changes wake, sends the claim's
+// holder nothing. A probe finds the copy behind its bucket and arms the missed change; once it has
+// passed, the watcher reads the bucket whole, which puts the claim in the copy and counts it put
+// back, and the role's change in the copy has the relay send the holder the claim's current value.
+func TestARoleClaimTheCopyMissedReachesTheTaskRelayAfterTheWholeReadItStarts(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_task_missed_claim"
+	claim := "legion-acme-acme-41-1-reviewer"
+	clock := &listenerClock{now: time.Now()}
+	waits := &kvwatchtest.Waits{}
+	rig := newTaskRigWith(t, testnats.URL(t), "test-machine", taskRelayReadInterval, nil,
+		[]store.OpenOption{store.WithClock(clock.Now), store.WithRoleClaimWatch(kvwatch.WithAfterFunc(waits.After))})
+	rig.relays.setOwned(true)
+	registry := rig.harness.registry
+	js, kv := createTaskBucket(t, rig.url)
+	revision := putTask(t, kv, claim, 7)
+	session := startTaskStandIn(t, rig.url, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	awaitTaskRead(t, rig, 1)
+
+	// The watcher's consumer is held lost once it reports every record of the role bucket's
+	// stream delivered and the registry's connection has read them, as the role claim view's row
+	// of a recreated bucket holds it (roles_from_claims_test.go).
+	admin := testnats.Connect(t, rig.url)
+	t.Cleanup(admin.Close)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("admin JetStream: %v", err)
+	}
+	roleStream := "KV_" + bus.RoleClaimBucket
+	watcherConsumer := cacheWatcherConsumer(t, adminJS, roleStream)
+	testwait.Until(t, "the role claim watcher's consumer "+watcherConsumer+" to report every record of "+roleStream+" delivered", func() (string, bool) {
+		stream, err := adminJS.Stream(testwait.Context(t), roleStream)
+		if err != nil {
+			t.Fatalf("read stream %s: %v", roleStream, err)
+		}
+		last := stream.CachedInfo().State.LastSeq
+		for _, consumer := range consumerInfos(t, stream) {
+			if consumer.Name == watcherConsumer {
+				return fmt.Sprintf("delivered through stream sequence %d of %d, %d pending", consumer.Delivered.Stream, last, consumer.NumPending),
+					consumer.Delivered.Stream == last && consumer.NumPending == 0
+			}
+		}
+		t.Fatalf("%s no longer carries the role claim watcher's consumer %s", roleStream, watcherConsumer)
+		return "", false
+	})
+	if err := rig.harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the registry's connection: %v", err)
+	}
+	testnats.HoldConsumerLost(t, admin, roleStream, watcherConsumer)
+
+	roles, err := adminJS.KeyValue(testwait.Context(t), bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatalf("open the role bucket as another listener: %v", err)
+	}
+	if _, err := roles.Put(testwait.Context(t), claim, storedClaim(t, sessionID)); err != nil {
+		t.Fatalf("store %s's claim as another listener: %v", claim, err)
+	}
+	wait := testwait.Until(t, "a probe that found the copy behind to arm the missed change", func() (*kvwatchtest.Wait, bool) {
+		wait := waits.Armed()
+		return wait, wait != nil
+	})
+	if held, err := registry.RolesHeldBy(sessionID); err != nil || len(held) != 0 {
+		t.Fatalf("with the claim missed, the copy gives %s the roles %v (%v), want none", sessionID, held, err)
+	}
+	session.none(t, 0)
+	before := registry.RoleClaimRepair()
+
+	// The missed change passes on the registry's clock, which the watcher measures on, a second
+	// past the wait it armed, and the watcher reads the bucket whole.
+	clock.Advance(wait.Delay() + time.Second)
+	wait.Fire()
+	session.next(t, 10*time.Second).require(t, claim, legiontasks.OpPut, taskEpoch(t, js), revision, encodedTask(t, 7))
+	after := registry.RoleClaimRepair()
+	if after.Completed <= before.Completed || after.PutBack != 1 {
+		t.Fatalf("after the missed change's whole read the report is %+v, want a whole read after the %d before it that put the claim back", after, before.Completed)
+	}
+	if held, err := registry.RolesHeldBy(sessionID); err != nil || !slices.Equal(held, []string{claim}) {
+		t.Fatalf("after the missed change's whole read the copy gives %s the roles %v (%v), want [%s]", sessionID, held, err, claim)
+	}
+	session.none(t, 0)
 }
 
 // A task frame names the key's revision and the bucket's epoch, the RFC 3339 creation time of the

@@ -10,12 +10,13 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// streamProbeInterval is how often a watcher reads its bucket's stream to find the bucket deleted,
+// StreamProbeInterval is how often a watcher reads its bucket's stream to find the bucket deleted,
 // or deleted and created again, under it (probe). One STREAM.INFO per watcher every 2 s keeps the
 // latest confirmation of a healthy bucket's stream younger than streamConfirmMaxAge, so the gate on
 // delivered records rarely waits for a read of its own. It is also the gate's spacing: the gate
-// sends no read of its own within it of the last read that ended (confirmation).
-const streamProbeInterval = 2 * time.Second
+// sends no read of its own within it of the last read that ended (confirmation). A watcher's
+// missed-change bound (WithMissedChangeRead) counts its probes at this spacing.
+const StreamProbeInterval = 2 * time.Second
 
 // streamConfirmMaxAge is the oldest confirmation of the bucket's stream under which a record
 // delivered while the copy follows its bucket is applied without waiting for a read of the stream
@@ -187,7 +188,7 @@ func (w *Watcher) confirmStream(generation uint64) streamCheck {
 			w.confirmedAt = sent
 		}
 		if w.following && w.pointHoldsLocked(point) {
-			w.showLocked(state.LastSeq, sentAt)
+			w.showLocked(generation, state.LastSeq, sentAt)
 		}
 		w.mu.Unlock()
 		return streamSame
@@ -227,7 +228,7 @@ func (w *Watcher) unread(generation uint64, sent time.Time) bool {
 	}
 	w.stopFollowing()
 	if w.rereadTimer == nil {
-		w.armReread(generation, rereadDelay, unconfirmedCause)
+		w.armReread(generation, RereadDelay, unconfirmedCause)
 	}
 	return true
 }
@@ -302,10 +303,10 @@ func (w *Watcher) confirmation(generation uint64) (wait <-chan struct{}, send bo
 }
 
 // confirmInterval is the gate's spacing between reads of the stream (confirmation): the probe
-// interval, or streamProbeInterval when WithStreamProbeInterval turned the periodic probe off.
+// interval, or StreamProbeInterval when WithStreamProbeInterval turned the periodic probe off.
 func (w *Watcher) confirmInterval() time.Duration {
 	if w.probeInterval > 0 {
 		return w.probeInterval
 	}
-	return streamProbeInterval
+	return StreamProbeInterval
 }

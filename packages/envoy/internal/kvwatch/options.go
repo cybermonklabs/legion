@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"math"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Option configures a Watcher.
@@ -61,7 +63,7 @@ func (b Backoff) Wait(n int) time.Duration {
 }
 
 // WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of the fixed
-// rereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
+// RereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
 // re-read armed since the last read that completed waits backoff.Wait(n). Each re-read of a watcher
 // is a new watch of the bucket's last message on each key, which the server serves by walking the
 // stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
@@ -88,14 +90,15 @@ type Timer interface{ Stop() bool }
 type AfterFunc func(d time.Duration, f func()) Timer
 
 // WithAfterFunc sets how the watcher arms its waits, time.AfterFunc by default: the unrepairedDelay
-// wait for a repair, the wait before a bucket is read again (rereadDelay after a timed-out scan or
+// wait for a repair, the wait before a bucket is read again (RereadDelay after a timed-out scan or
 // a re-read that failed to start, none after a recreate a stream read found, or the re-read
-// backoff's wait in place of either: WithRereadBackoff), the wait before a
-// scheduled read (WithScheduledRead), the wait before the next stream probe, and a read's scan idle
-// wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
-// backoff, and what remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc
-// arms that one. The production waits are a minute and seconds, so a test hands in its own, keeps
-// each callback and fires it itself rather than sleeping for it.
+// backoff's wait in place of either: WithRereadBackoff), the wait before a scheduled read
+// (WithScheduledRead), the wait before the next stream probe, the missed change's wait
+// (WithMissedChangeRead), a resumed read's deadline, and a read's scan idle wait (the idle
+// timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read backoff, and what
+// remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc arms that one.
+// The production waits are a minute and seconds, so a test hands in its own, keeps each callback
+// and fires it itself rather than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.after = after }
 }
@@ -129,6 +132,14 @@ func WithBeforeApply(before func(Read)) Option {
 // to the watcher's production record path. No deployment sets it.
 func WithCacheWrapper(wrap func(Cache) Cache) Option {
 	return func(w *Watcher) { w.cache = wrap(w.cache) }
+}
+
+// WithHandleWrapper decorates each bucket handle the watcher reads and writes through: the one New
+// is given, and each one a Rewatch opens. It is a test seam, as WithCacheWrapper is: a test holds
+// or refuses a stream read or a watch's create (bus.NewKeyValue) on the real bucket of a watcher a
+// store built, a probe's and a store's own reads through KV among them. No deployment sets it.
+func WithHandleWrapper(wrap func(bus.KeyValue) bus.KeyValue) Option {
+	return func(w *Watcher) { w.wrapHandle = wrap }
 }
 
 // WithNow sets the clock the stale episode (Servable), the age of the latest stream confirmation
@@ -196,6 +207,31 @@ func WithStreamProbeInterval(interval time.Duration) Option {
 // themselves.
 func WithScheduledRead(interval time.Duration) Option {
 	return func(w *Watcher) { w.scheduledInterval = interval }
+}
+
+// WithMissedChangeRead has the watcher read its bucket whole when its copy, while it follows the
+// bucket, has stayed behind the last sequence a stream probe found for bound since that probe's
+// send: records it was to be delivered went missing, an ordered consumer the server lost say, and
+// no stream read shows that, since the stream itself is the one the copy follows. The watcher keeps
+// every answered probe its copy has not applied, in send order, up to bound's worth at the probe's
+// spacing and one more (candidateCap): each record the copy applies takes out the probes whose last
+// sequence it reaches and shows the copy complete at their sends, so a copy that keeps a few
+// seconds behind under steady writes still moves its proof time, and the oldest probe left times
+// the read (missedChangePassed). A newer probe neither moves that wait nor replaces an older probe.
+// A watcher without it keeps one answered probe and reads nothing for a lag, however long. The
+// role claim watcher sets it (internal/store, roleMissedChangeBound).
+func WithMissedChangeRead(bound time.Duration) Option {
+	return func(w *Watcher) { w.missedChange = bound }
+}
+
+// WithCompleted has the watcher call completed with each read that completed, whole or resumed,
+// once the copy follows its bucket again and the watcher's locks are let go (completeRead): a
+// caller that takes the watcher's point there (ReadPoint) finds the copy following, which a cache's
+// own CompleteRead, called before the watcher records that, never does. completed runs on the
+// read's consume goroutine and must not block. The registry's role claim watcher hands each resumed
+// read's completion to its copy's check (internal/store).
+func WithCompleted(completed func(Read)) Option {
+	return func(w *Watcher) { w.completed = completed }
 }
 
 // WithStaleBound sets the longest stale episode served, in place of the 2-minute default: for tests,

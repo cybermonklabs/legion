@@ -293,7 +293,7 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 // A role claim view whose first scan kvwatch's own idle wait ended (kvwatch.WithScanIdleTimeout)
 // holds only the claims that scan delivered, so it is no answer: RolesHeldBy refuses it as not
 // ready rather than report the holder of a claim the scan did not deliver without its roles. The
-// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch's rereadDelay
+// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch.RereadDelay
 // after it), and the view answers once that read completes.
 func TestARoleViewWhoseFirstScanTimedOutAnswersOnlyOnceItsRescanCompletes(t *testing.T) {
 	conn, cleanup := connectNATS(t)
