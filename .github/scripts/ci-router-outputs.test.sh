@@ -560,9 +560,11 @@ check "names envoy_smoke and the read" \
 
 ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job or gate a step, as `name=value`, one per line:
-# every output but bazel_units and selector_failed, the select step's own machinery, ref_is_main,
-# and pull_request and base, which say how the run selects and against what.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base)=' || true; }
+# every output but bazel_units and selector_failed, the select step's own machinery,
+# selection_uploaded, the snapshot's artifact ID that starts the selection-report relay alone,
+# outside ci-ok's accounting, ref_is_main, and pull_request and
+# base, which say how the run selects and against what.
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|selection_uploaded|ref_is_main|pull_request|base)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
@@ -688,7 +690,10 @@ check "a query step without the scope terms runs on a scheduled run the plan sai
 # The selection capture reads what the query and the answer left in RUNNER_TEMP
 # (bazel/bazel-select.sh report-selection), which ci_router_outputs.py models as it models them, so
 # its own `if:` decides here: it runs only after a query that ran and an answer that did not fail
-# open, and the report runs only once the capture wrote one.
+# open, and it is handed the changes job's own check run, which it writes into the snapshot as its
+# producer. The upload runs only once the capture wrote a snapshot. Its artifact ID is the output
+# selection_uploaded, which alone starts selection-report and selects the exact upload to download
+# (.github/ci-notes/ci.md#the-selection-report-relay), on no re-run attempt of a merge group.
 selection_step="Capture the complete target-selection observation"
 check "$selection_step: runs on a merge group the plan queries" \
   "$(is "$(step_runs "$ci" "$selection_step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
@@ -698,12 +703,28 @@ check "$selection_step: skipped where the plan does not query" \
   "$(is "$(step_runs "$ci" "$selection_step" --event merge_group)" skipped)"
 check "$selection_step: skipped where the selector failed open" \
   "$(is "$(step_runs "$ci" "$selection_step" --event merge_group --step-outputs plan="$work/plan-query.out" --verdict selector_failed=true)" skipped)"
+check "$selection_step: handed the changes job's own check run as CHECK_RUN_ID" \
+  "$(is "$("$script_dir/ci_router_outputs.py" "$ci" --step-env "$selection_step" --event merge_group --check-run-id 146500009991 --step-outputs plan="$work/plan-query.out")" '{"CHECK_RUN_ID": "146500009991"}')"
 printf 'selection_report=%s\n' /home/runner/work/_temp/bazel-select/selection.json > "$work/selection.out"
-report_step="Report this run's explicit target selection"
-check "$report_step: runs once the capture wrote its report" \
-  "$(is "$(step_runs "$ci" "$report_step" --event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out")" runs)"
-check "$report_step: skipped where the capture wrote none" \
-  "$(is "$(step_runs "$ci" "$report_step" --event merge_group --step-outputs plan="$work/plan-query.out")" skipped)"
+upload_step="Keep the selection comparison and tested graph"
+check "$upload_step: runs once the capture wrote its report" \
+  "$(is "$(step_runs "$ci" "$upload_step" --event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out")" runs)"
+check "$upload_step: skipped where the capture wrote none" \
+  "$(is "$(step_runs "$ci" "$upload_step" --event merge_group --step-outputs plan="$work/plan-query.out")" skipped)"
+printf 'artifact-id=%s\n' 16328465172 > "$work/snapshot.out"
+uploaded=(--event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out" --step-outputs snapshot="$work/snapshot.out")
+check "selection_uploaded is the upload's exact artifact ID, and empty where the capture wrote none" \
+  "$(is "$(value "$(outputs "${uploaded[@]}")" selection_uploaded)/$(value "$(outputs --event merge_group --step-outputs plan="$work/plan-query.out")" selection_uploaded)" 16328465172/)"
+check "selection-report starts once the snapshot was uploaded" \
+  "$(is "$(value "$(outputs "${uploaded[@]}" --ci-jobs)" selection-report)" true)"
+check "  and on no run whose capture wrote none" \
+  "$(is "$(value "$(outputs --event merge_group --step-outputs plan="$work/plan-query.out" --ci-jobs)" selection-report)" false)"
+check "  nor when the upload returns no artifact ID" \
+  "$(is "$(value "$(outputs --event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out" --ci-jobs)" selection-report)" false)"
+check "  nor when changes fails, even with an artifact ID" \
+  "$(is "$(value "$(outputs "${uploaded[@]}" --changes-result failure --ci-jobs)" selection-report)" false)"
+check "  nor on a re-run attempt of a merge group" \
+  "$(is "$(value "$(outputs "${uploaded[@]}" --run-attempt 2 --ci-jobs)" selection-report)" false)"
 
 echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \
@@ -1009,9 +1030,7 @@ base_step=$(cat <<YAML
         env:
           MIGRATION_BASE: \${{ inputs.migration-base }}
           BAZEL_COMPARISON_FILE: \${{ runner.temp }}/bazel-select/comparison.json
-        run: |
-          sha=\$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
+        run: .github/scripts/changes-base.sh
 YAML
 )
 plan_run='        run: bazel/bazel-select.sh plan'

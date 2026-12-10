@@ -228,6 +228,7 @@ const CASES: readonly WriteRowCase[] = [
         universe: [],
         reached: [],
         not_selected: [],
+        producer: { job: "changes", check_run_id: 97, run_id: 73, run_attempt: 1 },
       }),
   },
   {

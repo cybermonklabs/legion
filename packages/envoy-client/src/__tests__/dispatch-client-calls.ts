@@ -63,6 +63,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
         universe: [],
         reached: [],
         not_selected: [],
+        producer: { job: "changes", check_run_id: 97, run_id: 73, run_attempt: 1 },
       }),
     ]),
   specCheckResults: (client) => client.specCheckResults("DSP", "1".repeat(40)),

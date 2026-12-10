@@ -81,21 +81,18 @@ env:
       "changelog-fragments",
       "ci-ok",
       "pr-title",
-      "private-names"
+      "private-names",
+      "selection-report"
     ]
 
 jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
   changes:
-    permissions: &go_test_permissions
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *router_permissions
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 41 # 41 min of step limits: 10 + 5 + 5 × 3 + 2 + 9 × 1.
+    timeout-minutes: 36 # 36 min of step limits: 10 + 5 × 3 + 2 + 9 × 1.
     outputs:
       # why: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
@@ -174,6 +171,7 @@ jobs:
       # why: .github/ci-notes/ci.md#selector-outputs
       bazel_units: ${{ steps.select.outputs.bazel_units }}
       selector_failed: ${{ steps.select.outputs.selector_failed }}
+      selection_uploaded: ${{ steps.snapshot.outputs.artifact-id }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
@@ -218,7 +216,8 @@ jobs:
         with:
           path: .git
           key: changes-git-${{ runner.os }}-${{ runner.arch }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &tree_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
           persist-credentials: false
@@ -230,9 +229,7 @@ jobs:
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
           BAZEL_COMPARISON_FILE: ${{ runner.temp }}/bazel-select/comparison.json
-        run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/changes-base.sh
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       - name: Keep the event fields this job reads, and whether this run selects as a pull request
         id: event
@@ -284,16 +281,11 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.query == 'true' && steps.affected.outcome == 'success' && steps.select.outputs.selector_failed != 'true' }}
         continue-on-error: true
         timeout-minutes: 3
+        env:
+          CHECK_RUN_ID: ${{ job.check_run_id }}
         run: bazel/bazel-select.sh report-selection
-      - name: Report this run's explicit target selection
-        if: ${{ !cancelled() && steps.selection.outputs.selection_report != '' }}
-        continue-on-error: true
-        timeout-minutes: 5
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.DISPATCH_RESULTS }}
-          bazel-selection: ${{ steps.selection.outputs.selection_report }}
       - name: Keep the selection comparison and tested graph
+        id: snapshot
         if: ${{ !cancelled() && steps.selection.outputs.selection_report != '' }}
         continue-on-error: true
         timeout-minutes: 1
@@ -338,6 +330,31 @@ jobs:
           ANSWER_FILE: ${{ runner.temp }}/bazel-select/answer.json
         run: .github/scripts/lane-verdicts.py
 
+  # why: .github/ci-notes/ci.md#the-selection-report-relay
+  selection-report:
+    needs: changes
+    if: needs.changes.result == 'success' && needs.changes.outputs.selection_uploaded != '' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      checks: read
+      id-token: write
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 9 # 9 min of step limits: 3 + 1 + 5.
+    steps:
+      - *tree_checkout
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 1
+        with:
+          artifact-ids: ${{ needs.changes.outputs.selection_uploaded }}
+          path: ${{ runner.temp }}/bazel-select
+      - name: Report this run's explicit target selection
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-selection: ${{ runner.temp }}/bazel-select/selection.json
+
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
   lint:
     needs: changes
@@ -366,7 +383,8 @@ jobs:
       checks: write
     steps:
       # why: .github/ci-notes/ci.md#priority-checkout
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &github_cone_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -423,7 +441,11 @@ jobs:
   typecheck:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
-    permissions: *go_test_permissions
+    permissions: &go_test_permissions
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
     uses: ./.github/workflows/ci-job-typecheck.yaml
     secrets: *dispatch_results_secret
     with:
@@ -1018,17 +1040,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
+      - *github_cone_checkout
       - name: Warn about added changelog fragments
         # why: .github/ci-notes/ci.md#changelog-base
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
-          .github/scripts/check-changelog-fragments.py "$base" HEAD
+        run: .github/scripts/changelog-fragments.sh
 
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
@@ -1041,10 +1058,7 @@ jobs:
       actions: write
     steps:
       # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
+      - *github_cone_checkout
       - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
@@ -1120,10 +1134,7 @@ jobs:
       checks: write
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
+      - *github_cone_checkout
 
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request

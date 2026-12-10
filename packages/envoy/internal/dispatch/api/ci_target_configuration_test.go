@@ -69,7 +69,7 @@ func targetConfigurationRows(t *testing.T) {
 				if row.selected {
 					body["reached"], body["not_selected"] = []string{"//example:checks_test"}, []string{}
 				}
-				token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+				token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 				response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
 				if response.Code != http.StatusCreated {
 					t.Fatalf("write configuration selection: %d %s", response.Code, response.Body.String())

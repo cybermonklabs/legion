@@ -390,34 +390,44 @@ func (s *server) requireDefaultRepository(ctx context.Context, project, reposito
 // YAML-check route maps a GitHub Actions token's check run with it, and the target and selection
 // report routes every check run (ciReportIdentity).
 func (s *server) verifiedJob(ctx context.Context, verified *verifiedRun) (job, named string, err error) {
-	reader, run, checkRun := verified.reader, &verified.run, &verified.checkRun
+	return s.jobOfCheckRunNamed(ctx, verified, verified.run.CheckRun, verified.checkRun.Name, "of this token's job")
+}
+
+// jobOfCheckRunNamed is verifiedJob's mapping of any check run of verified's run: the check run
+// id, named name, maps to the one job of the file verified's job ran, read at its
+// job_workflow_sha, that makes that name, after the name of the entry file's job that calls
+// ci.yaml on pull_request_review, with verifiedJob's refusals; whose says which check run it is in
+// a refusal's words. The selection route maps the check run a snapshot names as its producer with
+// it (verifyCISelectionProducer).
+func (s *server) jobOfCheckRunNamed(ctx context.Context, verified *verifiedRun, id int64, name, whose string) (job, named string, err error) {
+	reader, run := verified.reader, &verified.run
 	jobs, err := s.specReads.JobsAt(ctx, reader, run.JobWorkflowSHA, run.Workflow)
 	if err != nil {
 		return "", "", githubReadRefusal(err,
 			fmt.Sprintf("%s of %s at %s, the workflow file the job ran", run.Workflow, run.Repository, run.JobWorkflowSHA),
-			fmt.Sprintf("which says which job makes the check run %d, %q", run.CheckRun, checkRun.Name),
+			fmt.Sprintf("which says which job makes the check run %d, %q", id, name),
 			apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 	}
 	// named is the check run's name as a run of ci.yaml names it: on pull_request_review, the name
 	// after the name of the entry file's job that calls ci.yaml.
-	named = checkRun.Name
+	named = name
 	if run.EventName == "pull_request_review" {
 		calling, readErr := s.specReads.CallerAt(ctx, reader, verified.entrySHA, verified.entry)
 		if readErr != nil {
 			return "", "", githubReadRefusal(readErr,
 				fmt.Sprintf("%s of %s at %s, the workflow file the run entered through", verified.entry, run.Repository, verified.entrySHA),
-				fmt.Sprintf("whose job that calls ci.yaml names the start of the check run %d, %q", run.CheckRun, checkRun.Name),
+				fmt.Sprintf("whose job that calls ci.yaml names the start of the check run %d, %q", id, name),
 				apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 		}
-		named, err = checkrunjob.CalledName(checkRun.Name, calling)
+		named, err = checkrunjob.CalledName(name, calling)
 	}
 	if err == nil {
 		job, err = checkrunjob.JobOf(named, jobs)
 	}
 	if err != nil {
 		return "", "", errorf(checkRunJobErrorCode(err),
-			"the check run %d of this token's job is named %q, which names no job of %s at %s: %v",
-			run.CheckRun, checkRun.Name, run.Workflow, run.JobWorkflowSHA, err)
+			"the check run %d %s is named %q, which names no job of %s at %s: %v",
+			id, whose, name, run.Workflow, run.JobWorkflowSHA, err)
 	}
 	return job, named, nil
 }

@@ -72,7 +72,7 @@ Each item below names an input and its default, then what it means.
   The route probe always runs.
   The driver prints the filter and says that a filtered run is not the full positive proof.
   Leave it unset for acceptance; a filtered run cannot establish that the original cases still pass.
-  `^(p1-|target-row-|configuration-)` runs the process target/configuration portion alone.
+  `^(p1-|target-row-|configuration-|relay-row-)` runs the process target/configuration/relay portion alone.
   Filtering for `target-row-9-missing-named-case` or `target-row-11-legacy-job-only` also runs `p1-genuine-target-report`, whose job/evidence those rows use.
   `configuration-row-12-reader-before-create-refusals` seeds its own reader fixture and can run alone.
   A filter that matches no requested case fails setup; the always-run route probe alone does not make that filter pass.
@@ -307,6 +307,9 @@ The `changes` invocation replays run `48383605490`'s captured reached files and 
 Its oracle reads base/tree from original event metadata and independently evaluates unit patterns over the full captured graph.
 It also checks that the unit-pattern union equals the captured CI-test graph, before comparing stored snapshot identity, tags, reached sets and complements.
 The run retained no `plan.json`, `answer.json` or `selection.json`; those replay files are not claimed as original artifacts.
+The replay also runs the current observation code with the `changes` job's own check run, run and attempt.
+It checks the producer in each snapshot, then sends the file unchanged as the `selection-report` relay.
+The replay's workflow fixture appends that relay job to the captured ci.yaml, which predates it; the captured graph and reached-target records remain unchanged.
 An inventoried `docs-site.yaml` / `pull_request` invocation is unadmitted: its actual action stops before token acquisition or reporting, names the event and workflow, and creates neither a report nor a target result.
 
 The remaining rows use deliberate semantic inputs, not genuine-run captures.
@@ -316,6 +319,16 @@ External local and remote reuse are each refused.
 The configuration producer comparison uses the existing declared-flags reader for plain, race and natslive race, and checks the exact stored target and selection sets.
 All twelve configuration rows run: exact race pass, plain-only head, cross-configuration failure dominance, superset refusal, race base pass, plain first base, plain first link, two race links, plain terminal base, plain second link, no selector and reader-before-create refusals.
 Their logs name every row as `ok` or `FAIL`.
+
+Four `relay-row-` cases hold the second part of `v-ci-relay` through the same real reporter, action transport and HTTP Dispatch.
+The GitHub fixture answers `/actions/jobs/{id}` from its registered check-run records, not from the request's words.
+Row 1 stores the snapshot of `changes` in the relay's own run and attempt, and the target it names not selected derives a pass from the base.
+Row 2 refuses reports from `changes` and `lint`, two jobs of ci.yaml other than the relay.
+Row 3 refuses a producer from another run and another attempt of the same run.
+Row 4 refuses a snapshot naming `lint`, and one whose words say `changes` while GitHub's record of its named check run is `lint`.
+Each refusal checks its code and cause in the action's report log, stores no selection rows, and leaves the target without a result.
+Admitting every ci.yaml job, skipping the run/attempt comparison or trusting the snapshot's job words makes the corresponding row fail.
+The first part of `v-ci-relay` still needs a hosted run: the job body references no secret, `changes` keeps `bazel_units` without a `Skip output` line, a routed job runs, and the relay downloads and sends that attempt's snapshot.
 
 Only this proof's database temporarily sets `creatable_since=16` on the three attribute rows `check/ci_target`, `check/ci_test` and `check/ci_config`.
 The driver waits until `GET /api/v1/schema/blocks` serves the override.

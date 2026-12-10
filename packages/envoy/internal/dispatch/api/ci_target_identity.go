@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -77,11 +80,29 @@ func (verified *verifiedRun) header(job string) citarget.Header {
 	return citarget.Header{Repository: strings.ToLower(run.Repository), Commit: checkRun.HeadSHA, TestedTree: run.SHA, Job: job, JobName: checkRun.Name, JobURL: checkRun.HTMLURL, RunID: run.ID, RunAttempt: run.Attempt, CheckRunID: run.CheckRun, EventName: run.EventName, Ref: run.Ref, JobWorkflow: run.Workflow}
 }
 
-// verifyCISelectionBase checks the comparison the existing selector recorded.
+// The two jobs of ci.yaml a selection snapshot passes through
+// (.github/ci-notes/ci.md#the-selection-report-relay): changes writes the snapshot and uploads
+// it, and references no secret, since GitHub skips every output of a job that holds a value a
+// referenced secret masks; selection-report downloads that snapshot in the same run and attempt
+// and sends it unchanged. Each is the job itself, or `<caller> / <job>` (ciJobIs).
+const (
+	selectionRelayJob    = "selection-report"
+	selectionProducerJob = "changes"
+)
+
+// ciJobIs reports whether job, the job verifiedJob maps a check run of ci.yaml to, is ci.yaml's
+// job want, itself or under the `<caller> / <want>` form.
+func ciJobIs(job, want string) bool {
+	return job == want || strings.HasSuffix(job, " / "+want)
+}
+
+// verifyCISelectionBase checks that the report's verified job is ci.yaml's selection-report job,
+// and the comparison the existing selector recorded.
 // It makes no claim about the default branch's tip at an unrecorded instant.
 func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Header, base, comparisonHead string) error {
-	if header.JobWorkflow != actionsResultWorkflow || header.Job != "changes" && !strings.HasSuffix(header.Job, " / changes") {
-		return errorf(apicode.CheckNotThisJobs, "only the verified changes job of ci.yaml reports the selection snapshot")
+	if header.JobWorkflow != actionsResultWorkflow || !ciJobIs(header.Job, selectionRelayJob) {
+		return errorf(apicode.CheckNotThisJobs, "this token's job is %q of %s, and only ci.yaml's verified %s job sends a selection snapshot: the one ci.yaml's %s job uploaded in the same run and attempt; nothing was stored",
+			header.Job, header.JobWorkflow, selectionRelayJob, selectionProducerJob)
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, header.Repository)
 	branch, err := s.specReads.DefaultBranch(ctx, reader)
@@ -127,6 +148,48 @@ func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Head
 		}
 	default:
 		return errorf(apicode.RunEventRefused, "this run event makes no selective nonselection claim")
+	}
+	return nil
+}
+
+// verifyCISelectionProducer holds a selection snapshot to the job that wrote it, as GitHub
+// records that job and never as the snapshot says: the job of the check run producer names
+// (specresults.Reads.ActionsJob, which refuses a job whose check_run_url names another check
+// run) is of verified's own run and attempt, ran at the verified check run's head, and maps by
+// verifiedJob's mapping (jobOfCheckRunNamed) to ci.yaml's changes job, itself or as `<caller> /
+// changes`. It reads that one record of GitHub, with no fallback, and the snapshot's own words
+// of its job, run and attempt are never read. Each refusal names its cause and stores nothing:
+// 403 CHECK_RUN_NOT_SHOWN or 503 CHECK_RUN_UNREADABLE for the read, 403 CHECK_RUN_NOT_THE_RUNS
+// for a job of another check run, run, attempt or head, and 409 CHECK_NOT_THIS_JOBS, or the
+// mapping's own refusal, for a check run of another job.
+func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifiedRun, producer citarget.SelectionProducer) error {
+	run, id := &verified.run, producer.CheckRunID
+	named := fmt.Sprintf("the snapshot names check run %d of %s as its producer", id, run.Repository)
+	job, err := s.specReads.ActionsJob(ctx, verified.reader, id)
+	var other *githubapp.CheckRunNotTheJobsError
+	switch {
+	case errors.As(err, &other):
+		return errorf(apicode.CheckRunNotTheRuns, "%s, and %v; nothing was stored", named, other)
+	case err != nil:
+		return githubReadRefusal(err, fmt.Sprintf("the job of check run %d of %s, the selection snapshot's producer", id, run.Repository),
+			"which says the job, the run and the attempt that wrote the snapshot", apicode.CheckRunNotShown, apicode.CheckRunUnreadable)
+	case job.RunID != run.ID:
+		return errorf(apicode.CheckRunNotTheRuns, "%s, a job of run %d as GitHub records it, and this report is of run %d: a selection is stored only from the %s job of its own run; nothing was stored",
+			named, job.RunID, run.ID, selectionProducerJob)
+	case job.RunAttempt != run.Attempt:
+		return errorf(apicode.CheckRunNotTheRuns, "%s, a job of attempt %d of run %d as GitHub records it, and this report is of attempt %d: a selection is stored only from the %s job of its own attempt; nothing was stored",
+			named, job.RunAttempt, run.ID, run.Attempt, selectionProducerJob)
+	case job.HeadSHA != verified.checkRun.HeadSHA:
+		return errorf(apicode.CheckRunNotTheRuns, "%s, a job at %s as GitHub records it, and this report's check run is at %s; nothing was stored",
+			named, job.HeadSHA, verified.checkRun.HeadSHA)
+	}
+	mapped, _, err := s.jobOfCheckRunNamed(ctx, verified, id, job.Name, "the snapshot names as its producer")
+	if err != nil {
+		return err
+	}
+	if !ciJobIs(mapped, selectionProducerJob) {
+		return errorf(apicode.CheckNotThisJobs, "%s, which GitHub records as %q, a run of the job %q of %s at %s: only ci.yaml's %s job writes the snapshot its %s job sends; nothing was stored",
+			named, job.Name, mapped, run.Workflow, run.JobWorkflowSHA, selectionProducerJob, selectionRelayJob)
 	}
 	return nil
 }

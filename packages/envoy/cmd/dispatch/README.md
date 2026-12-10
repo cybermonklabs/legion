@@ -6649,7 +6649,15 @@ So its release follows `legion-envoy-v35.152.0`, and `TestATypeMigrationAfterThe
 `POST /api/v1/projects/{key}/ci-targets` and `POST /api/v1/projects/{key}/ci-selections` are dedicated results-only routes beside the YAML-check route.
 They take a GitHub Actions run's verified identity and check-run head, map its real job through its committed workflow, and preserve the tested tree.
 Target batches contain the unit, Bazel configuration and invocation, every raw `(label, configuration, run, shard, attempt)` record, its Bazel status, execution kind, tags and exact cases, and completed Bazel summaries.
-Selection batches name the tested tree, compared base, target universe with graph tags, reached targets, and their complete explicit complement.
+Selection batches name the tested tree, compared base, target universe with graph tags, reached targets, their complete explicit complement, and the producing check run in `producer.check_run_id`.
+Only ci.yaml's verified `selection-report` relay may send them, including `<caller> / selection-report` from large-pr-lanes.yaml; `changes` itself may not send one.
+The relay sends unchanged the snapshot `changes` uploaded, so that job references no secret that could mask the router's JSON outputs.
+Dispatch reads GitHub's `GET /repos/{owner}/{repo}/actions/jobs/{id}` using the producer's check-run id.
+Addressing a job by its check-run id relies on an equality GitHub does not document: the answer's `check_run_url` must name exactly the requested check run, or Dispatch refuses with no fallback.
+That job record must name the relay's verified run and attempt at its check-run head, and map through the same job mapper to ci.yaml's `changes` job or `<caller> / changes`.
+The snapshot's own words for its producer's job, run and attempt are never authority.
+Another sender, a missing job, a mismatched check-run URL, and another run, attempt, head or mapped job are each refused with a reason naming the cause and store nothing.
+The event and default-branch guards are unchanged.
 Overlapping, incomplete and oversized batches are refused without partial writes.
 
 A report, a selection report and an overflow mark keep the repository GitHub named their verified run by, compared without case, and nothing renames it: GitHub names a renamed repository's runs by its new name, so a run under a former name is a run of another repository (`specresults.IsProjectsDefaultRepository`).

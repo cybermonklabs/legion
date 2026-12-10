@@ -18,6 +18,9 @@
       },
       "type": "array"
     },
+    "producer": {
+      "$ref": "#/components/schemas/SelectionProducer"
+    },
     "reached": {
       "items": {
         "type": "string"
@@ -41,7 +44,8 @@
     "configuration",
     "universe",
     "reached",
-    "not_selected"
+    "not_selected",
+    "producer"
   ],
   "type": "object"
 }

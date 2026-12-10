@@ -651,6 +651,8 @@ check "runs changes and lint on every change" \
 check "puts every job but the exempt ones in one class, and none in two" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+check "keeps the observation-only selection-report relay out of every merge class" \
+  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[], (.unclassified | keys[])] | index("selection-report")' <<<"$classes")" null)"
 
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same

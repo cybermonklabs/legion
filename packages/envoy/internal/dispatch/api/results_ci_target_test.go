@@ -120,8 +120,8 @@ func TestBazelTargetResultsAtHead(t *testing.T) {
 				if row.selected {
 					reached, notSelected = notSelected, reached
 				}
-				body := map[string]any{"commit": actionsPullHead, "tested_tree": actionsMergeCommit, "base": actionsScheduleCommit, "configuration": "ci", "universe": []any{map[string]any{"label": "//example:checks_test", "tags": tags}}, "reached": reached, "not_selected": notSelected}
-				token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+				body := map[string]any{"commit": actionsPullHead, "tested_tree": actionsMergeCommit, "base": actionsScheduleCommit, "configuration": "ci", "universe": []any{map[string]any{"label": "//example:checks_test", "tags": tags}}, "reached": reached, "not_selected": notSelected, "producer": relayProducer(targetChangesCheckRun)}
+				token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 				written := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
 				if written.Code != http.StatusCreated {
 					t.Fatalf("write selection report: %d %s", written.Code, written.Body.String())
@@ -224,8 +224,9 @@ func postTargetObservation(t *testing.T, rig *actionsResultsRig, body map[string
 	return decodeBody[ciReportStored](t, response).ID
 }
 
-// targetLink is one selection report of the changes job's check run checkRun at head, which
-// names base and either selects the target or names it not selected.
+// targetLink is one selection report the selection-report job's check run checkRun sends at
+// head, which names base and either selects the target or names it not selected, of the snapshot
+// the changes job's check run linkProducer(link) wrote in the same run and attempt.
 type targetLink struct {
 	head, base, configuration string
 	tags                      []string
@@ -233,8 +234,15 @@ type targetLink struct {
 	selected                  bool
 }
 
-// selectionToken is the token of link's check run, with GitHub holding its job and the tested
-// merge whose first parent is link's base.
+// linkProducer is the check run of the changes job that wrote link's snapshot: an id of its own
+// beside each link's relay check run.
+func linkProducer(link targetLink) int64 {
+	return link.checkRun + 1_000_000_000
+}
+
+// selectionToken is the token of link's check run, with GitHub holding its job, the job of the
+// changes check run whose snapshot it sends, and the tested merge whose first parent is link's
+// base.
 func selectionToken(t *testing.T, rig *actionsResultsRig, link targetLink) string {
 	t.Helper()
 	return repositorySelectionToken(t, rig, actionsRepository, link)
@@ -244,8 +252,9 @@ func selectionToken(t *testing.T, rig *actionsResultsRig, link targetLink) strin
 func repositorySelectionToken(t *testing.T, rig *actionsResultsRig, repository string, link targetLink) string {
 	t.Helper()
 	tree := fmt.Sprintf("%040x", link.checkRun)
-	rig.github.workflows[tree] = map[string]string{actionsCIWorkflowPath: "jobs:\n  changes:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bazel/bazel-select.sh answer\n"}
-	rig.github.checkRuns[link.checkRun] = specCheckRunAnswer{name: "changes", headSHA: link.head}
+	rig.github.workflows[tree] = map[string]string{actionsCIWorkflowPath: "jobs:" + selectionRelayJobs}
+	rig.github.checkRuns[link.checkRun] = specCheckRunAnswer{name: "selection-report", headSHA: link.head}
+	rig.github.jobs[linkProducer(link)] = specJobAnswer{runID: targetProbeRun, attempt: 1, checkRun: linkProducer(link), name: "changes", headSHA: link.head}
 	rig.github.parents[tree] = []string{link.base, link.head}
 	rig.github.compares["main..."+link.base] = "behind"
 	return rig.actionsToken(t, actionsProbeOwnClaims, namedRepository(repository), workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
@@ -258,6 +267,7 @@ func selectionLinkBody(link targetLink) map[string]any {
 	body := selectionBody(link.head, fmt.Sprintf("%040x", link.checkRun), link.base, "")
 	body["configuration"] = link.configuration
 	body["universe"].([]any)[0].(map[string]any)["tags"] = link.tags
+	body["producer"] = relayProducer(linkProducer(link))
 	if link.selected {
 		body["reached"], body["not_selected"] = []string{"//example:checks_test"}, []string{}
 	}

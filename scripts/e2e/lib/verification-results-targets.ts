@@ -2,8 +2,8 @@
 // run's setup and cleanup: the proof-owned work directory, the TGT project, the served selector
 // schema's override and its restoration, and the removal of the executable stand-ins. Its parts:
 // verification-results-target-rig.ts (the run's fixture, over -action.ts and -common.ts),
-// -genuine.ts (the two genuine captures), -rows.ts (the target rows) and -configurations.ts (the
-// configuration rows), run in that order.
+// -genuine.ts (the two genuine captures), -rows.ts (the target rows), -configurations.ts (the
+// configuration rows) and -relay.ts (the selection relay's rows), run in that order.
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { capturedIdentity } from "../ci-target-results-compare";
@@ -11,6 +11,7 @@ import { proofRepository } from "./verification-results-actions";
 import { type Proof, selectors } from "./verification-results-target-common";
 import { runConfigurationRows } from "./verification-results-target-configurations";
 import { runGenuineCases } from "./verification-results-target-genuine";
+import { runRelayRows } from "./verification-results-target-relay";
 import { createTargetRig } from "./verification-results-target-rig";
 import { runTargetRows } from "./verification-results-target-rows";
 
@@ -36,6 +37,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
     await runGenuineCases(rig, captured);
     await runTargetRows(rig, captured.head);
     await runConfigurationRows(rig);
+    await runRelayRows(rig);
   } finally {
     await selectors(proof, 17);
     // Remove executable stand-ins; the shell keeps the remaining evidence only on failure.

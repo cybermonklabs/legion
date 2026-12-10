@@ -6,7 +6,13 @@
     "configuration": "",
     "universe": [{ "label": "//example:checks_test", "tags": [] }],
     "reached": ["//example:checks_test"],
-    "not_selected": []
+    "not_selected": [],
+    "producer": {
+      "job": "changes",
+      "check_run_id": 146500009991,
+      "run_id": 47761148249,
+      "run_attempt": 1
+    }
   },
   {
     "commit": "",
@@ -15,7 +21,13 @@
     "configuration": "race",
     "universe": [{ "label": "//example:checks_test", "tags": [] }],
     "reached": [],
-    "not_selected": ["//example:checks_test"]
+    "not_selected": ["//example:checks_test"],
+    "producer": {
+      "job": "changes",
+      "check_run_id": 146500009991,
+      "run_id": 47761148249,
+      "run_attempt": 1
+    }
   },
   {
     "commit": "",
@@ -24,6 +36,12 @@
     "configuration": "natslive race",
     "universe": [{ "label": "//example:checks_test", "tags": ["external"] }],
     "reached": [],
-    "not_selected": ["//example:checks_test"]
+    "not_selected": ["//example:checks_test"],
+    "producer": {
+      "job": "changes",
+      "check_run_id": 146500009991,
+      "run_id": 47761148249,
+      "run_attempt": 1
+    }
   }
 ]

@@ -85,6 +85,10 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   selector failure (a failed plan step, a failed setup or query step in the query mode, an
   unreadable unit, or ci-ok's classes that cannot be read), `answer` fails open on selection
   (every job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
+- `report-selection`: captures the complete tested-graph universe, reached targets and explicit
+  complement for each declared configuration set, with the compared base and the `changes` job's
+  own check run, run and attempt. It uploads the directory as `bazel-selection` and sends no
+  report: [the selection report relay](#the-selection-report-relay) sends that snapshot.
 
 A sub-job whose unit may be absent while its caller runs tests the unit's presence in
 `bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
@@ -940,7 +944,7 @@ reports to the configured URL.
 The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
 inherit`.
-`go_test_permissions` on `changes` holds the four reporting scopes, and
+`go_test_permissions` on `typecheck` holds the four reporting scopes, and
 `dispatch_results_secret` on `ci-images` holds the secret mapping; callers reuse their aliases.
 
 A pull request review's run of large-pr-lanes.yaml, which runs a large pull request's slow jobs
@@ -984,9 +988,47 @@ The report runs `.github/actions/dispatch-results` with `bazel-results`, the one
 
 The report step's `timeout-minutes` bounds the whole step: the Go install, the reporter's build, Bun's install, the tailnet join and the writes, which a deadline inside the reporter cannot stop.
 The step sets `STEP_TIMEOUT_MINUTES` to the same number, which `.github/scripts/check-workflow-files.sh` holds equal, and the action ends `ci-report` 15 seconds before that bound, counted from its first step (`--deadline`), so a slow send ends with the reporter's line naming its deadline rather than the runner's cut.
-Its 5 minutes are a preparation bound, not a measurement: the limit of the changes job's selection report, which runs the same action path, until hosted runs of the reporting path measure it.
+Its 5 minutes are a preparation bound, not a measurement: the limit of the selection-report job's report step, which runs the same action path, until hosted runs of the reporting path measure it.
 Those runs can happen only once this repository's reporting reaches `main`; the final bound is the measured maximum plus 15 per cent, rounded up to a whole minute, at least two minutes (the rule of .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows).
 No job's `timeout-minutes` rises for it, and each job's head comment and step-budget sum leave the report out until those figures replace the preparation bound; where a measured bound would carry a job's sum past its ceiling, a step of that job is made faster by at least the difference.
+
+## The selection report relay
+
+The `changes` job references no secret and has no OIDC permission.
+It captures `selection.json` after a successful selective query, before lane gates hold back any job, and uploads `$RUNNER_TEMP/bazel-select` as `bazel-selection`.
+Each snapshot names its producer: `job`, `check_run_id`, `run_id` and `run_attempt`.
+The capture step passes the job's own `${{ job.check_run_id }}` as `CHECK_RUN_ID`; the runner supplies the other three values.
+`selection_uploaded` is the uploaded artifact's ID, or empty when there was no upload.
+No snapshot is a claim of nonselection on a whole-run or failed query.
+
+The `selection-report` job needs `changes`, and runs only after that job succeeds and uploads a snapshot.
+It skips a re-run attempt of a merge group, as every non-required ci.yaml job does.
+It downloads only the artifact ID handed on by that `changes` execution, never an artifact chosen by name or from a previous attempt.
+It passes the downloaded `selection.json` unchanged to `.github/actions/dispatch-results`, with `secrets.DISPATCH_RESULTS` as `config`, and makes no selection of its own.
+The report step is best effort (`continue-on-error: true`) and has the same five-minute limit the old step in `changes` had.
+The job's nine-minute limit covers checkout (three), download (one) and reporting (five).
+It is outside ci-ok's accounting, because a report decides no merge.
+For selection reports, only this job gets `id-token: write`; `checks: read` reads its check run and `contents: read` checks out the repository.
+The checkout fetches one commit and persists no credentials.
+The action builds `ci-report` through `go.work` and installs Bun's workspace, so it needs the whole working tree, not only `.github`.
+The checkout step aliases the byte-identical step first declared in `changes` as `tree_checkout`.
+The byte-identical `.github` cone checkouts share `github_cone_checkout`, first declared in `priority-conflicts`.
+These aliases and the two post-checkout bodies moved to `changes-base.sh` and `changelog-fragments.sh` keep ci.yaml under 64,000 bytes without moving its pre-checkout scope step.
+
+The separation prevents a multiline secret from suppressing the router's JSON outputs.
+GitHub masks each line of a referenced secret, including a line containing only `{` or `}`.
+GitHub then skips any job output that may hold a masked value, so `bazel_units` can be skipped, and with it every job that output routes.
+The relay reads no router output containing JSON and publishes no job output of its own.
+
+Dispatch accepts a selection report only from ci.yaml's verified `selection-report` job, including the `<caller> / selection-report` form from large-pr-lanes.yaml.
+The same token, event, tested-tree, default-branch and comparison-base guards still apply.
+The snapshot must name its producing check run in `producer.check_run_id`.
+Dispatch reads `GET /repos/{owner}/{repo}/actions/jobs/{id}` using that check-run id and checks that the answer's `check_run_url` names exactly the same check run.
+GitHub does not document that a job id equals its check-run id; if that equality breaks, the URL check refuses the report, with no fallback.
+The record must name the relay's verified run and attempt and its check-run head, and its job name must map through the same workflow reader as the relay's check run to `changes` (or `<caller> / changes`).
+Dispatch never takes the producer's job, run or attempt from the snapshot's own words.
+A missing job, a mismatched check-run URL, another run, attempt, head or job, and a report from any job but the relay are each refused with their cause and store nothing.
+
 
 ## ci-ok's classes are read off each job's if
 
@@ -1048,6 +1090,7 @@ shard legs run them after the pull-request rows, and a merge job of that call re
 failure ci-ok does not read, since the merge queue's full lane gates every row of them already and
 a required check is the repository owner's to change
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs says the rest).
+`selection-report` sends observations only and never decides a merge (#the-selection-report-relay).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
 It needs `changes`, and runs where `changes` says the run selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), and on a draft, where `changes` is skipped.
@@ -1388,10 +1431,10 @@ The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
 
 ## The changes job's timeout
 
-The changes job's `timeout-minutes` of 41 covers its steps' timeouts, 41 minutes:
-the query's 10 (bazel-diff's bound), 5 for the report of the run's target selection, 3 each for
-the cache restore, checkout, base, answer and selection capture, 2 for Bazel setup, and 1 for each
-other step.
+The changes job's `timeout-minutes` of 36 covers its steps' timeouts, 36 minutes:
+the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base, answer and
+selection capture, 2 for Bazel setup, and 1 for each other step.
+The five-minute report step is now in the separate `selection-report` job (#the-selection-report-relay).
 
 ## The changes job says what decided each slow suite
 

@@ -229,11 +229,20 @@ type specCheckRunAnswer struct {
 	name, headSHA, conclusion, url string
 }
 
+// specJobAnswer is one job of a run as the stand-in GitHub serves it, under the id of the check run
+// it is read by: the run and the attempt it ran in, its name and commit, and checkRun, the check
+// run its check_run_url names, which is that id for every job GitHub has answered.
+type specJobAnswer struct {
+	runID, attempt, checkRun int64
+	name, headSHA            string
+}
+
 // specGitHub is the GitHub the route reads: the installation of the repository, the repository
 // with its default branch, defaultBranch, its check runs by id, the tree and blobs of
 // .dispatch/spec at a commit, workflow files by commit and path, the parents of a commit by its
 // sha, the status of GitHub's compare of a branch with a commit by "<branch>...<commit>", and the
-// base branch of a pull request by its number. A status set in repositoryStatus, checkRunStatus,
+// base branch of a pull request by its number, and the jobs of runs by the id of their check runs.
+// A status set in repositoryStatus, checkRunStatus,
 // filesStatus, workflowStatus, commitStatus or compareStatus answers every read of that kind with
 // it, and one set in pathStatus every read of the workflow file at that path, at any commit.
 // truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
@@ -245,6 +254,7 @@ type specGitHub struct {
 	mu               sync.Mutex
 	defaultBranch    string
 	checkRuns        map[int64]specCheckRunAnswer
+	jobs             map[int64]specJobAnswer
 	runContexts      map[string]map[string]any
 	files            map[string]map[string]string
 	workflows        map[string]map[string]string
@@ -379,6 +389,23 @@ func (g *specGitHub) serve(t *testing.T) string {
 			"status": status, "conclusion": run.conclusion, "html_url": run.url,
 		})
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		var id int64
+		fmt.Sscan(r.PathValue("id"), &id)
+		job, ok := g.jobs[id]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": id, "run_id": job.runID, "run_attempt": job.attempt, "name": job.name, "head_sha": job.headSHA,
+			"status": "completed", "conclusion": "success",
+			"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/%s/check-runs/%d", r.PathValue("owner"), r.PathValue("repo"), job.checkRun),
+		})
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -465,6 +492,7 @@ func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRi
 	github := &specGitHub{
 		defaultBranch: "main",
 		checkRuns:     map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
+		jobs:          map[int64]specJobAnswer{},
 		files:         map[string]map[string]string{specResultsCommit: specResultsFiles},
 		workflows:     map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}

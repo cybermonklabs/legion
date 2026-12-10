@@ -27,6 +27,14 @@ Once it has masked and read the token, it prints one notice that names the run t
 The same action and `ci-report` reporter take `bazel-results` for one captured Bazel invocation's target records, or `bazel-selection` for complete selection snapshots, one per declared configuration set.
 Target/selection mode admits `ci.yaml` on `pull_request`, `merge_group` and `schedule`, and `large-pr-lanes.yaml` on `pull_request_review`.
 An unadmitted producer prints its event and workflow and sends nothing.
+Selection reports come only from the `selection-report` relay in ci.yaml, never from `changes` itself.
+`changes` references no secret, captures and uploads `bazel-selection`, and the relay downloads that exact upload by artifact ID and sends its `selection.json` unchanged.
+Each snapshot names the producing check run in `producer.check_run_id`, beside the producer's own words for its job, run and attempt.
+Dispatch reads GitHub's job record for that check run and requires `changes` of the relay's verified run and attempt at its check-run head.
+The answer's `check_run_url` must name the requested check run; addressing a job by its check-run id relies on an equality GitHub does not document, so a mismatch refuses with no fallback.
+The job name is mapped from GitHub's record through the workflow file, never taken from the snapshot's words.
+Reports from another job, including `changes`, or snapshots of another run, attempt, head or job are refused and store nothing.
+The `<caller> / selection-report` and `<caller> / changes` names of large-pr-lanes.yaml's call follow the same checks.
 The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the authenticated result transport.
 Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
 Its notice names the method, actual route with the real project key and status, but not the server's private URL.
@@ -106,6 +114,8 @@ A missing or empty field of `config` fails the step with an error that names the
 - `bazel-selection`: the path to a JSON file containing the selector's complete snapshot array, one per declared configuration set, in place of the other input modes.
   Each snapshot names its `universe`, `reached` and `not_selected` targets as arrays, and an empty set is an empty array (`[]`).
   The reporter and Dispatch refuse a snapshot that leaves one of the three out or sends it as `null`, and Dispatch stores nothing of it: a missing complement is no evidence that a target went unselected.
+  `producer.check_run_id` names the `changes` job that captured the snapshot; `producer.job`, `producer.run_id` and `producer.run_attempt` record that job's own words for artifact readers, not authority for Dispatch.
+  A snapshot without a producer check run is refused.
 
 The action takes exactly one of `report`, `outcomes`, `bazel-results` and `bazel-selection`.
 

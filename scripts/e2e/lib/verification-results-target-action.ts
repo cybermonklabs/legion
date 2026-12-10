@@ -24,9 +24,47 @@ const actionSchema = z.object({
   runs: z.object({ steps: z.array(stepSchema) }),
 });
 
+/** A selection's two jobs of ci.yaml (.github/ci-notes/ci.md#the-selection-report-relay): the
+ *  job whose token sends the snapshot, its run, attempt and check run, and the name GitHub gives
+ *  that check run (sender, `selection-report` for the relay); and the check run the changes job
+ *  wrote the snapshot in, as the fixture records it (producer), which Dispatch reads by its id. */
+export interface Relay {
+  runId: number;
+  runAttempt: number;
+  checkRunId: number;
+  sender: string;
+  producer: { checkRunId: number; runId: number; runAttempt: number; name: string };
+}
+
+/** Selection n's relay: ci.yaml's selection-report job and the changes job whose snapshot it
+ *  sends, of one run at attempt 1, each with a check run of its own. */
+export function relayOf(n: number): Relay {
+  const runId = 964200 + n;
+  return {
+    runId,
+    runAttempt: 1,
+    checkRunId: 96420000 + n,
+    sender: "selection-report",
+    producer: { checkRunId: 97420000 + n, runId, runAttempt: 1, name: "changes" },
+  };
+}
+
+/** The producer a snapshot names, in the words ci.yaml's changes job writes of itself
+ *  (bazel/bazel-select.sh report-selection): its job id, its check run, run and attempt. */
+export function producerWords(producer: Relay["producer"]): Record<string, string | number> {
+  return {
+    job: producer.name,
+    check_run_id: producer.checkRunId,
+    run_id: producer.runId,
+    run_attempt: producer.runAttempt,
+  };
+}
+
 interface Invocation {
   directory?: string;
   selection?: string;
+  /** A selection's jobs; every selection report is sent by one. */
+  relay?: Relay;
   head: string;
   tree?: string;
   base?: string;
@@ -35,11 +73,16 @@ interface Invocation {
   event?: string;
   workflow?: string;
   conclusion?: string;
+  /** Dispatch is to refuse the write: the report step's failure, which the action's own
+   *  annotation names, ends the invocation as `refused` rather than as an error. */
+  refused?: boolean;
 }
-interface ActionResult {
+export interface ActionResult {
   log: string;
   joined: boolean;
   git: string;
+  /** The report step failed on a write Dispatch refused, as `refused` asked. */
+  refused: boolean;
 }
 export type ActionRun = (input: Invocation) => Promise<ActionResult>;
 
@@ -143,11 +186,17 @@ async function runAction(
     : ".github/workflows/ci-job-envoy-client.yaml";
   const workflowSha = input.workflowSha ?? source;
   const ref = event === "pull_request" ? `refs/pull/${number}/merge` : "refs/heads/main";
-  // Captured invocations use their immutable source file; semantic rows use an explicit model.
+  const relay = input.relay;
+  if (input.selection && relay === undefined)
+    throw new Error("a selection report is sent by its relay");
+  // Captured invocations use their immutable source file; semantic rows use an explicit model,
+  // in which a selection's relay, its producer and lint, another job of ci.yaml, are jobs.
   const workflowText =
     input.workflowText ??
     JSON.stringify({
-      jobs: input.selection ? { changes: {} } : { "envoy-client-share": {} },
+      jobs: input.selection
+        ? { changes: {}, "selection-report": {}, lint: {} }
+        : { "envoy-client-share": {} },
     });
   const run = {
     repository: proofRepository,
@@ -161,10 +210,10 @@ async function runAction(
     headRef: "",
     workflowSha,
     jobWorkflowSha: workflowSha,
-    runId: 864200 + number,
-    runAttempt: 1,
-    checkRunId: 86420000 + number,
-    checkRunName: input.selection ? "changes" : "envoy-client / envoy-client-share",
+    runId: relay?.runId ?? 864200 + number,
+    runAttempt: relay?.runAttempt ?? 1,
+    checkRunId: relay?.checkRunId ?? 86420000 + number,
+    checkRunName: relay?.sender ?? "envoy-client / envoy-client-share",
     conclusion: input.conclusion ?? "success",
   };
   const parents = input.base ? { [tree]: [input.base, input.head] } : {};
@@ -187,6 +236,27 @@ async function runAction(
     }),
   });
   if (!seeded.ok) throw new Error(`fixture run setup: ${seeded.status}`);
+  if (relay !== undefined) {
+    // The changes job's check run the snapshot names, as GitHub records it: the fixture answers
+    // its job, run and attempt from this record alone.
+    const { producer } = relay;
+    const recorded = await fetch(`${proof.githubUrl}/__proof/run`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        run: {
+          ...run,
+          runId: producer.runId,
+          runAttempt: producer.runAttempt,
+          checkRunId: producer.checkRunId,
+          checkRunName: producer.name,
+        },
+        files: {},
+      }),
+    });
+    if (!recorded.ok) throw new Error(`fixture producer setup: ${recorded.status}`);
+    await recorded.body?.cancel();
+  }
   const request = z
     .object({ requestUrl: z.string(), requestToken: z.string() })
     .parse(await seeded.json());
@@ -284,7 +354,9 @@ async function runAction(
       if (at < 0) throw new Error("action wrote a malformed step output");
       outputs[line.slice(0, at)] = line.slice(at + 1);
     }
+    if (code !== 0 && input.refused && id === "report")
+      return { log: combined, joined: true, git: materialization, refused: true };
     if (code !== 0) throw new Error(`actual action ${id} exited ${code}: ${safe}`);
   }
-  return { log: combined, joined: outputs.join === "true", git: materialization };
+  return { log: combined, joined: outputs.join === "true", git: materialization, refused: false };
 }

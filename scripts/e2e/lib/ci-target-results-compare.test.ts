@@ -378,7 +378,17 @@ test("selection replay rejects a graph interpretation that drops a captured unse
         capture,
         output,
       ],
-      { cwd: root, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } }
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PYTHONDONTWRITEBYTECODE: "1",
+          GITHUB_JOB: "changes",
+          CHECK_RUN_ID: "97420001",
+          GITHUB_RUN_ID: "964201",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      }
     );
   const positiveDirectory = join(directory, "positive");
   const positive = replay(positiveDirectory);

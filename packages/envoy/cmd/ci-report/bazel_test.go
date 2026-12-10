@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -561,6 +562,12 @@ func TestBazelSelectionReportsEachDeclaredConfiguration(t *testing.T) {
 		if string(sent["configuration"]) != fmt.Sprintf("%q", want[index]) {
 			t.Fatalf("snapshot %d sent another or absent configuration: %s", index, call.stdin)
 		}
+		// The relay sends the changes job's snapshot unchanged: its producer, which Dispatch reads the
+		// check run of, goes as the snapshot named it.
+		var producer map[string]any
+		if err := json.Unmarshal(sent["producer"], &producer); err != nil || !maps.Equal(producer, map[string]any{"job": "changes", "check_run_id": 146500009991.0, "run_id": 47761148249.0, "run_attempt": 1.0}) {
+			t.Fatalf("snapshot %d sent another or absent producer (%v): %s", index, err, call.stdin)
+		}
 		if lines[index].Check != fmt.Sprintf("Bazel selection configuration %q", want[index]) || lines[index].Outcome != "reported" {
 			t.Fatalf("snapshot %d outcome does not name its configuration: %+v", index, lines[index])
 		}
@@ -578,6 +585,19 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := string(raw[0])
+	// withFirst is the file of the first snapshot alone, with change made to its decoded members.
+	withFirst := func(change func(map[string]any)) string {
+		var snapshot map[string]any
+		if err := json.Unmarshal(raw[0], &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		change(snapshot)
+		encoded, err := json.Marshal([]any{snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
 	for _, row := range []struct {
 		name, content, want string
 		missing             bool
@@ -600,6 +620,8 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 		{name: "absent complement", content: "[" + strings.Replace(first, `"not_selected": []`, `"not_selected": null`, 1) + "]", want: "explicit universe"},
 		{name: "overlapping complement", content: "[" + strings.Replace(first, `"not_selected": []`, `"not_selected": ["//example:checks_test"]`, 1) + "]", want: "overlap"},
 		{name: "incomplete complement", content: "[" + strings.Replace(first, `"reached": ["//example:checks_test"]`, `"reached": []`, 1) + "]", want: "complete complement"},
+		{name: "null producer", content: withFirst(func(snapshot map[string]any) { snapshot["producer"] = nil }), want: "names no producer check run"},
+		{name: "producer with no check run", content: withFirst(func(snapshot map[string]any) { delete(snapshot["producer"].(map[string]any), "check_run_id") }), want: "names no producer check run"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

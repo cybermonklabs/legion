@@ -8,7 +8,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { equalEvidence } from "../ci-target-results-compare";
 import { proofRepository } from "./verification-results-actions";
-import { type ActionRun, prepareAction } from "./verification-results-target-action";
+import {
+  type ActionResult,
+  type ActionRun,
+  prepareAction,
+  producerWords,
+  type Relay,
+  relayOf,
+} from "./verification-results-target-action";
 import { checksSchema, type Proof } from "./verification-results-target-common";
 
 interface Expected {
@@ -28,6 +35,12 @@ interface SelectionOptions {
   configuration?: string;
   selected?: boolean;
   external?: boolean;
+  /** A fault of the selection's relay: another sender, or another record of its producer. */
+  relay?: (relay: Relay) => Relay;
+  /** The producer the snapshot names in its own words, where they are not its record's. */
+  words?: (relay: Relay) => Relay["producer"];
+  /** Dispatch is to refuse the write (ActionResult.refused). */
+  refused?: boolean;
 }
 
 export interface TargetRig {
@@ -51,7 +64,9 @@ export interface TargetRig {
     head: string,
     atBase: string,
     options?: SelectionOptions
-  ) => Promise<void>;
+  ) => Promise<ActionResult>;
+  /** The next selection's relay, from the counter selection numbers its own by. */
+  readonly relay: () => Relay;
 }
 
 export function createTargetRig(
@@ -172,12 +187,14 @@ function pullRequestVerdicts(proof: Proof): Pick<TargetRig, "headFor" | "outcome
 }
 
 /** Writes the semantic Bazel invocations and selection snapshots, numbered from one counter so
- *  each gets its own directory and tested tree, and invokes the action with each snapshot. */
+ *  each gets its own directory and tested tree, and invokes the action with each snapshot as its
+ *  relay sends it: ci.yaml's selection-report job, with the changes job of the same run and
+ *  attempt as the snapshot's producer. */
 function semanticInputs(
   root: string,
   work: string,
   actionRun: ActionRun
-): Pick<TargetRig, "bundle" | "selection"> {
+): Pick<TargetRig, "bundle" | "selection" | "relay"> {
   let bundleNumber = 0;
   function bundle(
     label: string,
@@ -237,10 +254,18 @@ function semanticInputs(
     label: string,
     head: string,
     atBase: string,
-    { configuration = "", selected = false, external = false }: SelectionOptions = {}
-  ): Promise<void> {
+    {
+      configuration = "",
+      selected = false,
+      external = false,
+      relay: fault = (relay) => relay,
+      words,
+      refused,
+    }: SelectionOptions = {}
+  ): Promise<ActionResult> {
     const path = join(work, `semantic-selection-${++bundleNumber}.json`);
     const tree = (86420000 + bundleNumber).toString(16).padStart(40, "0");
+    const relay = fault(relayOf(bundleNumber));
     const snapshot = {
       commit: head,
       tested_tree: tree,
@@ -249,9 +274,10 @@ function semanticInputs(
       universe: [{ label, tags: external ? ["external"] : [] }],
       reached: selected ? [label] : [],
       not_selected: selected ? [] : [label],
+      producer: producerWords(words?.(relay) ?? relay.producer),
     };
     writeFileSync(path, JSON.stringify([snapshot]));
-    await actionRun({ selection: path, head, tree, base: atBase });
+    return actionRun({ selection: path, relay, head, tree, base: atBase, refused });
   }
-  return { bundle, selection };
+  return { bundle, selection, relay: () => relayOf(++bundleNumber) };
 }

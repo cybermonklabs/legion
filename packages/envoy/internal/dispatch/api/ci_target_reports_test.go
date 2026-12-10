@@ -187,6 +187,7 @@ func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 		"commit": actionsPullHead, "base": actionsOtherCommit, "configuration": "ci", "tested_tree": actionsMergeCommit,
 		"universe": []any{map[string]any{"label": "//example:checks_test", "tags": []string{}}},
 		"reached":  []string{"//example:checks_test"}, "not_selected": []string{"//example:checks_test"},
+		"producer": relayProducer(targetChangesCheckRun),
 	}
 	response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
 	if response.Code != http.StatusBadRequest {
@@ -232,7 +233,7 @@ func selectionAtomicComplementRows(t *testing.T) {
 			rig := newActionsResultsRig(t)
 			rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 			rig.github.compares["main..."+actionsScheduleCommit] = "behind"
-			token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+			token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 			body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
 			row.change(body)
 			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
@@ -255,7 +256,7 @@ func selectionAtomicComplementRows(t *testing.T) {
 		rig := newActionsResultsRig(t)
 		rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 		rig.github.compares["main..."+actionsScheduleCommit] = "behind"
-		token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+		token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 		body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
 		body["reached"], body["not_selected"] = []string{"//example:checks_test"}, []string{}
 		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
@@ -275,7 +276,7 @@ func selectionAtomicComplementRows(t *testing.T) {
 		rig := newActionsResultsRig(t)
 		rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 		rig.github.compares["main..."+actionsScheduleCommit] = "behind"
-		token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+		token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 		body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
 		body["universe"], body["reached"], body["not_selected"] = []any{}, []string{}, []string{}
 		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)

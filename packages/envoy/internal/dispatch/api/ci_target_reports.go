@@ -43,7 +43,7 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	header, err := s.ciReportIdentity(r, input.Commit)
+	header, _, err := s.ciReportIdentity(r, input.Commit)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -78,6 +78,9 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (input.Universe == nil || input.Reached == nil || input.NotSelected == nil) {
 		err = errorf(apicode.ResultInput, "a selection names explicit universe, reached and not_selected arrays, even when empty")
 	}
+	if err == nil && (input.Producer == nil || input.Producer.CheckRunID <= 0) {
+		err = errorf(apicode.ResultInput, "a selection names its producer, ci.yaml's changes job, by that job's own check run in producer.check_run_id")
+	}
 	if err == nil {
 		if invalid := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); invalid != nil {
 			err = errorf(apicode.ResultInput, "%v", invalid)
@@ -87,7 +90,7 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	header, err := s.ciReportIdentity(r, input.Commit)
+	header, verified, err := s.ciReportIdentity(r, input.Commit)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -97,6 +100,10 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.verifyCISelectionBase(r.Context(), header, input.Base, input.ComparisonHead); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.verifyCISelectionProducer(r.Context(), verified, *input.Producer); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -120,26 +127,26 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 }
 
 // ciReportIdentity is the reporting identity of a target or selection report at commit, taken
-// from the verified CI run alone. A GitHub Actions token's run is verified as the YAML-check
-// route verifies it (verifyActionsRun), and a broker results token's from GitHub's run attempt
-// and tested merge (verifyBrokerReportRun); either check run maps to its job as that route maps
-// it (verifiedJob). These routes do not require a .dispatch/spec check to name the producing job.
-// A project that does not exist is 404 PROJECT_NOT_FOUND, a refusal of the registered route's
-// resource, never the router's NOT_FOUND.
-func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Header, error) {
+// from the verified CI run alone, and that run. A GitHub Actions token's run is verified as the
+// YAML-check route verifies it (verifyActionsRun), and a broker results token's from GitHub's run
+// attempt and tested merge (verifyBrokerReportRun); either check run maps to its job as that
+// route maps it (verifiedJob). These routes do not require a .dispatch/spec check to name the
+// producing job. A project that does not exist is 404 PROJECT_NOT_FOUND, a refusal of the
+// registered route's resource, never the router's NOT_FOUND.
+func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Header, *verifiedRun, error) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		return citarget.Header{}, err
+		return citarget.Header{}, nil, err
 	}
 	credential := actor.Credential
 	if credential == nil || !credential.ResultsOnly || credential.Actions == nil && credential.CI == nil {
-		return citarget.Header{}, errorf(apicode.ResultsScopeRequired, "only a verified CI job's results token or GitHub Actions token writes target or selection observations")
+		return citarget.Header{}, nil, errorf(apicode.ResultsScopeRequired, "only a verified CI job's results token or GitHub Actions token writes target or selection observations")
 	}
 	ctx, project := r.Context(), r.PathValue("key")
 	if _, found, err := projectVisibility(ctx, s.deps.Store.Pool, project); err != nil {
-		return citarget.Header{}, err
+		return citarget.Header{}, nil, err
 	} else if !found {
-		return citarget.Header{}, errProjectNotFound()
+		return citarget.Header{}, nil, errProjectNotFound()
 	}
 	var verified verifiedRun
 	if credential.CI != nil {
@@ -148,13 +155,13 @@ func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Head
 		verified, err = s.verifyActionsRun(ctx, project, *credential.Actions, commit)
 	}
 	if err != nil {
-		return citarget.Header{}, err
+		return citarget.Header{}, nil, err
 	}
 	job, _, err := s.verifiedJob(ctx, &verified)
 	if err != nil {
-		return citarget.Header{}, err
+		return citarget.Header{}, nil, err
 	}
-	return verified.header(job), nil
+	return verified.header(job), &verified, nil
 }
 
 // appendCITargetReport stores one atomic target batch. It takes the commit's target-capacity

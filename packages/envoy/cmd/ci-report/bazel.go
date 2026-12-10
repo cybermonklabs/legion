@@ -572,7 +572,9 @@ func playwrightCases(data []byte) ([]citarget.Case, error) {
 }
 
 // readSelectionFile accepts only a nonempty array of complete snapshots, one
-// per declared configuration set. An unreadable file authorizes no base reuse.
+// per declared configuration set, each naming the job that wrote it by its check run
+// (citarget.SelectionProducer), which it sends unchanged. An unreadable file authorizes no base
+// reuse.
 func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -617,6 +619,9 @@ func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, er
 		}
 		if input.Universe == nil || input.Reached == nil || input.NotSelected == nil {
 			return nil, fmt.Errorf("selection snapshot %d needs explicit universe, reached and not_selected arrays", index+1)
+		}
+		if input.Producer == nil || input.Producer.CheckRunID <= 0 {
+			return nil, fmt.Errorf("selection snapshot %d names no producer check run: the changes job writes its own as producer.check_run_id", index+1)
 		}
 		if err := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); err != nil {
 			return nil, fmt.Errorf("selection snapshot %d: %w", index+1, err)

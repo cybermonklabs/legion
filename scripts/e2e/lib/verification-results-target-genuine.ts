@@ -1,8 +1,8 @@
 // The target process proof's two genuine-capture cases (verification-results-targets.ts): the
 // hosted envoy-client run's target report, replayed through the actual action with its captured
 // workflow bytes and compared with the independent oracle, and the hosted changes job's selection,
-// replayed through the existing selector's observation code and compared with its graph/reached
-// oracle.
+// replayed through the existing selector's observation code, compared with its graph/reached
+// oracle and sent as ci.yaml's selection-report job relays it.
 import { execFileSync } from "node:child_process";
 import { cpSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import {
   selectionSchema,
   summarySchema,
 } from "../ci-target-results-compare";
+import { producerWords } from "./verification-results-target-action";
 import type { TargetRig } from "./verification-results-target-rig";
 
 const recordSchema = rawSchema.extend({
@@ -141,15 +142,25 @@ async function genuineTargetReport(
   return undefined;
 }
 
+// The relay job this head's ci.yaml adds beside the captured run's changes job: the captured run
+// predates it, so the replay's tested file holds the captured bytes with this job after them, and
+// Dispatch maps the replay's sender to it.
+const relayJob =
+  "  selection-report:\n    needs: changes\n    runs-on: ubuntu-24.04-arm\n    steps:\n      - uses: ./.github/actions/dispatch-results\n";
+
 async function genuineSelectionReport({
   proof,
   root,
   work,
   fixtures,
   actionRun,
+  relay: nextRelay,
 }: TargetRig): Promise<undefined> {
   const selectionCapture = resolve(fixtures, "../recorded-selection");
   const replay = join(work, "captured-selector-replay");
+  const relay = nextRelay();
+  // The changes job's own words of itself, as its runner hands them to report-selection.
+  const words = producerWords(relay.producer);
   execFileSync(
     "python3",
     [
@@ -160,25 +171,42 @@ async function genuineSelectionReport({
     ],
     {
       cwd: root,
-      env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" },
+      env: {
+        PATH: process.env.PATH,
+        PYTHONDONTWRITEBYTECODE: "1",
+        GITHUB_JOB: String(words.job),
+        CHECK_RUN_ID: String(words.check_run_id),
+        GITHUB_RUN_ID: String(words.run_id),
+        GITHUB_RUN_ATTEMPT: String(words.run_attempt),
+      },
       encoding: "utf8",
     }
   );
   const path = join(replay, "selection.json");
-  const snapshots = z.array(snapshotSchema).parse(JSON.parse(readFileSync(path, "utf8")));
+  const written = JSON.parse(readFileSync(path, "utf8"));
+  const snapshots = z.array(snapshotSchema).parse(written);
   const oracle = z
     .array(snapshotSchema)
     .parse(JSON.parse(readFileSync(join(replay, "oracle.json"), "utf8")));
   equalEvidence("selector observation against captured graph/reached oracle", snapshots, oracle);
+  equalEvidence(
+    "each snapshot names its producer, the changes job, in its own words",
+    z
+      .array(z.object({ producer: z.record(z.string(), z.unknown()) }))
+      .parse(written)
+      .map((row) => row.producer),
+    snapshots.map(() => words)
+  );
   const first = oracle[0];
   const capturedSelectionHead = capturedIdentity(selectionCapture).head;
   await actionRun({
     selection: path,
+    relay,
     head: capturedSelectionHead,
     tree: first.tested_tree,
     base: first.base,
     workflowSha: first.tested_tree,
-    workflowText: readFileSync(join(selectionCapture, "workflow.yaml"), "utf8"),
+    workflowText: readFileSync(join(selectionCapture, "workflow.yaml"), "utf8") + relayJob,
   });
   const stored = z
     .array(
