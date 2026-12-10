@@ -173,6 +173,7 @@ go_test(
         "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
+        "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
         "linkify_test.go",
@@ -217,6 +218,7 @@ go_test(
         "schema_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
+        "sublist_opening_with_a_block_test.go",
         "table_test.go",
         "tasks_test.go",
         "timed_row_test.go",
@@ -248,7 +250,9 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+    ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
