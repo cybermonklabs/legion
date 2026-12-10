@@ -69,6 +69,28 @@ for (const layoutCase of layoutCases) {
         readonly _realTime?: unknown;
         readonly _timers: Map<number, { readonly callAt: number; readonly func: unknown; readonly type: string }>;
       }
+      let notifies = 0;
+      let reportedNotifies = 0;
+      let siteReports = 0;
+      let lastSiteReport = 0;
+      const now0 = () => nativeNow();
+      const sites = new Map<string, number>();
+      const nativeFetch = window.fetch.bind(window);
+      const texts = new Map<string, Promise<string>>();
+      /** One stack frame with the minified source around its column. */
+      const context = async (frame: string): Promise<string> => {
+        const match = frame.match(/(https?:\/\/[^\s)]+\.js):(\d+):(\d+)/);
+        if (match === null) return frame;
+        const [, url = "", line = "0", column = "0"] = match;
+        let text = texts.get(url);
+        if (text === undefined) {
+          text = nativeFetch(url).then((response) => response.text());
+          texts.set(url, text);
+        }
+        const source = (await text).split("\n")[Number(line) - 1] ?? "";
+        const at = Number(column);
+        return `${url.split("/").pop()}:${line}:${column} ${source.slice(Math.max(0, at - 160), at)}⟨⟩${source.slice(at, at + 80)}`;
+      };
       const beat = () => {
         const clock = (globalThis as unknown as { __pwClock?: { controller: ClockState } })
           .__pwClock?.controller;
@@ -76,6 +98,34 @@ for (const layoutCase of layoutCases) {
           started = true;
           lastFake = nativeNow();
           window.setTimeout(fakeBeat, 100);
+          // Wrap the clock's setTimeout: count TanStack's notify flushes and sample their stacks.
+          const fakeSetTimeout = window.setTimeout;
+          Error.stackTraceLimit = 40;
+          window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+            if (typeof handler === "function" && String(handler).includes("forEach(l=>{n(l)})")) {
+              notifies += 1;
+              if (notifies % 40 === 1) {
+                const frames = (new Error().stack ?? "").split("\n").slice(2, 32).map((s) => s.trim());
+                const key = frames.join(" <- ");
+                sites.set(key, (sites.get(key) ?? 0) + 1);
+              }
+            }
+            return fakeSetTimeout(handler, delay, ...args);
+          }) as typeof window.setTimeout;
+        }
+        if (started && now0() - lastSiteReport > 3000 && siteReports < 10 && sites.size > 0) {
+          lastSiteReport = now0();
+          siteReports += 1;
+          const top = [...sites.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2);
+          sites.clear();
+          const count = notifies - reportedNotifies;
+          reportedNotifies = notifies;
+          void Promise.all(
+            top.map(async ([key, n]) => {
+              const frames = await Promise.all(key.split(" <- ").map(context));
+              return `${n} samples:\n    ${frames.join("\n    ")}`;
+            })
+          ).then((lines) => console.debug(`DIAG notifies ${count} since last report; sites:\n  ${lines.join("\n  ")}`));
         }
         const now = nativeNow();
         if (clock !== undefined && started && now - lastFake > 1000 && now - reported > 1000) {
