@@ -218,7 +218,7 @@ func TestARetriedHoldAsksTheOwnerAgainForTheMergeForwardItsPullRequestHolds(t *t
 			owner := subArchitect(t, issue.Key)
 			asked := *pr.MergeForward
 			want := record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: owner, Step: record.MergeForwardAsk, Head: asked.Head, Base: asked.Base,
-				Phase: asked.Phase, PullRequest: pr.Number, Why: asked.Why, Checks: asked.Checks}
+				Phase: asked.Phase, Repo: pr.Repo, PullRequest: pr.Number, Why: asked.Why, Checks: asked.Checks}
 			if tc.role != "" {
 				want.Role = tc.role
 			}

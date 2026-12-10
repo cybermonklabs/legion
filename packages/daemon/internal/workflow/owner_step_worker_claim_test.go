@@ -113,7 +113,7 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 // The control: the same child whose rows name its own architect, which gets the same messages. It
 // shows the messages reach the owner where the rows name it, so the case above fails only where a
 // message follows a row to the architect above.
-func TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverItsRowNames(t *testing.T) {
+func TestTheLandingOfAMergeAtTheOwnersAcceptanceReachesTheOwnerWhateverItsRowNames(t *testing.T) {
 	t.Parallel()
 	childOwner := subArchitect(t, "LEGION-209")
 	above := architectOf(t)

@@ -171,9 +171,9 @@ func TestTheReleaseOfAPodAtTheOwnersStepArmsTheOwnersBackstop(t *testing.T) {
 // The release of a held issue's pod arms no backstop of the owner at the step its task stopped
 // at: a held issue keeps its running steps (record.Issue.Running), but the place its hold names is
 // no step the owner works while the hold stands, by the rule a pause's stop and a paused cancel of
-// the same claim read (ownerWorksPlaceTx). On `implementer:owner tester` with task a stopped at
-// step 1, the issue held from implementing, the released owner gets no backstop; the same plan
-// unheld at step 1 arms the owner's.
+// the same claim read (ownerWorksPlaceTx). On `implementer:owner tester` held from step 1 — by a
+// task stop or by an escalation, where the step stays running under the hold — the released owner
+// gets no backstop; the same plan unheld at step 1 arms the owner's.
 //
 // The control: the release that judged the owner's step by the running steps alone armed the
 // owner's backstop of the held issue.
@@ -188,6 +188,7 @@ func TestTheReleaseOfAHeldIssuesPodArmsNoBackstopOfTheOwner(t *testing.T) {
 		want   []string
 	}{
 		{"held from the owner's step", phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &since}, nil},
+		{"escalated from the owner's step", phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated, Since: &since}, nil},
 		{"unheld at the owner's step", phase.Implementing, nil, []string{string(claim.RoleArchitect)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

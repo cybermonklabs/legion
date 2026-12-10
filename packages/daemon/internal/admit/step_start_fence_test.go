@@ -37,7 +37,7 @@ func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			seedSlotted(t, pool, "LEGION-100", "A")
-			capMember(t, pool, "LEGION-100", key, phase.Step, "in_progress", "A1")
+			capMember(t, pool, "LEGION-100", key, phase.Implementing, "in_progress", "A1")
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx, records := context.Background(), record.NewStore()
 				project, err := claim.ProjectToken(testProject)
@@ -71,9 +71,7 @@ func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: fixedNow}); err != nil {
-					t.Fatalf("open the %s's run: %v", role, err)
-				}
+				startStepRun(t, tx, records, key, 1, "a", place, token, record.RunEntry{}, fixedNow)
 				issue, err := records.Issue(ctx, tx, key)
 				if err != nil || issue == nil {
 					t.Fatalf("read %s: %v", key, err)

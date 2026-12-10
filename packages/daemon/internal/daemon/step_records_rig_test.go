@@ -1471,23 +1471,33 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
 	mark := c.r.logs.Len()
 	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	started := func() bool {
+	c.awaitTurnLog(mark, sh, d, turnStartedLine(), "start on delivery "+prompt.DeliveryID)
+	c.reportActivity(d, sh, claim.BackgroundWork{})
+	beforeEnd()
+	endMark := c.r.logs.Len()
+	reply(shimwire.AgentEnd{})
+	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	c.awaitTurnLog(endMark, sh, d, "supervise: a turn ended", "end on delivery "+prompt.DeliveryID)
+}
+
+// awaitTurnLog waits for d to log msg for c.token after mark in the rig's log (or for the test to
+// cut sh or d short). Waiting on turnStartedLine() guarantees d dated the turn's start before a
+// following activity report; waiting on "supervise: a turn ended" in turnAlone guarantees a
+// subsequent ownTurn does not race the ending turn's AgentEnd.
+func (c *stepClaimant) awaitTurnLog(mark int, sh *shim, d *daemon, msg, what string) {
+	logged := func() bool {
 		for line := range strings.Lines(c.r.logs.String()[mark:]) {
 			var entry struct{ Msg, Claim string }
-			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
-				entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
+			if strings.Contains(line, msg) && json.Unmarshal([]byte(line), &entry) == nil &&
+				entry.Msg == msg && entry.Claim == string(c.token) {
 				return true
 			}
 		}
 		return false
 	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return started() || c.cutShort(sh, d) }) {
-		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return logged() || c.cutShort(sh, d) }) {
+		c.r.t.Errorf("the daemon logged no %s of %s's turn within %s", what, c.token, stepRecordsWait)
 	}
-	c.reportActivity(d, sh, claim.BackgroundWork{})
-	beforeEnd()
-	reply(shimwire.AgentEnd{})
-	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 // reportActivity posts through the plugin's claim-activity route. Turn-end callers report
@@ -1672,12 +1682,28 @@ func (c *stepClaimant) endTurnUnseen() {
 // Pi ends one, its report (settle) before its agent_end.
 func (c *stepClaimant) ownTurn() {
 	c.r.t.Helper()
-	c.send(shimwire.AgentStart{})
+	// Wait out any turnAlone before inspecting state or recording mark: turnAlone waits for its
+	// own turn-ended log before closing aloneTurns, so alreadyWorking is true here only when the
+	// caller legitimately invokes ownTurn inside an already-open turn (such as across a restart).
+	c.mu.Lock()
+	for last := c.aloneTurns.open(); last != nil; last = c.aloneTurns.open() {
+		c.mu.Unlock()
+		<-last
+		c.mu.Lock()
+	}
+	c.inTurn = true
+	sh := c.sh
+	alreadyWorking := c.r.d.claim(c.token).State == string(supervise.StateWorking)
+	mark := c.r.logs.Len()
+	c.mu.Unlock()
+	if err := sh.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
+		c.r.t.Errorf("send %s for %s: %v", (shimwire.AgentStart{}).FrameType(), c.token, err)
+	}
+	if !alreadyWorking {
+		c.awaitTurnLog(mark, sh, c.r.d, turnStartedLine(), "start of its own")
+	}
 	c.waitState(supervise.StateWorking)
 	c.answer()
-	c.mu.Lock()
-	sh := c.sh
-	c.mu.Unlock()
 	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.send(shimwire.AgentEnd{})
 	c.waitState(supervise.StateIdle)

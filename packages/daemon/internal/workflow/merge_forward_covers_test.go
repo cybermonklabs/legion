@@ -240,7 +240,7 @@ func assertOwnerStepsAtLanding(t *testing.T, pool *pgxpool.Pool, key, landed str
 //
 // The control: every recipient another agent, one plain landing to the agent of acceptance, and no
 // owner-step.
-func TestOneClaimGetsTheReviewOfAMergeThatLandedPastReviewAndItCoversTheLanded(t *testing.T) {
+func TestAMergeThatLandsPastReviewSendsOneLandingAndNoReview(t *testing.T) {
 	t.Parallel()
 	owner := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
