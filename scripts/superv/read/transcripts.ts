@@ -1,0 +1,34 @@
+export interface MessageRow { session_id: string; tool_call_id: string | null; role: string; kind: string; text: string; ts?: string | null }
+export interface CallRow { session_id: string; call_id: string; is_error: boolean | null; exit_code: number | null; command: string | null; tool: string | null; started_at: string | null; duration_s: number | null }
+
+export function callsFromRows(calls: readonly CallRow[], messages: readonly MessageRow[]) {
+  const results = new Map(messages.filter(m => m.role === 'toolResult' && m.kind === 'tool_result').map(m => [m.tool_call_id, m.text]));
+  return calls.map(call => {
+    const failed = call.is_error || (call.exit_code !== null && call.exit_code !== 0);
+    const firstLine = results.get(call.call_id)?.split('\n')[0];
+    const error_sig = failed && firstLine ? firstLine.replace(/\b[0-9a-f]{6,}\b/gi, '').replace(/\d+/g, '').replace(/\s+/g, ' ').trim() : null;
+    return { ...call, error_sig: error_sig || null };
+  });
+}
+async function query<T>(sql: string): Promise<T[]> {
+  const proc = Bun.spawn(['tq', 'sql', `${sql} FORMAT JSONEachRow`], {stdout:'pipe',stderr:'pipe'});
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(),new Response(proc.stderr).text(),proc.exited]);
+  if (code !== 0) throw new Error(`tq sql: ${err}`);
+  return out.split('\n').filter(Boolean).map(line => JSON.parse(line) as T);
+}
+function safeSession(session: string): string {
+  if (!/^[a-zA-Z0-9-]+$/.test(session)) throw new Error('invalid session id');
+  return session;
+}
+export async function readTurns(session: string): Promise<MessageRow[]> {
+  return query<MessageRow>(`SELECT * FROM messages WHERE session_id = '${safeSession(session)}' ORDER BY ts, seq`);
+}
+export async function readCalls(session: string, since: Date) {
+  const id = safeSession(session);
+  const timestamp = since.toISOString();
+  const [calls, messages] = await Promise.all([
+    query<CallRow>(`SELECT * FROM calls WHERE session_id = '${id}' AND started_at >= parseDateTime64BestEffort('${timestamp}') ORDER BY started_at`),
+    query<MessageRow>(`SELECT * FROM messages WHERE session_id = '${id}' AND role = 'toolResult' AND kind = 'tool_result' AND ts >= parseDateTime64BestEffort('${timestamp}')`),
+  ]);
+  return callsFromRows(calls,messages);
+}
