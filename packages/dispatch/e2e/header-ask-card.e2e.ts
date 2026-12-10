@@ -1,7 +1,7 @@
 /**
  * The header and the ask card in the reviewed design (dispatch://INFRA-6758, c-fixes and
- * c-quality): one row for each clause of R2 (rows 1 to 6; rows 7 and 8, the owner's choices of
- * R3, come once he has chosen), row 9 and row 10 on the Inbox's reading column, the row that the
+ * c-quality): one row for each clause of R2 (rows 1 to 8, including the chosen priority/urgency
+ * colour and status icon set), row 9 and row 10 on the Inbox's reading column, the row that the
  * audits open every surface of R1, the eight audits of the design's Part 5 (22.3), the two rows
  * that the header's refusals are the page's word list's, the four inventory rows of Parts 1 and
  * 2, one test for each member, the five rows of the builds and the case of the header's count,
@@ -14,22 +14,27 @@
  * reads back through the API what the header's controls and the ask card write: the issue's
  * status, priority, title and blockers, and the answer each question records
  */
+import type { MyRepliesResponse } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
   ASK_KIND_WORDS,
   ASK_LINE_WORDS,
   ASK_LINK_WORDS,
+  ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
   ASK_SNOOZE_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
+import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
 import { TYPE_LABELS } from "../web/src/features/inbox/grouping";
-import { CODE_GROUP_ID } from "../web/src/features/issue/IssueSidebar";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { CRUMB_TITLE_LIMIT } from "../web/src/features/issue-page/IssueIdentityRow";
+import { CONDENSED_AFTER } from "../web/src/features/issue-page/identity-block";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -37,13 +42,17 @@ import {
   CONTROL_LABELS,
   STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
-import { statusLabel } from "../web/src/features/project/board-model";
+import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { pageIds } from "./dismissed-seed";
 import { documentEditor, marginCard } from "./editor";
-import { listOf, listTrigger } from "./filters";
+import { listOf, listTrigger, pickFromList } from "./filters";
+import { frameAndTask } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { handTo } from "./hand-on";
 import {
   AGENT_TITLES,
   ANCHOR_QUOTE,
@@ -74,6 +83,7 @@ import {
   seedAnswerActs,
   seedAnsweredOptions,
   seedAnsweredQuestion,
+  seedAnsweredThread,
   seedApprovalOfTwo,
   seedApprovalOnALongDashboard,
   seedApprovalWithReplies,
@@ -93,6 +103,7 @@ import {
   seedGatedChild,
   seedGatedRequestOfTwo,
   seedGatedTree,
+  seedHandOnInFlight,
   seedHeaderState,
   seedHoverRefs,
   seedInheritedRepository,
@@ -122,6 +133,7 @@ import {
   seedSwipeItems,
   seedThreadRows,
   seedThreeOpenQuestions,
+  seedTurnLines,
   seedWideKeyParent,
   seedWideStripApproval,
   TALL_DOCUMENT_STEPS,
@@ -130,6 +142,7 @@ import {
 import { openDrawerRow } from "./inbox-drawer";
 import { openFilterFields } from "./inbox-filter";
 import {
+  backToList,
   dragDividerTo,
   inboxPane,
   inboxRow,
@@ -138,11 +151,11 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { issueSidebar, sidebarFold } from "./issue-page";
 import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
-import { pendingWrites } from "./keyed-writes";
+import { answerTo, keptAges, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
@@ -217,6 +230,39 @@ async function expectInboxRead(page: Page, message: string): Promise<void> {
   await expect(page.getByRole("status", { name: INBOX_LOADING }), message).toHaveCount(0, {
     timeout: INBOX_READ_WAIT,
   });
+}
+
+/** The page's own completed Inbox read after a write response, as
+ *  `inbox-answer-dismisses.e2e.ts`'s `inboxReadAfter` observes it. Register before the press;
+ *  only a request started after `after` resolves answers this observer. The response lets the
+ *  caller check that the page's refresh actually carries the removal. */
+function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<Response> {
+  let asking = false;
+  void after.then(() => {
+    asking = true;
+  });
+  const read = Promise.withResolvers<Response>();
+  const inboxRead = (request: Request) => {
+    const url = new URL(request.url());
+    if (
+      asking &&
+      request.method() === "GET" &&
+      url.pathname === "/api/v1/me/replies" &&
+      url.searchParams.get("state") === "inbox"
+    ) {
+      page.off("request", inboxRead);
+      void request.response().then(async (response) => {
+        if (response === null) {
+          read.reject(new Error("the Inbox read has no response"));
+          return;
+        }
+        await response.finished();
+        read.resolve(response);
+      });
+    }
+  };
+  page.on("request", inboxRead);
+  return read.promise;
 }
 
 /** How long the first look for the opened item waits before the opening reads the list again:
@@ -494,77 +540,67 @@ test("row 3: priority and urgency stand side by side in the card @phone", async 
 });
 
 test("row 4: each issue status draws one compact icon with no word @phone", async ({ page }) => {
-  // Three icon sets at each of three widths, each of the eight questions opened on its own: the
-  // sets are the card's issue unit's and the compact row's (`StatusGlyph`'s `chosen` set, spec
-  // R9 and R15), so the row's mark is read for the chosen set, its name and no word beside it.
-  // Twenty-four openings and six page loads beside them, where the budget covers one row's few
-  // loads.
+  // The rings icons at each of three widths, each of the eight questions opened on its own:
+  // the card's issue unit and the compact row draw the same set, its name and no word beside it.
+  // Twenty-four openings and three page loads beside them exceed one row's usual few loads.
   test.setTimeout(240_000);
   const seeded = await seedEachStatus();
-  for (const set of ["rings", "glyphs", "track"]) {
-    await page.addInitScript((chosen) => {
-      window.localStorage.setItem("dispatch.prototype.statusIcons", chosen);
-    }, set);
-    // The widths of this run: the project's own name decides them, never the page.
-    for (const width of widths()) {
-      await at(page, width);
-      const shapes = new Map<string, string>();
-      // The done issue comes last (`STATUSES`): its header is read after the Inbox's rows.
-      for (const { askId, issueKey, status } of seeded) {
-        let icon: Locator;
-        if (askId === undefined) {
-          // A done issue closes its asks, so its status is read on its own page's header.
-          await page.goto(`/issues/${issueKey}`);
-          icon = page.locator("[data-header-status] [data-status-icon]").first();
-        } else {
-          await openInboxItem(page, askId);
-          // The row's own mark: the chosen set's icon, the status's words as its name, and no
-          // word beside it.
-          const mark = page
-            .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
-            .filter({ visible: true });
-          if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
-            const rowIcon = mark.locator(`[data-status-icon="${status}"]`);
-            await expect(rowIcon, `the row at ${width}: ${status}`).toHaveAttribute(
-              "data-status-icon-set",
-              set
-            );
-            await expect(rowIcon).toHaveAttribute("aria-label", statusLabel(status as never));
-            expect(
-              await rowIcon.evaluate(
-                (svg) =>
-                  svg.parentElement?.textContent?.replace(svg.textContent ?? "", "").trim() ?? ""
-              ),
-              `the row at ${width}: ${status} draws no word`
-            ).toBe("");
-          }
-          // Below 768 px the issue stands once, in the strip of the reading view over the card
-          // (`PhoneReadingView`; INFRA-6758's architect,
-          // dispatch://INFRA-6758/comment/ad6f727d-3ed2-4d89-a7fe-67bef29dd26a), and from that
-          // width up in the card's own head, so the unit is read where the reader finds it.
-          icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
-            .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
-            .first();
+  const set = "rings";
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths()) {
+    await at(page, width);
+    const shapes = new Map<string, string>();
+    // The done issue comes last (`STATUSES`): its header is read after the Inbox's rows.
+    for (const { askId, issueKey, status } of seeded) {
+      let icon: Locator;
+      if (askId === undefined) {
+        // A done issue closes its asks, so its status is read on its own page's header.
+        await page.goto(`/issues/${issueKey}`);
+        icon = page.locator("[data-header-status] [data-status-icon]").first();
+      } else {
+        await openInboxItem(page, askId);
+        // The row's own mark: the rings icon, the status's words as its name, and no word beside it.
+        const mark = page
+          .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
+          .filter({ visible: true });
+        if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
+          const rowIcon = mark.locator(`[data-status-icon="${status}"]`);
+          await expect(rowIcon, `the row at ${width}: ${status}`).toHaveAttribute(
+            "data-status-icon-set",
+            set
+          );
+          await expect(rowIcon).toHaveAttribute("aria-label", statusLabel(status as never));
+          expect(
+            await rowIcon.evaluate(
+              (svg) =>
+                svg.parentElement?.textContent?.replace(svg.textContent ?? "", "").trim() ?? ""
+            ),
+            `the row at ${width}: ${status} draws no word`
+          ).toBe("");
         }
-        await expect(icon, `${set} at ${width}: ${status}`).toBeVisible();
-        await expect(icon).toHaveAttribute("data-status-icon-set", set);
-        await expect(icon).toHaveAttribute("aria-label", statusLabel(status as never));
-        const { beside, shape } = await icon.evaluate((svg) => ({
-          // No word beside it: the icon's own box holds the only copy of the word, as its name,
-          // so what its parent draws apart from the icon names no status.
-          beside: svg.parentElement?.textContent?.replace(svg.textContent ?? "", "") ?? "",
-          shape: svg.innerHTML.replace(/<title>.*?<\/title>/, ""),
-        }));
-        shapes.set(status, shape);
-        expect(beside, `${set} at ${width}: ${status} draws no word`).not.toContain(
-          statusLabel(status as never)
-        );
+        // Below 768 px the issue stands once, in the strip of the reading view over the card,
+        // and from that width up in the card's own head, so the unit is read where it is drawn.
+        icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
+          .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
+          .first();
       }
-      expect(
-        new Set(shapes.values()).size,
-        `${set} at ${width}: no two statuses share an icon`
-      ).toBe(9);
+      await expect(icon, `${set} at ${width}: ${status}`).toBeVisible();
+      await expect(icon).toHaveAttribute("data-status-icon-set", set);
+      await expect(icon).toHaveAttribute("aria-label", statusLabel(status as never));
+      const { beside, shape } = await icon.evaluate((svg) => ({
+        // No word beside it: the icon's own box holds the only copy of the word, as its name,
+        // so what its parent draws apart from the icon names no status.
+        beside: svg.parentElement?.textContent?.replace(svg.textContent ?? "", "") ?? "",
+        shape: svg.innerHTML.replace(/<title>.*?<\/title>/, ""),
+      }));
+      shapes.set(status, shape);
+      expect(beside, `${set} at ${width}: ${status} draws no word`).not.toContain(
+        statusLabel(status as never)
+      );
     }
+    expect(new Set(shapes.values()).size, `${set} at ${width}: no two statuses share an icon`).toBe(
+      9
+    );
   }
 });
 
@@ -729,18 +765,21 @@ async function controlsOf(page: Page, selector: string) {
  *  22.3) - is not its own 44 by 44 px, read as the page draws it:
  *
  *  - the square is the control's `::after` box, which `styles.css` draws over the control and
- *    which takes no room in the layout, read from `getComputedStyle(element, "::after")`
- *    against the control's own box, together with that box: a press on the control itself is
- *    one it answers wherever the `::after` does not reach, and an `::after` drawn for
- *    something else - an icon, a rule - takes nothing away. A control that draws no `::after`
+ *    which takes no room in the layout, read from `getComputedStyle(element, "::after")` and
+ *    placed in the control's padding box, inside any border it draws, as the browser places
+ *    it, together with the control's own box: a press on the control itself is one it answers
+ *    wherever the `::after` does not reach, and an `::after` drawn for something else - an
+ *    icon, a rule - takes nothing away. A control that draws no `::after`
  *    - a replaced element, a native select laid over a design control's box - is its own box,
  *    and a field inside a design control's label takes the label's square, as the Inbox's
  *    search box and an option's radio do;
  *  - the square is at least 44 by 44 px and holds the control's drawn box;
  *  - a press on each of the square's four corners, just inside the arc its own `border-radius`
  *    draws there, and on the middle of each of its four edges lands on the control or inside
- *    it. That covers every point the old probe pressed on a centred square - 21 px each way
- *    from its centre - and four more;
+ *    it - on the box that carries the square or on what that box holds, never on a box that
+ *    only holds the control, where a press is one the control never hears. That covers every
+ *    point the old probe pressed on a centred square - 21 px each way from its centre - and
+ *    four more;
  *  - no two squares of controls that share their nearest scroller overlap by a pixel or more:
  *    a press in the overlap goes to whichever of the two is drawn over the other, and the one
  *    under it loses that part of the square a finger is owed. A pair in two scrollers is left
@@ -782,28 +821,41 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       const box = owner.getBoundingClientRect();
       const parts = [box];
       const after = getComputedStyle(owner, "::after");
-      const px = (value: string, whole: number) =>
-        value.endsWith("%") ? (Number.parseFloat(value) / 100) * whole : Number.parseFloat(value);
       if (after.content !== "none" && after.position === "absolute") {
-        const width = px(after.width, box.width);
-        const height = px(after.height, box.height);
+        // The square is laid in the control's padding box, its containing block: the control is
+        // `position: relative` wherever it draws a square, and an absolutely positioned box is
+        // placed inside its containing block's border. So a control drawn in a border places
+        // its square that border's width in from its own box, and each length a percentage
+        // gives is a share of the padding box, not of the box the control draws.
+        const own = getComputedStyle(owner);
+        const leftBorder = Number.parseFloat(own.borderLeftWidth) || 0;
+        const topBorder = Number.parseFloat(own.borderTopWidth) || 0;
+        const padding = new DOMRect(
+          box.left + leftBorder,
+          box.top + topBorder,
+          box.width - leftBorder - (Number.parseFloat(own.borderRightWidth) || 0),
+          box.height - topBorder - (Number.parseFloat(own.borderBottomWidth) || 0)
+        );
+        const px = (value: string, whole: number) =>
+          value.endsWith("%") ? (Number.parseFloat(value) / 100) * whole : Number.parseFloat(value);
+        const width = px(after.width, padding.width);
+        const height = px(after.height, padding.height);
         if (Number.isFinite(width) && Number.isFinite(height)) {
-          // The square is laid against the control's own box, which is its containing block: the
-          // control is `position: relative` wherever it draws a square.
           const left =
             after.left !== "auto"
-              ? box.left + px(after.left, box.width)
+              ? padding.left + px(after.left, padding.width)
               : after.right !== "auto"
-                ? box.right - px(after.right, box.width) - width
-                : box.left;
+                ? padding.right - px(after.right, padding.width) - width
+                : padding.left;
           const top =
             after.top !== "auto"
-              ? box.top + px(after.top, box.height)
+              ? padding.top + px(after.top, padding.height)
               : after.bottom !== "auto"
-                ? box.bottom - px(after.bottom, box.height) - height
-                : box.top;
+                ? padding.bottom - px(after.bottom, padding.height) - height
+                : padding.top;
           // `translate(-50%, -50%)` centres the square on that place; the computed transform is
-          // a matrix whose last two numbers are the move in px.
+          // a matrix whose last two numbers are the move in px, each percentage of it already
+          // taken of the square's own size.
           const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
             ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
             : [0, 0];
@@ -985,10 +1037,12 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       // of a radius `r` stands `r × (1 − 1/√2)` in from each edge there, and the press stands
       // one pixel further in. A corner with no radius keeps the one pixel (INFRA-6758's
       // architect, dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). The
-      // radius is the square's own - the control's where the square is its box, the
-      // `::after`'s where the square is the one it draws - held to half the square, as a
-      // browser holds a radius that would run past the middle of the box.
-      const ownBox = square.width <= box.width + 0.5 && square.height <= box.height + 0.5;
+      // radius is the square's own - the box's that carries it where the square is that box,
+      // as an option's label is its radio's square, the `::after`'s where the square is the one
+      // it draws - held to half the square, as a browser holds a radius that would run past the
+      // middle of the box.
+      const ownerBox = owner.getBoundingClientRect();
+      const ownBox = square.width <= ownerBox.width + 0.5 && square.height <= ownerBox.height + 0.5;
       const edges = getComputedStyle(owner, ownBox ? undefined : "::after");
       const cornerInset = (corner: string) => {
         const radius = Number.parseFloat(edges.getPropertyValue(`border-${corner}-radius`));
@@ -1014,7 +1068,10 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
         [square.right - 1, middleY],
       ]) {
         const hit = document.elementFromPoint(x, y);
-        if (hit === null || !(owner.contains(hit) || hit.contains(owner))) {
+        // The press is the control's where it lands on the box that carries the square or on
+        // what that box holds; a box around the control that answers it - a row, a column, the
+        // page - takes the press for itself, and the control never hears it.
+        if (hit === null || !owner.contains(hit)) {
           findings.push(
             `${named(element)}: a press at ${Math.round(x)},${Math.round(y)} in its press square (${Math.round(square.left)},${Math.round(square.top)} ${Math.round(square.width)} by ${Math.round(square.height)} px) lands on ${hit === null ? "nothing" : named(hit)} and misses it`
           );
@@ -1089,6 +1146,279 @@ test("row 6: at 1024 px the header and the card fit", async ({ browser }) => {
     } finally {
       await context.close();
     }
+  }
+});
+
+/** The priority and urgency colour held by row 7, independent of product defaults: Blocking
+ *  uses the palette's failed red, while P0, P1 and High stay neutral in the page's ink. */
+const EXPECTED_PRIORITY_COLOUR = "grey";
+
+type PriorityColourLevel = "blocking" | "high" | "p0" | "p1";
+type PaletteColourToken = "--color-page-failed" | "--color-page-ink";
+
+const PRIORITY_COLOUR_TOKENS: Readonly<
+  Record<typeof EXPECTED_PRIORITY_COLOUR, Readonly<Record<PriorityColourLevel, PaletteColourToken>>>
+> = {
+  grey: {
+    blocking: "--color-page-failed",
+    high: "--color-page-ink",
+    p0: "--color-page-ink",
+    p1: "--color-page-ink",
+  },
+};
+
+/** The status icon set held by row 8, independent of product defaults (`StatusGlyph` draws
+ *  `data-testid="status-icon-<set>-<status>"`). */
+const EXPECTED_STATUS_ICON_SET = "rings";
+
+interface MeasuredColour {
+  readonly blue: number;
+  readonly green: number;
+  readonly raw: string;
+  readonly red: number;
+  readonly rgb: string;
+  readonly spread: number;
+}
+
+/** Maximum sRGB channel spread for a neutral grey colour (matches row 51's neutrality bound). */
+const NEUTRAL_CHANNEL_SPREAD = 12;
+
+/** Reads the computed text colour of `part` and the design palette token `token` declared on
+ *  `:root`, painting each onto a 1x1 canvas so both compare in sRGB regardless of CSS syntax. */
+async function readDrawnAndTokenColour(
+  part: Locator,
+  token: PaletteColourToken,
+  named: string
+): Promise<{ readonly drawn: MeasuredColour; readonly expected: MeasuredColour }> {
+  await expect(part, named).toBeVisible();
+  return part.evaluate((node, cssToken) => {
+    const toRgb = (cssColour: string) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const paint = canvas.getContext("2d");
+      if (paint === null) return null;
+      paint.fillStyle = "#010203";
+      paint.fillStyle = cssColour;
+      if (paint.fillStyle === "#010203") {
+        paint.fillStyle = "#fefdfc";
+        paint.fillStyle = cssColour;
+        if (paint.fillStyle === "#fefdfc") return null;
+      }
+      paint.fillRect(0, 0, 1, 1);
+      const [red = 0, green = 0, blue = 0] = paint.getImageData(0, 0, 1, 1).data;
+      return {
+        blue,
+        green,
+        raw: cssColour,
+        red,
+        rgb: `rgb(${red}, ${green}, ${blue})`,
+        spread: Math.max(red, green, blue) - Math.min(red, green, blue),
+      };
+    };
+    const declared = getComputedStyle(document.documentElement).getPropertyValue(cssToken).trim();
+    if (declared === "") {
+      throw new Error(`the page defines no ${cssToken}`);
+    }
+    const probe = document.createElement("span");
+    probe.style.color = `var(${cssToken})`;
+    document.body.append(probe);
+    const tokenCss = getComputedStyle(probe).color;
+    probe.remove();
+    const nodeCss = getComputedStyle(node).color;
+    const drawn = toRgb(nodeCss);
+    const expected = toRgb(tokenCss);
+    if (drawn === null) {
+      throw new Error(`could not measure drawn colour ${nodeCss}`);
+    }
+    if (expected === null) {
+      throw new Error(`could not measure token ${cssToken} (${tokenCss})`);
+    }
+    return { drawn, expected };
+  }, token);
+}
+
+/** Asserts that `part`'s computed text colour matches the palette token for `level` under
+ *  `EXPECTED_PRIORITY_COLOUR`, and enforces the neutral-vs-chromatic distinction (Blocking is
+ *  always red; P0, P1 and High carry no hue of their own). */
+async function expectPriorityOrUrgencyColour(
+  part: Locator,
+  level: PriorityColourLevel,
+  named: string
+): Promise<void> {
+  const token = PRIORITY_COLOUR_TOKENS[EXPECTED_PRIORITY_COLOUR][level];
+  const { drawn, expected } = await readDrawnAndTokenColour(part, token, named);
+  expect(
+    drawn.rgb,
+    `${named}: expected ${EXPECTED_PRIORITY_COLOUR} ${level} colour ${token} (${expected.rgb}), got ${drawn.rgb} (${drawn.raw})`
+  ).toBe(expected.rgb);
+  if (token === "--color-page-ink") {
+    expect(
+      drawn.spread,
+      `${named}: neutral ${level} colour ${drawn.rgb} carries a hue of its own`
+    ).toBeLessThanOrEqual(NEUTRAL_CHANNEL_SPREAD);
+  } else {
+    expect(
+      drawn.spread,
+      `${named}: chromatic ${level} colour ${drawn.rgb} lost its hue`
+    ).toBeGreaterThan(NEUTRAL_CHANNEL_SPREAD);
+    expect(
+      drawn.red > drawn.green && drawn.red > drawn.blue,
+      `${named}: ${token} (${drawn.rgb}) is red or orange dominant`
+    ).toBe(true);
+  }
+}
+
+// SLOW(>=2s): two asks seeded, then Inbox cards and issue headers read at three widths.
+test("row 7: priority and urgency carry the colour he chose @phone", async ({ page }) => {
+  test.slow();
+  const blockingP0 = await seedOpenAsk({
+    priority: 0,
+    replies: 0,
+    title: "Blocking question at P0 for priority and urgency colour",
+    urgency: "blocking",
+  });
+  const highP1 = await seedOpenAsk({
+    priority: 1,
+    replies: 0,
+    title: "High urgency question at P1 for priority and urgency colour",
+    urgency: "high",
+  });
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths()) {
+    await at(page, width);
+    // Blocking and P0 in the ask card head (UrgencyWord card place and PriorityControl design).
+    await openInboxItem(page, blockingP0.askId);
+    expect(
+      await page.evaluate(() => window.localStorage.getItem("dispatch.prototype.colour")),
+      `at ${width} px: no localStorage override masks the shipped colour`
+    ).toBeNull();
+    const blockingHead = cardHead(inboxCard(page, blockingP0.askId), "inbox", width);
+    const blockingUrgency = blockingHead.locator('[data-ask-urgency="blocking"]').first();
+    await expect(blockingUrgency, `card Blocking urgency at ${width} px`).toHaveText(
+      URGENCY_LABELS.blocking
+    );
+    await expectPriorityOrUrgencyColour(
+      blockingUrgency,
+      "blocking",
+      `card Blocking urgency at ${width} px`
+    );
+    const p0Control = blockingHead
+      .locator('[data-ask-priority] [data-priority-control="0"]')
+      .first();
+    await expectPriorityOrUrgencyColour(
+      drawnWords(p0Control, "P0"),
+      "p0",
+      `card P0 priority at ${width} px`
+    );
+    await expectPriorityOrUrgencyColour(
+      p0Control.locator("svg").first(),
+      "p0",
+      `card P0 urgent mark at ${width} px`
+    );
+
+    // High and P1 in the ask card head.
+    await openInboxItem(page, highP1.askId);
+    const highHead = cardHead(inboxCard(page, highP1.askId), "inbox", width);
+    const highUrgency = highHead.locator('[data-ask-urgency="high"]').first();
+    await expect(highUrgency, `card High urgency at ${width} px`).toHaveText(URGENCY_LABELS.high);
+    await expectPriorityOrUrgencyColour(highUrgency, "high", `card High urgency at ${width} px`);
+    const p1Control = highHead.locator('[data-ask-priority] [data-priority-control="1"]').first();
+    await expectPriorityOrUrgencyColour(
+      drawnWords(p1Control, "P1"),
+      "p1",
+      `card P1 priority at ${width} px`
+    );
+
+    // P0 and P1 in today's issue header (PriorityEditor design variant).
+    for (const [level, label, issueKey] of [
+      ["p0", "P0", blockingP0.issueKey],
+      ["p1", "P1", highP1.issueKey],
+    ] as const) {
+      await gotoIssuePage(page, `/issues/${issueKey}`);
+      const headerPriority = page
+        .locator(`[data-issue-header] [data-priority-control="${level.slice(1)}"]`)
+        .first();
+      await expectPriorityOrUrgencyColour(
+        drawnWords(headerPriority, label),
+        level,
+        `header ${label} priority at ${width} px`
+      );
+      if (level === "p0") {
+        await expectPriorityOrUrgencyColour(
+          headerPriority.locator("svg").first(),
+          "p0",
+          `header P0 urgent mark at ${width} px`
+        );
+      }
+    }
+  }
+});
+
+// SLOW(>=2s): nine statuses seeded, then eight Inbox cards and a header read at three widths.
+test("row 8: the status icons are the set he chose @phone", async ({ page }) => {
+  test.slow();
+  const seeded = await seedEachStatus();
+  expect(
+    seeded.map(({ status }) => status),
+    "seedEachStatus covers every real issue status"
+  ).toEqual([...issueStatuses]);
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths()) {
+    await at(page, width);
+    const shapes = new Map<string, string>();
+    let checkedStorage = false;
+    for (const { askId, issueKey, status } of seeded) {
+      const expectedTestId = `status-icon-${EXPECTED_STATUS_ICON_SET}-${status}`;
+      let icon: Locator;
+      if (askId === undefined) {
+        await gotoIssuePage(page, `/issues/${issueKey}`);
+        icon = page.locator(`[data-header-status] [data-status-icon="${status}"]`).first();
+      } else {
+        await openInboxItem(page, askId);
+        if (!checkedStorage) {
+          expect(
+            await page.evaluate(() =>
+              window.localStorage.getItem("dispatch.prototype.statusIcons")
+            ),
+            `at ${width} px: no localStorage override masks the shipped icon set`
+          ).toBeNull();
+          checkedStorage = true;
+        }
+        const mark = page
+          .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
+          .filter({ visible: true });
+        if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
+          const rowIcon = mark.locator(`[data-status-icon="${status}"]`).first();
+          await expect(
+            rowIcon,
+            `row icon at ${width} px: ${status} uses ${EXPECTED_STATUS_ICON_SET}`
+          ).toHaveAttribute("data-testid", expectedTestId);
+          await expect(rowIcon, `row icon at ${width} px: ${status} label`).toHaveAttribute(
+            "aria-label",
+            statusLabel(status as never)
+          );
+        }
+        icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
+          .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
+          .first();
+      }
+      await expect(icon, `at ${width} px: ${status} icon is drawn`).toBeVisible();
+      await expect(
+        icon,
+        `at ${width} px: ${status} renders ${EXPECTED_STATUS_ICON_SET}`
+      ).toHaveAttribute("data-testid", expectedTestId);
+      await expect(icon, `at ${width} px: ${status} label`).toHaveAttribute(
+        "aria-label",
+        statusLabel(status as never)
+      );
+      const shape = await icon.evaluate((svg) => svg.innerHTML.replace(/<title>.*?<\/title>/, ""));
+      shapes.set(status, shape);
+    }
+    expect(
+      new Set(shapes.values()).size,
+      `at ${width} px: every status in ${EXPECTED_STATUS_ICON_SET} has a distinct icon`
+    ).toBe(issueStatuses.length);
   }
 });
 
@@ -1345,6 +1675,83 @@ async function expectStacked(
     .toEqual([]);
 }
 
+/** The open card's turn line, as the accepted card at `d49eae81` draws it
+ *  (`ask-body/AskTurnLine.tsx`; Verification v94, row 12). */
+interface TurnReading {
+  /** The turn's label (`turn-‹ask›`): "Waiting on ‹who›" where the question waits on somebody
+   *  who is not the reader, "Handing on…" while a hand-on is out whoever's turn it is, and null on
+   *  the reader's own turn, which draws no label. */
+  readonly label: string | null;
+  /** Who last handed the question on, which the line names with when ("handed on by ‹who›
+   *  ‹t›") whoever's turn it is, alone on the reader's own turn; null where no hand-on is stored,
+   *  or one is out. */
+  readonly handedOnBy: string | null;
+}
+
+/** The reader's own turn, with no hand-on stored: the card draws no turn line at all. */
+const OWN_TURN: TurnReading = { handedOnBy: null, label: null };
+
+/** The turn line of the card `card` of `askId` that `reading` names, as a part `expectStacked`
+ *  reads: its label, or where it draws none, who handed the question on. Null where the card
+ *  draws no line. */
+function turnLineOf(card: Locator, askId: string, reading: TurnReading): Locator | null {
+  if (reading.label === null && reading.handedOnBy === null) return null;
+  return card.locator(`[data-testid="turn-${askId}"], [data-ask-handed-on]`).first();
+}
+
+/** Checks that the menu the card's split button opens ("More actions", `useAskCardMenu`) holds
+ *  Hand this question to…: the card hands its question on from there, and draws no control for it
+ *  in a turn line (the card accepted at `d49eae81`). It opens the menu and closes it again. */
+async function expectHandOnInMenu(
+  page: Page,
+  card: Locator,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  const more = card.locator("[data-ask-menu-button]").first();
+  await check(more, `${named}: the card's More actions`).toBeVisible();
+  // A soft read above waited for the control; this says whether that wait held.
+  if (!(await more.isVisible())) return;
+  await more.click();
+  const menu = page.locator("[data-ask-menu]");
+  await check(
+    menu.locator('[data-ask-menu-item="hand-on"]'),
+    `${named}: Hand this question to… in the card's menu`
+  ).toContainText(ASK_MENU_WORDS.hand_on);
+  await page.keyboard.press("Escape");
+  await check(menu, `${named}: the card's menu closes`).toHaveCount(0);
+}
+
+/** Checks what the open card `card` of `askId` draws for whose turn it is against `reading`: the
+ *  label or none, who handed it on and when or nobody, never "Asked of" (the card accepted at
+ *  `d49eae81` draws no such label), and Hand on in the card's menu. */
+async function expectTurnLine(
+  page: Page,
+  card: Locator,
+  askId: string,
+  reading: TurnReading,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  const label = card.getByTestId(`turn-${askId}`);
+  if (reading.label === null) {
+    await check(label, `${named}: no turn label on the reader's own turn`).toHaveCount(0);
+  } else {
+    await check(label, `${named}: whose turn it is`).toContainText(reading.label);
+  }
+  const handedOn = card.locator("[data-ask-handed-on]");
+  if (reading.handedOnBy === null) {
+    await check(handedOn, `${named}: no hand-on named`).toHaveCount(0);
+  } else {
+    await check(handedOn, `${named}: who handed it on`).toContainText(
+      `${ASK_HAND_ON_WORDS.handed_on_by} ${reading.handedOnBy}`
+    );
+    await check(handedOn.locator("time"), `${named}: when it was handed on`).toBeVisible();
+  }
+  await check(card.getByText(/^Asked of\b/), `${named}: no "Asked of"`).toHaveCount(0);
+  await expectHandOnInMenu(page, card, named, check);
+}
+
 /** The card the Inbox's reading column draws for `askId`. */
 function inboxCard(page: Page, askId: string): Locator {
   return page.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }).first();
@@ -1473,19 +1880,183 @@ async function expectBoxBesideNewest(
   return boxBox;
 }
 
+/** What the card draws between each part of `parts` and the next, other than the parts
+ *  themselves and the boxes that hold them, read in one layout: whatever has a box in the band
+ *  from a part's foot to the next part's top, or from its top where it holds the next part (the
+ *  Replies section and its head). */
+async function drawnBetween(
+  card: Locator,
+  parts: readonly (readonly [string, Locator])[]
+): Promise<string[]> {
+  const nodes = await Promise.all(parts.map(([, part]) => part.elementHandle()));
+  const drawn = await card.evaluate((root, elements) => {
+    const found: { at: number; what: string }[] = [];
+    for (let at = 1; at < elements.length; at += 1) {
+      const above = elements[at - 1];
+      const below = elements[at];
+      if (above === undefined || below === undefined) continue;
+      const holds = above.contains(below);
+      const edges = above.getBoundingClientRect();
+      const top = holds ? edges.top : edges.bottom;
+      const foot = below.getBoundingClientRect().top;
+      const band = [...root.querySelectorAll("*")]
+        .filter(
+          (element) =>
+            !element.contains(above) &&
+            !element.contains(below) &&
+            !below.contains(element) &&
+            (holds || !above.contains(element))
+        )
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            Math.min(box.bottom, foot) - Math.max(box.top, top) > 0.5
+          );
+        })
+        .map(
+          (element) =>
+            `${element.tagName.toLowerCase()} "${(element.textContent ?? "").trim().slice(0, 30)}"`
+        );
+      found.push(...band.map((what) => ({ at, what })));
+    }
+    return found;
+  }, nodes);
+  return drawn.map(
+    ({ at, what }) => `${what} stands between ${parts[at - 1]?.[0]} and ${parts[at]?.[0]}`
+  );
+}
+
+/** Checks a reply box drawn behind its own Write a reply (`inbox/AskThreadDisclosure.tsx`, where
+ *  the issue page's Conversation draws a settled question's thread collapsed): the box is that
+ *  control and the composer it opens, which stands directly under it with nothing between them.
+ *  Under Oldest first the Replies section's head and its replies come first, and the newest
+ *  reply, whose words are `words`, is followed directly by the pair: the control's top within
+ *  `BESIDE` under the reply's foot. Under Newest first the pair is followed directly by the
+ *  Replies section (`inbox/AskThread.tsx`'s `AskThread`), which keeps its rule, padding and head
+ *  (`threads/ThreadHead.tsx`) over the newest reply: the section's top border within `BESIDE`
+ *  under the composer's foot (Verification v101's row 12). */
+async function expectDisclosureBesideNewest(
+  card: Locator,
+  words: string,
+  order: "oldest" | "newest",
+  named: string
+): Promise<void> {
+  const disclosure = card.getByRole("button", { exact: true, name: "Write a reply" });
+  await expect(disclosure, `${named}: Write a reply, open`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  // AskThreadDisclosure always links this button to its composer's stable useId.
+  // Expansion has settled, so a missing aria-controls is a structural fault, not loading.
+  const composerId = await disclosure.getAttribute("aria-controls");
+  if (composerId === null) throw new Error(`${named}: Write a reply names no composer it opens`);
+  const composer = card.locator(`[id="${composerId}"]`);
+  await expect(composer, `${named}: the composer Write a reply opens`).toBeVisible();
+  const region = card.getByRole("region", { exact: true, name: "Replies" });
+  const thread = region.and(card.locator("[data-ask-thread]"));
+  await expect(thread, `${named}: the Replies section`).toHaveCount(1);
+  const head = thread.locator("[data-thread-head]");
+  await expect(head, `${named}: the Replies section's head`).toHaveCount(1);
+  const reply = replyBoxOf(thread, words);
+  const listed: readonly (readonly [string, Locator])[] =
+    order === "oldest"
+      ? [
+          ["the Replies section's head", head],
+          ["the newest reply", reply],
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+        ]
+      : [
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+          ["the Replies section's head", head],
+          ["the newest reply", reply],
+        ];
+  await expectStacked(listed, named);
+  const disclosureBox = await boxOf(disclosure, `${named}: Write a reply`);
+  const composerBox = await boxOf(composer, `${named}: the composer`);
+  const replyBox = await boxOf(reply, `${named}: the newest reply`);
+  expect(composerBox.y, `${named}: the composer stands under Write a reply`).toBeGreaterThanOrEqual(
+    disclosureBox.y + disclosureBox.height - 1
+  );
+  // Nothing else stands between the listed parts: under Oldest first the older replies stand
+  // between the head and the newest reply, as the thread's own, so the band read starts at the
+  // newest reply; under Newest first the Replies section's top border is read between the
+  // composer and the section's head.
+  const bands: readonly (readonly [string, Locator])[] =
+    order === "oldest"
+      ? [
+          ["the newest reply", reply],
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+        ]
+      : [
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+          ["the Replies section", thread],
+          ["the Replies section's head", head],
+          ["the newest reply", reply],
+        ];
+  expect(
+    await drawnBetween(card, bands),
+    `${named}: what stands between the reply box's parts and the thread`
+  ).toEqual([]);
+  if (order === "oldest") {
+    const gap = disclosureBox.y - (replyBox.y + replyBox.height);
+    expect(
+      gap,
+      `${named}: the reply box, Write a reply and its composer, stands ${Math.round(gap)} px from the newest reply`
+    ).toBeLessThanOrEqual(BESIDE);
+    return;
+  }
+  // The Replies section stands under the composer, its top border within `BESIDE` of it.
+  await expectStacked(
+    [
+      ["its composer", composer],
+      ["the Replies section", thread],
+    ],
+    named
+  );
+  const threadBox = await boxOf(thread, `${named}: the Replies section`);
+  const gap = threadBox.y - (composerBox.y + composerBox.height);
+  expect(
+    gap,
+    `${named}: the Replies section's top border stands ${Math.round(gap)} px under the composer`
+  ).toBeLessThanOrEqual(BESIDE);
+}
+
 test("row 12: the card draws the question, its options, the thread and then the box @phone", async ({
   page,
 }) => {
-  // Two questions on five surfaces, each read in both thread orders.
+  // Open questions on the five places, each in both orders - the one handed to bob on four,
+  // and absent from her Dashboard - plus a hand-on held in each place. Each Inbox layout also
+  // reads and replies to its own settled question, then reads that reply in Threads; each issue
+  // page place reads a settled question of its own; and the approval request is read everywhere.
   test.slow();
   const open = await seedOpenAsk({ replies: 3 });
-  const settled = await seedAnsweredQuestion(3);
+  const turns = await seedTurnLines();
   const newestReply = "Reply 3: the floor was measured again this week.";
-  /** Reads one card whole, in both thread orders: the open question's parts, or the settled
-   *  question's record and its reply box. */
-  const readCard = async (askId: string, where: string): Promise<void> => {
+  /** The other open questions, each with the turn line it draws (Verification v94's row 12): the
+   *  reader's own turn after bob handed it back, which names who handed it on and when alone,
+   *  and her question handed to bob, which names him and who handed it on. */
+  const otherTurns: readonly (readonly [OpenAskSeed, TurnReading])[] = [
+    [turns.handedBack, { handedOnBy: "bob", label: null }],
+    [turns.othersTurn, { handedOnBy: "alice", label: `${ASK_LINE_WORDS.waiting_on} bob` }],
+  ];
+  /** Reads one card whole, in both thread orders: the open question's parts, with the turn line
+   *  `turn` names, or the settled question's record and its reply box. `disclosure` is a place
+   *  that draws a settled question's reply box behind its own Write a reply, opened already,
+   *  whose box is that control and its composer (`expectDisclosureBesideNewest`). */
+  const readCard = async (
+    askId: string,
+    where: string,
+    turn: TurnReading = OWN_TURN,
+    settledHere = false,
+    disclosure = false
+  ): Promise<void> => {
     const card = inboxCard(page, askId);
-    const settledHere = askId === settled.askId;
     for (const order of ["oldest", "newest"] as const) {
       const named = `${where}, ${settledHere ? "the settled question" : "the open question"}, ${order} first`;
       await readInOrder(card, order, named);
@@ -1504,22 +2075,26 @@ test("row 12: the card draws the question, its options, the thread and then the 
         "its options",
         card.locator("[data-ask-options]").first(),
       ];
-      // Whose turn it is, and the control that hands the question on ("Waiting on you", "Asked
-      // of ‹who›"), stand after the options and over the thread, in both orders (the design's
-      // Part 2, 9.2 row 9; Verification v64): nothing of the card's own stands between the box
-      // and the reply beside it, so the turn is above the whole thread and not between them.
-      const turn: readonly [string, Locator] = [
-        "whose turn it is",
-        card.locator("[data-ask-turn]").first(),
-      ];
+      // Whose turn it is stands after the options and over the thread, in both orders, where
+      // the card draws a line for it (`AskTurnLine`, as the card accepted at `d49eae81` draws
+      // it; Verification v94's row 12): nothing of the card's own stands between the box and the
+      // reply beside it, so the turn is above the whole thread and not between them. The
+      // reader's own turn with no hand-on stored draws no line.
+      const line = turnLineOf(card, askId, turn);
+      const turnParts: (readonly [string, Locator])[] =
+        line === null ? [] : [["whose turn it is", line]];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
       await expectStacked(
-        settledHere ? [first, ...thread] : [first, options, turn, ...thread],
+        settledHere ? [first, ...thread] : [first, options, ...turnParts, ...thread],
         named
       );
       // The box stands next to the newest reply, with nothing of the card's between them: the
       // reply is read as the box it is drawn in (`replyBoxOf`), since its byline and its own
       // padding belong to the reply.
+      if (settledHere && disclosure) {
+        await expectDisclosureBesideNewest(card, newestReply, order, named);
+        continue;
+      }
       const boxBox = await expectBoxBesideNewest(box, replyBoxOf(card, newestReply), order, named);
       if (settledHere) continue;
       // Answer, Ask back and Decline stand under the box, in the thread's slot with it.
@@ -1541,6 +2116,112 @@ test("row 12: the card draws the question, its options, the thread and then the 
         const own = await boxOf(control.first(), `${named}: ${what}`);
         expect(own.y, `${named}: ${what} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
       }
+      // Decline stands in the answer line with Ask back and Answer, as the card accepted at
+      // `d49eae81` draws it (`AskBody`'s `answerControls`, `[data-ask-box-controls]`). At 390 px
+      // the line may wrap, with Ask back and Answer keeping its right end (Verification v85's
+      // row 23; critic v7's fault 2), so the row reads which line each stands in, not one row of
+      // pixels.
+      const answerLine = boxControlsOf(card);
+      for (const what of [
+        ASK_DECLINE_WORDS.decline,
+        ASK_FORM_WORDS.ask_back,
+        ASK_FORM_WORDS.answer,
+      ]) {
+        await expect(
+          answerLine.getByRole("button", { exact: true, name: what }),
+          `${named}: ${what} in the answer line`
+        ).toHaveCount(1);
+      }
+    }
+    // The turn line's words, and Hand on in the card's menu, once for the card: neither moves
+    // with the thread's order.
+    if (!settledHere) await expectTurnLine(page, card, askId, turn, `${where}, the open question`);
+  };
+  /** Reads an open question whose hand-on is out, in the place `openAt` opens it: its label reads
+   *  "Handing on…" whoever's turn it is, where the turn line stands (Verification v94's row 12).
+   *  The hand-on is pressed in the card, as a reader makes it, and held until the card is read;
+   *  each place reads a question of its own, since a hand-on let go lands. */
+  const readHandingOn = async (
+    where: string,
+    openAt: (seed: OpenAskSeed) => Promise<void>
+  ): Promise<void> => {
+    const flying = await seedHandOnInFlight(`The mirror's window, handed on in ${where}`);
+    await openAt(flying);
+    const held = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/asks/${flying.askId}/asked-of`, async (route) => {
+      await held.promise;
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await handTo(inboxCard(page, flying.askId), "bob");
+      await readCard(flying.askId, where, {
+        handedOnBy: null,
+        label: ASK_HAND_ON_WORDS.handing_on,
+      });
+    } finally {
+      held.resolve();
+    }
+  };
+  /** Reads the settled record, thread and box in both orders in this Inbox layout, then sends
+   *  from that box. The reader's write removes its Reply row: register the page's Inbox-read
+   *  observer before the press, await the successful write and its completed Inbox read, and a
+   *  render turn, before checking removal or opening Threads (`inbox-answer-dismisses.e2e.ts`).
+   *  Threads then draws that same reply newest, beside the box, in both orders (Verification v96,
+   *  row 12). Each layout takes its own question, since the reader's own reply dismisses the thread. */
+  const readSettledInInbox = async (where: string): Promise<void> => {
+    const settled = await seedAnsweredThread();
+    await openCard(page, "inbox", settled, replyRowId(settled.askId));
+    await readCard(settled.askId, where, OWN_TURN, true);
+    const card = inboxCard(page, settled.askId);
+    await readInOrder(card, "oldest", `${where}: the reply sent from the box`);
+    const sent = `The cap moved on Tuesday, so this is settled (${where}).`;
+    await writingBoxOf(card, true).fill(sent);
+    const answered = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/issues/${settled.issueKey}/comments`
+    );
+    const refreshed = inboxReadAfter(page, answered);
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    const response = await answered;
+    expect(response.ok(), `${where}: the reply is accepted`).toBe(true);
+    await response.finished();
+    const inbox = await refreshed;
+    expect(inbox.ok(), `${where}: the Inbox's post-send read succeeds`).toBe(true);
+    const rows = pageIds((await inbox.json()) as MyRepliesResponse);
+    await frameAndTask(page);
+    expect(rows, `${where}: the completed Inbox read removes the Reply row`).not.toContain(
+      replyRowId(settled.askId)
+    );
+    await expect(
+      inboxRow(page, replyRowId(settled.askId)),
+      `${where}: the Reply row leaves the Inbox`
+    ).toHaveCount(0);
+    const { replies } = await getAsk(settled.askId);
+    if (replies === null) {
+      throw new Error(`${where}: the read of ${settled.askId} after the send carries no replies`);
+    }
+    const stored = replies.filter((reply) => reply.body === sent);
+    expect(stored, `${where}: the sent reply is stored once`).toHaveLength(1);
+    await page.goto(`/issues/${settled.issueKey}/threads/${settled.askId}?issue_page=new`);
+    await page.waitForLoadState("networkidle");
+    const threadCard = inboxCard(page, settled.askId);
+    for (const order of ["oldest", "newest"] as const) {
+      const named = `Threads after the send from ${where}, ${order} first`;
+      await readInOrder(threadCard, order, named);
+      const drawn = replyBoxOf(threadCard, sent);
+      await expect(drawn, `${named}: the Inbox-sent reply is drawn`).toBeVisible();
+      const replies = threadCard.locator("[data-reply]");
+      await expect(
+        order === "oldest" ? replies.last() : replies.first(),
+        `${named}: the Inbox-sent reply is newest`
+      ).toContainText(sent);
+      await expectBoxBesideNewest(
+        ["the reply box", writingBoxOf(threadCard, true)],
+        drawn,
+        order,
+        named
+      );
     }
   };
   // The `iphone` project reads the row at 390 px alone (the file's head): the reading view's
@@ -1550,45 +2231,49 @@ test("row 12: the card draws the question, its options, the thread and then the 
     await at(page, 1440);
     await openInboxItem(page, open.askId);
     await readCard(open.askId, "the Inbox's reading pane at 1440 px");
-    // The settled question in the same pane: its record over the thread and its reply box, and
-    // a reply sent from that box drawn next to it.
-    await openInboxItem(page, settled.askId);
-    await readCard(settled.askId, "the Inbox's reading pane at 1440 px");
-    const settledCard = inboxCard(page, settled.askId);
-    await readInOrder(settledCard, "oldest", "the reply sent from the box");
-    const sent = "The cap moved on Tuesday, so this is settled.";
-    await writingBoxOf(settledCard, true).fill(sent);
-    await settledCard.getByRole("button", { exact: true, name: "Reply" }).click();
-    const drawn = settledCard.getByText(sent, { exact: true }).first();
-    await expect(drawn, "the reply sent from the box is drawn").toBeVisible();
-    const sentBox = await boxOf(drawn, "the reply sent from the box");
-    const boxAfter = await boxOf(writingBoxOf(settledCard, true), "the reply box");
-    expect(
-      boxAfter.y - (sentBox.y + sentBox.height),
-      "the reply sent from the box is drawn next to it"
-    ).toBeLessThanOrEqual(BESIDE);
+    for (const [seed, turn] of otherTurns) {
+      await openInboxItem(page, seed.askId);
+      await readCard(seed.askId, "the Inbox's reading pane at 1440 px", turn);
+    }
+    await readHandingOn("the Inbox's reading pane at 1440 px", (seed) =>
+      openInboxItem(page, seed.askId)
+    );
+    await readSettledInInbox("the Inbox's reading pane at 1440 px");
   }
   // The reading view at 390 px and the issue page's Conversation draw the same order; Threads
   // and Dashboard draw it once builds (b) and (a) make their question the card.
   await at(page, 390);
   await openInboxItem(page, open.askId);
   await readCard(open.askId, "the Inbox's reading view at 390 px");
-  // The approval request, in the same places and orders (Verification v22's row 12): the
-  // request, its document, then under Oldest first the replies with Approve, the request for
-  // changes and the note box under them, and under Newest first those controls over the
-  // replies. At 390 px they stand in the item's own flow, not behind the reading view's More.
+  for (const [seed, turn] of otherTurns) {
+    await openInboxItem(page, seed.askId);
+    await readCard(seed.askId, "the Inbox's reading view at 390 px", turn);
+  }
+  await readHandingOn("the Inbox's reading view at 390 px", (seed) =>
+    openInboxItem(page, seed.askId)
+  );
+  await readSettledInInbox("the Inbox's reading view at 390 px");
+  // The approval request, in the same places and orders: the request, then its document in the
+  // Inbox only, then under Oldest first the replies with Approve, the request for changes and
+  // the note box under them, and under Newest first those controls over the replies. At 390 px
+  // they stand in the item's own flow, not behind the reading view's More.
   const approval = await seedApprovalWithReplies(3);
   // The words `seedApprovalWithReplies` writes under the request, which are not the question
   // thread's: a reply of this seed reads "Reply 3 on the request."
   const approvalReply = "Reply 3 on the request.";
-  const readApproval = async (where: string): Promise<void> => {
+  /** Reads the approval request's card in both orders. `inInbox` is the Inbox's reading column,
+   *  whose card names its question `pane-approval-question`; every other place names it by the
+   *  body's own mark (`AskBody`'s `data-ask-question`, the same element). */
+  const readApproval = async (where: string, inInbox = true): Promise<void> => {
     const card = inboxCard(page, approval.askId);
     for (const order of ["oldest", "newest"] as const) {
       const named = `${where}, the approval request, ${order} first`;
       await readInOrder(card, order, named);
       const request: readonly [string, Locator] = [
         "the request",
-        card.getByTestId("pane-approval-question"),
+        inInbox
+          ? card.getByTestId("pane-approval-question")
+          : card.locator("[data-ask-question]").first(),
       ];
       const document: readonly [string, Locator] = [
         "its document",
@@ -1603,13 +2288,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
         card.getByText(approvalReply, { exact: true }).first(),
       ];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
-      // Whose turn it is stands after the request's document and over the thread here too
-      // (Verification v64).
-      const turn: readonly [string, Locator] = [
-        "whose turn it is",
-        card.locator("[data-ask-turn]").first(),
-      ];
-      await expectStacked([request, document, turn, ...thread], named);
+      // The request waits on the reader, so the card draws no turn line over the thread here
+      // (`AskTurnLine`, as the card accepted at `d49eae81` draws it; Verification v94's row 12).
+      await expectStacked(inInbox ? [request, document, ...thread] : [request, ...thread], named);
       // One box, not two: the note Approve and Request changes carry is the whole of what the
       // reader writes in, and a second, empty reply box stood beside it (the accepted root
       // R37; step 9's review, fix 6).
@@ -1635,6 +2316,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         ).toHaveCount(0);
       }
     }
+    await expectTurnLine(page, card, approval.askId, OWN_TURN, `${where}, the approval request`);
   };
   if (desk) {
     await at(page, 1440);
@@ -1646,15 +2328,108 @@ test("row 12: the card draws the question, its options, the thread and then the 
   await readApproval("the Inbox's reading view at 390 px");
   if (!desk) return;
   await at(page, 1440);
-  await page.goto(`/issues/${open.issueKey}/conversation`);
-  await page.waitForLoadState("networkidle");
-  await readCard(open.askId, "the issue page's Conversation at 1440 px");
-  await page.goto(`/issues/${open.issueKey}/threads/${open.askId}?issue_page=new`);
-  await page.waitForLoadState("networkidle");
-  await readCard(open.askId, "Threads at 1440 px");
-  await page.goto(`/issues/${open.issueKey}/dashboard?issue_page=new`);
-  await page.waitForLoadState("networkidle");
-  await readCard(open.askId, "the new page's Dashboard at 1440 px");
+  /** The issue page's places at 1440 px, each opened on its own question.
+   *  Dashboard lists a question only while it waits on the reader (`readersTurn` in
+   *  `dashboard/useWaitingItems.ts`). A question handed to bob has no item in that list. */
+  const issuePlaces: readonly {
+    readonly address: (seed: OpenAskSeed) => string;
+    readonly listsOthersTurn: boolean;
+    /** Whether a settled question's reply box stands behind the card's own Write a reply: the
+     *  Conversation draws each card's thread collapsed (`ConversationTab.tsx`,
+     *  `thread="collapsed"`; `inbox/AskThreadDisclosure.tsx`). */
+    readonly replyBehindDisclosure: boolean;
+    readonly where: string;
+  }[] = [
+    {
+      address: (seed) => `/issues/${seed.issueKey}/conversation`,
+      listsOthersTurn: true,
+      replyBehindDisclosure: true,
+      where: "the issue page's Conversation at 1440 px",
+    },
+    {
+      address: (seed) => `/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`,
+      listsOthersTurn: true,
+      replyBehindDisclosure: false,
+      where: "Threads at 1440 px",
+    },
+    {
+      address: (seed) => `/issues/${seed.issueKey}/dashboard?issue_page=new`,
+      listsOthersTurn: false,
+      replyBehindDisclosure: false,
+      where: "the new page's Dashboard at 1440 px",
+    },
+  ];
+  for (const { address, listsOthersTurn, replyBehindDisclosure, where } of issuePlaces) {
+    const openAt = async (seed: OpenAskSeed): Promise<void> => {
+      await page.goto(address(seed));
+      await page.waitForLoadState("networkidle");
+    };
+    await openAt(open);
+    await readCard(open.askId, where);
+    for (const [seed, turn] of otherTurns) {
+      await openAt(seed);
+      if (seed === turns.othersTurn && !listsOthersTurn) {
+        // The count stands once every read the list is made of has answered, so the list it
+        // heads is the whole of what waits on the reader.
+        await expect(
+          page.getByTestId("dashboard-waiting-count"),
+          `${where}: the list of what waits on the reader, on the issue of the question handed to bob`
+        ).toBeVisible();
+        await expect(
+          page.getByTestId(`dashboard-item-question-${seed.askId}`),
+          `${where}: the question handed to bob, listed as waiting on the reader`
+        ).toHaveCount(0);
+        continue;
+      }
+      await readCard(seed.askId, where, turn);
+    }
+    await readHandingOn(where, openAt);
+    // The settled question, a fresh one for each place: a read marks its thread read, and
+    // Dashboard lists a settled question only while a reply in it waits unread
+    // (`dashboard/ThreadItem.tsx`'s `AskThreadItem`; `seedAnsweredThread`).
+    const settled = await seedAnsweredThread();
+    await openAt(settled);
+    // Where the reply box stands behind Write a reply, the reader opens it there, as before
+    // writing a reply; the card's order and the box's place are read once it is open.
+    if (replyBehindDisclosure) {
+      await inboxCard(page, settled.askId)
+        .getByRole("button", { exact: true, name: "Write a reply" })
+        .click();
+    }
+    await readCard(settled.askId, where, OWN_TURN, true, replyBehindDisclosure);
+    if (replyBehindDisclosure) {
+      // A reply sent from that box is drawn there: the newest reply, next to Write a reply and
+      // its composer, in both orders. The issue page keeps its card after the reader's own write,
+      // as no Inbox does.
+      const card = inboxCard(page, settled.askId);
+      const sent = `The cap moved on Tuesday, so this is settled (${where}).`;
+      const answered = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${settled.issueKey}/comments`
+      );
+      await writingBoxOf(card, true).fill(sent);
+      await card.getByRole("button", { exact: true, name: "Reply" }).click();
+      expect((await answered).ok(), `${where}: the reply from Write a reply is accepted`).toBe(
+        true
+      );
+      for (const order of ["oldest", "newest"] as const) {
+        const named = `${where}, the reply sent from Write a reply, ${order} first`;
+        await readInOrder(card, order, named);
+        const drawn = replyBoxOf(card, sent);
+        await expect(drawn, `${named}: the sent reply is drawn`).toBeVisible();
+        const replies = card.locator("[data-reply]");
+        await expect(
+          order === "oldest" ? replies.last() : replies.first(),
+          `${named}: the sent reply is newest`
+        ).toContainText(sent);
+        await expectDisclosureBesideNewest(card, sent, order, named);
+      }
+    }
+    // The approval request, which waits on the reader, so every place lists it.
+    await openAt(approval);
+    await readApproval(where, false);
+  }
 });
 
 /** The card's first line: the line that holds the ask's time, as the first-line rows of
@@ -1865,9 +2640,11 @@ test("row 14: the question's words start at the card's content edge @phone", asy
         Math.abs(place.wordsLeft - place.contentLeft),
         `${named}: the words start ${Math.round(place.wordsLeft - place.contentLeft)} px right of the card's content edge`
       ).toBeLessThanOrEqual(1);
-      // A ghost control that starts a line - Reaches N, Show N earlier replies, Change answer,
-      // Waiting on you - begins its words on that same edge: its own padding hangs outside it
-      // (step 9's review, fix 18; the design's Part 5, 21.2 rule 1).
+      // A ghost control that starts a line - Reaches N, Show N earlier replies, Change answer -
+      // begins its words on that same edge: its own padding hangs outside it (step 9's review,
+      // fix 18; the design's Part 5, 21.2 rule 1). Whose turn it is is no control: the card
+      // draws no line for the reader's own turn, and its words where the turn is another's
+      // (`ask-body/AskTurnLine.tsx`).
       const inset = (await ghostControlsAtEdge(page, seed.askId, place.contentLeft)).filter(
         ({ off }) => Math.abs(off) > 1
       );
@@ -2722,12 +3499,10 @@ test("row 22: a settled ask names its state once and draws one body @phone", asy
         await expect(reason, `${named}: its reason`).toContainText(card.reason);
         const drawn = await typeOf(reason, `${named}: its reason`);
         expect(drawn.size, `${named}: the reason is the body's size`).toBe(openType.size);
-        const byline = settledCard.locator("[data-ask-byline]").first();
-        await expect(byline, `${named}: when the question was asked`).toContainText(
-          new RegExp(`${ASK_LINE_WORDS.asked}\\s+\\S`)
-        );
-        await expect(byline.locator("time"), `${named}: the creation time`).toBeVisible();
-        const sentence = settledCard.locator("[data-ask-record-meta]").first();
+        const sentence = settledCard
+          .locator("p")
+          .filter({ hasText: new RegExp(`^${ASK_RECORD_WORDS.asked} `) })
+          .first();
         await expect(sentence, `${named}: the sentence that names who settled it`).toBeVisible();
         expect(
           (await sentence.textContent()) ?? "",
@@ -2883,11 +3658,26 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
         })
         .first();
       const reaches = card.getByRole("button", { name: /^Reaches \d+/ }).first();
-      const line = settledHere ? send.locator("xpath=..") : boxControlsOf(card);
-      const [lineBox, reachesBox, sendBox, fieldBox] = [
+      // A reply's line is the innermost box that holds what the reply reaches and Reply: Reply
+      // stands in a `contents` wrapper of its own, which draws no box (`AskThread`'s `send`).
+      const line = settledHere
+        ? card
+            .locator("div")
+            .filter({ has: page.getByRole("button", { name: /^Reaches \d+/ }) })
+            .filter({ has: page.getByRole("button", { exact: true, name: "Reply" }) })
+            .last()
+        : boxControlsOf(card);
+      // What sends an open question is the card's split button: Answer, a rule and the chevron
+      // of its menu, "More actions" (`components/SplitButton.tsx`), so the control's own box is
+      // what keeps the line's right end, with Answer at its left. A reply sends by Reply alone.
+      const sender = settledHere
+        ? send
+        : send.locator(`xpath=ancestor::*[@data-control="${CONTROL.splitButton}"][1]`);
+      const [lineBox, reachesBox, sendBox, senderBox, fieldBox] = [
         await boxOf(line, `${named}: the box's line of controls`),
         await boxOf(reaches, `${named}: Reaches N`),
         await boxOf(send, `${named}: what sends the box`),
+        await boxOf(sender, `${named}: the control that sends the box`),
         await boxOf(box, `${named}: the box's field`),
       ];
       expect(lineBox.y, `${named}: the line stands under the field`).toBeGreaterThanOrEqual(
@@ -2895,7 +3685,7 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       );
       expect(reachesBox.x, `${named}: Reaches N stands at the line's left`).toBeLessThan(sendBox.x);
       expect(
-        lineBox.x + lineBox.width - (sendBox.x + sendBox.width),
+        lineBox.x + lineBox.width - (senderBox.x + senderBox.width),
         `${named}: what sends the box keeps the line's right end`
       ).toBeLessThanOrEqual(1);
       // No control word twice in the box.
@@ -2935,7 +3725,7 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       ).toBe("");
       expect(
         (Math.abs(reachesBox.y - sendBox.y) <= 1 && Math.abs(declineBox.y - sendBox.y) <= 1) ||
-          lineBox.x + lineBox.width - (sendBox.x + sendBox.width) <= 1,
+          lineBox.x + lineBox.width - (senderBox.x + senderBox.width) <= 1,
         `${named}: the four controls hold one line, or Ask back and Answer keep the right end`
       ).toBe(true);
     }
@@ -4359,22 +5149,16 @@ interface FieldContext {
 }
 
 /** The record a settled ask draws where its answer stood, read in `root`: the option picked,
- *  marked; when it was asked in the byline; "Answered by ‹who› ‹t›"; and Change answer. */
+ *  marked; "Asked ‹t› · Answered by ‹who› ‹t›"; and Change answer. */
 async function settledRecordWords(root: Locator, named: string): Promise<void> {
   await soft(
     root.locator('[data-selected="true"]', { hasText: OPTIONS[0] }).first(),
     `${named}: the option picked, marked`
   ).toContainText("✓");
-  const byline = root.locator("[data-ask-byline]");
-  await soft(byline, `${named}: "asked ‹t›" in the byline`).toContainText(
-    new RegExp(`${ASK_LINE_WORDS.asked}\\s+\\S`)
-  );
-  await soft(byline.locator("time"), `${named}: the creation time, once`).toBeVisible();
-  const meta = root.locator("[data-ask-record-meta]");
-  await soft(meta, `${named}: "Answered by ‹who› ‹t›"`).toContainText(
-    new RegExp(`^${ASK_RECORD_WORDS.answered_by} \\S`)
-  );
-  await soft(meta.locator("time"), `${named}: when it was answered`).toBeVisible();
+  await soft(
+    root.getByText(/Asked .+ · Answered by /).first(),
+    `${named}: "Asked ‹t› · Answered by ‹who› ‹t›"`
+  ).toBeVisible();
   await soft(
     root.getByRole("button", { exact: true, name: ASK_RECORD_WORDS.change_answer }),
     `${named}: Change answer`
@@ -4593,25 +5377,12 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    check: async ({ named, scope }) => {
-      await soft(scope, `${named}: "Waiting on you"`).toContainText("Waiting on you");
-      await soft(
-        // The turn's words and the control that hands the question on are one thing: the
-        // wrapper `[data-ask-hand-on]` holds them (`AskHandOn`'s `framed`), where main drew the
-        // words beside it. The wrapper's own text begins with the list's name, which the shared
-        // control keeps hidden beside its trigger ("Hand this question to"), so the words are
-        // read where they stand rather than at the start of it.
-        scope
-          .locator("[data-ask-hand-on]")
-          .filter({ hasText: /Waiting on/ })
-          .first(),
-        `${named}: "you" is the control that hands it on`
-      ).toBeVisible();
-      await soft(scope.getByText(/^Asked of /), `${named}: the reader is named once`).toHaveCount(
-        0
-      );
-    },
-    name: "whose turn, and who it is asked of",
+    // Each open shape waits on the reader, and nobody handed it on. The accepted card at
+    // `d49eae81` draws no own-turn line or "Asked of", and hands the question on from its menu
+    // (`AskTurnLine`, `useAskCardMenu`).
+    check: ({ named, page, scope, seed }) =>
+      expectTurnLine(page, scope, seed.askId, OWN_TURN, named, soft),
+    name: "no turn line on the reader's own turn, and Hand on in the card's menu",
     shapes: OPEN_SHAPES,
   },
   {
@@ -4674,6 +5445,10 @@ for (const field of CARD_FIELDS) {
       test.slow();
       const seeds = await seedCardShapes();
       await at(page, width);
+      // The settled ask's thread is unread, and the Dashboard lists only unread threads: the
+      // Inbox, read first, marks it read once it has been on screen for a second, so the read
+      // marks are held and the Dashboard read after it still holds the thread's card.
+      await holdReadMarks(page);
       for (const host of field.hosts ?? CARD_HOSTS) {
         for (const shape of field.shapes) {
           const seed = seeds[shape];
@@ -4759,27 +5534,25 @@ function threadCase(count: number, drawn: number, fold: RegExp | null): StateCas
 
 const CARD_STATE_CASES: Record<CardCase, StateCase> = {
   "waiting on you": {
-    words: async ({ card, named }) => {
-      await soft(card, `${named}: "Waiting on you"`).toContainText("Waiting on you");
-      await soft(card.getByText(/^Asked of /), `${named}: the reader is named once`).toHaveCount(0);
-    },
+    // The reader's own turn has no turn line or "Asked of", and Hand on stays in the menu
+    // (`AskTurnLine`, `useAskCardMenu`, as the accepted card at `d49eae81` draws them).
+    words: ({ card, named, page, seed }) =>
+      expectTurnLine(page, card, seed.askId, OWN_TURN, named, soft),
   },
   "waiting on an agent": {
     words: async ({ card, named }) => {
       await soft(card, `${named}: "Waiting on ‹agent›"`).toContainText(/Waiting on (?!you\b)\S/);
-      await soft(card, `${named}: "Asked of you"`).toContainText("Asked of you");
+      await soft(card.getByText(/^Asked of\b/), `${named}: no "Asked of"`).toHaveCount(0);
     },
   },
   "waiting on another person": {
     words: ({ card, named }) => soft(card, named).toContainText("Waiting on bob"),
   },
   "handed on": {
-    words: async ({ card, named }) => {
-      await soft(card, `${named}: "Waiting on you"`).toContainText("Waiting on you");
-      await soft(card, `${named}: "handed on by ‹login› ‹age›"`).toContainText(
-        "handed on by alice"
-      );
-    },
+    // Read by bob, whom alice handed it to: his own turn, so the line names who handed it on and
+    // when alone, with no turn label (`AskTurnLine`, as the card accepted at `d49eae81` draws it).
+    words: ({ card, named, page, seed }) =>
+      expectTurnLine(page, card, seed.askId, { handedOnBy: "alice", label: null }, named, soft),
   },
   "snoozed for a time": {
     // On a phone the head's first line holds the clock alone, so a line of its own says it.
@@ -6835,9 +7608,9 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
   const seed = await seedNamedAgents();
   await at(page, 390);
   /** Reads every chip of `card` that names an agent: the byline's, who asked, and the turn's,
-   *  the agent the question waits on, which the card draws under its thread beside Asked of
-   *  (`ask-body/AskHandOn.tsx`). `turn` is the title that chip names, or undefined where the
-   *  question waits on the reader and the card draws no such chip. */
+   *  the agent the question waits on, which the card's turn line names over its thread, "Waiting
+   *  on ‹agent›" (`ask-body/AskTurnLine.tsx`). `turn` is the title that chip names, or undefined
+   *  where the question waits on the reader and the card draws no turn line. */
   const readChips = async (
     card: Locator,
     askId: string,
@@ -8383,19 +9156,21 @@ async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<v
 // after an earlier approval" the document above the controls grew by 218 px at 1440, 53 to
 // 58 px at 1022 and 552 px at 390, between 0.7 and 1.3 s after the first drawing, with the
 // reader's scroll at nothing (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8,
-// fault 3). The row holds both reads back until the controls have been drawn and then releases
-// them, so the late drawing is the row's own and not the machine's: a picture takes the height
-// the page gives it before its bytes land (`documentPictureClassName`), and a reference keeps
-// the box of the words the document holds for it while its title is drawn over them
-// (`proof-editor`'s `lib.css` and `fitTitles`), so the document is as tall at the first frame
-// as it is once every picture and every title is in, and none of the three controls moves.
+// fault 3). The row holds title reads until the editor has scanned its references, then reads
+// the document from its first visible frame. Its titles must already be in the text flow at
+// that frame; pictures still take the height reserved before their bytes land. The same watch
+// keeps the controls' first boxes, so neither the document nor the controls get a fresh start
+// after late content arrives.
 // SLOW(>=2s): a document of 120 sections, three pictures and three references, loaded twice at
 // each width.
 test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ page }) => {
   test.slow();
   test.setTimeout(600_000);
   const seed = await seedLongRealDocument();
-  await watchForMoves(page, APPROVAL_CONTROL_WATCH);
+  await watchForMoves(page, {
+    ...APPROVAL_CONTROL_WATCH,
+    "the document": { selector: "[data-approval-panel] .milkdown" },
+  });
   const slugs = seed.pictures.map((reference) => reference.split("/").pop() ?? "");
   const bytes = await gate(
     page,
@@ -8421,21 +9196,38 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
       const named = `the long document at ${width} px, ${load}`;
       bytes.set("hold");
       titles.set("hold");
+      const titleAsked = page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === `/api/v1/issues/${seed.cited.issueKey}/summary`
+      );
       if (load === "loaded") await page.goto(`/?item=${seed.askId}&assignee=everyone`);
       else await page.reload();
       const pane = inboxPane(page);
+      // A title request proves the current editor's scan has reached its references. A broken
+      // early reveal has visible frames here, which the document's height track must retain.
+      await titleAsked;
+      // Change widgets can also alter the first layout. Wait for their application while title
+      // reads are held; the early-reveal control must then have a visible untitled frame.
+      await expect(
+        pane.locator("[data-approval-panel] .dispatch-change-block").first(),
+        `${named}: the version's change decorations have been applied`
+      ).toBeAttached({ timeout: INBOX_READ_WAIT });
+      await nextFrames(page);
+      titles.set("pass");
+      const document = pane.locator("[data-approval-panel] .milkdown").first();
+      await expect(document, `${named}: the document is visible with its titles in`).toBeVisible({
+        timeout: INBOX_READ_WAIT,
+      });
       for (const name of APPROVAL_CONTROLS) {
         await expect(
           pane
             .locator("[data-ask-box-controls]")
             .first()
             .getByRole("button", { exact: true, name }),
-          `${named}: ${name} is drawn with the pictures and the titles still out`
+          `${named}: ${name} is drawn with the pictures still out`
         ).toBeVisible({ timeout: INBOX_READ_WAIT });
       }
-      // The watcher has the place each of the three was first drawn in before anything late
-      // lands: a control the watch has not read yet would be first read after them, and the
-      // row would be reading a page that had already settled.
+      // Keep the first boxes, including any frame a faulty early reveal drew before its titles.
       await expect
         .poll(
           () =>
@@ -8451,14 +9243,14 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         )
         .toBe(Object.keys(APPROVAL_CONTROL_WATCH).length);
       await nextFrames(page);
-      // What the document stands at before anything late lands: the panel holds the pictures
-      // and the references, so its height is the reading that says whether each took its size
-      // before its read landed (c-fixes row 26).
-      const document = pane.locator("[data-approval-panel]").first();
-      const documentWas = Math.round((await boxOf(document, `${named}: the document`)).height);
-      // Both land now, as they do on a reader's machine a moment after the document.
+      // The first visible frame, not a fresh reading after the titles landed. An early reveal
+      // changes this height when the titles rewrap the document, even if controls waited.
+      const first = (await tracksOf(page)).tracks["the document"];
+      if (first === undefined) throw new Error(`${named}: the document was never drawn`);
+      const documentWas = Math.round(first.first.height);
+      const panel = pane.locator("[data-approval-panel]").first();
+      const panelWas = Math.round((await boxOf(panel, `${named}: the document panel`)).height);
       bytes.set("pass");
-      titles.set("pass");
       await expect
         .poll(() => firstPictureLoaded(page), {
           message: `${named}: the picture of the document's first section has loaded`,
@@ -8496,8 +9288,13 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
       const documentIs = Math.round((await boxOf(document, `${named}: the document`)).height);
       expect(
         documentIs,
-        `${named}: the document stood ${documentWas} px tall before its pictures and its titles landed and stands ${documentIs} px tall with them in`
+        `${named}: the document stood ${documentWas} px tall at its first visible frame and stands ${documentIs} px tall with its pictures and titles in`
       ).toBe(documentWas);
+      const panelIs = Math.round((await boxOf(panel, `${named}: the document panel`)).height);
+      expect(
+        panelIs,
+        `${named}: the document panel stood ${panelWas} px tall before its pictures landed and stands ${panelIs} px tall with them in`
+      ).toBe(panelWas);
       const { landed, tracks } = await tracksOf(page);
       expectControlsHeld(
         named,
@@ -8505,9 +9302,8 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         (control, track) =>
           `${named}: ${control} was first drawn at ${placeOf(track.first)} and stands at ${placeOf(track.last)}, with the document's pictures landing between the two readings${whatMovedIt(track, landed)}`
       );
-      // Each title stands over its own stored text, inside the pane, with nothing of the
-      // document reaching past the pane's edge. Read at the phone layout's widest window as
-      // well as at the split width, since that is the window a title stood past the edge in.
+      // Each title stands in the document's flow, inside the pane, with nothing reaching past
+      // its edge. Read at the phone layout's widest window as well as at the split width.
       for (const read of width === SPLIT_WIDTH ? [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH] : [width]) {
         if (read !== width) {
           await at(page, read);
@@ -10895,6 +11691,423 @@ test("row 58: the drawer's closed rows draw the mark checkbox and its open row d
   }
 });
 
+// c-fixes, Verification v100: a phone row keeps the same write notes as the wide row, under its
+// two-line block. Each comparison reads the same write in the same tab at 1440 px and at
+// 390 px with touch; changing the width neither reloads nor writes the data.
+// @phone-only: the row supplies its own 1440 px reading, so the phone project runs both halves.
+// SLOW(>=2s): six held writes, their refusals, two row Retries and an interrupted write's reload.
+test("c-fixes v100: phone write notes match the wide list through sends and refusals @phone @phone-only", async ({
+  baseURL,
+  browser,
+}) => {
+  const { asks, thread } = await seedListOfThree();
+  expect(asks, "the seed holds two open questions").toHaveLength(2);
+  const [question, other] = asks;
+  if (question === undefined || other === undefined)
+    throw new Error("two open questions are needed");
+  expect((await getAsk(thread.askId)).ask.state, "the Reply row belongs to a settled ask").toBe(
+    "answered"
+  );
+  const cases: {
+    name: string;
+    seed: OpenAskSeed;
+    row: string;
+    method: "POST" | "PUT";
+    path: string;
+    code: string;
+    reason: string;
+    out: string;
+    rowControl?: "hand-on" | "snooze";
+    press: (page: Page, card: Locator) => Promise<void>;
+  }[] = [
+    {
+      code: "CAP_EXCEEDED",
+      method: "POST",
+      name: "answer",
+      out: "Answering…",
+      path: `/api/v1/asks/${question.askId}/answer`,
+      press: (_page, card) => answerFirstOption(card),
+      reason: "The answer's document would be too large to load.",
+      row: question.askId,
+      seed: question,
+    },
+    {
+      code: "DECLINE_INVALID",
+      method: "POST",
+      name: "decline",
+      out: "Declining…",
+      path: `/api/v1/asks/${question.askId}/decline`,
+      press: async (page, card) => {
+        await card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }).tap();
+        const dialog = page.getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline });
+        await dialog
+          .getByRole("textbox", { name: ASK_DECLINE_WORDS.note })
+          .fill("Not mine to say.");
+        await dialog.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }).tap();
+      },
+      reason: "Dispatch refused this decline.",
+      row: question.askId,
+      seed: question,
+    },
+    {
+      code: "COMMENT_INVALID",
+      method: "POST",
+      name: "question back",
+      out: "Asking back…",
+      path: `/api/v1/issues/${question.issueKey}/comments`,
+      press: async (_page, card) => {
+        await card.locator("[data-ask-answer]").fill("Which reading decides the cap?");
+        await card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }).tap();
+      },
+      reason: "Dispatch refused this question back.",
+      row: question.askId,
+      seed: question,
+    },
+    {
+      code: "INVALID_SNOOZE",
+      method: "PUT",
+      name: "snooze",
+      out: "Snoozing…",
+      path: `/api/v1/me/asks/${question.askId}/snooze`,
+      press: (_page, card) =>
+        pickFromList(listTrigger(card, new RegExp(`^Snooze ${question.issueKey}\\b`)), "Tomorrow"),
+      reason: "snoozed_until must be in the future",
+      row: question.askId,
+      rowControl: "snooze",
+      seed: question,
+    },
+    {
+      code: "ASK_NOT_OPEN",
+      method: "PUT",
+      name: "hand-on",
+      out: "Handing on…",
+      path: `/api/v1/asks/${question.askId}/asked-of`,
+      press: (_page, card) => handTo(card, "bob"),
+      reason: "only open asks may be handed to another person",
+      row: question.askId,
+      rowControl: "hand-on",
+      seed: question,
+    },
+    {
+      code: "COMMENT_INVALID",
+      method: "POST",
+      name: "reply",
+      out: "Replying…",
+      path: `/api/v1/issues/${thread.issueKey}/comments`,
+      press: async (_page, card) => {
+        await card
+          .getByRole("textbox", { exact: true, name: "Reply" })
+          .fill("Please keep the cap.");
+        await card.getByRole("button", { exact: true, name: "Reply" }).tap();
+      },
+      reason: "Dispatch refused this reply.",
+      row: replyRowId(thread.askId),
+      seed: thread,
+    },
+  ];
+  const notesOf = (row: Locator) =>
+    row.locator(":scope > :not([data-inbox-phone-row]):not([data-inbox-compact-row])");
+  const readNote = async (row: Locator) => ({
+    alerts: await row.getByRole("alert").allTextContents(),
+    controls: await Promise.all(
+      (await row.getByRole("button").or(row.getByRole("combobox")).all()).map((control) =>
+        control.ariaSnapshot()
+      )
+    ),
+    text: (await notesOf(row).allTextContents()).map((words) => words.replace(/\s+/g, " ").trim()),
+  });
+  const readPhoneBoxes = (row: Locator) =>
+    row.evaluate((node) => {
+      const block = node.querySelector("[data-inbox-phone-row]");
+      if (block === null) throw new Error("the phone row has no two-line block");
+      const box = block.getBoundingClientRect();
+      const head = block.querySelector("[data-inbox-row-head]")?.getBoundingClientRect();
+      const text = block.querySelector('[data-inbox-row-line="two"]')?.getBoundingClientRect();
+      if (head === undefined || text === undefined) {
+        throw new Error("the phone row has no head line or text line");
+      }
+      return {
+        block: box.height,
+        headTop: head.top - box.top,
+        lineGap: text.top - head.bottom,
+        textBottom: text.bottom - box.top,
+        noteTops: [...node.children]
+          .filter((child) => child !== block)
+          .map((child) => child.getBoundingClientRect().top - box.bottom),
+        row: node.getBoundingClientRect().height,
+      };
+    });
+  const expectPhoneBlock = (
+    boxes: Awaited<ReturnType<typeof readPhoneBoxes>>,
+    named: string,
+    withNote: boolean
+  ) => {
+    expect(boxes.block, `${named}: the two lines stay one 56 px block`).toBe(56);
+    expect(boxes.headTop, `${named}: the head line stays inside the block`).toBeGreaterThanOrEqual(
+      0
+    );
+    expect(boxes.lineGap, `${named}: the text line stands below the head`).toBeGreaterThanOrEqual(
+      0
+    );
+    expect(boxes.textBottom, `${named}: the text line stays inside the block`).toBeLessThanOrEqual(
+      56
+    );
+    if (withNote) {
+      expect(boxes.noteTops.length, `${named}: a note stands under the block`).toBeGreaterThan(0);
+      for (const top of boxes.noteTops) {
+        expect(top, `${named}: each note starts below the 56 px block`).toBeGreaterThanOrEqual(0);
+      }
+      expect(boxes.row, `${named}: the note is outside the bounded two-line block`).toBeGreaterThan(
+        56
+      );
+    } else {
+      expect(boxes.row, `${named}: a row with no write out or refused is exactly 56 px`).toBe(56);
+      expect(boxes.noteTops, `${named}: the clean row draws no write note`).toEqual([]);
+    }
+  };
+
+  const phoneList = async (page: Page, row: Locator) => {
+    await at(page, 390);
+    await expect(row.locator("[data-inbox-phone-row]")).toBeAttached();
+    const shown = await settledState("the phone's opened item or list after the width change", [
+      ["opened", readingView(page)],
+      ["list", page.getByTestId("inbox-list")],
+    ]);
+    if (shown === "opened") await backToList(page);
+    await expect(row).toBeVisible();
+  };
+
+  for (const each of cases) {
+    // Mobile mode is off so changing to 1440 px reads that CSS width, not a mobile layout
+    // viewport. Touch stays on at both widths, including the phone's 390 px reading.
+    const context = await browser.newContext({
+      baseURL,
+      hasTouch: true,
+      isMobile: false,
+      viewport: { height: 900, width: 390 },
+    });
+    const first = Promise.withResolvers<void>();
+    const retry = Promise.withResolvers<void>();
+    try {
+      await signIn(context, "alice");
+      const page = await context.newPage();
+      const named = each.name;
+      await page.goto("/?assignee=everyone&group=none");
+      await expectInboxRead(page, `${named}: the Inbox read answers`);
+      await expect(page.locator("[data-inbox-row]"), `${named}: the seed's three rows`).toHaveCount(
+        3
+      );
+      expect(
+        await page.evaluate(() => ({
+          touch: matchMedia("(any-pointer: coarse)").matches && navigator.maxTouchPoints > 0,
+          width: innerWidth,
+        })),
+        `${named}: the phone reading is 390 px with touch`
+      ).toEqual({ touch: true, width: 390 });
+      const clean = inboxRow(page, other.askId);
+      await expect(clean, `${named}: the untouched question is in the list`).toBeVisible();
+      expectPhoneBlock(await readPhoneBoxes(clean), `${named}, untouched`, false);
+      await expect(
+        clean.getByRole("button"),
+        `${named}: the clean row holds no button`
+      ).toHaveCount(0);
+      const sent = watchWrites(page, each.method, each.path);
+      let requests = 0;
+      await page.route(`**${each.path}`, async (route) => {
+        if (route.request().method() !== each.method) return route.fallback();
+        requests += 1;
+        await (requests === 1 ? first.promise : retry.promise);
+        await route
+          .fulfill({ json: { code: each.code, error: each.reason }, status: 422 })
+          .catch(() => undefined);
+      });
+      await selectRow(page, each.row);
+      const card = inboxCard(page, each.seed.askId);
+      await expect(card, `${named}: the row opens its own card`).toBeVisible();
+      await each.press(page, card);
+      await expect.poll(() => sent.length, { message: `${named}: its request is held` }).toBe(1);
+      // Decline's modal holds its Cancel while the request is out. Browser Back leaves the
+      // opened item's history entry and unmounts the dialog, as Back from the reading strip
+      // does for the other five writes.
+      if (each.name === "decline") {
+        await page.goBack();
+        await expect(readingView(page)).toHaveCount(0);
+      } else {
+        await backToList(page);
+      }
+      await expect(
+        card,
+        `${named}: its card is gone before Dispatch refuses the write`
+      ).toHaveCount(0);
+      const row = inboxRow(page, each.row);
+      const compare = async (state: "out" | "refused") => {
+        await at(page, 1440);
+        await selectRow(page, other.askId);
+        await expect(row.locator("[data-inbox-compact-row]")).toBeVisible();
+        if (state === "out") {
+          await expect(row.getByText(each.out, { exact: true })).toBeVisible();
+          await expect(row.getByRole("alert")).toHaveCount(0);
+        } else {
+          await expect(row.getByRole("alert")).toHaveCount(1);
+        }
+        const wide = await readNote(row);
+        await phoneList(page, row);
+        if (state === "refused") {
+          await expect(
+            row.getByRole("alert"),
+            `${named}: the phone row draws Dispatch's refusal as its one alert`
+          ).toHaveCount(1);
+        }
+        return { boxes: await readPhoneBoxes(row), phone: await readNote(row), wide };
+      };
+      // Read the out state now, but compare it after the refusal's alert assertion. The omission
+      // control must reach and fail that alert assertion, not stop at an earlier missing out line.
+      const out = await compare("out");
+      const refused = answerTo(page, each.method, each.path);
+      first.resolve();
+      expect((await refused).status(), `${named}: Dispatch refuses the held request`).toBe(422);
+      const failure = await compare("refused");
+      expect(
+        out.phone,
+        `${named}: the phone out line and controls match the observed wide row`
+      ).toEqual(out.wide);
+      expect(
+        failure.phone,
+        `${named}: the phone refusal and control names match the wide row`
+      ).toEqual(failure.wide);
+      expectPhoneBlock(out.boxes, `${named}, out`, true);
+      expectPhoneBlock(failure.boxes, `${named}, refused`, true);
+      await expect(
+        row.getByText(each.out, { exact: true }),
+        `${named}: no out line replaces the refusal`
+      ).toHaveCount(0);
+      if (each.rowControl !== undefined) {
+        const control =
+          each.rowControl === "snooze"
+            ? row.locator("[data-inbox-snooze]")
+            : row
+                .locator(`[data-ask-hand-on="${each.seed.askId}"]`)
+                .getByRole("button", { name: "Hand this question to" });
+        await expect(control, `${named}: the phone row keeps the wide row's control`).toBeVisible();
+        const again = row.getByRole("button", { exact: true, name: "Retry" });
+        await expect(again, `${named}: its control keeps Retry`).toBeVisible();
+        const before = sent.length;
+        await again.tap();
+        await expect
+          .poll(() => sent.length, { message: `${named}: the row's Retry sends its write again` })
+          .toBe(before + 1);
+        expect(sent.at(-1)?.input, `${named}: Retry sends the same input`).toEqual(sent[0]?.input);
+        const refusedAgain = answerTo(page, each.method, each.path);
+        retry.resolve();
+        expect((await refusedAgain).status()).toBe(422);
+        await expect(row.getByRole("alert")).toHaveCount(1);
+      }
+    } finally {
+      first.resolve();
+      retry.resolve();
+      await context.close();
+    }
+  }
+
+  // A real interrupted answer, rather than a fabricated storage entry: the tab keeps each
+  // unanswered attempt, passes its own resume window, and reloads before its own Retry.
+  const context = await browser.newContext({
+    baseURL,
+    hasTouch: true,
+    isMobile: false,
+    viewport: { height: 900, width: 390 },
+  });
+  const release = Promise.withResolvers<void>();
+  try {
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const path = `/api/v1/asks/${question.askId}/answer`;
+    const sent = watchWrites(page, "POST", path);
+    const reason = "The kept answer's document would be too large to load.";
+    let retrying = false;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      if (!retrying) return route.abort("internetdisconnected");
+      await release.promise;
+      await route
+        .fulfill({ json: { code: "CAP_EXCEEDED", error: reason }, status: 422 })
+        .catch(() => undefined);
+    });
+    await page.clock.install();
+    await page.goto("/?assignee=everyone&group=none");
+    await expectInboxRead(page, "kept answer: the Inbox read answers");
+    await selectRow(page, question.askId);
+    const card = inboxCard(page, question.askId);
+    await answerFirstOption(card);
+    await expect
+      .poll(() => sent.length, { message: "the original answer went out" })
+      .toBeGreaterThan(0);
+    await expect.poll(() => keptWrites(page), { message: "the tab keeps the answer" }).toBe(1);
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+    await expect
+      .poll(async () => (await keptAges(page))[0]?.age, {
+        message: "the answer is older than a reload resumes on its own",
+      })
+      .toBeGreaterThan(KEPT_SEND_RESUME_MS);
+    await page.reload();
+    await expect(card.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    await expect(card.getByRole("alert"), "a reload's kept note is not an alert").toHaveCount(0);
+    const before = sent.length;
+    retrying = true;
+    await card.getByRole("button", { exact: true, name: "Retry" }).tap();
+    await expect
+      .poll(() => sent.length, { message: "the reloaded card retries the kept answer" })
+      .toBe(before + 1);
+    expect(sent.at(-1)?.key, "the kept Retry uses the original Idempotency-Key").toEqual(
+      sent[0]?.key
+    );
+    expect(sent[0]?.key, "the original answer has an Idempotency-Key").toEqual(expect.any(String));
+    await backToList(page);
+    await expect(card, "the kept Retry's card is gone before its refusal").toHaveCount(0);
+    const row = inboxRow(page, question.askId);
+    await at(page, 1440);
+    await selectRow(page, other.askId);
+    const widePending = await readNote(row);
+    await phoneList(page, row);
+    expect(
+      await readNote(row),
+      "the phone matches the wide row while the kept answer's own Retry is held"
+    ).toEqual(widePending);
+    await expect(
+      row.getByText("Answering…", { exact: true }),
+      "the kept answer's own Retry adds no out line to the phone row"
+    ).toHaveCount(0);
+    const refused = answerTo(page, "POST", path);
+    release.resolve();
+    expect((await refused).status(), "Dispatch refuses the kept answer's own Retry").toBe(422);
+    await expect(
+      row.getByRole("alert"),
+      "kept answer: the phone row draws the own Retry's refusal as its one alert"
+    ).toHaveText(reason);
+    const phoneRefusal = await readNote(row);
+    expectPhoneBlock(await readPhoneBoxes(row), "kept answer, refused own Retry", true);
+    await expect(
+      pendingWrites(page).getByRole("alert"),
+      "Pending changes does not announce the same refusal again"
+    ).toHaveCount(0);
+    await at(page, 1440);
+    await selectRow(page, other.askId);
+    await expect(row.getByRole("alert")).toHaveCount(1);
+    expect(
+      phoneRefusal,
+      "the phone's refused own Retry matches the observed wide row's text, alert and controls"
+    ).toEqual(await readNote(row));
+    await expect(
+      row.getByText("Answering…", { exact: true }),
+      "no out line replaces the kept Retry's refusal"
+    ).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});
+
 // Row 59, the Review group's Request changes on an approved gated document
 // (`verdict-content-issue-b.md`, `sidebar-1196-new-1440x900-whole-2.png`): at `10aa9ce0` the
 // new page drew the two controls only for a document whose approval request waited on the
@@ -11332,9 +12545,13 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
   // The phone's margin is a sheet at the foot of the screen, opened by its own control.
   const sheet = page.getByTestId("margin-sheet");
   const opener = sheet.getByRole("button", { name: /^Open review panel/ });
-  // The sheet's own control is drawn with the page's width and by no read of this row's: the
-  // heading above has landed, so one answer says whether the phone draws an opener at all.
-  if ((await opener.count()) > 0) await opener.first().click();
+  // The opener comes with the margin itself, which loads after the page (`MarginColumn.tsx`'s
+  // lazy `Margin`), and the margin's stand-in draws none at a phone's width; the card stays in
+  // the page but hidden while the sheet is shut (`margin/MarginSheet.tsx`). So the row waits for
+  // the opener, presses it, and reads the card once the sheet says it is open.
+  await expect(opener.first(), "the sheet's opener").toBeVisible();
+  await opener.first().click();
+  await expect(sheet, "the sheet, opened by its opener").toHaveAttribute("data-expanded", "true");
   const card = page.locator(`[data-margin-item="${seed.askId}"]`).first();
   await expect(card, "the margin's card").toBeVisible();
   // The settled card stands under it, as the picture's margin holds two.
@@ -11633,9 +12850,12 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   const card = page.locator("[data-ask-body]").first();
   await openInboxAt(page, seed.askId, card);
   await expect(card, "the card").toBeVisible({ timeout: INBOX_READ_WAIT });
+  // The accepted card at `d49eae81` draws the approval column with no head
+  // (`ReadingPane.tsx`, `head={null}`). The strip carries no approval mark, so the row waits
+  // for the open item's issue there.
   await expect(
-    page.locator("[data-request-awaits]").first(),
-    "the request's state in the strip"
+    page.locator("[data-inbox-reading-bar] [data-issue-unit]").first(),
+    "the open item's issue in the strip"
   ).toBeVisible({ timeout: INBOX_READ_WAIT });
   await page.waitForLoadState("networkidle");
   await nextFrames(page);
@@ -11703,17 +12923,24 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   expect(read.head?.rows.length, `the card's head stands on one row; ${drawn}`).toBe(1);
 });
 
-// The triage's item 10 (CIA 2, BLOCKING; the first round's fix 13, still open): "RevDash481
-// found the cause in the code: `gated-steps.ts:70` returns no steps for an issue that is not
-// its project's root", so INFRA-481's Review held one pill and no step rows at all
-// (`issue-481-today-1440x900.png`). The design's Part 2, 11.2, Review: "On a gated issue, each
-// other gated document by name … 'The tree waits on its approval'". An issue carrying gates of
-// its own is in a gate wherever it stands in the tree; the project's published steps stay the
-// root's (`issue/gated-steps.ts`).
-test("row 70: the Review group names each gated document of an issue that is not its project's root", async ({
+// Row 70: a child with gates of its own. Root spec v200 R31 draws gated steps only
+// "on a root issue of a project that gates steps", and one chip "on every other issue".
+// Root Verification v136 says "every child carries the one chip".
+// The child's Review group therefore draws its spec's chip and no step for its own gates.
+// Its root, in the same gated project, reads the steps (`issue/gated-steps.ts`).
+test("row 70: the Review group of an issue that is not its project's root draws the one chip and no gated step, whatever gates it carries", async ({
   page,
 }) => {
-  const { issueKey } = await seedGatedChild();
+  const { issueKey, parentKey } = await seedGatedChild();
+  await at(page, 1440);
+  await gotoIssuePage(page, `/issues/${parentKey}?issue_page=new`);
+  const root = await landedReviewGroup(page, "the new page at 1440 px on the root");
+  expect(
+    await root
+      .locator("[data-approval-step]")
+      .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
+    "the new page at 1440 px on the root: the gated steps of the root above the child"
+  ).toEqual(["spec", "criteria"]);
   // The widths of this run: the project's own name decides them, never the page.
   for (const width of outerWidths()) {
     await at(page, width);
@@ -11728,18 +12955,18 @@ test("row 70: the Review group names each gated document of an issue that is not
         await review
           .locator("[data-approval-step]")
           .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
-        `${named}: the gated documents the group names, the spec's step first`
-      ).toEqual(["spec", "criteria"]);
+        `${named}: the gated steps the group names`
+      ).toEqual([]);
       await expect(
-        review.locator('[data-approval-step="criteria"]'),
-        `${named}: the Verification step names its document`
-      ).toContainText("Verification");
-      // The tree is held on `criteria` alone, and that document is not approved, so the
-      // sentence stands under it and under no other step.
-      await expect(
-        review.locator('[data-approval-step-waits="criteria"]'),
-        `${named}: what the tree waits on`
-      ).toHaveText(STATE_LINES.tree_waits);
+        review.locator("[data-approval-step-waits]"),
+        `${named}: a step that says the tree waits on it`
+      ).toHaveCount(0);
+      // The one chip, for the child's spec, whose approval request waits.
+      const chip = review.locator('button[aria-haspopup="dialog"]');
+      await expect(chip, `${named}: the one chip`).toHaveCount(1);
+      await expect(chip, `${named}: the chip says the spec's state`).toHaveText(
+        "Awaiting approval"
+      );
     }
   }
 });
@@ -11894,69 +13121,39 @@ test("row 74: the sidebar draws its parent as one issue, and no key or pull requ
         parent.locator("svg[data-status-icon]").first(),
         `${named}: the parent's status mark`
       ).toBeVisible();
-      // The sidebar's keys and other pull request, and the header's primary pull request,
-      // keep each key and number on one line.
-      const header = page.locator("[data-issue-header]").first();
-      for (const [owner, scope] of [
-        ["the header", header],
-        ["the sidebar", sidebar],
-      ] as const) {
-        const broken = await scope.evaluate((root) =>
-          [...root.querySelectorAll("[data-issue-key], [data-pr-number]")]
-            .filter((run) => run.getClientRects().length > 0)
-            .map((run) => {
-              const range = document.createRange();
-              range.selectNodeContents(run);
-              const lines = [...range.getClientRects()].filter((rect) => rect.width > 0).length;
-              return { lines, words: (run.textContent ?? "").trim() };
-            })
-            .filter(({ lines }) => lines !== 1)
-            .map(({ lines, words }) => `"${words}" stands on ${lines} lines`)
-        );
-        expect(
-          broken,
-          `${named}: a key or a pull request number in ${owner} breaks inside itself`
-        ).toEqual([]);
-      }
+      // Every key the sidebar draws - the parent's and the blocker's - stands on one line, and
+      // so does the pull request's number: a run drawn on two lines was cut inside itself.
+      const broken = await sidebar.evaluate((root) =>
+        [...root.querySelectorAll("[data-issue-key], [data-pr-number]")]
+          .filter((run) => run.getClientRects().length > 0)
+          .map((run) => {
+            const range = document.createRange();
+            range.selectNodeContents(run);
+            const lines = [...range.getClientRects()].filter((rect) => rect.width > 0).length;
+            return { lines, words: (run.textContent ?? "").trim() };
+          })
+          .filter(({ lines }) => lines !== 1)
+          .map(({ lines, words }) => `"${words}" stands on ${lines} lines`)
+      );
+      expect(broken, `${named}: a key or a pull request number breaks inside itself`).toEqual([]);
       await expect(
         sidebar.locator(`[data-sidebar-issue="${seed.blocker.key}"]`).first(),
         `${named}: the blocker as one link`
       ).toContainText(seed.blocker.title);
-      // Each pull request reads as one unit at its owner. The new page's number has its own
-      // run, held to one line above; today's repository and number share an unbreakable run.
-      const code = sidebarGroup(sidebar, "Code");
-      for (const [pull, owner, otherOwner] of [
-        [seed.primaryPull, header, code],
-        [seed.pull, code, header],
-      ] as const) {
-        const selector = `a[href="https://github.com/${pull.repository}/pull/${pull.number}"]`;
-        await expect(
-          page.locator(selector),
-          `${named}: pull ${pull.number} stands once`
-        ).toHaveCount(1);
-        await expect(
-          owner.locator(selector),
-          `${named}: pull ${pull.number} at its owner`
-        ).toContainText(`${pull.repository}#${pull.number}`);
-        await expect(
-          otherOwner.locator(selector),
-          `${named}: pull ${pull.number} has no second owner`
-        ).toHaveCount(0);
-        if (where === "the new page") {
-          await expect(
-            owner.locator(selector).locator("[data-pr-number]"),
-            `${named}: pull ${pull.number}'s number as its own run`
-          ).toHaveText(`#${pull.number}`);
-        }
-      }
+      // The pull request reads as one unit on both pages. The new page draws its number as a
+      // run of its own, which the reading above holds to one line; today's page draws the
+      // repository and the number as one unbreakable run (`GitHubLink.tsx`'s `shrink-0`), so
+      // there the words themselves are what the row reads.
       await expect(
-        header.getByRole("link", { exact: true, name: "+1 more" }),
-        `${named}: the header reaches the other pull request in Code`
-      ).toHaveAttribute("href", `#${CODE_GROUP_ID}`);
-      await expect(code, `${named}: Code is the navigation target`).toHaveAttribute(
-        "id",
-        CODE_GROUP_ID
-      );
+        sidebar,
+        `${named}: the pull request as its repository and its number`
+      ).toContainText(`${seed.pull.repository}#${seed.pull.number}`);
+      if (where === "the new page") {
+        await expect(
+          sidebar.locator("[data-pr-number]").first(),
+          `${named}: the pull request's number as its own run`
+        ).toHaveText(`#${seed.pull.number}`);
+      }
     }
   }
 });
@@ -12319,5 +13516,321 @@ test("row 81: the Inbox card's document-name link opens its document with the as
       "true"
     );
     await expect(opened, `${named}: the open ask is on screen`).toBeInViewport();
+  }
+});
+
+/** Where row 82 leaves the page, in px down the document: just past `CONDENSED_AFTER`, between,
+ *  and 94 px. A band that gave back room in the page's flow as it turned slim moved the page back
+ *  up to `CONDENSED_AFTER` px or less from each of them, where the whole band is at least that
+ *  much taller than the slim one, which the row asserts. */
+const BAND_RESTING_PLACES = [41, 60, 94] as const;
+
+/** How long row 82 watches each place: at least this many frames and at least this long, both,
+ *  so a band that turns at every frame and one that turns only after a read or a timer are both
+ *  seen turning. The band's turn to slim, on the scroll's own event a frame or two after it, is
+ *  waited for within as many frames. */
+const BAND_WATCH = { frames: 30, ms: 1_000 } as const;
+
+/** What `watchThePageLeftAt` read: every place the page stood at and every shape the band took
+ *  (its `data-condensed`), in the order first read, and how many frames and how long it watched
+ *  the band's shape. */
+interface BandWatch {
+  readonly condensed: readonly string[];
+  readonly frames: number;
+  readonly ms: number;
+  readonly scrollY: readonly number[];
+}
+
+/** Leaves the page `place` px down the document, as a reader's scroll that stops there does, and
+ *  reads the page's place at each frame from then on and the band's shape at each frame from its
+ *  turn to slim until `BAND_WATCH` has run. The page reads both itself, in the call that scrolls
+ *  it, so no frame goes unread. */
+function watchThePageLeftAt(page: Page, place: number): Promise<BandWatch> {
+  return page.evaluate(
+    async ({ frames, ms, top }) => {
+      const header = document.querySelector("[data-issue-page] [data-issue-header]");
+      const condensed = new Set<string>();
+      const scrollY = new Set<number>();
+      const nextFrame = async () => {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+        scrollY.add(window.scrollY);
+        return header?.getAttribute("data-condensed") ?? "no header";
+      };
+      window.scrollTo(0, top);
+      scrollY.add(window.scrollY);
+      let shape = await nextFrame();
+      for (let waited = 1; shape !== "true" && waited < frames; waited += 1) {
+        shape = await nextFrame();
+      }
+      condensed.add(shape);
+      const start = performance.now();
+      let seen = 0;
+      while (seen < frames || performance.now() - start < ms) {
+        condensed.add(await nextFrame());
+        seen += 1;
+      }
+      return {
+        condensed: [...condensed],
+        frames: seen,
+        ms: Math.round(performance.now() - start),
+        scrollY: [...scrollY],
+      };
+    },
+    { ...BAND_WATCH, top: place }
+  );
+}
+
+/** Leaves the page `top` px down the document, as a reader's scroll that stops there does. */
+function leavePageAt(page: Page, top: number): Promise<void> {
+  return page.evaluate((y) => window.scrollTo(0, y), top);
+}
+
+/** How far down the document `part` starts, in px, wherever the page stands. */
+function documentTop(part: Locator): Promise<number> {
+  return part.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+}
+
+// Once the page has scrolled past `CONDENSED_AFTER` the band draws one line (row 64), and it
+// keeps its whole height in the page's flow while it does (`useIdentityBlock`). A band that gave
+// that room back moved the page under the reader, and the browser's scroll anchoring scrolled the
+// page back by as much: from a page left less than that far past `CONDENSED_AFTER`, back up to
+// `CONDENSED_AFTER` px or less, where the band drew whole and moved the page down again, so the
+// band turned slim and whole without end, or came to rest whole at the page's top. At 1088 px
+// the page is left at 41, 60 and 94 px, each from its top: the page holds the place it was left
+// at, and the band holds its slim shape through 30 frames and 1 s, and the properties line under
+// the band stands where it stood under the whole band. At the page's end the band still stands
+// at the window's top, and a window narrowed while the band is slim keeps the room the band draws
+// whole at the new width.
+// SLOW(>=2s): a long title seeded, then three places watched for 1 s each, the page's end and a
+// window narrowed under the slim band.
+test("row 82: at 1088 px the band holds one shape and the page holds still wherever the reader leaves it past 40 px", async ({
+  page,
+}) => {
+  const seed = await seedLongIssueTitle();
+  const named = "the new page at 1088 px";
+  await at(page, 1088);
+  await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+  await expect(
+    page.getByRole("heading", { level: 1 }).first(),
+    `${named}: the page's title`
+  ).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  const band = page.locator("[data-identity-block]").first();
+  const properties = page
+    .locator('[data-issue-header] [data-testid="issue-state-actions"]')
+    .first();
+  const shape = (condensed: boolean) =>
+    page.locator(`[data-issue-header][data-condensed="${condensed}"]`).first();
+  await expect(band, `${named}: the header's own block`).toBeVisible();
+  await expect(properties, `${named}: the properties line under the block`).toBeVisible();
+  await expect(shape(false), `${named}: the band is whole at the page's top`).toBeAttached();
+  const whole = await boxOf(band, `${named}: the whole band`);
+  const underWhole = await documentTop(properties);
+  const reach = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight
+  );
+  expect(
+    reach,
+    `${named}: the page scrolls past the whole band's foot, ${Math.round(whole.y + whole.height)} px`
+  ).toBeGreaterThan(whole.y + whole.height);
+
+  for (const place of BAND_RESTING_PLACES) {
+    const left = `${named}, left at ${place} px`;
+    await leavePageAt(page, 0);
+    await expect(shape(false), `${left}: the band is whole at the page's top first`).toBeAttached();
+    await nextFrames(page);
+    const watched = await watchThePageLeftAt(page, place);
+    expect(watched.scrollY, `${left}: every place the page stood at`).toEqual([place]);
+    expect(
+      watched.condensed,
+      `${left}: every shape the band took from its turn to slim, over ${watched.frames} frames and ${watched.ms} ms`
+    ).toEqual(["true"]);
+    expect(watched.frames, `${left}: the frames watched`).toBeGreaterThanOrEqual(BAND_WATCH.frames);
+    expect(watched.ms, `${left}: the time watched, in ms`).toBeGreaterThanOrEqual(BAND_WATCH.ms);
+    const slim = await boxOf(band, `${left}: the slim band`);
+    expect(
+      Math.round(slim.height),
+      `${left}: the band is one line, ${Math.round(slim.height)} px tall`
+    ).toBeLessThanOrEqual(44);
+    expect(
+      whole.height - slim.height + CONDENSED_AFTER,
+      `${left}: the whole band, ${Math.round(whole.height)} px, is taller than the slim one by at least how far this place lies past ${CONDENSED_AFTER} px`
+    ).toBeGreaterThanOrEqual(place);
+    expect(
+      Math.abs((await documentTop(properties)) - underWhole),
+      `${left}: the properties line stands where it stood under the whole band`
+    ).toBeLessThanOrEqual(1);
+  }
+
+  await leavePageAt(page, reach);
+  await expect(shape(true), `${named}, at the page's end: the band is slim`).toBeAttached();
+  expect(
+    await settledScrollTop(page),
+    `${named}: the page reached its end, past the whole band's foot`
+  ).toBeGreaterThan(whole.y + whole.height);
+  const stuck = await boxOf(band, `${named}, at the page's end: the band`);
+  expect(
+    Math.abs(stuck.y),
+    `${named}, at the page's end: the band stands at the window's top, at ${Math.round(stuck.y)} px`
+  ).toBeLessThanOrEqual(1);
+
+  const narrower = "the page narrowed to 800 px under the slim band";
+  await at(page, 800);
+  await settledScrollTop(page);
+  await expect(shape(true), `${narrower}: the band stays slim`).toBeAttached();
+  await nextFrames(page);
+  const underSlim = await documentTop(properties);
+  await leavePageAt(page, 0);
+  await expect(shape(false), `${narrower}: the band is whole at the page's top`).toBeAttached();
+  await nextFrames(page);
+  const wholeNarrower = await boxOf(band, `${narrower}: the whole band`);
+  expect(
+    Math.abs(wholeNarrower.height - whole.height),
+    `${narrower}: the whole band is ${Math.round(wholeNarrower.height)} px tall against ${Math.round(whole.height)} px at 1088 px`
+  ).toBeGreaterThan(1);
+  expect(
+    Math.abs(underSlim - (await documentTop(properties))),
+    `${narrower}: the properties line stood under the slim band where it stands under the whole band`
+  ).toBeLessThanOrEqual(1);
+});
+
+// The gate line's chip on an approval of two documents: every point the press-square audit
+// samples in the chip's square (`hitTargetsOf`: each corner and each edge's middle, 1 px inside
+// the chip's box with its `::after` laid in the chip's padding box, as the browser lays it) is
+// pressed, and each press must open the chip's own Reviews dialog - the chip takes the press,
+// not an element that only holds it. And the square must not reach over the request's state
+// block under the gate lines by a pixel. On the iphone project at 390 px, a 36 px chip; on
+// chromium at 1024 px with touch on, a 28 px chip whose square hangs 8 px past its box.
+// SLOW(>=2s): an approval of two documents seeded, then eight presses that open Reviews.
+test("a gate chip's advertised press square opens Reviews at every sampled point @phone", async ({
+  browser,
+  page,
+}) => {
+  test.slow();
+  const seed = await seedApprovalOfTwo();
+  const phone = test.info().project.name === "iphone";
+  const named = phone ? "iphone at 390 px" : "chromium at 1024 px with touch";
+  const context = phone
+    ? null
+    : await browser.newContext({ hasTouch: true, viewport: { height: 900, width: 1024 } });
+  try {
+    if (context !== null) await signIn(context, "alice");
+    const on = context === null ? page : await context.newPage();
+    await openInboxAt(on, seed.askId, on.getByTestId("pane-approval-question"));
+    const chip = on
+      .locator(`[data-ask-card="${seed.askId}"] [data-inbox-approval-line]`)
+      .getByRole("button", { name: /^Awaiting approval/ })
+      .filter({ visible: true })
+      .first();
+    await expect(chip, `${named}: the gate line's chip`).toBeVisible();
+    const reviews = on.getByRole("dialog", { name: "Reviews" });
+    /** The chip's square as the audit reads it, the points it presses there, and how far the
+     *  square reaches over the request's state block. */
+    const sampled = () =>
+      chip.evaluate((button) => {
+        button.scrollIntoView({ block: "center", inline: "nearest" });
+        const box = button.getBoundingClientRect();
+        const after = getComputedStyle(button, "::after");
+        const parts = [box];
+        if (after.content !== "none" && after.position === "absolute") {
+          // Laid in the padding box, inside the chip's border, each percentage a share of it.
+          const own = getComputedStyle(button);
+          const leftBorder = Number.parseFloat(own.borderLeftWidth) || 0;
+          const topBorder = Number.parseFloat(own.borderTopWidth) || 0;
+          const padding = new DOMRect(
+            box.left + leftBorder,
+            box.top + topBorder,
+            box.width - leftBorder - (Number.parseFloat(own.borderRightWidth) || 0),
+            box.height - topBorder - (Number.parseFloat(own.borderBottomWidth) || 0)
+          );
+          const px = (value: string, whole: number) =>
+            value.endsWith("%")
+              ? (Number.parseFloat(value) / 100) * whole
+              : Number.parseFloat(value);
+          const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
+            ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
+            : [0, 0];
+          parts.push(
+            new DOMRect(
+              padding.left + px(after.left, padding.width) + (moveX ?? 0),
+              padding.top + px(after.top, padding.height) + (moveY ?? 0),
+              px(after.width, padding.width),
+              px(after.height, padding.height)
+            )
+          );
+        }
+        const left = Math.min(...parts.map((part) => part.left));
+        const top = Math.min(...parts.map((part) => part.top));
+        const right = Math.max(...parts.map((part) => part.right));
+        const bottom = Math.max(...parts.map((part) => part.bottom));
+        const middleX = (left + right) / 2;
+        const middleY = (top + bottom) / 2;
+        const state = button
+          .closest("[data-ask-card]")
+          ?.querySelector("[data-approval-state]")
+          ?.getBoundingClientRect();
+        const across =
+          state === undefined ? 0 : Math.min(right, state.right) - Math.max(left, state.left);
+        const down =
+          state === undefined ? 0 : Math.min(bottom, state.bottom) - Math.max(top, state.top);
+        return {
+          over: across >= 1 && down >= 1 ? `${Math.round(across)} by ${Math.round(down)} px` : null,
+          points: [
+            [left + 1, top + 1],
+            [right - 1, top + 1],
+            [left + 1, bottom - 1],
+            [right - 1, bottom - 1],
+            [middleX, top + 1],
+            [middleX, bottom - 1],
+            [left + 1, middleY],
+            [right - 1, middleY],
+          ] as [number, number][],
+          square: `${left.toFixed(2)},${top.toFixed(2)} ${(right - left).toFixed(2)} by ${(bottom - top).toFixed(2)} px`,
+        };
+      });
+    // Every sample returns eight points, so late layout cannot make this loop skip presses.
+    // Each press samples its current point again before clicking it.
+    const first = await sampled();
+    expect
+      .soft(
+        first.over,
+        `${named}: the chip's square (${first.square}) reaches over the state block`
+      )
+      .toBeNull();
+    for (let index = 0; index < first.points.length; index += 1) {
+      const { points, square } = await sampled();
+      const [x, y] = points[index] as [number, number];
+      const hit = await on.evaluate(
+        ([atX, atY]) => {
+          const element = document.elementFromPoint(atX, atY);
+          return element === null
+            ? "nothing"
+            : `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40)}"`;
+        },
+        [x, y] as const
+      );
+      const address = on.url();
+      await on.mouse.click(x, y);
+      const opened = await reviews
+        .waitFor({ state: "visible", timeout: 3_000 })
+        .then(() => true)
+        .catch(() => false);
+      expect
+        .soft(
+          opened,
+          `${named}: a press at ${x.toFixed(2)},${y.toFixed(2)} in the chip's square (${square}), on ${hit}, opens its Reviews`
+        )
+        .toBe(true);
+      if (opened) {
+        await on.keyboard.press("Escape");
+        await expect(reviews, `${named}: Escape closes Reviews`).toHaveCount(0);
+      } else if (on.url() !== address) {
+        await openInboxAt(on, seed.askId, on.getByTestId("pane-approval-question"));
+      }
+    }
+  } finally {
+    await context?.close();
   }
 });

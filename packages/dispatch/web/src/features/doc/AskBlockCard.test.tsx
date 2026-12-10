@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
@@ -7,8 +16,20 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { api } from "../../api/client";
-import type { Ask, AskRead, Comment, TextAsk } from "../../api/types";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  TextAsk,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
@@ -158,28 +179,33 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
 }
 
 // The block reaches the API only through the shared card; each test says what the server answers.
-// Every test file shares one process and one `api`, so these spies are put back once the file is
-// done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
-// same method hands back this spy with those calls already counted.
-const answerAsk = spyOn(api, "answerAsk");
+// Its writes are routes set before each test (`answerAskAnswers`, `answerIssueComments`,
+// `answerArtifactComments`), which the preload lets go after each one. Its read is a spy on
+// `api.getAsk`, and every test file shares one process and one `api`, so that spy is put back once
+// the file is done: one left on `api.getAsk` answers every later file's card, and a later `spyOn`
+// of the same method hands back this spy with those calls already counted.
+let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
-const createComment = spyOn(api, "createComment");
-const createArtifactComment = spyOn(api, "createArtifactComment");
+/** Ask back's comment, of the ask's issue or of its document, by what the route is called with. */
+type PostComment = (on: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>;
+let createComment: Mock<PostComment>;
+let createArtifactComment: Mock<PostComment>;
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
+beforeEach(() => {
+  answerAsk = answerAskAnswers();
+  // Ask back is a comment of the ask's issue, or of its document, which each test answers.
+  createComment = answerIssueComments();
+  createArtifactComment = answerArtifactComments();
+});
+
 afterEach(() => {
-  answerAsk.mockReset();
   getAsk.mockReset();
-  createComment.mockReset();
-  createArtifactComment.mockReset();
 });
 
 afterAll(() => {
-  answerAsk.mockRestore();
   getAsk.mockRestore();
-  createComment.mockRestore();
-  createArtifactComment.mockRestore();
 });
 
 function renderCard({
@@ -294,14 +320,17 @@ test.each([
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      // The asker's name is itself the link to its live view, with its attribution after it
-      // inside the one element that names the agent (the design's Part 5, 22.2 fault 2).
-      const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
+      // The card's byline stands in the block's own header, above the question (root R42). The
+      // asker's name is itself the link to its live view, with its attribution after it inside
+      // the one element that names the agent (the design's Part 5, 22.2 fault 2).
+      const byline = card.section.querySelector<HTMLElement>("[data-ask-block-byline]");
+      if (byline === null) throw new Error("the block's header draws no byline");
+      const asker = within(byline).getByRole("link", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
       expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
       await waitFor(() =>
-        expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
+        expect(within(byline).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
@@ -963,8 +992,10 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
     node: askNode({ urgency: "high" }),
   });
   try {
-    const hosted = card.footer.getByRole("article", { name: "Urgency: High" });
-    const meta = (await within(hosted).findByText("asked")).parentElement as HTMLElement;
+    expect(card.footer.getByRole("article", { name: "Urgency: High" })).toBeDefined();
+    const byline = card.section.querySelector<HTMLElement>("[data-ask-block-byline]");
+    if (byline === null) throw new Error("the block's header draws no byline");
+    const meta = (await within(byline).findByText("asked")).parentElement as HTMLElement;
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
     expect(meta.textContent?.startsWith("asked")).toBe(true);
   } finally {
@@ -1128,7 +1159,8 @@ const withdrawnAsk: Ask = {
 
 test("a closed issue's resolved block shows its withdrawn row's record and no composer", () => {
   const card = renderCard({
-    ask: withdrawnAsk,
+    // Asked three minutes before this row runs, so the header's age reads as it is written here.
+    ask: { ...withdrawnAsk, created_at: askedThreeMinutesAgo().created_at },
     node: askNode({ state: "resolved" }),
     readOnly: true,
     rowResolution: true,
@@ -1144,7 +1176,14 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
     // ended: the card a block hosts draws no head of its own, so the block's frame is the one
     // place that can name it (`ask-body/AskHeader.tsx`; the design's Part 2, 9.6).
     expect(card.header.getAllByText("Resolved")).toHaveLength(1);
-    expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
+    // Who asked and when stand in the block's own header, above the question the editor holds
+    // between that header and the footer, as every first line does (root R42); the record under
+    // the question says how it ended and names no asker of its own.
+    const asked = card.header.getByText(
+      (_words, element) => element?.hasAttribute("data-dispatch-ask-asked") === true
+    );
+    expect(asked.textContent).toBe("Asked by Architect for CORE-1 (for sjawhar)·3 minutes ago");
+    expect(card.footer.queryAllByRole("link", { name: /Architect for CORE-1/ })).toHaveLength(0);
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();

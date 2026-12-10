@@ -9,6 +9,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { ISSUE_ACTION_ROW, type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
+import { WHOLE_TREE_ATTRIBUTE } from "./identity-block";
 import { chipWords } from "./node-row-chip";
 
 /** How many characters of the parent's title the breadcrumb draws, the ellipsis included: about
@@ -57,6 +58,11 @@ export function IssueIdentityRow({
   const [chainOpen, setChainOpen] = useState(false);
   const chain = useHeaderAncestors(issueKey, parent);
   const { drawn, folded } = foldAncestors(chain, chainOpen);
+  // What the tree draws only while the header is whole - the project, the ancestors with the
+  // parent's title, and the fold - as one value on the row, which both shapes draw, so the
+  // identity block reads a change of it while the band is slim, as the ancestors' read landing,
+  // and measures the height it draws whole again (`useIdentityBlock`).
+  const wholeTree = JSON.stringify([project, drawn, folded]);
   return (
     // The tree takes the room the row's acts leave, wrapping inside that room rather than
     // pushing Pin, Close issue or "⋯" onto another line at 1024 and 1146 px. From 768 px
@@ -66,6 +72,7 @@ export function IssueIdentityRow({
     <div
       className="flex min-h-[22px] min-w-0 items-center gap-x-2 gap-y-1 max-md:gap-y-2 md:items-start"
       data-testid="issue-identity"
+      {...{ [WHOLE_TREE_ATTRIBUTE]: wholeTree }}
     >
       <ShellNavigationButton className={pageHeaderControl} />
       {/* Below 768 px the tree does not wrap inside itself (`max-md:flex-nowrap`) and its gaps

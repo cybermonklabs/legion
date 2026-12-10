@@ -120,7 +120,7 @@ export function IssueKeyLine({
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {issue === undefined ? null : (
-        <StatusGlyph className="mt-0.5" set="chosen" status={issue.status} />
+        <StatusGlyph className="mt-0.5" set="rings" status={issue.status} />
       )}
       <span className="min-w-0" {...page?.authorText}>
         {/* The key is one run and never breaks inside itself: the row drew "INFRA-" over

@@ -5,7 +5,7 @@ import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
-import { CODE_GROUP_ID, SIDEBAR_GROUPS } from "../web/src/features/issue/IssueSidebar";
+import { SIDEBAR_GROUPS } from "../web/src/features/issue/IssueSidebar";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
   blockedByControlName,
@@ -77,6 +77,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -87,11 +88,10 @@ import { assertWhole } from "./unclipped";
  * Dispatch.
  */
 
-/** The all-properties case's sidebar rows, in the order its groups draw them (the design's
- *  Part 2, 11.2: People, Labels, Where it sits, Review, Code, About). That case adds a higher
- *  pull request for the header, leaving the seed's original pull request in Code. The status
- *  and the priority stay in the header (11.1); the assignee, the labels and the children's
- *  progress moved into these groups (11.7). */
+/** The sidebar's rows, in the order its groups draw them (the design's Part 2, 11.2: People,
+ *  Labels, Where it sits, Review, Code, About). The status and the priority are no rows of it:
+ *  11.1 keeps them in the header, and 11.7 moves the assignee, the labels and the children's
+ *  progress out of the header's properties line into these groups. */
 const ONE_SIDEBAR_ROWS = [
   PROPERTY_LABELS.assignee,
   PROPERTY_LABELS.claim,
@@ -440,7 +440,7 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
   });
 });
 
-test("every property with a value is visible in Details at every width, with the primary pull request in the header @phone", async ({
+test("every property with a value is visible in Details at every width @phone", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -450,25 +450,17 @@ test("every property with a value is visible in Details at every width, with the
     // the box below is measured with a list that holds an option. ONE names it as its own, and
     // this row reads no other issue's repository.
     await putProjectDefaultRepository(PROJECT, REPOSITORY);
-    // Give ONE its due date and a second, higher-numbered pull request only in this case.
-    // The header owns that primary link; Code keeps the original pull request and other link.
-    const primaryPullNumber = PULL_NUMBER + 1;
-    const primaryPullUrl = `https://github.com/${REPOSITORY}/pull/${primaryPullNumber}`;
-    const before = await getIssue(one);
-    const externalLinks = [
-      ...(before.external_links ?? []),
-      { kind: "github_pr", url: primaryPullUrl },
-    ];
-    await patchIssue(one, { due_date: ONE_DUE_DATE, external_links: externalLinks });
+    // ONE's due date, the one property of ONE the shared seed leaves without a value, so the
+    // Due date row draws a day and Add has nothing of ONE to list.
+    await patchIssue(one, { due_date: ONE_DUE_DATE });
     const desktopProject = test.info().project.name !== "iphone";
     // ONE as Dispatch reads it, which the readings below take who opened it from.
     const oneRead = await getIssue(one);
     expect(oneRead.due_date, `${one} holds no due date`).toBe(ONE_DUE_DATE);
-    expect(oneRead.external_links, `${one} lost one of its links`).toEqual(externalLinks);
     const opener = oneRead.created_by?.id;
     expect(opener, `${one} names no one who opened it`).toBeDefined();
 
-    // (5) Every width: the rows' order, the twenty labels whole, and each value at its owner.
+    // (5) Every width: the rows' order, the twenty labels whole, and each value in its row.
     for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${one}/conversation`);
@@ -542,30 +534,11 @@ test("every property with a value is visible in Details at every width, with the
       for (const label of [PROPERTY_LABELS.parent, PROPERTY_LABELS.route]) {
         await expect(detailsRow(page, label)).toHaveAttribute("data-sidebar-row", label);
       }
-      // The header owns the highest-numbered pull request once. Code lists only the others,
-      // retaining the seed's original pull request and its field in the sidebar inventory.
-      const header = page.locator("[data-issue-header]");
-      const primaryPullRequest = header.locator(
-        `[data-header-pull-request] a[href="${primaryPullUrl}"]`
-      );
-      await expect(primaryPullRequest).toContainText(`${REPOSITORY}#${primaryPullNumber}`);
-      await expect(page.locator(`a[href="${primaryPullUrl}"]`)).toHaveCount(1);
-      await expect(issueSidebar(page).locator(`a[href="${primaryPullUrl}"]`)).toHaveCount(0);
-      const pullRequestUrl = `https://github.com/${REPOSITORY}/pull/${PULL_NUMBER}`;
+      // The Code group lists the issue's pull requests, 10 and then "+N" (the design's 11.2),
+      // where Details drew one "Pull request" row.
       const pullRequest = detailsRow(page, "Pull requests").getByRole("link", {
         name: new RegExp(`#${PULL_NUMBER}\\b`),
       });
-      await expect(pullRequest).toHaveAttribute("href", pullRequestUrl);
-      await expect(page.locator(`a[href="${pullRequestUrl}"]`)).toHaveCount(1);
-      await expect(header.locator(`a[href="${pullRequestUrl}"]`)).toHaveCount(0);
-      await expect(header.getByRole("link", { exact: true, name: "+1 more" })).toHaveAttribute(
-        "href",
-        `#${CODE_GROUP_ID}`
-      );
-      await expect(marginSection(page, "Code")).toHaveAttribute("id", CODE_GROUP_ID);
-      await expect(
-        detailsRow(page, PROPERTY_LABELS.external_links).locator('a[href*="/pull/"]')
-      ).toHaveCount(0);
       // Read the full wrapping repository value, not the Edit control under it. The box's
       // description names the repository too, after the value.
       const repository = detailsRow(page, PROPERTY_LABELS.repository)
@@ -580,8 +553,7 @@ test("every property with a value is visible in Details at every width, with the
       const values: readonly (readonly [string, Locator])[] = [
         ["the repository", repository],
         ["the due date", dueDate],
-        ["the other pull request in Code", pullRequest],
-        ["the primary pull request in the header", primaryPullRequest],
+        ["the pull request", pullRequest],
         [
           "the other link",
           detailsRow(page, PROPERTY_LABELS.external_links).locator(`a[href="${OTHER_LINK}"]`),
@@ -637,7 +609,7 @@ test("every property with a value is visible in Details at every width, with the
       // Code; step 9's review, fix 29), so the list is opened before the row reads a link in it.
       await filesList(page).locator("[data-sidebar-files-count]").click();
       for (const [what, at] of values) {
-        await expect(at, `${what} is not drawn at its owner at ${width} px`).toBeVisible();
+        await expect(at, `${what} is not drawn in Details at ${width} px`).toBeVisible();
         await expectInsideSideways(page, at, `${what} at ${width} px`);
       }
       await expect(
@@ -721,11 +693,10 @@ test("every property with a value is visible in Details at every width, with the
         ).toHaveCount(1);
       }
       if (width === 390) {
-        // On a phone the claim and both pull requests wrap at their owners, with nothing cut.
+        // On a phone the claim's words and the pull request's link wrap, and nothing cuts them.
         await assertWholeInDetails(page, [
           detailsRow(page, PROPERTY_LABELS.claim).getByTestId("issue-claim"),
           pullRequest,
-          primaryPullRequest,
         ]);
       }
       // `main`'s Details held one Add control, which listed the properties with no value yet.
@@ -2223,6 +2194,9 @@ test("the Legion block reads nothing until the whole history is opened", async (
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
+    /** The round trip over the page's routed sockets that ends each absence window, routed before
+     *  the page opens, as `live` is. */
+    const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
@@ -2231,12 +2205,27 @@ test("the Legion block reads nothing until the whole history is opened", async (
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+    /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
+     *  once every frame the page sent before the round-trip socket opened has reached `live`
+     *  (`routeSocketRoundTrips`). */
+    const spendAbsenceWindow = async (): Promise<void> => {
+      await spendPageClock(
+        page,
+        2_000,
+        () => traffic.settled(),
+        true,
+        "a read the page sent in the window never ended"
+      );
+      await socketRoundTrip();
+    };
+    await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect
       .poll(() => traffic.settled(), { message: "the load's reads never ended" })
       .toBe(true);
-    // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
-    await page.waitForTimeout(2_000);
+    // An absence window: the claim is that nothing subscribes in it, so it is spent on the page's
+    // clock, not polled for a subscription.
+    await spendAbsenceWindow();
     expect(subscriptions(), "the unopened history subscribed the issue's Legion state").toBe(0);
     expect(legionReads, "the unopened history read the issue's Legion state").toEqual([]);
 

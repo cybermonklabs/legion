@@ -11,7 +11,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
   type FakeDocumentRuntime,
@@ -227,6 +227,7 @@ function stubIssuePage(
   const originalListIssueAsks = api.listIssueAsks;
   const originalListIssueAskThreads = api.listIssueAskThreads;
   const originalListComments = api.listComments;
+  const originalListCommentThreads = api.listCommentThreads;
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
   const originalGetInbox = api.getInbox;
@@ -240,10 +241,12 @@ function stubIssuePage(
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
   // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
-  // it asks the ask list for each thread, where the margin reads the same route without one.
+  // it asks the ask list for each thread, where the margin reads the same route without one, and
+  // reads the comments a page of threads at a time, where the margin reads them in one list.
   api.listIssueAsks = async () => [];
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
@@ -258,6 +261,7 @@ function stubIssuePage(
     api.listIssueAsks = originalListIssueAsks;
     api.listIssueAskThreads = originalListIssueAskThreads;
     api.listComments = originalListComments;
+    api.listCommentThreads = originalListCommentThreads;
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;
@@ -1514,13 +1518,12 @@ for (const fixture of [
     const view = renderIssuePage();
 
     try {
-      // The header owns the issue's only pull request; Code draws no duplicate or empty row.
+      // The issue's pull requests are a row of the sidebar's Code group.
       const details = await openIssueDetails(userEvent.setup());
-      const header = screen.getByTestId("issue-header");
-      expect(details.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
-      await within(header).findByText("Merge native Dispatch");
-      expect(within(header).getByText("merged")).toBeDefined();
-      expect(await within(header).findByText(`checks: ${fixture.checks}`)).toBeDefined();
+      const pullRequests = sidebarRow(details, "Pull requests");
+      await within(pullRequests).findByText("Merge native Dispatch");
+      expect(within(pullRequests).getByText("merged")).toBeDefined();
+      expect(await within(pullRequests).findByText(`checks: ${fixture.checks}`)).toBeDefined();
     } finally {
       view.unmount();
       githubRest.mockRestore();
@@ -1568,8 +1571,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
     );
     // The failed check-runs read says the checks are unavailable where their result would stand
     // (INFRA-5200, c-review F5); the loaded title and state stay.
-    expect(details.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
-    const link = within(screen.getByTestId("issue-header")).getByRole("link", {
+    const link = within(sidebarRow(details, "Pull requests")).getByRole("link", {
       name: /#7 Keep the title when checks vanish/,
     });
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
@@ -1585,7 +1587,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
 
 // The CLI and an agent send a link as its address alone, and the server stores it as kind `url`:
 // a pull request linked that way is a pull request all the same, told by its address.
-test("IssuePage shows a pull request stored as kind url in the header with its checks, and another address under Links", async () => {
+test("IssuePage lists a pull request stored as kind url under Pull requests with its checks, and another address under Links", async () => {
   const restore = stubIssuePage({
     ...issue,
     external_links: [
@@ -1635,8 +1637,8 @@ test("IssuePage shows a pull request stored as kind url in the header with its c
 
   try {
     const details = await openIssueDetails(userEvent.setup());
-    expect(details.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
-    const link = await within(screen.getByTestId("issue-header")).findByRole("link", {
+    const pullRequests = sidebarRow(details, "Pull requests");
+    const link = await within(pullRequests).findByRole("link", {
       name: /#7 Link sent with no kind/,
     });
     expect(within(link).getByText("open")).toBeDefined();
@@ -3404,13 +3406,12 @@ test("IssuePage draws a gated root issue's steps where the Review group's one ch
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
     const steps = await within(review).findByTestId("issue-approval-steps");
-    // One line per gated step: the spec's first, then the rest in the order the deployment
-    // published them (`gated-steps.ts`'s `specFirst`, the design's 11.2, Review).
+    // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -3450,7 +3451,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();

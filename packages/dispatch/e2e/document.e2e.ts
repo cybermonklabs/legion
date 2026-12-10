@@ -210,12 +210,14 @@ test("comment, suggest, and ask anchor marks on a project document; accept edits
     await expect(markSpan(bobPage, ask.ask.anchor.mark_id)).toContainText(ask.ask.anchor.quote);
     // A document has no assignee, so its question reaches the default assignee of its project,
     // which is bob: his own list holds it. The short row names the document the question
-    // belongs to, and the card - which from 1280 px the reading pane draws (INFRA-575) -
-    // answers it. Neither move is a cold load the row proves: bob is already signed in and on
-    // the page.
+    // belongs to, by the document's name in the key's place (spec R15). The card answers it
+    // in the reading pane from the split width. Neither move is a cold-load measurement:
+    // bob is already signed in and on the page.
     await navigateInApp(bobPage, "/");
     const inboxDocumentRow = inboxRow(bobPage, askId);
-    await expect(inboxDocumentRow.getByRole("link", { name: /CORE.*Design notes/ })).toBeVisible();
+    await expect(
+      inboxDocumentRow.getByRole("link", { exact: true, name: "Design notes" })
+    ).toBeVisible();
     const inboxAsk = await inboxAskCard(bobPage, askId);
     await inboxAsk.getByLabel("Your answer").fill("Yes, publish it.");
     await inboxAsk.getByRole("button", { exact: true, name: "Answer" }).click();

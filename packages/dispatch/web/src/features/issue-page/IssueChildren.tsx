@@ -70,7 +70,7 @@ export function ChildIssueLead({
 }): ReactNode {
   return (
     <span data-child-lead="">
-      <StatusGlyph className="mr-1 inline-block align-[-3px]" set="chosen" status={child.status} />
+      <StatusGlyph className="mr-1 inline-block align-[-3px]" set="rings" status={child.status} />
       <ChildIssueTag child={child} tabStops={tabStops} />
       <span className="whitespace-nowrap" {...pageChrome}>
         {` · ${issueStatusWord(child.status)} · `}

@@ -143,7 +143,7 @@ export function askProject(ask: InboxRow): string | null {
 /**
  * The person an ask waits on, as the server resolved it (`waiting_on_person`, the one
  * expression `coalesce(a.asked_of, i.assignee, p.default_assignee)` every list reading an ask
- * shares): whoever the ask was handed to, the assignee of its issue until somebody hands it on,
+ * shares): the explicit recipient, the assignee of its issue if no recipient is named,
  * and the default assignee of the ask's project - its issue's, or for an ask on a project
  * document that document's - while the issue holds nobody. Every project names a default, so
  * every question reaches somebody; null is what a server written before that rule sends, as an
@@ -161,8 +161,8 @@ export function askWaitingOnPerson(ask: { readonly waiting_on_person?: string })
 
 /**
  * Who holds the row. An ask is held by the person it waits on (`askWaitingOnPerson`, the
- * server's own answer), a document ask included, which waits on its project's default assignee
- * until somebody hands it on. A thread is the reader's own - the route answers nobody else's -
+ * server's own answer), a document ask included, which follows its explicit recipient or its
+ * project's default. A thread is the reader's own - the route answers nobody else's -
  * so it is held by whoever is reading, which is why the viewer is an argument here rather than
  * something this module could look up: the Inbox has it already, and a helper that read it again
  * would be a second answer to the same question. An answered ask in Done counts as the reader's

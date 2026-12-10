@@ -381,6 +381,8 @@ test("each page draws every shared control its design gives it, and no other @pr
       // for `surface.select`, since an open card draws no mark checkbox.
       const question = surface.root.locator("[data-inbox-row]").nth(1);
       // The asks come in one answer and sort above the older thread, so this read names that ask.
+      // The row's id comes from the recorded answer the page drew the row from, and the locator
+      // matches only elements that carry `data-inbox-row`, so the check below narrows the type.
       const id = await question.getAttribute("data-inbox-row");
       if (id === null) throw new Error("the drawer's second question has no row id");
       await openDrawerRow(page, id);

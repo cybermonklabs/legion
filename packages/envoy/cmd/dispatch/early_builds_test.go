@@ -11,13 +11,13 @@ import (
 )
 
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
-// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build for
-// TestAProcessStartedWhileNATSIsDownServesAndConnectsLater, so the builds can run beside the
-// serial tests but not beside each other. Each test takes its binary from cmdtest's memo,
+// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build shared by the NATS-down
+// and native-receipt smoke tests, so the builds can run beside the serial tests but not beside
+// each other. Each test takes its binary from cmdtest's memo,
 // waits there for a build still in flight, or builds it itself if it asks first.
 // The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
-	// Without a database URL, both tests skip at storetest.Open before they ask for a binary.
+	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		return func() {}
 	}
@@ -30,7 +30,8 @@ func startDispatchEarlyBuilds() func() {
 			waitNewer = cmdtest.StartBuild(command)
 		}
 	}
-	if !selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") {
+	if !selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") &&
+		!selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke") {
 		return waitNewer
 	}
 	stamped := cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit)

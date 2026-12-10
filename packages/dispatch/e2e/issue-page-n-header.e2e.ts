@@ -8,6 +8,8 @@
  * first pixel scrolled. Both read the new issue page (`withIssuePage`).
  */
 
+import { randomUUID } from "node:crypto";
+
 import { STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { getIssue, patchIssue, requestApproval } from "./api";
 import { filterRow, gotoIssue, phase } from "./issue-page";
@@ -32,7 +34,7 @@ import {
   viewportAt,
 } from "./issue-page-p";
 import { sql } from "./psql";
-import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
+import { writePullRequestHead } from "./pull-request-heads";
 import { settledValue } from "./settled";
 import { test as dispatchTest, expect, type Page } from "./test";
 import { assertWhole } from "./unclipped";
@@ -155,8 +157,13 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
   await phase(browser, seedHeader, async (page, seeded) => {
     const desktopProject = test.info().project.name !== "iphone";
     const widths = desktopProject ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width];
-    const openUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`;
-    const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
+    // The repository the pull requests are written in, one no other row installs in the fake
+    // GitHub: the server keeps which installation answers a repository for ten minutes
+    // (`installationsCacheTTL`, the server's `githubapp/client.go`) whatever the fake is reset
+    // to, so a repository an earlier row of the run installed would still get a token here.
+    const repository = `acme/header-pr-${randomUUID().slice(0, 8)}`;
+    const openUrl = `https://github.com/${repository}/pull/101`;
+    const mergedUrl = `https://github.com/${repository}/pull/102`;
     /** The header's one pull request link (`HeaderPullRequest`), wherever the width draws it:
      *  in the state line from 761 px up and in the line under the title at 760 px and below
      *  (11.1, "Order"). The "+N more" beside it points at the sidebar's Code group and is no
@@ -189,7 +196,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
           openUrl
         );
         await expect(link(), "the header's link says no repository or no number").toHaveText(
-          `${PULL_REQUEST_REPOSITORY}#101${STATE_LINES.github_unreadable}`
+          `${repository}#101${STATE_LINES.github_unreadable}`
         );
         // From 761 px up the state line is one line and holds the link between the status and
         // the count. At 760 px and below the state line holds the status, the priority and the
@@ -232,6 +239,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         event: "2026-11-10T10:00:00Z",
         issue: seeded.key,
         number: 101,
+        repo: repository,
         state: "open",
         url: openUrl,
       });
@@ -265,6 +273,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       event: "2026-11-10T10:00:00Z",
       issue: seeded.key,
       number: 101,
+      repo: repository,
       state: "open",
       url: openUrl,
     });
@@ -272,13 +281,14 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       event: "2026-11-12T10:00:00Z",
       issue: seeded.key,
       number: 102,
+      repo: repository,
       state: "merged",
       url: mergedUrl,
     });
     expect(
       (await getIssue(seeded.key)).pull_request,
       "the issue names another pull request"
-    ).toEqual({ number: 101, repo: PULL_REQUEST_REPOSITORY, state: "open", url: openUrl });
+    ).toEqual({ number: 101, repo: repository, state: "open", url: openUrl });
     const seededIssue = "on the seeded issue";
     await expectOpenLinked(seededIssue, (reading, width) => {
       const bare = without.get(width);

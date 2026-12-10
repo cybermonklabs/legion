@@ -29,7 +29,7 @@ import {
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
-import { ConversationTab } from "../conversation/ConversationTab";
+import { CONVERSATION_END_ROOM, ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -735,7 +735,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             id="issue-children-panel"
             role="tabpanel"
           >
-            {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+            {activatedTabs.children ? (
+              <ChildrenTab issue={issue.data} visible={activeTab === "children"} />
+            ) : null}
           </div>
           <ArtifactRoutePanel
             active={activeTab === "artifacts"}
@@ -801,9 +803,27 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
           </div>
           {/* What references the issue, at the foot of the page (the design's 11.3): one list
-              under the body, where it stood in Details before. */}
-          <IssueReferencedBy issue={issue.data} />
+              under the body, where it stood in Details before. At 760 px and below the sidebar
+              stands after the body (the design's 11.2), so the page's foot is under it and the
+              list stands there instead, after the sidebar below. */}
+          {phoneLayout ? null : <IssueReferencedBy issue={issue.data} />}
         </div>
+        {/* The page's own foot at 760 px and below: the row's last box, after the sidebar, which
+            is `order-last` there too, so it keeps that place; its 8 px over the row's 16 px gap
+            make the 24 px the body's column gives it above 760 px. While the Conversation shows,
+            the room under its turns stands under this box, the page's end, and not in the
+            Conversation's own section, above the sidebar and this box, where it would leave
+            nothing under this box to scroll it clear of the composer the Conversation docks at
+            the screen's foot below `sm` (`CONVERSATION_END_ROOM`). */}
+        {phoneLayout ? (
+          <div
+            className={
+              activeTab === "conversation" ? `order-last ${CONVERSATION_END_ROOM}` : "order-last"
+            }
+          >
+            <IssueReferencedBy issue={issue.data} room="mt-2" />
+          </div>
+        ) : null}
       </div>
     </section>
   );

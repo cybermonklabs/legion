@@ -61,7 +61,7 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, selectRow } from "./inbox-pane";
+import { askCard } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
@@ -682,6 +682,9 @@ test("the margin card's byline, as the reader narrows its column to 280 px and w
       drawnField(reading, "asker");
       if (reading.row === null) throw new Error(`${what}: the byline draws no row`);
       drawnField(reading, "time");
+      // Read until two reads agree: an agent asker's name is the live sessions' read's
+      // (`SessionName`), which may answer after `[data-agent-name]` first shows, and the whole
+      // line's width moves with it.
       const needs = await settledValue(`${what}: the width its whole line takes`, () =>
         byline.evaluate((line) => {
           const intrinsic = line.cloneNode(true) as HTMLElement;
@@ -885,6 +888,29 @@ const CARDED_BLOCK: Drawn = {
   row: "header",
 };
 
+/** A closed issue's resolved decision block's own header, which names who asked and when above
+ *  the question, as every first line does (root R42), where the record under the question says
+ *  how it closed and names no asker: the urgency, `Decision`, the state label, who asked, when,
+ *  and the "⋯" menu. From `ask-block-line` (36rem of header) they stand on one line; below it
+ *  the urgency, `Decision` and the label - on two lines where even those do not fit beside the
+ *  menu (`CARDED_BLOCK_ONE_LINE`) - then who asked and when on the next. */
+const RESOLVED_BLOCK: Drawn = {
+  fields: {
+    asked: "[data-dispatch-ask-asked]",
+    asker: "[data-dispatch-ask-asked] > [title]",
+    decision: "strong",
+    more: "[data-ask-more]",
+    state: "[data-ask-state-label]",
+    time: "[data-dispatch-ask-asked] time",
+    urgency: "[data-dispatch-ask-pill]",
+  },
+  lines: [
+    [containerWidth("ask-block-line"), 1, 1],
+    [0, 2, 3],
+  ],
+  row: "header",
+};
+
 const BLOCKS =
   'Intro.\n\n:::ask{#yours urgency="blocking" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#theirs urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- Left\n- Right\n:::\n\n:::ask{#answered urgency="high" multiple="false" state="open"}\nShip it?\n\n- Ship\n- Hold\n:::\n\n:::ask{#declined urgency="high" multiple="false" state="open"}\nWho signs?\n\n- Owner\n- Planner\n:::\n';
 
@@ -931,10 +957,11 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
         CARDED_BLOCK,
         `the block's header, ${state}`
       );
-      // The card the block hosts draws no head of its own (`AskCard`'s `inBlock`): its header is
-      // its byline alone, which draws what every byline draws.
+      // The card the block hosts draws no head of its own (`AskCard`'s `inBlock`): its byline
+      // stands in the block's own header, above the question (root R42), and draws what every
+      // byline draws.
       await holds(
-        block.locator("article [data-ask-byline]").first(),
+        block.locator("[data-ask-block-byline] [data-ask-byline]").first(),
         CARD_BYLINE,
         `the block's ${hosted}, ${state}`
       );
@@ -953,8 +980,9 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     // closed - "Withdrawn when ‹who› closed the issue" for an ask the close withdrew
     // (`refs/AgentName.tsx`'s `resolutionFrame`). A settled ask a block hosts draws neither a
     // head nor a byline of its own: the block's frame stands over it and names the state (the
-    // design's Part 2, 9.6; CR-3), so the block's header is the one header there is to hold,
-    // and the record's own words are read above.
+    // design's Part 2, 9.6; CR-3), and its header names who asked and when above the question,
+    // so the block's header is the one header there is to hold, and the record's own words are
+    // read above.
     await expect(resolvedBlock.locator("article [data-ask-body]").first()).toContainText(
       /Withdrawn when .+ closed the issue/
     );
@@ -964,9 +992,33 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     ).toHaveCount(0);
     await holds(
       resolvedBlock.locator("header[data-ask-header]"),
-      CARDED_BLOCK,
+      RESOLVED_BLOCK,
       "a closed issue's resolved block's header"
     );
+    // Who asked stands above the question, in the block's own header (root R42): nothing under
+    // the question's top names the asker again, so a record that named the asker under the
+    // question would stand twice and in the wrong place.
+    expect(
+      await resolvedBlock.evaluate((block, askerId) => {
+        const asked = block.querySelector("header[data-ask-header] [data-dispatch-ask-asked]");
+        const question = block.querySelector("[data-proof-block-content]");
+        if (asked === null || question === null) {
+          return ["the block draws no line of who asked, or no question"];
+        }
+        const top = question.getBoundingClientRect().top;
+        const found: string[] = [];
+        if (asked.getBoundingClientRect().bottom > top + 1) {
+          found.push("who asked stands below the top of the question");
+        }
+        for (const name of block.querySelectorAll(`[data-agent-name="${askerId}"]`)) {
+          if (name.getBoundingClientRect().top >= top) {
+            found.push(`the asker is named under the question: "${name.textContent ?? ""}"`);
+          }
+        }
+        return found;
+      }, planner.session_id),
+      "a closed issue's resolved block names who asked above its question alone"
+    ).toEqual([]);
   } finally {
     await alice.close();
   }

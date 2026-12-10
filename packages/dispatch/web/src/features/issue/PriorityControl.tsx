@@ -11,15 +11,12 @@ import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   badgeLow,
-  dsOrangeText,
-  dsRedText,
   dsStrokePaper,
   pageLabelChip,
   pagePaneBg,
   priorityBadge,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { usePrototypeChoice } from "../prototype/prototype-choices";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -156,8 +153,8 @@ export function PriorityEditor({
   urgentMark?: PriorityUrgentMark;
   /** `design`: the ask card's and today's header's control in the design language
    *  (dispatch://INFRA-6758): a ghost control of the one control height, P1 to P3 the bars and
-   *  P0 the owning page's mark (`urgentMark`), "No priority" when none, in the colour the reader
-   *  chose for the prototype (`prototype-choices.ts`). */
+   *  P0 the owning page's mark (`urgentMark`), "No priority" when none, in the page's ink
+   *  and muted grey. */
   variant?: "badge" | "header" | "design";
   write: IssuePriorityWrite;
 }): ReactNode {
@@ -283,21 +280,9 @@ export function PriorityEditor({
   );
 }
 
-/** The design variant's ink for `priority`: the muted grey while it has none, and P0 in the red
- *  and P1 in the orange where the reader chose the prototype's colours (`prototype-choices.ts`),
- *  else the ink. */
-function designInk(priority: IssuePriority | null, colour: string): string {
-  if (priority === null) return pageMutedText;
-  if (colour !== "coloured") return pageInkText;
-  if (priority === 0) return dsRedText;
-  if (priority === 1) return dsOrangeText;
-  return pageInkText;
-}
-
 /** What the design variant's trigger draws: P0's mark as the owning page names it
  *  (`urgentMark`) and P1 to P3 the bars, the priority or "No priority", and the chevron where the
- *  control still asks (`chevron`). It reads the colour the reader chose for the prototype itself,
- *  so only a control of the design variant follows that choice. */
+ *  control still asks (`chevron`). */
 function DesignPriorityFace({
   chevron,
   compact,
@@ -313,10 +298,9 @@ function DesignPriorityFace({
   priority: IssuePriority | null;
   urgentMark: PriorityUrgentMark;
 }): ReactNode {
-  const [colour] = usePrototypeChoice("colour");
   return (
     <span
-      className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${designInk(priority, colour)}`}
+      className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${priority === null ? pageMutedText : pageInkText}`}
     >
       {priority === 0 && urgentMark === "square" ? (
         <UrgentSquare />

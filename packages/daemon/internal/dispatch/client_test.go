@@ -372,7 +372,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -1941,6 +1941,14 @@ func clientWrites() []clientWrite {
 				return client.PutStepExperiment(ctx, "OTHER-7", step, retro, StepExperiment{Experiment: "memory", Variant: "off"})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"experiment":"memory","variant":"off","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
+			method: "PutStepCommits", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/commit-set",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutStepCommits(ctx, "OTHER-7", step, retro, StepCommits{StartCommit: "1111111111111111111111111111111111111111",
+					EndCommit: "2222222222222222222222222222222222222222"})
+			},
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"1111111111111111111111111111111111111111","end_commit":"2222222222222222222222222222222222222222","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutPlan", route: "PUT /api/v1/issues/OTHER-7/plans/" + plan,

@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
 import { frameAt } from "./frame-width-fixture";
-import { useIdentityBlock } from "./identity-block";
+import { COLUMNS_DROP_PROPERTY, COLUMNS_ROW_ATTRIBUTE, useIdentityBlock } from "./identity-block";
 
 /** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function scrolledTo(y: number): void {
@@ -78,6 +78,110 @@ test("the header draws no shadow where it scrolls away", () => {
     expect(scrolled.result.current.condensed).toBe(true);
     scrolled.unmount();
   } finally {
+    globalThis.ResizeObserver = original;
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+test("the columns' drop follows their row before it sticks, skips stuck scrolls and changes only when needed", () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const original = globalThis.ResizeObserver;
+  const watched = new Set<Element>();
+  let resize = () => {};
+  globalThis.ResizeObserver = class {
+    constructor(callback: () => void) {
+      resize = callback;
+    }
+    observe(element: Element) {
+      watched.add(element);
+    }
+    unobserve(element: Element) {
+      watched.delete(element);
+    }
+    disconnect() {
+      watched.clear();
+    }
+  } as unknown as typeof ResizeObserver;
+  const holder = document.createElement("div");
+  const block = { current: document.createElement("header") };
+  const columns = document.createElement("div");
+  columns.setAttribute(COLUMNS_ROW_ATTRIBUTE, "");
+  holder.append(block.current, columns);
+  document.body.append(holder);
+  let height = 60;
+  let rowTop = 152;
+  const bandBox = spyOn(block.current, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 400, height)
+  );
+  const rowBox = spyOn(columns, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, rowTop - window.scrollY, 400, 900)
+  );
+  // happy-dom lazily binds methods onto the target behind its style Proxy. Assign the
+  // call-through counter through its set trap so calls reach it even if setProperty was
+  // bound before this test. Restore the bound original afterwards.
+  const style = document.documentElement.style;
+  const setProperty = style.setProperty;
+  const writes = mock((...write: Parameters<CSSStyleDeclaration["setProperty"]>) =>
+    setProperty.apply(style, write)
+  );
+  style.setProperty = writes;
+  const dropWrites = () =>
+    writes.mock.calls.filter(([property]) => property === COLUMNS_DROP_PROPERTY).length;
+  let unmount: (() => void) | undefined;
+  const scrollTo = (y: number) =>
+    act(() => {
+      scrolledTo(y);
+      window.dispatchEvent(new Event("scroll"));
+    });
+  try {
+    scrolledTo(0);
+    unmount = renderHook(() => useIdentityBlock(block)).unmount;
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("92px");
+    expect(watched.has(block.current)).toBe(true);
+    expect(watched.has(holder)).toBe(true);
+    expect(dropWrites()).toBe(1);
+
+    act(() => resize());
+    expect(dropWrites()).toBe(1);
+    scrollTo(20);
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("72px");
+    scrollTo(92);
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("0px");
+    const readsAtSticking = rowBox.mock.calls.length;
+    const writesAtSticking = dropWrites();
+    scrollTo(120);
+    scrollTo(100);
+    expect(rowBox.mock.calls.length).toBe(readsAtSticking);
+    expect(dropWrites()).toBe(writesAtSticking);
+    scrollTo(10);
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("82px");
+
+    // A resize remeasures both the band and the row, even without another page scroll.
+    height = 42;
+    rowTop = 134;
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("82px");
+    expect(dropWrites()).toBe(writesAtSticking + 1);
+    rowTop += 30;
+    act(() => resize());
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("112px");
+    unmount();
+    expect(style.getPropertyValue(COLUMNS_DROP_PROPERTY)).toBe("");
+    expect(watched.size).toBe(0);
+    const readsAfterUnmount = rowBox.mock.calls.length;
+    scrollTo(0);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(rowBox.mock.calls.length).toBe(readsAfterUnmount);
+  } finally {
+    unmount?.();
+    style.setProperty = setProperty;
+    bandBox.mockRestore();
+    rowBox.mockRestore();
+    holder.remove();
     globalThis.ResizeObserver = original;
     if (scrollY === undefined) {
       Reflect.deleteProperty(window, "scrollY");

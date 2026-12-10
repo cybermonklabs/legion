@@ -33,6 +33,7 @@ import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-contro
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
@@ -44,7 +45,7 @@ import { AssigneeControl } from "./AssigneeControl";
 import { BlockedByControl, IssueKeyList } from "./BlockedByControl";
 import { ClaimChip } from "./ClaimChip";
 import { DueDateControl, type DueDateControlFailure } from "./DueDateControl";
-import { GitHubLink, isPullRequestLink, primaryPullRequest } from "./GitHubLink";
+import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
@@ -398,10 +399,12 @@ function boundLeft(afterTheBody: boolean): number {
  *   issue of real length (INFRA-6758's architect on the preview of `8642fe22`: the group drawn
  *   at 2,257 to 2,651 ms, against 956 to 1,246 ms at `b959aba2`).
  * - At 760 px and below the sidebar stands after the body, so the whole body is above the
- *   group: there the body's box is watched, and the page's reads with it, since the Dashboard
- *   draws each item of what waits on the reader only once that item's own read has answered
- *   (`dashboard/WaitingList.tsx`), and a gap between two of those answers is what a quiet
- *   window alone reads as the end of the filling.
+ *   group: there the body's box is watched, and the page's reads with it. The group also waits
+ *   for either page's Dashboard host (today's visible `#issue-dashboard-panel`, the new page's
+ *   `[data-dashboard]`) to mount its lazy content, for the shared Markdown engine to finish
+ *   loading, and for the host's Markdown bodies to finish painting (`MarkdownBody`'s
+ *   `data-markdown-pending`). A stored tree can still be waiting for that engine without a
+ *   pending mark (`renderWithEngine`).
  */
 function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
@@ -409,6 +412,18 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
   useEffect(() => {
     let quiet: number | undefined;
     let bound: number | undefined;
+    let markdownReady = !afterTheBody;
+    if (afterTheBody) {
+      void warmMarkdownRenderer().then(
+        () => {
+          markdownReady = true;
+        },
+        () => {
+          // The renderer's final fallback is the stored text, which is already drawn.
+          markdownReady = true;
+        }
+      );
+    }
     // A place read as landed is the place the group keeps: the controls are drawn there and
     // whatever lands later moves nothing of theirs, so the answer never goes back, and nothing
     // is watched or timed once it is given.
@@ -418,11 +433,20 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
       window.clearTimeout(bound);
       watching.disconnect();
     };
-    // The end of the window: nothing that can move the group changed over it, so it lets go -
-    // unless the body is what stands above it and a read is still out, which is a body that can
-    // still grow; then the window runs again.
+    // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, or for
+    // the Markdown engine to paint its cards after their reads have answered. Those bodies carry
+    // their own pending mark until the paint lands; a quiet interval is no completion signal.
     const landed = () => {
-      if (afterTheBody && reads.isFetching() > 0) {
+      const dashboard = afterTheBody
+        ? document.querySelector("#issue-dashboard-panel:not([hidden]), [data-dashboard]")
+        : null;
+      if (
+        afterTheBody &&
+        (!markdownReady ||
+          reads.isFetching() > 0 ||
+          dashboard?.childElementCount === 0 ||
+          dashboard?.querySelector("[data-markdown-pending]") != null)
+      ) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
         return;
       }
@@ -698,11 +722,9 @@ export function IssueSidebarGroups({
   const approval = documentArtifact?.approval;
   const showApprovalActions =
     approval !== undefined && (approval.state !== "draft" || approvalRequestOpen);
-  const primaryPull = primaryPullRequest(issue);
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
   for (const link of issue.external_links ?? []) {
-    if (link.url === primaryPull?.url) continue;
     (isPullRequestLink(link) ? pullRequests : otherLinks).push(link);
   }
   const linkList = (name: string, label: string, links: ExternalLink[]) =>
@@ -1049,11 +1071,9 @@ export function IssueSidebarGroups({
         </div>
       </SidebarGroup>
       <SidebarGroup id={CODE_GROUP_ID} title="Code">
-        {primaryPull !== undefined && pullRequests.length === 0 ? null : (
-          <SidebarRow label="Pull requests">
-            {linkList("pull-requests", "pull requests", pullRequests)}
-          </SidebarRow>
-        )}
+        <SidebarRow label="Pull requests">
+          {linkList("pull-requests", "pull requests", pullRequests)}
+        </SidebarRow>
         <SidebarRow label={SHARED_PROPERTY_LABELS.external_links}>
           {linkList("links", "links", otherLinks)}
         </SidebarRow>

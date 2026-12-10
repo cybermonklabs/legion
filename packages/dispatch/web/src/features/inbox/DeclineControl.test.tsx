@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
@@ -174,8 +175,8 @@ function backdrop(container: HTMLElement): Element {
   return found;
 }
 
-/** The card's Decline to answer, from its split button's menu, which opens the dialog: the card
- *  draws no button of its own for it. */
+/** The card's Decline to answer, from its split button's menu, which opens the dialog: the menu's
+ *  item and the card's own control in the answer line open the same one. */
 async function chooseDecline(user: UserEvent, container: HTMLElement): Promise<void> {
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   await user.click(
@@ -190,10 +191,10 @@ async function menuItems(user: UserEvent, container: HTMLElement): Promise<strin
   return items.map((item) => item.firstElementChild?.textContent ?? "");
 }
 
-/** Whether the card offers Decline to answer anywhere: a button of its own, as `main`'s card
- *  drew, or the item its split button's menu lists, which is where the card offers it now. A
- *  card that draws no split button, as a closed question's does, has no menu to list it. It
- *  opens the menu to read it (`menuItems`), and closes it again. */
+/** Whether the card offers Decline to answer anywhere: a button of its own, which the card draws
+ *  in its answer line, or the item its split button's menu lists. A card that draws no split
+ *  button, as a closed question's does, has no menu to list it. It opens the menu to read it
+ *  (`menuItems`), and closes it again. */
 async function offersDecline(user: UserEvent, container: HTMLElement): Promise<boolean> {
   if (within(container).queryByRole("button", { name: "Decline to answer" }) !== null) return true;
   const more = within(container).queryByRole("button", { name: "More actions" });
@@ -206,7 +207,7 @@ async function offersDecline(user: UserEvent, container: HTMLElement): Promise<b
   return offered;
 }
 
-test("an open question offers Decline to answer in its menu, whoever holds the turn, and no button of its own", async () => {
+test("an open question offers Decline to answer in its menu and as its own control in the answer line, whoever holds the turn", async () => {
   for (const turn of ["human", "agent"]) {
     const user = userEvent.setup();
     const ask = openAsk({ waiting_on: turn });
@@ -214,7 +215,7 @@ test("an open question offers Decline to answer in its menu, whoever holds the t
     const card = within(view.container);
     try {
       expect(await menuItems(user, view.container)).toContain("Decline to answer");
-      expect(card.queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
+      expect(card.getByRole("button", { name: "Decline to answer" })).toBeInTheDocument();
     } finally {
       view.unmount();
     }
@@ -278,16 +279,12 @@ test("a decline sends the person's note and closes the question", async () => {
   const note = "The release owner decides this one.";
   const declined = declinedAsk(note);
   const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return declined;
+  });
   const { view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={async (_id, input) => {
-        sent.push(input);
-        return declined;
-      }}
-      getAskThread={async () => thread(declined)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(declined)} initialThread={thread(open)} />
   );
   const card = within(view.container);
   try {
@@ -313,16 +310,12 @@ test("the decline dialog counts what is left to write, and sends no note when em
   const open = openAsk();
   const declined = declinedAsk("");
   const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return declined;
+  });
   const { view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={async (_id, input) => {
-        sent.push(input);
-        return declined;
-      }}
-      getAskThread={async () => thread(declined)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(declined)} initialThread={thread(open)} />
   );
   const card = within(view.container);
   try {
@@ -356,13 +349,13 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
   const user = userEvent.setup();
   const open = openAsk();
   const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return declinedAsk("");
+  });
   const { view } = renderCard(
     <AskCard
       ask={open}
-      declineAsk={async (_id, input) => {
-        sent.push(input);
-        return declinedAsk("");
-      }}
       getAskThread={async () => thread(declinedAsk(""))}
       initialThread={thread(open)}
     />
@@ -410,13 +403,9 @@ test("a decline out keeps its dialog through Escape and the backdrop, and shows 
   // The decline the server has not answered yet, refused by hand once the dialog has stood
   // through both ways out of it.
   const out = Promise.withResolvers<Ask>();
+  answerAskDeclines().mockImplementation(() => out.promise);
   const { view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={() => out.promise}
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
   const card = within(view.container);
   try {
@@ -454,16 +443,12 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
   // The decline the server has not answered yet.
   const out = Promise.withResolvers<Ask>();
   const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation((_id, input) => {
+    sent.push(input);
+    return out.promise;
+  });
   const { view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={(_id, input) => {
-        sent.push(input);
-        return out.promise;
-      }}
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
   const card = within(view.container);
   try {
@@ -516,13 +501,9 @@ test("a read of the thread asked before a decline answered does not put back the
     reads.push(read);
     return read.promise;
   };
+  answerAskDeclines().mockResolvedValue(declined);
   const { queryClient, view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={async () => declined}
-      getAskThread={getAskThread}
-      initialThread={thread(open)}
-    />,
+    <AskCard ask={open} getAskThread={getAskThread} initialThread={thread(open)} />,
     new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     })
@@ -595,12 +576,12 @@ test("an Inbox read asked while a decline is out waits for its answer, and bring
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  answerAskDeclines().mockImplementation(() => out.promise);
   const { view } = renderCard(
     <>
       <InboxRows />
       <AskCard
         ask={open}
-        declineAsk={() => out.promise}
         getAskThread={async () => thread(declined)}
         initialThread={thread(open)}
       />
@@ -669,12 +650,12 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  answerAskDeclines().mockImplementation(() => out.promise);
   const { view } = renderCard(
     <>
       <InboxRows />
       <AskCard
         ask={open}
-        declineAsk={() => out.promise}
         getAskThread={async () => thread(declined)}
         initialThread={thread(open)}
       />
@@ -741,15 +722,11 @@ test("a decline the reader stopped says it may have been made, not that it faile
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const open = openAsk();
+  answerAskDeclines().mockRejectedValue(
+    new NetworkError("/api/v1/asks/ask-1/decline", new TypeError("Failed"))
+  );
   const { queryClient, view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={() =>
-        Promise.reject(new NetworkError("/api/v1/asks/ask-1/decline", new TypeError("Failed")))
-      }
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
   const card = within(view.container);
   try {

@@ -20,7 +20,7 @@
  *  Each is read as a settled state: the same answer on two readings at least two animation
  *  frames apart.
  *
- *  Four kinds of row read it. The rows by route group open every reviewed route of
+ *  Five kinds of row read it. The rows by route group open every reviewed route of
  *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`) at three desktop
  *  sizes with both floats shown, then close both and read the end room they leave: only room
  *  the reader stands in, and none once every scroller is back at its start. The rows of the
@@ -30,8 +30,12 @@
  *  the foot, and read every combination of the floats at seven sizes from a phone's up. Two
  *  rows hold three steps of their own: a float over a sticky column, a box
  *  that scrolls only sideways under a float, and a float that shows for a moment at the end of a
- *  scroll. And one row reads a page it writes itself: Pending changes, whose own list of refused
- *  changes scrolls in its box.
+ *  scroll. One row reads a page it writes itself: Pending changes, whose own list of refused
+ *  changes scrolls in its box. And one row reads two rules of the new issue page's foot that no
+ *  clause above names: where the frame's column ends at the screen's foot, the outline's last row
+ *  ends 1rem above the highest float over the box at the foot, and the read mark at the outline's
+ *  end waits until that row is clear of the floats. The clauses read the end of every scroll,
+ *  which at 760 px and below is the sidebar's and the page's own foot, never the outline's.
  *
  *  Each reading prints one `FOOT-CELL <page> <WxH> <floats> <clean|problems…>` line, so a run's
  *  output is the table of every cell; the two controls of the row that writes its own page are
@@ -42,7 +46,9 @@
  *
  *  @stack real the floats are a write Dispatch refuses and the builds every live process serves,
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
- *  margin of asks, a transcript the relay replays and a long Inbox document */
+ *  margin of asks, a transcript the relay replays, a long Inbox document and an outline of forty
+ *  comments, whose read mark Dispatch stores */
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   type FakeSession,
   listedSession,
@@ -55,6 +61,8 @@ import {
   createIssue,
   createMessage,
   createProjectDocument,
+  getIssueEvents,
+  getMyState,
   listIssues,
   seedAgentStreamConversations,
 } from "./api";
@@ -84,8 +92,10 @@ import {
 } from "./foot-probe";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { DESKTOP, expectIssuePageDrawn, nodeRow, PHONE } from "./issue-page-g";
+import { outlineEnd, seedFortyComments } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { pendingWrites } from "./keyed-writes";
+import { pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {
   listedRequests,
@@ -1542,4 +1552,315 @@ test("a list that scrolls inside Pending changes is not read against the floats,
       navigation: [],
       unsettled: [],
     });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The new issue page's outline end.
+// ---------------------------------------------------------------------------------------------
+
+/** A box of the page as the outline end's reading takes it: its `y` as `[top, bottom]` and its
+ *  `x` as `[left, right]`, in the viewport's pixels. */
+interface Span {
+  readonly x: readonly [number, number];
+  readonly y: readonly [number, number];
+}
+
+/** The new issue page's outline end as `readOutlineEnd` reads it at one instant: the outline's
+ *  last row; the box at the foot (`[data-testid="issue-composer"]`); the lower edge of the frame's
+ *  column; each float that stands above the box - shown, over the box's width by more than 1px,
+ *  and ending no more than 1px below the box's top - by the name `readFootElements` gives it;
+ *  1rem; and the screen's height. */
+interface OutlineEnd {
+  readonly row: Span;
+  readonly box: Span;
+  readonly column: number;
+  readonly floats: readonly (Span & { readonly name: string })[];
+  readonly rem: number;
+  readonly screen: number;
+}
+
+/** Where `readOutlineEnd` scrolls the document to before it reads: so that the frame's column ends
+ *  at the screen's foot (`column-end`), or so that the outline's last row ends in the middle of
+ *  the highest float that stands above the box (`under-float`), with the box stuck at the foot. */
+type OutlineEndPlace = "column-end" | "under-float";
+
+/**
+ * Scrolls the document to `place` (`OutlineEndPlace`) and reads the outline end whose last row is
+ * node `id` (`OutlineEnd`) twice, two animation frames apart, so the row can hold the two readings
+ * to one settled state, as the probe's reads do. A reading is null where the page draws no such
+ * row, no box or no column. Like the probe's reads, it is self-contained, so Playwright can send it
+ * to the page as it stands (`e2e/foot-probe.ts`).
+ */
+async function readOutlineEnd({
+  id,
+  place,
+}: {
+  readonly id: string;
+  readonly place: OutlineEndPlace;
+}): Promise<{ readonly first: OutlineEnd | null; readonly second: OutlineEnd | null }> {
+  const frames = async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    await promise;
+  };
+  const spanOf = (element: Element): Span => {
+    const { bottom, left, right, top } = element.getBoundingClientRect();
+    return { x: [left, right], y: [top, bottom] };
+  };
+  const read = (): OutlineEnd | null => {
+    const row = document.querySelector(`[data-issue-page] [data-node-row][data-node-id="${id}"]`);
+    const box = document.querySelector('[data-testid="issue-composer"]');
+    const column = document.querySelector('[data-testid="issue-column"]');
+    if (row === null || box === null || column === null) return null;
+    const under = spanOf(box);
+    const floats = Object.entries({
+      "Pending changes": '[aria-label="Pending changes"]',
+      "the update banner": '[aria-label="A new version is available"]',
+    }).flatMap(([name, selector]) => {
+      const element = document.querySelector(selector);
+      if (element === null) return [];
+      const float = spanOf(element);
+      const overBox = Math.min(float.x[1], under.x[1]) - Math.max(float.x[0], under.x[0]) > 1;
+      const aboveBox = float.y[1] > float.y[0] && float.y[1] <= under.y[0] + 1;
+      return overBox && aboveBox ? [{ name, ...float }] : [];
+    });
+    return {
+      box: under,
+      column: column.getBoundingClientRect().bottom,
+      floats,
+      rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      row: spanOf(row),
+      screen: window.innerHeight,
+    };
+  };
+  const now = read();
+  if (now !== null) {
+    const [highest] = [...now.floats].sort((a, b) => a.y[0] - b.y[0]);
+    const top =
+      place === "column-end"
+        ? now.column - now.screen
+        : highest === undefined
+          ? 0
+          : now.row.y[1] - (highest.y[0] + highest.y[1]) / 2;
+    window.scrollBy({ behavior: "instant", top });
+  }
+  await frames();
+  const first = read();
+  await frames();
+  const second = read();
+  return { first, second };
+}
+
+/** A span in a cell's line: its `y` and its `x`, each rounded to a whole pixel. */
+function spanLine({ x, y }: Span): string {
+  return `y ${Math.round(y[0])}-${Math.round(y[1])} x ${Math.round(x[0])}-${Math.round(x[1])}`;
+}
+
+/** An outline end in a cell's line, rounded to whole pixels as the probe compares its readings, or
+ *  `unread` where the page drew none. */
+function endLine(end: OutlineEnd | null): string {
+  if (end === null) return "unread";
+  return [
+    `last row ${spanLine(end.row)}`,
+    `box ${spanLine(end.box)}`,
+    `column end y ${Math.round(end.column)}`,
+    ...end.floats.map((float) => `${float.name} ${spanLine(float)}`),
+  ].join(", ");
+}
+
+/**
+ * The problems of the two readings `readOutlineEnd` took at `place`. At either place: the two
+ * readings differ, the box does not end at the screen's foot, or no float stands above it. At
+ * `column-end`, the rule the row reads there: the column does not end at the screen's foot, the
+ * outline's last row is above the screen, or it ends less than 1rem above the highest float that
+ * stands above the box, to within the 1px the probe allows two boxes. At `under-float`, where the
+ * row holds the read mark: the last row does not meet that float on both axes by more than 1px, or
+ * it ends below the box's top.
+ */
+function outlineEndProblems(
+  first: OutlineEnd | null,
+  second: OutlineEnd | null,
+  place: OutlineEndPlace
+): string[] {
+  if (second === null) return ["the page draws no last row of the outline, no box or no column"];
+  const problems: string[] = [];
+  if (endLine(first) !== endLine(second)) {
+    problems.push(
+      `the outline's end was not settled: of two readings two animation frames apart, the first ` +
+        `read ${endLine(first)} and the second ${endLine(second)}`
+    );
+  }
+  const { box, column, rem, row, screen } = second;
+  const at = (value: number) => `y ${Math.round(value)}`;
+  if (Math.abs(box.y[1] - screen) > 1) {
+    problems.push(`the box ends at ${at(box.y[1])}, not at the screen's foot at y ${screen}`);
+  }
+  const [highest] = [...second.floats].sort((a, b) => a.y[0] - b.y[0]);
+  if (highest === undefined) return [...problems, "no float stands above the box"];
+  if (place === "column-end") {
+    if (Math.abs(column - screen) > 1) {
+      problems.push(`the column ends at ${at(column)}, not at the screen's foot at y ${screen}`);
+    }
+    if (row.y[1] <= 0) {
+      problems.push(`the outline's last row ends at ${at(row.y[1])}, off the screen`);
+    }
+    if (row.y[1] > highest.y[0] - rem + 1) {
+      problems.push(
+        `the outline's last row ends at ${at(row.y[1])}, less than 1rem (${rem}px) above ` +
+          `${highest.name}, the highest float over the box, from ${at(highest.y[0])}`
+      );
+    }
+  } else {
+    const meets =
+      Math.min(row.x[1], highest.x[1]) - Math.max(row.x[0], highest.x[0]) > 1 &&
+      Math.min(row.y[1], highest.y[1]) - Math.max(row.y[0], highest.y[0]) > 1;
+    if (!meets) {
+      problems.push(
+        `the outline's last row at ${spanLine(row)} is not under ${highest.name} at ` +
+          `${spanLine(highest)}`
+      );
+    }
+    if (row.y[1] > box.y[0] + 1) {
+      problems.push(
+        `the outline's last row ends at ${at(row.y[1])}, under the box from ${at(box.y[0])}`
+      );
+    }
+  }
+  return problems;
+}
+
+/** Fails unless the outline end whose last row is node `lastRow`, read at `place` until two
+ *  readings two animation frames apart agree, has no problem (`outlineEndProblems`). Prints the
+ *  cell's `FOOT-CELL` line either way, with the reading after it. */
+async function expectOutlineEnd(
+  page: Page,
+  lastRow: string,
+  place: OutlineEndPlace,
+  cell: string
+): Promise<void> {
+  let problems: readonly string[] = ["the page was never read"];
+  let reading: OutlineEnd | null = null;
+  try {
+    await expect
+      .poll(
+        async () => {
+          const { first, second } = await page.evaluate(readOutlineEnd, { id: lastRow, place });
+          reading = second;
+          problems = outlineEndProblems(first, second, place);
+          return problems;
+        },
+        { message: cell }
+      )
+      .toEqual([]);
+  } finally {
+    console.log(`${footCellLine(cell, problems)} (${endLine(reading)})`);
+  }
+}
+
+// Two rules of the new issue page's foot that hold under the floats, which the frame's row of the
+// fixed surface never reads: it reads the end of every scroll, and at 760 px and below that end is
+// the sidebar's and the page's own foot, after the column, never the outline's. The box is sticky
+// to the foot of the frame's column, and the column takes the room for the floats over the outline
+// above the box: its clearance is how far above the box's top the floats found over it reach, plus
+// 1rem (`FOOT_LAYERS` in `web/src/hooks/useFootInset.ts`, "Why the room goes above an element
+// sticky to the document's foot", and `footClearance` there). So (a): with the document scrolled
+// so the column ends at the screen's foot, at 390x844 and at 1440x900, the outline's last row ends
+// at least 1rem above the highest float that stands above the box, to within the 1px the probe
+// allows two boxes. And (b): the read mark is moved down by the box's height and by that room
+// (`OutlineEndSlot` in `web/src/features/issue-page/slots/foot.tsx`), so while the last row stands
+// above the box but under the floats, held there for two dwells at both sizes, the issue is not
+// marked read; and once the column ends at the foot at 390x844, which leaves that row clear of
+// them, it is marked read through its newest event, once, read as the read mark's own row reads it
+// (`e2e/issue-page-l.e2e.ts`). The outline's end on screen marks the issue read for its reader, so
+// bob reads (a) and alice, for whom the issue is still unread, reads (b). (a) is read first: a
+// column that takes no room for the floats lets the mark fire under them too, and (a) names that
+// fault where (b) would see only its effect on the mark.
+// SLOW(>=2s): forty comments seeded, the frame opened with both floats for two readers, and three
+// waits of two dwells each for the read mark's write.
+test("the floats over the new issue page's box leave its outline's last row 1rem clear where the column ends at the foot, and its read mark waits until that row is clear of them @foot", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const refused = await seedRefusedMove();
+  const forty = await seedFortyComments();
+  const { key } = forty;
+  const last = forty.comments.at(-1) ?? "";
+  const shown: readonly Shown[] = ["pending", "banner"];
+  /** Opens the forty comments on `page`, signed in as `login`, in the new issue page's frame at
+   *  1440x900 with both floats shown, and waits until the outline draws its last row and its read
+   *  mark. */
+  const openOutline = async (page: Page, login: string) => {
+    await withIssuePage(page.context(), login);
+    await page.setViewportSize(DESKTOP);
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, `/issues/${key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expect(nodeRow(page, last), "the outline does not draw its last row").toHaveCount(1);
+    await expect(outlineEnd(page), "the outline draws no read mark").toHaveCount(1);
+  };
+
+  // (a), read by bob.
+  const bob = await asUser(browser, "bob");
+  try {
+    const page = await bob.newPage();
+    await openOutline(page, "bob");
+    for (const size of [PHONE, DESKTOP]) {
+      await page.setViewportSize(size);
+      await expectOutlineEnd(page, last, "column-end", cellName("outline-end", size, shown));
+    }
+  } finally {
+    await bob.close();
+  }
+
+  // (b), read by alice, as the read mark's own row reads it.
+  const head = (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
+  const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
+  expect(await mark(), "the seed left the issue read for alice").toBeLessThan(head);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // The read mark's write of the issue (`IssueReadMark.tsx`).
+    const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
+    await openOutline(page, "alice");
+    for (const size of [DESKTOP, PHONE]) {
+      const at = `at ${size.width}x${size.height}`;
+      // The window takes each size at the outline's top, where its end is off screen at either
+      // size, so no resize brings the end onto the screen before the row places it.
+      await page.evaluate(() => window.scrollTo({ behavior: "instant", top: 0 }));
+      await page.setViewportSize(size);
+      await expectOutlineEnd(
+        page,
+        last,
+        "under-float",
+        cellName("outline-end:under-float", size, shown)
+      );
+      // The read mark must not be written while the last row is under the floats, and a write
+      // that never comes leaves nothing to poll for, so this span is the check: two dwells long,
+      // so a dwell begun even as it starts ends at its middle, and its write leaves before its end.
+      await page.waitForTimeout(2 * DWELL_MS);
+      expect(writes, `the last row under the floats ${at} wrote the read mark`).toEqual([]);
+      expect(
+        await mark(),
+        `the last row under the floats ${at} marked the issue read`
+      ).toBeLessThan(head);
+    }
+
+    await expectOutlineEnd(page, last, "column-end", cellName("outline-end:clear", PHONE, shown));
+    await expect
+      .poll(mark, {
+        message: "the last row clear of the floats did not mark the issue read",
+        timeout: 3_000,
+      })
+      .toBe(head);
+    // The mark goes out once and never again, and a write that never comes leaves nothing to poll
+    // for, so this span is the check: a repeat would leave as the first write's answer is drawn,
+    // and a second dwell begun then would write one dwell later, so two dwells see either.
+    await page.waitForTimeout(2 * DWELL_MS);
+    expect(
+      writes.map((write) => write.input),
+      "the last row clear of the floats did not write the mark once"
+    ).toEqual([expect.objectContaining({ last_read_seq: head })]);
+  } finally {
+    await alice.close();
+  }
 });

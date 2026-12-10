@@ -278,20 +278,19 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
       issueColumnWidth(await issueColumnAllocation(page))
     );
-    // It is sticky under the identity's height and as tall as the window less that height.
-    const paneFit = await contentsPane(page).evaluate((element) => {
-      const style = getComputedStyle(element);
-      return {
-        height: element.getBoundingClientRect().height,
-        position: style.position,
-        room: window.innerHeight - Number.parseFloat(style.top),
-      };
-    });
+    // It is sticky under the identity's height, and its foot stays at the window's foot even
+    // before the row that holds it has reached that band.
+    const paneFit = await settledValue("the Contents pane's foot", () =>
+      contentsPane(page).evaluate((element) => ({
+        bottom: element.getBoundingClientRect().bottom,
+        position: getComputedStyle(element).position,
+        screen: window.innerHeight,
+      }))
+    );
     expect(paneFit.position, "the pane is not sticky").toBe("sticky");
-    expect(
-      Math.round(paneFit.height),
-      "the pane is not the window's height less the identity's"
-    ).toBe(Math.round(paneFit.room));
+    expect(Math.round(paneFit.bottom), "the pane does not end at the window's foot").toBe(
+      paneFit.screen
+    );
     // A resize changes the share from measured B, not from a presumed sidebar subtraction.
     await page.setViewportSize(viewportAt(1240));
     await expect

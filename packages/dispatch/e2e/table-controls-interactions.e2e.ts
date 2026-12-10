@@ -6531,9 +6531,30 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   ).toBe(true);
   await scroller.evaluate((box) => box.blur());
   await expect(scroller).not.toBeFocused();
-  // A press in the scroller's own inset left of the item, below the strip that lies over its top:
-  // the scroller is the nearest element there that takes the focus.
-  await scroller.click({ position: { x: 4, y: 60 } });
+  // A press on a point of the scroller that no focusable element inside it covers, so that the
+  // scroller is the nearest element there that takes the focus. In the reading view the card
+  // takes the view's whole width (Verification v91 row 10), and its article takes the focus a
+  // press on it gives (`AskCard.tsx`), so the point is found by what the page draws there:
+  // below the card's end, and never under the strip that lies over the scroller's top. The point
+  // is read once two reads a poll apart agree, so it is the settled layout's.
+  const spot = await settledValue("the point of the view's scroller that is its own", () =>
+    scroller.evaluate((box) => {
+      const focusable =
+        'a[href], button, input, select, textarea, summary, [tabindex], [contenteditable="true"]';
+      const rect = box.getBoundingClientRect();
+      for (let y = Math.floor(rect.bottom) - 4; y > rect.top; y -= 8) {
+        for (const x of [rect.left + 4, rect.left + rect.width / 2, rect.right - 4]) {
+          const drawn = document.elementFromPoint(x, y);
+          if (drawn !== null && box.contains(drawn) && drawn.closest(focusable) === box) {
+            return { x: x - rect.left, y: y - rect.top };
+          }
+        }
+      }
+      return null;
+    })
+  );
+  if (spot === null) throw new Error("no point of the view's scroller is the scroller's own");
+  await scroller.click({ position: spot });
   await expect(scroller).toBeFocused();
   expect(
     await scroller.evaluate((box) => box.matches(":focus-visible")),

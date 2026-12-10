@@ -3,11 +3,11 @@ import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
+import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
 import { dsControlBox, dsGhostControlStart } from "../../components/design-controls";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn, landWhole } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -52,7 +52,10 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskAsker } from "./AskAsker";
@@ -105,16 +108,16 @@ type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
 /** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
- *  question back is out. A decision block's, like every other text inside a document, takes
- *  none. The body's own question and options quote into it, and so do the texts its caller draws
- *  around it, its thread's replies (`AskBodyProps.quote`). */
+ *  question back is out (`answerOut`, `questionBackOut`). A decision block's, like every other
+ *  text inside a document, takes none. The body's own question and options quote into it, and so
+ *  do the texts its caller draws around it, its thread's replies (`AskBodyProps.quote`). */
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
     form.completed === null &&
     form.displayedAsk.state !== "resolved" &&
     frame !== "block" &&
-    !form.mutation.isPending &&
-    !form.clarification.isPending
+    !form.answerOut &&
+    !form.questionBackOut
   );
 }
 
@@ -127,7 +130,12 @@ export interface AskBodyProps {
    *  assignee, which no read of the ask does; what the body draws is the form's fresher
    *  `displayedAsk`. */
   ask: OwnedAsk;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
+  /** Inside a decision block (`frame` `block`), the element the byline stands in: the block draws
+   *  it in its own header, above the question its editor holds between that header and this
+   *  body (`doc/AskBlockCard.tsx`), since the first line holds the asker and the time above the
+   *  question (root R42; c-fixes row 13). `null` while the block has not drawn that element yet,
+   *  when the body draws no byline. Left out, the byline is the body's own first line. */
+  bylineIn?: HTMLElement | null;
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -274,7 +282,7 @@ export function AskBody({
   approvalState,
   artifactSlug,
   ask,
-  decline,
+  bylineIn,
   documentLink,
   documentPanel,
   form,
@@ -300,12 +308,12 @@ export function AskBody({
   const {
     answerFailure,
     answerFieldId,
+    answerOut,
     answerPlaceholder,
     answerRefusal,
     answers,
     answerText,
     answerWith,
-    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -323,6 +331,7 @@ export function AskBody({
     mutation,
     onFormAttached,
     otherSelected,
+    questionBackOut,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired,
@@ -386,11 +395,13 @@ export function AskBody({
   });
   // The change form takes the press's focus once, after its controls enter the page: its first
   // control wherever it stands, which in the card is the option the answer was recorded on,
-  // since the card draws its options outside the form's element (`firstControlOf`).
+  // since the card draws its options outside the form's element (`firstControlOf`). Show it
+  // whole through the page's recorded scroll (`landWhole`), not the engine's focus scroll.
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstControlOf(node)?.focus();
+      const first = firstControlOf(node);
+      if (first !== undefined) landWhole(first);
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -437,7 +448,6 @@ export function AskBody({
   const menu = useAskCardMenu({
     answerFieldRef,
     assignee: ask.issue?.assignee ?? null,
-    decline,
     form,
     formRef,
     marks,
@@ -463,7 +473,7 @@ export function AskBody({
     : ON_PAGE.action;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
   const answerBusy =
-    refusing && answerWriting
+    refusing && answerOut
       ? changing
         ? ASK_FORM_WORDS.saving
         : ASK_FORM_WORDS.answering
@@ -485,7 +495,7 @@ export function AskBody({
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex items-center gap-2">
         <RefusableButton
           busy={
-            refusing && answerWriting
+            refusing && answerOut
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -518,11 +528,15 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
         </button>
       </fieldset>
     ) : (
       <div className="flex items-center gap-2">
+        {/* While the box asks a question back the action is Ask back, so the line draws no second
+            one. The line's own Ask back sends beside Answer and keeps the box answering
+            (`useAskCardMenu`'s `sendAskBack`), so it stays drawn, with the focus its press gave
+            it, while its question back is out. */}
         {changing ? (
           <button
             aria-disabled={refusedWhileOut}
@@ -539,7 +553,7 @@ export function AskBody({
         ) : menu.askingBack ? null : (
           <RefusableButton
             busy={
-              clarification.isPending
+              questionBackOut
                 ? ASK_FORM_WORDS.sending
                 : uploading
                   ? ASK_FORM_WORDS.ask_back
@@ -548,7 +562,7 @@ export function AskBody({
             form={answerFormId}
             held={refusing}
             look="card-secondary"
-            onPress={sendClarification}
+            onPress={menu.sendAskBack}
             onRefusedPress={refusedPress.askBack}
             refusal={clarificationRefusal}
             refusalShownBy={reasonId.askBack}
@@ -627,7 +641,7 @@ export function AskBody({
             line under the box, which the pick that asks for the reason shows at once
             (`shownAtOnce`). */}
         <RefusableButton
-          busy={refusing && answerWriting ? ASK_FORM_WORDS.sending : undefined}
+          busy={refusing && answerOut ? ASK_FORM_WORDS.sending : undefined}
           form={answerFormId}
           held={refusing}
           look="card"
@@ -646,14 +660,14 @@ export function AskBody({
         {/* The note box's third send, quiet and first in the row, with Approve the one filled
             control at its end: it posts what the box holds as a plain reply on the request and
             approves nothing, through the write a question back makes
-            (`useAskAnswerForm`'s `clarification`, the same `postAskComment` the reply box under
+            (`useAskAnswerForm`'s `clarification`, the same `askCommentRequest` the reply box under
             a settled ask sends). The open request draws one box (the accepted root R37), and
             before this send a reader with a question about the request could only approve or
             ask for changes to say it (step 9's review, fix 6; INFRA-6758's architect,
             2026-12-03). It refuses an empty box with its reason, as the sends beside it do. */}
         <RefusableButton
           busy={
-            clarification.isPending
+            questionBackOut
               ? ASK_APPROVAL_WORDS.replying
               : uploading
                 ? ASK_APPROVAL_WORDS.reply
@@ -708,7 +722,7 @@ export function AskBody({
               type="button"
               {...marks?.pageChrome}
             >
-              {refusing && answerWriting ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
+              {refusing && answerOut ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
             </button>
           )
         )}
@@ -785,6 +799,14 @@ export function AskBody({
       </span>
     </div>
   );
+  // Inside its decision block the byline stands in the block's own header, above the question
+  // the editor holds there, and not under it at the head of this body (`bylineIn`).
+  const byline =
+    bylineIn === undefined
+      ? sourceLine
+      : bylineIn === null
+        ? null
+        : createPortal(sourceLine, bylineIn);
   // What the card holds under the question in either state: the record and the document.
   const held = (
     <>
@@ -792,6 +814,39 @@ export function AskBody({
       {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
     </>
   );
+
+  // What the late and kept notes call the answer and what it does once it lands: an approval
+  // request's in the request's own words, as the reading column's Approve said them before the
+  // card answered requests (`ASK_APPROVAL_WORDS.stopped`), and every other ask's as an answer.
+  const answerWords = isApproval
+    ? {
+        done: ASK_APPROVAL_WORDS.stopped.done,
+        late: ASK_APPROVAL_WORDS.stopped.late,
+        what: ASK_APPROVAL_WORDS.stopped.what,
+      }
+    : {
+        done: ASK_FORM_WORDS.stopped.answer_done,
+        late: ASK_FORM_WORDS.stopped.answer_late,
+        what: ASK_FORM_WORDS.stopped.answer,
+      };
+
+  // A question back a reload ended without Dispatch's verdict, which the form takes up from
+  // Pending changes while it is drawn for its ask (`clarification.kept`): not sent, or not
+  // confirmed, with Retry under its own key and Discard. It is a comment on the ask, which the ask
+  // takes whether or not it has closed since, so the record below the form offers the same.
+  const keptClarification =
+    clarification.kept === undefined ? null : (
+      <KeptWriteNotice
+        alert={clarification.kept.alert}
+        message={keptNote(
+          clarification.kept,
+          ASK_FORM_WORDS.stopped.clarification,
+          ASK_FORM_WORDS.stopped.clarification_done
+        )}
+        onDiscard={clarification.kept.discard}
+        onRetry={clarification.kept.retry}
+      />
+    );
 
   if (completed !== null) {
     return (
@@ -810,7 +865,7 @@ export function AskBody({
           palette={palette}
           quoteRef={quote?.record}
           renderText={renderText}
-          sourceLine={framed ? sourceLine : undefined}
+          sourceLine={framed ? byline : undefined}
         />
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -820,23 +875,31 @@ export function AskBody({
             why={ASK_CARD_WORDS.unsent_answer}
           />
         )}
-        {answerFailure === null ? null : (
+        {answerFailure !== null ? (
           <QueryError
             message={
               // This branch offers no Retry: the question has closed, so an answer the reader
               // stopped is said with what the body shows in place of its form.
               mutation.error instanceof SendStoppedError
-                ? stoppedWriteNote(
-                    ASK_FORM_WORDS.stopped.answer,
-                    ASK_FORM_WORDS.stopped.answer_done,
-                    {
-                      anew: ASK_FORM_WORDS.stopped.closed,
-                    }
-                  )
+                ? stoppedWriteNote(answerWords.what, answerWords.done, {
+                    anew: ASK_FORM_WORDS.stopped.closed,
+                    stopped: mutation.error,
+                  })
                 : answerFailure.message
             }
           />
+        ) : mutation.kept === undefined ? null : (
+          <KeptWriteNotice
+            alert={mutation.kept.alert}
+            className="mt-3"
+            message={stoppedWriteNote(answerWords.what, answerWords.done, {
+              anew: ASK_FORM_WORDS.stopped.closed,
+              stopped: mutation.kept.refusal,
+            })}
+            onDiscard={mutation.kept.discard}
+          />
         )}
+        {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
         {/* The document the card holds stands under the record as it stands under an open
             question (the design's Part 2, 9.6 row 3): a decision block's ask keeps its document
             on the screen once it is answered, which is where its Reply thread reads it
@@ -848,7 +911,7 @@ export function AskBody({
 
   const dot = ownPart(marks, <Dot />);
   const firstLine = framed ? (
-    sourceLine
+    byline
   ) : (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs" data-quote-skip="">
       {inBlock ? null : (
@@ -945,12 +1008,16 @@ export function AskBody({
   // surface draws it under the box, in the form, as it always stood.
   const answerControls = (
     <>
-      {/* 12 px between the lines, not 8: a control is 36 px under a finger and its press square
-          44 px, so two lines 8 px apart have their squares share a pixel, and a press at that
-          pixel goes to whichever is drawn over the other (the audit's pairwise check in
-          `e2e/header-ask-card.e2e.ts`; step 9's review). The gap along the line stays 8 px. */}
+      {/* 12 px between the lines, not 8: below 768 px a control is 36 px under a finger and its
+          press square 44 px, so two lines 8 px apart have their squares share a pixel, and a
+          press at that pixel goes to whichever is drawn over the other (the audit's pairwise
+          check in `e2e/header-ask-card.e2e.ts`; step 9's review). From 768 px a control is 28 px
+          at every pointer, so under a finger its square hangs 8 px past it on each side, and the
+          lines stand 16 px apart: at 12 px the squares of Decline to answer and of Ask back on
+          the line under it would overlap by 4 px (row 6, at 1024 px with touch). The gap along
+          the line stays 8 px. */}
       <div
-        className="flex flex-wrap items-center gap-x-2 gap-y-3 @min-[80rem]/ask-body:justify-end"
+        className="flex flex-wrap items-center gap-x-2 gap-y-3 md:[@media(any-pointer:coarse)]:gap-y-4 @min-[80rem]/ask-body:justify-end"
         data-ask-box-controls=""
       >
         {recipients}
@@ -962,18 +1029,37 @@ export function AskBody({
           ref={setSendsInto}
         />
       </div>
-      {answerFailure === null ? null : (
+      {mutation.late === undefined ? null : (
+        <LateStatus
+          live={mutation.late.live}
+          marks={marks?.pageChrome}
+          onStop={mutation.stop}
+          stopping={mutation.late.stopping}
+          text={answerWords.late}
+          tone={tooltips ? textSecondaryOnSurface : pageMutedText}
+        />
+      )}
+      {answerFailure !== null ? (
         <QueryError
           message={answerFailure.message}
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-          retrying={mutation.isPending}
+          retrying={answerOut}
+        />
+      ) : mutation.kept === undefined ? null : (
+        <KeptWriteNotice
+          alert={mutation.kept.alert}
+          message={keptNote(mutation.kept, answerWords.what, answerWords.done)}
+          onDiscard={mutation.kept.discard}
+          onRetry={mutation.kept.retry}
         />
       )}
-      {clarification.error === null ? null : (
+      {clarification.error === null ? (
+        keptClarification
+      ) : (
         <QueryError
           message={clarificationFailure(clarification)}
           onRetry={() => submitGuard.retryLast(clarification)}
-          retrying={clarification.isPending}
+          retrying={questionBackOut}
         />
       )}
     </>
@@ -1071,10 +1157,13 @@ export function AskBody({
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
-      // or Enter in an option, still reaches it then (`refusing`).
+      // or Enter in an option, still reaches it then (`refusing`). Nor does one while a pasted
+      // picture uploads: every send of this form waits for the upload, or the answer goes
+      // without the picture, and Enter in an option asks for this submit itself
+      // (`AskOptionRow`), past the card key's own wait for it.
       onSubmit={(event) => {
         const press = answerPress.take(event);
-        if (refusing) {
+        if (refusing || uploading) {
           event.preventDefault();
         } else if (menu.askingBack) {
           event.preventDefault();
@@ -1165,8 +1254,13 @@ export function AskBody({
       ) : null}
       {/* The approval's state and what it covers, which the host reads (the design's Part 2,
           9.6 row 2): it stands under the question and over the approval this request
-          follows. */}
-      {approvalState === undefined ? null : <div className="mt-2">{approvalState}</div>}
+          follows. It is the host's chrome, not the question's words, so a quote of a drag
+          across it leaves it out, as it leaves out the byline (`data-quote-skip`). */}
+      {approvalState === undefined ? null : (
+        <div className="mt-2" data-quote-skip="">
+          {approvalState}
+        </div>
+      )}
       {/* A request to approve again names the approval it follows, under the question (the
           spec's own placement), with the diff from that version behind Show diff; a first
           request carries no earlier approval, and EarlierApproval renders nothing for it. */}

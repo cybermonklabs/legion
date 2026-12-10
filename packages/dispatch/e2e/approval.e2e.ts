@@ -945,7 +945,7 @@ test("an approval request for an unassigned issue's non-primary document remains
   browser,
 }, testInfo) => {
   await createProject({ key: "GATE", name: "Gate" });
-  // A create always lands on a person, so the issue nobody holds is created and then cleared.
+  // Create an issue and clear its assignee.
   const created = await createIssue(
     { project: "GATE", spec: "Primary review target.", title: "Two approval targets" },
     session
@@ -1313,19 +1313,23 @@ test("the five approval states of an issue", async ({ browser }) => {
   );
   // The eighth: an edited spec and the Verification document under one request.
   const both = await issueWithThread("STATES", "An edited spec beside its checks");
-  await verificationOf(both.issue.key);
+  const { version: bothVerificationVersion } = await verificationOf(both.issue.key);
   await editSpec(both.spec);
-  withOpenedAsk(await requestApproval(both.spec, { include_verification: true }, session));
+  const bothRequest = withOpenedAsk(
+    await requestApproval(both.spec, { include_verification: true }, session)
+  );
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The issue page's whole text for the eighth issue's spec, which the pane line holds.
+    // The issue page's whole text for the eighth issue's spec, which the pane line holds. The
+    // chip says the state alone, and the step names its document beside it as plain text, by
+    // its label (the design's Part 5, 22.4 fault 17; `ApprovalSteps.tsx`).
     await page.goto(`/issues/${both.issue.key}`);
-    const issueChip = page
-      .locator('[data-approval-step="spec"]')
-      .getByRole("button", { name: /^Awaiting approval of / });
-    await expect(issueChip).toBeVisible();
+    const issueStep = page.locator('[data-approval-step="spec"]');
+    const issueChip = issueStep.getByRole("button", { name: /^Awaiting approval/ });
+    await expect(issueChip).toHaveText("Awaiting approval");
+    await expect(issueStep.getByText("Spec", { exact: true })).toBeVisible();
     const whole = (await issueChip.innerText()).trim();
 
     await page.goto("/");
@@ -1400,6 +1404,15 @@ test("the five approval states of an issue", async ({ browser }) => {
     await expect(markOf(page, both.row)).toHaveText("Awaiting approval");
     await selectRow(page, both.row);
     await expect(paneLine(page, "spec")).toContainText(whole);
+    // The documents the request covers, which the chip no longer names: its card lists both,
+    // each at the version the request asks for and each still awaiting approval.
+    head = await paneApprovalCard(page, bothRequest.ask.id);
+    await expect(
+      head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem")
+    ).toHaveText([
+      `spec.md v${bothRequest.version} · Awaiting approval`,
+      `verification.md v${bothVerificationVersion.number} · Awaiting approval`,
+    ]);
   } finally {
     await alice.close();
   }
@@ -1569,9 +1582,11 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
         const { bottom, left, right, top } = part.getBoundingClientRect();
         return { bottom, left, right, top };
       };
+      // The key as each renderer draws it: the compact row's own key, the ask card head's issue
+      // unit, an ask row's owner link and the thread card's owner link, which has no marker.
       const keySpan = [
         ...element.querySelectorAll(
-          "[data-inbox-key], [data-issue-unit] > span, [data-inbox-owner] > span"
+          "[data-inbox-key], [data-issue-unit] > span, [data-inbox-owner] > span, [data-inbox-thread-card] a > span"
         ),
       ].find((span) => span.textContent?.trim() === key);
       const mark = element.querySelector(selectors.mark);
@@ -1633,34 +1648,43 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
   ).toEqual([]);
 }
 
-/** Reads that the issue key of ask row `row` stands on the line of its approval mark, and the
- *  start of its title after it on that line: where the line has room, the owner is drawn beside
- *  the marks, with its title cut. */
-async function expectOwnerBesideMarks(page: Page, row: PlacedMark): Promise<void> {
+/** Reads that the compact ask row `row` draws its owner on line one and its approval mark on line
+ *  two (spec R15): the issue key, and the start of its title after it, on one line; the mark on
+ *  the next line, at that line's start. */
+async function expectOwnerAboveMark(page: Page, row: PlacedMark): Promise<void> {
   const boxes = await inboxRow(page, row.id).evaluate((element) => {
     const boxOf = (part: Element | null | undefined): Box | null => {
       if (part === null || part === undefined) return null;
       const { bottom, left, right, top } = part.getBoundingClientRect();
       return { bottom, left, right, top };
     };
-    const key = element.querySelector("[data-inbox-key]");
     return {
-      key: boxOf(key),
+      key: boxOf(element.querySelector("[data-inbox-key]")),
+      lineTwo: boxOf(element.querySelector('[data-inbox-row-line="two"]')),
       mark: boxOf(element.querySelector("[data-inbox-approval]")),
       title: boxOf(element.querySelector("[data-inbox-row-title]")),
     };
   });
-  const { key, mark, title } = boxes;
-  const onMarkLine = (box: Box) =>
-    mark !== null && Math.min(box.bottom, mark.bottom) - Math.max(box.top, mark.top) > 0.5;
+  const { key, lineTwo, mark, title } = boxes;
+  const onOneLine = (first: Box, second: Box) =>
+    Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 0.5;
   expect(
     key !== null &&
       title !== null &&
-      onMarkLine(key) &&
-      onMarkLine(title) &&
+      onOneLine(key, title) &&
       title.left >= key.right &&
       title.right - title.left > 0.5,
-    `${row.renderer} ${row.id}: its key and the start of its title stand on its mark's line: ${JSON.stringify(boxes)}`
+    `${row.renderer} ${row.id}: its key and the start of its title stand on one line: ${JSON.stringify(boxes)}`
+  ).toBe(true);
+  expect(
+    key !== null &&
+      title !== null &&
+      mark !== null &&
+      lineTwo !== null &&
+      mark.top >= Math.max(key.bottom, title.bottom) - 0.5 &&
+      onOneLine(mark, lineTwo) &&
+      Math.abs(mark.left - lineTwo.left) <= 0.5,
+    `${row.renderer} ${row.id}: its mark stands on the next line, at its start: ${JSON.stringify(boxes)}`
   ).toBe(true);
 }
 
@@ -1672,8 +1696,10 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
   await setGatedSteps("MARKPLACE", ["spec"]);
   // Four issues whose rows differ in everything beside the mark: titles of 12 and of 80
   // characters, an urgent ask and a calm one, a priority or none, and a mark of two lengths. The
-  // last one's long mark, priority and urgency fill its short ask row's line at 1440, so its key
-  // moves under them (`fullLine`); every other short ask row has room for its key beside them.
+  // last one's 80-character title stands beside a priority and an urgent ask, which leave its
+  // short ask row's first line the least room, so its title may be cut to nothing there under
+  // the 40 px rule (`fullLine`, `ShortensAway` in `RowParts.tsx`); every other short ask row has
+  // room for the start of its title beside its key.
   const seeds = [
     { changed: false, fullLine: false, priority: 1, title: "Lease window", urgency: "high" },
     {
@@ -1752,9 +1778,9 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
     await expect(inboxPane(page)).toBeVisible();
     await expectMarksInPlace(page, short);
     await expect(page.locator("[data-inbox-row] [data-inbox-thread-card]")).toHaveCount(0);
-    // Where the line has room, the owner stands beside the marks: the key, then the start of its
-    // title.
-    for (const row of roomy) await expectOwnerBesideMarks(page, row);
+    // Where the first line has room, the owner stands on it, the key and then the start of its
+    // title, and the mark on the second line, at its start.
+    for (const row of roomy) await expectOwnerAboveMark(page, row);
 
     // Below its width: the two cards. The Inbox page lists short rows there too, so
     // the cards are the drawer's, opened over a page that draws no Inbox list of its own.

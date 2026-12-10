@@ -15,6 +15,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -28,6 +29,7 @@ import type {
   DisplayTree,
   InboxRow,
   IssueDetails,
+  IssueReferenceSummary,
   Message,
   MessageRead,
   MyReplyRow,
@@ -46,6 +48,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { APPROVAL_REQUEST_WORDS } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
@@ -1085,7 +1088,7 @@ test("on a phone the item shows no approval state when the second read fails, bu
 
 test("on a phone the item keeps its waiting state while an edited approval is read again", async () => {
   const refusal = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(refusal.promise);
   const ask = twoDocumentApproval();
   const getAsk = mockAskReads([ask]);
   const spec = Promise.withResolvers<Artifact>();
@@ -1159,7 +1162,7 @@ test("an approval of two documents answers the ask at the revision shown", async
   await warmMarkdownRenderer();
   const ask = twoDocumentApproval();
   // The server answers with the whole ask, recorded: the card draws its record from it.
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...ask,
     answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered",
@@ -1222,7 +1225,7 @@ test("an Inbox approval refreshes the project document list and reference card",
   // The card answers the open request itself, so Dispatch hands it back the whole ask, recorded,
   // and the card draws its record from it (`useAskAnswerForm`'s `justAnswered`), as the row
   // above reads it.
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...ask,
     answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered",
@@ -1259,7 +1262,7 @@ test("a form refusal is shown once when the lead document has an older copy of t
   const words = "Verification is missing a check for the approval rule.";
   // Dispatch's `SPEC_FORM` body holds the refusal apart from its next step (`refusal`), which the
   // card shows with a next step of its own (`useAskAnswerForm`'s `answerFailure`).
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+  const answerAsk = answerAskAnswers().mockRejectedValue(
     new ApiError(409, { code: "SPEC_FORM", error: words, refusal: words })
   );
   const ask = twoDocumentApproval();
@@ -1303,15 +1306,16 @@ test("a form refusal is shown once when the lead document has an older copy of t
 });
 
 test("a stopped approval says it may have been recorded", async () => {
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new SendStoppedError());
+  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(
-      "Dispatch has not confirmed your approval: it may have been recorded. Pressing Approve again sends a new approval."
+    expect(alert.querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice."
     );
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText("Could not send your approval.")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1321,7 +1325,7 @@ test("a stopped approval says it may have been recorded", async () => {
 
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -1343,6 +1347,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     });
     await act(async () => answer.resolve(recorded));
     await waitFor(() => expect(answered).toContain(ask.id));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(answerAsk).toHaveBeenCalledTimes(1);
     // The approval's refresh reads the open document's version again some time after the answer
     // lands; the row waits for that read and for every read to settle before the stubs go, so
@@ -1364,7 +1369,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
 // below stands for that machine.
 test("an approval pane's document reads ask nothing the test does not answer", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   const ask = twoDocumentApproval();
   // The card answers the open request itself, so Dispatch hands it back the whole ask, recorded,
   // and the card draws its record from it (`useAskAnswerForm`'s `justAnswered`, as the row above
@@ -1394,7 +1399,7 @@ test("an approval pane's document reads ask nothing the test does not answer", a
 
 test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   const ask = twoDocumentApproval();
   const next = approvalAsk(undefined, SECOND_REQUEST);
   const { answered, client, rerender, view } = renderPane({
@@ -1925,6 +1930,66 @@ function versionText(number: number, markdown: string): ArtifactVersionText {
   };
 }
 
+test("an approval keeps its loading place and answer clocks until the initial reference titles are applied", async () => {
+  jest.useFakeTimers();
+  const resizing = installResizeObserver();
+  const title = Promise.withResolvers<IssueReferenceSummary>();
+  const summary = spyOn(api, "getIssueSummary").mockReturnValue(title.promise);
+  const { runtime, view } = renderPane({
+    ask: approvalAsk(),
+    createEditor: (inner) => async (root, options) => {
+      const handle = await inner(root, options);
+      const apply = handle.setReferences;
+      handle.setReferences = (references) => {
+        apply(references);
+        references?.onKeys([{ key: "dispatch://CORE-2", mention: false }]);
+      };
+      return handle;
+    },
+    seed: (client) => {
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
+        { 4: "Read dispatch://CORE-2 here." }
+      );
+    },
+  });
+  try {
+    await tick(DOCUMENT_SETTLE_MS);
+    await waitFor(() => expect(summary).toHaveBeenCalledTimes(1));
+    await tick(COLUMN_LIMIT_MS + COLUMN_QUIET_MS);
+    expect(runtime.editors[0]?.revealed).toBe(false);
+    expect(screen.getByLabelText("Opening spec.md")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    await act(async () => {
+      title.resolve({
+        documents: [],
+        key: "CORE-2",
+        project: "CORE",
+        status: "in_progress",
+        title: "The cited issue",
+      });
+    });
+    await waitFor(() => expect(runtime.editors[0]?.revealed).toBe(true));
+    expect(runtime.editors[0]?.references?.targets.get("dispatch://CORE-2")?.title).toBe("CORE-2");
+    const panel = view.container.querySelector<HTMLElement>("[data-approval-panel]");
+    if (panel === null) throw new Error("the approval panel is missing");
+    await waitFor(() => expect(resizing.observed()).toContain(panel));
+    resizing.resize(panel);
+    await tick(COLUMN_QUIET_MS);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDefined();
+    expect(screen.queryByLabelText("Opening spec.md")).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    resizing.restore();
+    summary.mockRestore();
+  }
+});
+
 /** The same answer from a pod of the build before this one: the version's markdown, and no
  *  reading of it at all. The server leaves `markdown_tree` out for a caller it does not read
  *  trees for and for a text it builds none of (`text_trees.go`), so a reader on either side of
@@ -2227,7 +2292,7 @@ test("a question in no document is today's card", async () => {
 test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<AskSnooze>();
-  const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
+  const snoozeAsk = answerAskSnoozes().mockImplementation(() => held.promise);
   const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
   try {
@@ -2252,7 +2317,7 @@ test("the column's card hands on through the list's hand-on writes, so the list 
     issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
   });
   const held = Promise.withResolvers<InboxRow>();
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => held.promise);
+  const handAskTo = answerAskHandOns().mockImplementation(() => held.promise);
   // The picker reads the people as it opens, bob among them.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
@@ -2791,7 +2856,7 @@ test("Open page of a decision block's Reply thread in a project document opens t
     ...IN_DESIGN_NOTES,
     block_artifact: { id: notes.id, primary: false, slug: "design-notes" },
   });
-  const getAsk = mockAskReads([ask]);
+  const getAsk = mockAskReads([{ ...ask, document: undefined }]);
   const thread = threadRow({
     document: { name: "Design notes", project: "CORE", slug: "design-notes" },
     kind: "ask",
@@ -2816,6 +2881,49 @@ test("Open page of a decision block's Reply thread in a project document opens t
         "/projects/CORE/documents/design-notes?ask=ask-a#b-rollout"
       )
     );
+    const head = screen
+      .getByTestId("inbox-pane")
+      .querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the pane has drawn no card head");
+    expect(within(head).getByText("Design notes")).toHaveAttribute(
+      "elementtiming",
+      "inbox-content"
+    );
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("a project-document ask thread keeps the row's owner text as the pane's timing target when the ask read omits it", async () => {
+  const notes = document({
+    issue_key: null,
+    name: "Design notes",
+    primary: false,
+    slug: "design-notes",
+  });
+  const ask = issueAsk({ ...IN_DESIGN_NOTES, document: undefined });
+  const getAsk = mockAskReads([ask]);
+  const thread = threadRow({
+    document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+    kind: "ask",
+    ref: `/projects/CORE/documents/design-notes?ask=${ask.id}`,
+    thread_id: ask.id,
+  });
+  const { view } = renderThread(thread, {
+    seed: (client) => client.setQueryData(["artifact-ref", "CORE/design-notes"], notes),
+  });
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const owner = await waitFor(() => {
+      const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the pane has drawn no card head");
+      return within(head).getByText("Design notes");
+    });
+    expect(owner).toHaveAttribute("elementtiming", "inbox-content");
+    expect(owner.closest("a")).toHaveAttribute("href", thread.ref);
+    expect(openPage()).toHaveAttribute("href", thread.ref);
+    expect(ask.document).toBeUndefined();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -3303,7 +3411,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     question: "Which format?",
   });
   const getAsk = mockAskReads([first, next]);
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+  const answerAsk = answerAskAnswers().mockRejectedValue(
     new ApiError(400, { error: "Dispatch refused this answer." })
   );
   const user = userEvent.setup();

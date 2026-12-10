@@ -51,6 +51,11 @@ export const dismissButtonText = "text-ink-secondary hover:text-ink-primary";
 export const disclosureButtonText = "text-ink-disabled hover:text-ink-secondary";
 /** A "dismiss"/cancel affordance already showing muted text: secondary-emphasis on hover. */
 export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondary";
+/** `textMutedHoverToSecondary` on a box whose background turns `surfaceMutedBg` while it is
+ *  selected (an Inbox row's Move to Inbox): the stronger muted shade in both states, as
+ *  `classes.ts` asks of such a box, since the plain one falls under 4.5:1 on that surface. */
+export const textMutedOnSurfaceMutedHoverToSecondary =
+  "text-ink-muted-strong hover:text-ink-secondary";
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";

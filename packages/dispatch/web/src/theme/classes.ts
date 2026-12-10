@@ -224,6 +224,9 @@ registerText("muted text on surface-muted", TEXT_MUTED_ON_SURFACE_MUTED, SURFACE
  * background (selected/highlighted) reuses this stronger muted shade for both, rather than
  * conditionally swapping the text role with the background. */
 registerText("muted text (surface-muted shade) on surface", TEXT_MUTED_ON_SURFACE_MUTED, SURFACE);
+/** The Inbox's list row is such a box on the canvas: its background turns `SURFACE_MUTED` while
+ * it is selected (`InboxRowShell`), and its muted words keep this shade at rest. */
+registerText("muted text (surface-muted shade) on canvas", TEXT_MUTED_ON_SURFACE_MUTED, CANVAS);
 
 // ---------------------------------------------------------------------------------------------
 // Borders and focus
@@ -373,6 +376,9 @@ export const tableResizeHover = "hover:bg-resize-hover";
  * box) — `LINK` is a single fixed pair, so these are the same values already checked above, just
  * against a background that wasn't yet registered. */
 registerText("link on surface-muted", LINK, SURFACE_MUTED);
+// The Inbox's selected row stands on `SURFACE_MUTED` and draws its key's hover in the link's
+// hover shade (`RowParts.tsx`'s `RowKey`).
+registerText("link hover on surface-muted", LINK_HOVER, SURFACE_MUTED);
 registerText("link on surface-recessed", LINK, SURFACE_RECESSED);
 registerText("secondary text on surface-recessed", TEXT_SECONDARY, SURFACE_RECESSED);
 registerText("muted text on surface-recessed", TEXT_MUTED, SURFACE_RECESSED);
@@ -1012,7 +1018,7 @@ export const pageDecisionText = "text-page-decision";
  * rule, its head the mark grey; a ghost control fills with the mark grey under the pointer, or
  * in the head with the hairline grey. A status is yellow while the work moves, green once it is
  * done, and the quiet grey before it starts; red is what is wrong now, orange what waits on the
- * reader (and, where the reader chose the coloured proposal, P1 and High).
+ * reader.
  */
 export const dsCardFrame = "border-page-line bg-page-pane";
 export const dsCardHead = `${pageMarkBg}`;
@@ -1269,6 +1275,9 @@ registerText(
 for (const kind of ["page-statement", "page-decision", "page-child-text", "page-failed"] as const) {
   registerText(`${kind} text on page-mark`, pageColor(kind), pageColor("page-mark"));
 }
+// An approval's green in an Inbox row's approval mark (`RowMarks.tsx`'s `APPROVAL_TONES`), on
+// the selected row's ground, the muted surface (`InboxRowShell`).
+registerText("page-passed text on surface-muted", pageColor("page-passed"), SURFACE_MUTED);
 // A bullet and a waiting dot are shapes beside the words that name them (WCAG 1.4.11).
 //
 // The agent's bullet, `page-bullet` (the prototype's `#A8A29E`), is not registered: it reads

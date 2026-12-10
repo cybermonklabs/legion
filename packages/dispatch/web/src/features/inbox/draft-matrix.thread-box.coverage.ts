@@ -526,6 +526,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
   ...answers("InboxBody | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
+  // A row's selected look (`InboxRowShell`'s `selected`: `aria-current` and the muted fill) is
+  // the reading column's or reading view's open row, never a drawer row's: it draws, ends or
+  // moves no box.
+  ...answers("InboxRowShell | ThreadRowCard | form | <li className>", { reason: REASONS[13] }),
+  ...answers("InboxRowShell | - | form | (selected) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || tightPage) ? …", { reason: REASONS[16] }),
   ...answers("InboxBody | - | form | (tightPage) ? …", { reason: REASONS[16] }),
@@ -691,9 +696,6 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("usePaneSelection | - | form | (kept) ? …", { reason: REASONS[13] }),
-  // The row's shell marks the row the reading column shows; the marks change no child (13).
-  ...answers("InboxRowShell | ThreadRowCard | form | <li className>", { reason: REASONS[13] }),
-  ...answers("InboxRowShell | - | form | (selected) ? …", { reason: REASONS[13] }),
   ...answers("DismissedWindow | ThreadCardRow | form | (props.box === undefined) ? …", {
     reason: REASONS[20],
   }),

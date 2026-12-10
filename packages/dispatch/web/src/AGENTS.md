@@ -12,7 +12,7 @@
    `components/CappedGroup.tsx` does this and marks the list `data-layout-group`.
 
 4. Nothing scrolls sideways, and nothing is cut off sideways without an ellipsis.
-   A code block, a picture, a data table and a box marked `data-layout-scroll="board"` may scroll inside their own box.
+   A code block, a picture, a data table, a box marked `data-layout-scroll="board"` and an issue map's own box, marked `data-layout-scroll="map"`, may scroll inside their own box.
 
 5. A header or a row holds an element only when a reader acts on it there, when it says something is wrong now, or when it says where the item sits in a tree or an order, such as its parent or its priority.
    Every other property goes into the component's Details, as a label and a value, except one the page already shows at every width outside a closed disclosure, which is removed rather than drawn twice.

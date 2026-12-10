@@ -3,14 +3,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import type { WriteBounds } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import type { CarriedBlockIds } from "../conversation/send-request";
+import type { SaveCommentEdit } from "../conversation/send-request";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
@@ -291,11 +290,11 @@ export function useMarginSheet(): MarginSheetModel {
     // kept for one release: compat-objects
     issue: decisionDocuments,
   });
-  const onEdit = useCallback(
-    async (id: string, body: string, carried: CarriedBlockIds | undefined, bounds: WriteBounds) => {
+  const onEdit = useCallback<SaveCommentEdit>(
+    async (id, save) => {
       setSavingCommentEditId(id);
       try {
-        return await editComment(id, body, carried, bounds);
+        return await editComment(id, save);
       } finally {
         setSavingCommentEditId(undefined);
       }

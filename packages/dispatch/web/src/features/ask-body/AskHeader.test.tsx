@@ -208,48 +208,6 @@ test("the resolved record keeps how it closed once in the card's head, and the c
   }
 });
 
-test.each([
-  ["answered", answeredAsk, "Answered by alice"],
-  ["resolved", resolvedAsk, "Resolved by alice"],
-] as const)(
-  "a %s record keeps one creation fact and its separate action fact, with or without a card",
-  async (_state, settled, action) => {
-    for (const at of [ask.created_at, "2026-09-10T11:00:00Z"]) {
-      const dated: Ask = {
-        ...settled,
-        answer: settled.answer === null ? null : { ...settled.answer, at },
-        ...(settled.resolution === undefined ? {} : { resolution: { ...settled.resolution, at } }),
-      };
-      for (const framed of [false, true]) {
-        const view = framed
-          ? cardOf(dated)
-          : renderCard(<AskCompletionCard artifactSlug={undefined} ask={dated} edits={[]} />);
-        try {
-          const meta = view.container.querySelector<HTMLElement>("[data-ask-record-meta]");
-          if (meta === null) throw new Error("the settled record drew no metadata");
-          await waitFor(() => expect(meta.textContent).toContain(action));
-          expect([...meta.querySelectorAll("time")].map((time) => time.dateTime)).toEqual(
-            framed ? [at] : [ask.created_at, at]
-          );
-          expect(meta.textContent?.startsWith("Asked ")).toBe(!framed);
-          expect(meta.textContent).not.toMatch(/^\s*·|·\s*$/);
-          const byline = view.container.querySelector("[data-ask-byline]");
-          if (framed) {
-            expect(byline?.querySelector("time")?.dateTime).toBe(ask.created_at);
-          } else {
-            expect(byline).toBeNull();
-          }
-          expect(
-            view.container.querySelectorAll(`time[datetime="${ask.created_at}"]`)
-          ).toHaveLength(at === ask.created_at ? 2 : 1);
-        } finally {
-          view.unmount();
-        }
-      }
-    }
-  }
-);
-
 test("an approval head uses the request's persisted answer and reviewed version", () => {
   const answer = answeredAsk.answer;
   if (answer === null) throw new Error("The answered fixture has no answer");

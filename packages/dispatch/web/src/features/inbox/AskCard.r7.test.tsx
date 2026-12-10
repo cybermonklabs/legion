@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -14,19 +15,14 @@ import type {
 } from "../../api/types";
 import { AskBody } from "../ask-body/AskBody";
 import { markdownText } from "../ask-body/ask-text";
-import {
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
-import { quotableSelection } from "../threads/quote-reply";
+import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
@@ -100,6 +96,15 @@ function keyedCard(ask: Ask) {
 /** The card drawn for the ask `id`, `openAsk`'s by default. */
 function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
+}
+
+/** The words of the card's status regions but the head's copy status ("Reference copy status",
+ *  `AskFrameHead`), which the card draws at all times to say what `y` copied. */
+function rewriteStatuses(id = "ask-1"): string[] {
+  return card(id)
+    .queryAllByRole("status")
+    .filter((node) => node.getAttribute("aria-label") !== "Reference copy status")
+    .map((node) => node.textContent ?? "");
 }
 
 /** Opens the card's menu and answers its groups: each the labels and keys of its items. */
@@ -278,11 +283,60 @@ test("selecting words in an anchored ask's quote keeps ask-card Define inactive 
   }
 });
 
+// A settled ask's record quotes into its thread's reply box, and the approval state its host draws
+// in the record (the Inbox's `ApprovalLines`) is the host's chrome, not the ask's words: a drag
+// across the question and the options quotes their words alone. The ask's own words say "Not
+// requested" as the host's state does, and the quote keeps every one of them.
+test("a drag across a settled ask's question and options quotes their words into the reply box, and not the host's approval state", async () => {
+  const ask = answeredAsk({
+    answer: { at: "2026-10-08T01:00:00Z", selected: ["Not requested"], text: null, user: "alice" },
+    options: [{ label: "Not requested" }, { label: "Request approval now" }],
+    question: "Should the spec stay Not requested until the audit lands?",
+  });
+  const { view } = renderCard(
+    <AskCard
+      approvalState={<ApprovalLines gate={[{ approval: null, artifact_id: null }]} />}
+      ask={ask}
+      initialThread={thread(ask)}
+    />
+  );
+  try {
+    const reply = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    const hostState = card().getByRole("list", { name: "Approvals" });
+    expect(hostState.textContent).toBe("Not requested");
+    // The reader's drag: from the question's first word to the last option's last, across the
+    // host's state between them.
+    const lastWords = "Request approval now";
+    const first = (await card().findByText(ask.question)).firstChild;
+    const last = (await card().findByText(lastWords)).firstChild;
+    if (first === null || last === null) throw new Error("the record drew no words");
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(last, lastWords.length);
+    expect(range.intersectsNode(hostState)).toBe(true);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    let quoted = false;
+    act(() => {
+      quoted = quoteSelection();
+    });
+    expect(quoted).toBe(true);
+    const quote =
+      "> Should the spec stay Not requested until the audit lands?\n>\n" +
+      "> Not requested\n>\n" +
+      "> Request approval now\n\n";
+    await waitFor(() => expect(reply.value).toBe(quote));
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
 test("an approval request's menu is shorter: it is not rewritten and cannot be declined", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
-    await screen.findByRole("radio", { name: "Approve" });
+    await screen.findByRole("button", { name: "Approve" });
     expect(await menuGroups(user)).toEqual([
       [
         { key: "b", label: "Ask back" },
@@ -357,7 +411,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt);
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
 
     // The rewrite's `ask.edited` refreshes the ask's read, which carries the rewrite in place.
     rerender(
@@ -405,7 +459,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
   const rewriteAsk = spyOn(api, "rewriteAsk");
   const { rerender, view } = renderCard(keyedCard(ask));
   try {
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
     await user.click(screen.getByRole("button", { name: "More actions" }));
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).toHaveAttribute("aria-disabled", "true");
@@ -425,7 +479,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
       })
     );
     expect(await card().findByRole("button", { name: "Rewritten" })).toBeTruthy();
-    expect(card().queryByRole("status")).not.toBeInTheDocument();
+    expect(rewriteStatuses()).toEqual([]);
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -458,7 +512,7 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("r");
     await waitFor(() => expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -491,16 +545,16 @@ test("the card drawn for the next ask shows nothing of a Rewrite of the one befo
     await card().findByRole("radio", { name: /^Ship/ });
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
 
     rerender(keyedCard(next));
-    expect(card(next.id).queryByRole("status")).not.toBeInTheDocument();
+    expect(rewriteStatuses(next.id)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "More actions" }));
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).not.toHaveAttribute("aria-disabled", "true");
     await user.click(rewrite);
     await waitFor(() => expect(rewriteAsk).toHaveBeenLastCalledWith(next.id, keyedAttempt));
-    expect((await card(next.id).findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses(next.id)).toEqual(["Rewriting…"]));
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -567,9 +621,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
 /** The still-supported direct-body contract, without resurrecting a deleted Dashboard wrapper. */
 function DirectBody({ ask }: { ask: Ask }) {
   const form = useAskAnswerForm({
-    answer: answerAsk,
     ask,
-    createReply,
     getAskThread,
     readThread: false,
   });
@@ -577,7 +629,6 @@ function DirectBody({ ask }: { ask: Ask }) {
     <AskBody
       agentNames="live"
       ask={ask}
-      decline={declineAsk}
       documentLink
       form={form}
       frame="card"
@@ -620,17 +671,14 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const ask = openAsk();
+  const answerAsk = answerAskAnswers().mockImplementation((_id, input) => {
+    sent.push(input);
+    // Never answered: the row reads what was sent, not what the card does after.
+    return Promise.withResolvers<Ask>().promise;
+  });
   const { view } = renderCard(
     <KeymapProvider>
-      <AskCard
-        answerAsk={(_id, input) => {
-          sent.push(input);
-          // Never answered: the row reads what was sent, not what the card does after.
-          return Promise.withResolvers<Ask>().promise;
-        }}
-        ask={ask}
-        initialThread={thread(ask)}
-      />
+      <AskCard ask={ask} initialThread={thread(ask)} />
     </KeymapProvider>
   );
   try {
@@ -667,6 +715,7 @@ test("the card's send key sends nothing while a picture pasted into the answer u
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    answerAsk.mockRestore();
   }
 });
 
@@ -684,21 +733,18 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const ask = answeredAsk();
+  const answerAsk = answerAskAnswers().mockImplementation((_id, input) => {
+    saved.push(input);
+    // Never answered: the row reads what was sent, not what the card does after.
+    return Promise.withResolvers<Ask>().promise;
+  });
+  const createComment = answerIssueComments().mockImplementation((_issue, input) => {
+    replied.push(input);
+    return Promise.withResolvers<Comment>().promise;
+  });
   const { view } = renderCard(
     <KeymapProvider>
-      <AskCard
-        answerAsk={(_id, input) => {
-          saved.push(input);
-          // Never answered: the row reads what was sent, not what the card does after.
-          return Promise.withResolvers<Ask>().promise;
-        }}
-        ask={ask}
-        createReply={(_issue, input) => {
-          replied.push(input);
-          return Promise.withResolvers<Comment>().promise;
-        }}
-        initialThread={thread(ask)}
-      />
+      <AskCard ask={ask} initialThread={thread(ask)} />
     </KeymapProvider>
   );
   try {
@@ -733,5 +779,7 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    answerAsk.mockRestore();
+    createComment.mockRestore();
   }
 });

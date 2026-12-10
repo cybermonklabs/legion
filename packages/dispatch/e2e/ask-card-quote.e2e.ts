@@ -18,7 +18,15 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
+import {
+  asTester,
+  defineRule,
+  openSurface,
+  PROJECT,
+  seedProject,
+  seedSurface,
+  selectWords,
+} from "./ask-card";
 import {
   COMMENT_QUOTE,
   COMMENT_REWRITTEN,
@@ -818,10 +826,9 @@ test("on the new issue page's opened thread record a comment and a message quote
   );
 
   await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.ask}`);
-  await quoteQuestion(
-    page,
-    record(seeded.ask).locator(`[data-thread-entry="${seeded.ask}"] [data-ask-body]`)
-  );
+  // A question's record is the one ask card, with no entry of its own for the root
+  // (`ThreadRecord.tsx`), so the question and its answer box are read in that card.
+  await quoteQuestion(page, record(seeded.ask).locator(`[data-ask-card="${seeded.ask}"]`));
 });
 
 // SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.
@@ -888,13 +895,17 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     "The quick brown fox moves first."
   );
 
-  // A decision block, its question and its card's options alike.
+  // A decision block, its question and its card's options alike. In the Inbox's column the
+  // block's question is the document's text, and the card around the document holds the
+  // question and its options, so the block draws no card of its own there (the design's Part 2,
+  // 9.6): its card's options are read on its document's own page, where the block draws it.
   await page.goto(`/?item=${block.askId}`);
   const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   await expectNoQuoteReply(page);
-  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
+  const hand = await openSurface(page, "decision block", block);
+  await selectWords(hand.card.locator("fieldset"), "Run it first");
   await expectNoQuoteReply(page);
 });
 

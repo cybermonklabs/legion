@@ -27,8 +27,11 @@ import { ContentsSlot } from "./slots/contents";
  * the same slot in a sheet (`OutlineSheet`). Views without an outline use the whole column.
  *
  * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
- * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
- * inside itself.
+ * `--issue-identity-height`) and ends at the window's foot: as tall as the window less that band
+ * and less how far below the band the row it stands in starts (`COLUMNS_DROP_PROPERTY`) - the
+ * properties line, the view row and, below 1280 px, the folded sidebar, until the page scrolls
+ * them away under the band - so it grows to the window less the band as it sticks. It scrolls
+ * what it holds inside itself.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
   const fit = useContentsPaneFit();
@@ -40,7 +43,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-columns-drop,0px))] shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
       style={{ width: `${fit.width}px` }}
     >

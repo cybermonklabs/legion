@@ -272,6 +272,21 @@ const ELLIPSIS = "…";
  *  (`issue-page/one-line.ts`'s `ROUNDING`). */
 const ROUNDING = 1;
 
+/** Calls `read` now, from the layout effect that calls this and so before paint, and again
+ *  whenever `run`'s box changes size, where the browser has a `ResizeObserver`, and whenever the
+ *  document's fonts finish loading; the cleanup it returns stops both. */
+function readAndWatch(run: HTMLElement, read: () => void): () => void {
+  read();
+  const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
+  sizes?.observe(run);
+  const fonts = "fonts" in document ? document.fonts : undefined;
+  fonts?.addEventListener("loadingdone", read);
+  return () => {
+    sizes?.disconnect();
+    fonts?.removeEventListener("loadingdone", read);
+  };
+}
+
 /** A one-line name's words, each an atomic box of its own, so a cut ends after a whole word.
  *  Where the name is cut, a word is drawn only while its box ends before the run's edge less the
  *  ellipsis `text-overflow` draws after it, which would hide it; every other word is clipped to
@@ -321,15 +336,7 @@ function WordRuns({ text, title }: { text: string; title: string | undefined }):
       }
       if (count !== visible) setFit(count);
     };
-    read();
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
-    sizes?.observe(run);
-    const fonts = "fonts" in document ? document.fonts : undefined;
-    fonts?.addEventListener("loadingdone", read);
-    return () => {
-      sizes?.disconnect();
-      fonts?.removeEventListener("loadingdone", read);
-    };
+    return readAndWatch(run, read);
   }, [visible, words]);
   // While no word is drawn, the first box draws the ellipsis and the run clips without a second.
   const none = visible === 0;
@@ -391,15 +398,7 @@ function CompactName({
       if (edge.width <= 0) return;
       setWhole(key.getBoundingClientRect().right <= edge.right + ROUNDING);
     };
-    read();
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
-    sizes?.observe(run);
-    const fonts = "fonts" in document ? document.fonts : undefined;
-    fonts?.addEventListener("loadingdone", read);
-    return () => {
-      sizes?.disconnect();
-      fonts?.removeEventListener("loadingdone", read);
-    };
+    return readAndWatch(run, read);
   }, [lead, tail]);
   return (
     <span className="min-w-0 truncate" data-name-cut="" ref={ref} title={title}>

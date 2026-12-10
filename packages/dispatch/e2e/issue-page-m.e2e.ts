@@ -4226,15 +4226,11 @@ function wholly(
 }
 
 /**
- * Details' view (`historyViewport`) once the band that stays at the top of the screen has the
- * shape the page's scroll gives it, and the page has taken that shape's height as its own scroll
- * padding, which is the view's top where the page itself scrolls Details. From 761 px up the
- * band is slim once the page has scrolled more than `CONDENSED_AFTER` px - the key and the
- * title on one line (the design's 11.1; `useIdentityBlock`, which says so as the header's
- * `data-condensed`). A key that scrolls the page lands its focus a frame or more before the band
- * turns slim and the page publishes its height: a view read then names a top 26 px lower than
- * the one the boxes below stand in, and a wheel turned by it falls 26 px short. Read at 761 px
- * and up, where the band is the header's identity block.
+ * Details' view (`historyViewport`) after the header's condensed state and the page's scroll
+ * padding agree with the page's scroll. From 761 px up the band is slim past `CONDENSED_AFTER`
+ * (`data-condensed`); a key that scrolls the page can land focus before that update settles.
+ * Where the page scrolls Details, its padding sets the view's top. From 1280 px the sidebar
+ * scrolls in its own bounded box, whose window-clipped bounds `historyViewport` returns.
  */
 async function settledView(page: Page): Promise<{ bottom: number; top: number }> {
   await expect
@@ -4263,9 +4259,8 @@ async function settledView(page: Page): Promise<{ bottom: number; top: number }>
 }
 
 /** The reader turning the wheel over the middle of the history by `by` px, until the box it
- *  scrolls in has moved and then stood still for two frames. The history stands in the sidebar
- *  now (the design's 11.2), and the box it scrolls in is the page's own where no drawer holds
- *  it (`e2e/history-scroll.ts`). */
+ *  scrolls in has moved and then stood still for two frames. This is the sidebar's own
+ *  scrollport where it overflows, or the page otherwise (`e2e/history-scroll.ts`). */
 async function wheelOverDetails(page: Page, by: number): Promise<void> {
   const view = await historyViewport(page);
   const over = await boxOf(historyPanel(page), "the history");
@@ -4474,20 +4469,11 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // hold yields, and the rows in view stay where the reader sees them. The reader turns the wheel
 // down until the heading is in view again, which makes it the place to keep once more, and
 // Blocks, which reaches into the view above it, grows as the issues waiting on this one land:
-// the heading stays where the wheel left it. The window holds Blocks, the three groups the
-// design draws between it and the history (Review, Code and About, 11.2) and the heading at
-// once, and no more, so Blocked by stands wholly above the view while the heading is below it
-// and Blocks reaches into the view once the wheel comes back (rule 2). The design puts the
-// People group, whose Collaborators control `t o` focuses, above Where it sits (11.2), so the
-// history, the one place a key lands below both rows, is what their growth can move (rule 2).
-//
-// In the sidebar's group order Blocked by stands two groups above the history, so in a 768 px
-// window what lies between the row's foot and the history's heading is 52 px short of Details'
-// view and the wheel's own 24 px, and no wheel meets both of the row's bounds at once. Nothing
-// seeded moves that: probes of 2026-12-05 read the foot at 94 px of a view from 42 with one,
-// two, three and four children alike, and at 70 px with three blockers and with five alike
-// (`seedHeldRows`). The view's own height is what the scenario is short of, so the row reads it
-// in a shorter window (below).
+// the heading stays where the wheel left it. The window must show Blocks' foot and the whole
+// heading together on the return, yet remain short enough for Blocked by to stand wholly above
+// the view while the heading is below it (rule 2). The design puts the People group, whose
+// Collaborators control `t o` focuses, above Where it sits (11.2), so the history, the one place
+// a key lands below both rows, is what their growth can move (rule 2).
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
@@ -4498,26 +4484,21 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
   const { context, page } = await afterKey(
     browser,
     key,
-    // A shorter window than 768 px: the distance between Blocked by's foot and the
-    // history's heading is the sidebar's, 698 px at 1440 px, and no count of blockers, waiters
-    // or children moves it (`seedHeldRows`). The wheel below takes the heading 24 px past the
-    // view's foot, so the growth stands wholly above the view only where the view and those
-    // 24 px are within that distance: 750 px at 768, which cannot be met, and 662 at 700.
-    { height: 700, width: 1440 },
+    // The window must fit Blocks' foot 40 px below the sidebar view's top and the whole heading
+    // below it, but stay short enough for Blocked by to be wholly above the view when the first
+    // wheel puts the heading 24 px past the view's bottom. The assertions check both placements.
+    { height: 808, width: 1440 },
     { titles: titles.promise, waiting: waiting.promise },
     "t v"
   );
   try {
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    // Read once the band that stays has settled after the key (`settledView`): read while the
-    // band still stood whole, the view's top was 26 px lower than the one the boxes below stand
-    // in, and the wheel back, turned by it, left the heading 6 px under the view.
+    // Let the header and page padding settle before reading the sidebar's actual scrollport.
     const view = await settledView(page);
     const landed = await boxOf(historyHeading(page), "the history's heading");
     await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
     const below = await boxOf(historyHeading(page), "the history's heading");
-    // The view as the wheel left it: the page's own scroll padding, which is this view's top, is
-    // the height of the band that stays, read again once the wheel has moved the page.
+    // Read the sidebar's window-clipped viewport again after the wheel.
     const viewNow = await historyViewport(page);
     expect(
       below.y >= viewNow.bottom,
@@ -4528,11 +4509,8 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
       above.y + above.height <= viewNow.top,
       `the wheel left Blocked by's foot at ${Math.round(above.y + above.height)} px, in Details' view, which starts at ${Math.round(viewNow.top)}, so its growth is not above the view`
     ).toBe(true);
-    // The place the wheel left, read at the middle of the view. `main` read Blocked by's own
-    // top here: the design's 11.2 puts People, Review, Code and About between Where it sits
-    // and History in the sidebar's one column, so a wheel that takes the heading below the
-    // view leaves Blocked by far above it, where it is no row the reader sees. The row at the
-    // middle of the view stands for every row in it, as the 390 px row above reads it (rule 2).
+    // Read the row at the middle of the view, not Blocked by's top, which is wholly above it.
+    // That row stands for every row the reader sees (rule 2).
     // One read: the box has stood still for two frames, and the titles, which alone move it
     // next, are still held.
     const over = await boxOf(historyPanel(page), "the history");
@@ -4608,12 +4586,8 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
   const key = await seedHeldRows({ waiting: false });
   const log = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
-  // The window the sidebar's one column needs for both: short enough that a wheel to the end of
-  // the sidebar takes Blocked by wholly above the view - every group of 11.2 stands between it
-  // and the history, so a taller window shows the whole of both - and tall enough that the
-  // history's entries stand in the view there. From 1280 px the sidebar scrolls in a box of its
-  // own (`IssueOutlinePage.tsx`), and at 820 px the end of that box left Blocked by's foot 10 px
-  // inside the view; the box is 30 px shorter at 790 px, so its end takes the foot 20 px above.
+  // A window short enough to put Blocked by wholly above the sidebar's bounded view while
+  // still fitting the first history entry. The wheel below accounts for both boxes.
   const { context, page } = await afterKey(
     browser,
     key,
@@ -4630,12 +4604,19 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await expect(entry, "the history drew no entry").toBeAttached();
     await nextFrames(page);
 
-    // The reader turns the wheel until Blocked by stands wholly above the view, which ends the
-    // hold the key started.
+    // One wheel ends the key's hold, clears Blocked by above the view, and brings the whole
+    // first entry inside its bottom edge.
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const view = await historyViewport(page);
     const blocked = await boxOf(blockedBy, "Blocked by");
-    await wheelOverDetails(page, Math.ceil(blocked.y + blocked.height - view.top) + 8);
+    const entryBeforeWheel = await boxOf(entry, "the history's first entry");
+    await wheelOverDetails(
+      page,
+      Math.max(
+        Math.ceil(blocked.y + blocked.height - view.top) + 8,
+        Math.ceil(entryBeforeWheel.y + entryBeforeWheel.height - view.bottom)
+      )
+    );
     const left = await boxOf(blockedBy, "Blocked by");
     expect(
       left.y + left.height <= view.top,
@@ -5324,7 +5305,9 @@ test("on a phone history navigation keeps its host and leaves file and Reply des
       expect(pressed.same, "a turn's time mounted a new history host").toBe(true);
       expect(pressed.hidden, "the live history was transiently hidden").toEqual([]);
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
-      // The link is drawn with its address from the file's slug, so one read is its destination.
+      // A file's link in the history is drawn only with the address built from the record the
+      // server wrote for it (`history-entries.tsx`), so its href is fixed once `getAttribute`
+      // finds the link.
       const destination = await file.getAttribute("href");
       if (destination === null) throw new Error("the history's file has no destination");
       await file.click();

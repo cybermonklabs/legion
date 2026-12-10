@@ -1,15 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  OpenAskOwner,
-} from "../../api/types";
+import type { AskRead, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
@@ -19,14 +11,7 @@ import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import {
-  type AskAnswered,
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
@@ -62,16 +47,17 @@ export interface AskCardProps {
    *  a block ask's document. `block` is the card hosted inside its own decision block
    *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame, the editor
    *  shows the question, the block names its kind, and the block is the link's target, so the
-   *  card renders only what the block lacks — who asked and when, the exchange, and the composer
-   *  or the record. */
+   *  card renders only what the block lacks — who asked and when, in the block's header above
+   *  the question (`bylineIn`), the exchange, and the composer or the record. */
   frame?: AskFrame;
+  /** The element of a decision block's own header that the card's byline stands in, above the
+   *  question (`frame` `block`; `AskBodyProps.bylineIn`). */
+  bylineIn?: HTMLElement | null;
   /** What the frame's head draws beside the kind and the urgency (`AskFrameHead`): the Inbox's
    *  hosts draw the issue's line and its controls; every other host draws the head without them,
    *  since the page it stands on names the issue already. */
   head?: AskCardHead;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
-  /** Reply-thread fetch/write seams for tests; default to the real API. */
+  /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
@@ -81,11 +67,6 @@ export interface AskCardProps {
    *  (`useAskAnswerForm`'s `initiallySelected`): the new issue page's row hands on a pick the
    *  reader made on the row before Answer opened the card. */
   initialSelected?: readonly string[];
-  createReply?: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   /** Whether an approval ask's label also links its document and version. Default `true`: the
    *  Inbox, the drawer and the Conversation name it. The margin passes `false` — the reader is
    *  already on that document, so the link would point at the page under it. */
@@ -168,10 +149,8 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
+  bylineIn,
   head = { issueLine: false },
-  answerAsk: answer = answerAsk,
-  createReply: reply = createReply,
-  declineAsk: decline = declineAsk,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -192,9 +171,7 @@ export function AskCard({
   record,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
-    answer,
     ask,
-    createReply: reply,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
@@ -339,7 +316,6 @@ export function AskCard({
           answerBox={box}
           answerControls={controls}
           ask={currentAsk}
-          createReply={reply}
           currentReplyId={currentReplyId}
           markNewest={answerIsNewest ? undefined : markNewest}
           onOrderChange={setThreadOrder}
@@ -356,7 +332,6 @@ export function AskCard({
         answerBox={box}
         answerControls={controls}
         ask={currentAsk}
-        createReply={reply}
         currentReplyId={currentReplyId}
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}
@@ -383,7 +358,7 @@ export function AskCard({
       approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={ask}
-      decline={decline}
+      bylineIn={bylineIn}
       documentLink={documentLink}
       documentPanel={documentPanel}
       form={form}
@@ -448,10 +423,10 @@ export function AskCard({
         className="relative mt-3"
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
-        // The card in hand, as the framed card's article below is: a press on its own text, not
-        // on a control, gives the card itself the focus, so its Enter puts the cursor in the
-        // answer box (`askCardLeadKeys`). Out of the Tab order: its controls are the stops.
         ref={setArticle}
+        // The card in hand (`AskBody`'s keys), as the whole card below is: a press on its own
+        // text, not on a control, gives the card itself the focus, so its Enter puts the cursor
+        // in the answer box (`askCardLeadKeys`). Out of the Tab order: its controls are the stops.
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
         {content}

@@ -619,9 +619,11 @@ function MessageThreadBody({
  *  down: without it the card would fold by count alone and hide replies this mark then reads. */
 function AskThreadBody({
   artifactId,
+  elementTiming,
   thread,
 }: {
   artifactId: string | undefined;
+  elementTiming: string | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   const issueKey = thread.issue?.key;
@@ -659,12 +661,17 @@ function AskThreadBody({
           this one's refusal. Its answer, question back, reply, decline and hand-on are the
           Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
-        ask={read.data.ask}
+        ask={
+          thread.document === undefined
+            ? read.data.ask
+            : { ...read.data.ask, document: thread.document }
+        }
         approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
         // The head names the issue, its status and its priority from this row (or the issue's
         // read, for a status the row lacks), which the ask's own read does not carry
         // (`AskCardHead.issue`, `.priority`).
         head={{
+          elementTiming,
           issue:
             thread.issue === undefined
               ? undefined
@@ -851,6 +858,8 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
+  /** The Element Timing name of an ask card's owner text, set only by the Inbox reading pane. */
+  elementTiming?: string | undefined;
   /** Whether the thread scrolls its first unread message into view when it opens: the reading
    *  pane's own thread body and its fall-backs under **Oldest first**, never a thread drawn
    *  inside a document the pane has placed, and never a card. */
@@ -863,6 +872,7 @@ export interface ThreadBodyProps {
 
 /** A Reply or an Agent row's thread, whichever shape it is. */
 export function ThreadBody({
+  elementTiming,
   openAtFirstUnread = false,
   quote = false,
   thread,
@@ -887,7 +897,7 @@ export function ThreadBody({
       return <AgentThreadBody openAtFirstUnread={openAtFirstUnread} thread={row} />;
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} thread={row} />;
+      return <AskThreadBody artifactId={artifactId} elementTiming={elementTiming} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {

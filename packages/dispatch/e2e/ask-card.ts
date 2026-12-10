@@ -109,8 +109,8 @@ export const SURFACES: readonly Surface[] = [
   "decision block",
 ];
 
-/** The two views of an issue's page, which host the same framed card, with its split button and
- *  keys. */
+/** The two views of an issue's page, which host the same framed card with its head, the urgency
+ *  word beside the kind, and its split button and keys. */
 export const ISSUE_PAGE_SURFACES: readonly Surface[] = ["dashboard tab", "thread record"];
 
 /** One question, seeded for one surface. */
@@ -206,10 +206,12 @@ export interface Hand {
 }
 
 /** Opens `surface` on `seeded`'s question at 1440 px and waits for its card. An Inbox row is the
- *  Inbox drawer's row, opened as its card (`openDrawerRow`): the drawer is the one Inbox that
- *  draws a row as its own card, since below 1280 px the Inbox page's row names the ask alone and
- *  the reading view it opens draws the card as the reading pane does. The thread record is the
- *  new issue page's, which this turns on for alice in the page's context before it loads. */
+ *  Inbox drawer's row, opened as its card (`openDrawerRow`): the drawer draws one open row at a
+ *  time and every other row short with its mark checkbox (the design's Part 2, 9.1), and it is
+ *  the one Inbox that draws a row as its own card, since below 1280 px the Inbox page's row names
+ *  the ask alone and the reading view it opens draws the card as the reading pane does. The
+ *  thread record is the new issue page's, which this turns on for alice in the page's context
+ *  before it loads. */
 export async function openSurface(page: Page, surface: Surface, seeded: Seeded): Promise<Hand> {
   const { askId, issueKey } = seeded;
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -554,11 +556,13 @@ export async function askBack(card: Locator, text: string): Promise<void> {
 /** Opens the Reaches disclosure in `card` - an ask card's `data-ask-card` article, or a decision
  *  block's frame around one - unless it stands open, and hands back its Recipients region. Every
  *  host draws the ask in that card (`inbox/AskCard.tsx`, the ask body's one host), whose Reaches
- *  stands at the left of its answer's line of controls. */
+ *  stands at the left of its answer's line of controls. Reaches is named "Recipients" until the
+ *  subscriber read it counts has answered and "Reaches N" from then (`AskRecipients`'
+ *  `counted`), so it is found by either name, and whether it is open is read once it shows. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await expect(card).toBeVisible();
   const recipients = card.getByRole("region", { name: "Recipients" });
-  const reaches = recipients.getByRole("button", { name: /^Reaches/ });
+  const reaches = recipients.getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
   await expect(reaches).toBeVisible();
   if ((await expandedState("the card's Reaches", reaches)) === "shut") await reaches.click();
   return recipients;

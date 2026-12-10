@@ -28,8 +28,9 @@ const REASONS = {
   16: "16. `DetailsDrawer` always passes `drawer` to its `MarginSheet`, even while closed or resized. In this form `SheetBody` draws only the page's margin slot fill (`useMarginSlotFill`), or nothing when the slot is empty. Switching between the new and old issue pages replaces the sheet instead of changing that prop on a mounted sheet. These removals unmount the compose and cards as leaving the document does. The draft stores and compose live above the margin, as (5) and (14) describe, so a composer drawn again at the same address can restore its draft.",
   17: "17. On the new issue page the page's fill draws the margin's own content - its tabs, the compose and every card - only while the editor of a document the page shows is bound (`MarginFill`'s `documentUp`: the margin's `documentBridge`, which `ProofDocument`'s page editor registers as it binds and takes back as it unbinds), and hands `IssueMarginCards` no `conversation` otherwise: before that editor binds, once the reader leaves the document, and after the server refuses an editor's connection (`onOutsideSchema`), while it waits to be admitted again or, once it stops trying, until the page is loaded again. Each unmounts the compose and every card, reply and editor as leaving the document does, and each keeps what it holds and comes back on it when an editor binds again, as (16) says.",
   18: "18. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`ThreadCard`'s `rootDeleted`). A delete that lands while the reply is open unmounts it as opening another thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the margin's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
-  19: "19. The sheet draws the box today's issue page fills with its sidebar's groups (`data-margin-sidebar`, `useMarginSidebarBox`) only while the margin is that page's own column: a compact sheet and Details draw none, since the page draws its sidebar itself there (`IssuePage`). The box holds the issue's properties and no composer, and it stands above the tabs, so drawing it or not draws, ends, moves and keys neither the compose nor a card.",
-  20: "20. While today's issue page keeps a column of its own for the margin, the provider tells the page that the sidebar's code is still loading and no box has been registered for it yet (`MarginSidebarComingContext`, `keepsSidebar && codeComing && sidebarBox === null`), so the page keeps the column's room instead of drawing its body at a width it will give back. The value is read by the page's own layout alone; it draws, ends, moves and keys neither the compose nor a card.",
+  19: "19. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
+  20: "20. The sheet draws the box today's issue page fills with its sidebar's groups (`data-margin-sidebar`, `useMarginSidebarBox`) only while the margin is that page's own column: a compact sheet and Details draw none, since the page draws its sidebar itself there (`IssuePage`). The box holds the issue's properties and no composer, and it stands above the tabs, so drawing it or not draws, ends, moves and keys neither the compose nor a card.",
+  21: "21. While today's issue page keeps a column of its own for the margin, the provider tells the page that the sidebar's code is still loading and no box has been registered for it yet (`MarginSidebarComingContext`, `keepsSidebar && codeComing && sidebarBox === null`), so the page keeps the column's room instead of drawing its body at a width it will give back. The value is read by the page's own layout alone; it draws, ends, moves and keys neither the compose nor a card.",
 } as const;
 
 /** The rows that end a newer compose offering the earlier compose's draft beside its field. */
@@ -39,9 +40,9 @@ const OFFER_ISSUE_CLOSED = `${HOST} · a suggestion compose offering an earlier 
 const OFFER_LAPSED = `${HOST} · a compose offering an earlier draft, then signed in again after a lapse (the margin's compose)`;
 
 export const coverage: readonly CoverageEntry[] = [
-  ...answers("MarginSheet | - | form | (compactSheet || drawer) ? …", { reason: REASONS[19] }),
+  ...answers("MarginSheet | - | form | (compactSheet || drawer) ? …", { reason: REASONS[20] }),
   ...answers("MarginSlotProvider | - | form | keepsSidebar && codeComing && …", {
-    reason: REASONS[20],
+    reason: REASONS[21],
   }),
   ...answers(
     "MarginComposerSlot | MarginComposerSlot <MentionComposer mutationKey={sendKey}> | address prop | anchor={composer.anchor}",
@@ -90,10 +91,11 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[2] }
   ),
   ...answers(
-    "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | conditional | (expanded && rootDeleted === null) ? …",
+    "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | conditional | (expanded && rootDeleted === null && !decidedWithNoSend) ? …",
     cells(`${HOST} · another thread opened, then back`),
     { reason: REASONS[2] },
-    { reason: REASONS[18] }
+    { reason: REASONS[18] },
+    { reason: REASONS[19] }
   ),
   ...answers(
     "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | mutationKey={replyMutationKey}",

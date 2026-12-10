@@ -2022,10 +2022,10 @@ test("a stopped committed epic retries one key and reload finishes only its rema
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     const pending = page.getByRole("region", { name: "Pending changes" });
     await pending.getByRole("button", { name: "Stop trying", exact: true }).click();
-    await expect(pending).toContainText("Not saved");
+    await expect(pending).toContainText("Not confirmed");
     held.resolve();
     await page.reload();
-    await expect(pending).toContainText("Not saved");
+    await expect(pending).toContainText("Not confirmed");
     await pending.getByRole("button", { name: "Retry", exact: true }).click();
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
     await expect(interrupted).toContainText("not yet adopted");

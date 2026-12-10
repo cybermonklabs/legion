@@ -367,6 +367,42 @@ const defects: readonly {
     name: "a strip of chips that scrolls in a board's card",
   },
   {
+    // An issue map's row of cards in a box that scrolls and is not marked as the map's own box:
+    // only the mark lets a map wider than its tab scroll sideways (the same box, marked, is among
+    // the allowed cases below).
+    body:
+      '<div data-testid="unmarked-map" style="overflow-x: auto; width: 200px">' +
+      '<div style="display: flex; gap: 48px; width: max-content">' +
+      '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
+      '<a href="#map-2" style="display: block; width: 256px">MAP-2 Sign the packages</a></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="unmarked-map"]',
+    name: "an issue map's row of cards in a box not marked as the map's",
+  },
+  {
+    // An unmarked box that scrolls around a marked map wider than itself: the mark excuses the
+    // map's own box alone, never a box around it.
+    body:
+      '<div data-testid="around-map" style="overflow-x: auto; width: 200px">' +
+      '<div data-layout-scroll="map" style="overflow-x: auto; width: 400px">' +
+      '<div style="display: flex; gap: 48px; width: max-content">' +
+      '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
+      '<a href="#map-2" style="display: block; width: 256px">MAP-2 Sign the packages</a></div></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="around-map"]',
+    name: "an unmarked box that scrolls around a marked map wider than itself",
+  },
+  {
+    // A strip of chips in a card of a marked map: the map's box may scroll, the card's strip may not.
+    body:
+      '<div data-layout-scroll="map" style="overflow-x: auto; width: 300px">' +
+      '<div data-testid="map-strip" style="overflow-x: auto; width: 100px">' +
+      '<span style="display: inline-block; width: 300px">a strip of chips</span></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="map-strip"]',
+    name: "a strip of chips that scrolls in a marked map's card",
+  },
+  {
     // A chip inside an inline span the box's ellipsis excuses: the span's text is the ellipsis's
     // to stand in for, the chip is still pushed out of its row.
     body:
@@ -439,6 +475,11 @@ const allowed = [
   // An icon's own drawing past its box: the svg cuts it, as a picture may.
   '<svg height="20" width="20"><rect height="10" width="40" x="-10" y="0"></rect></svg>',
   '<div data-layout-scroll="board" style="overflow-x: auto; width: 200px"><div style="display: flex; height: 20px; width: 800px"></div></div>',
+  // An issue map's own box, marked: a map wider than its tab scrolls sideways inside it.
+  '<div data-layout-scroll="map" style="overflow-x: auto; width: 200px">' +
+    '<div style="display: flex; gap: 48px; width: max-content">' +
+    '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
+    '<a href="#map-2" style="display: block; width: 256px">MAP-2 Sign the packages</a></div></div>',
   `<div data-layout-group="labels" data-layout-open>${entries(15)}<button data-layout-more type="button">Show fewer</button></div>`,
   `<div data-layout-group="components">${entries(10)}<button data-layout-more type="button">+5</button></div>`,
   `<div style="position: relative">A label<span style="clip: rect(0, 0, 0, 0); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px">${LONG}</span></div>`,

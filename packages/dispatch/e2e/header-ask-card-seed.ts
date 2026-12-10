@@ -35,8 +35,10 @@ import {
   requestApproval,
   resolveAsk,
   reviewArtifact,
+  setGatedSteps,
   snoozeAsk,
   uploadIssueFile,
+  userHeaders,
   withOpenedAsk,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
@@ -119,9 +121,28 @@ async function project(): Promise<string> {
   return "HAC";
 }
 
-/** Forgets the project between rows: each row starts from an emptied database. */
+/** The project `seedGatedTree` writes its issues into: one that publishes the two design-gate
+ *  steps a Legion deployment gates, the spec and then the Verification, so its root issue reads
+ *  one entry per step and every other issue of it the one chip (root spec v200 R31). HAC, which
+ *  every other seed writes into, gates nothing, and so draws the one chip on every issue. */
+const GATED_PROJECT = "HACGATE";
+
+let gatedProjectMade = false;
+
+/** The gated project, made once per row (the reset empties it). */
+async function gatedProject(): Promise<string> {
+  if (!gatedProjectMade) {
+    await createProject({ key: GATED_PROJECT, name: "Header and card, gated" });
+    await setGatedSteps(GATED_PROJECT, ["spec", "criteria"]);
+    gatedProjectMade = true;
+  }
+  return GATED_PROJECT;
+}
+
+/** Forgets the projects between rows: each row starts from an emptied database. */
 export function forgetSeedProject(): void {
   projectMade = false;
+  gatedProjectMade = false;
 }
 
 export interface OpenAskSeed {
@@ -180,12 +201,65 @@ export async function seedProjectDocumentAsk(): Promise<{ askId: string; documen
   return { askId: ask.id, document };
 }
 
-/** An answered question with `replies` replies, as c-fixes row 12 reads a settled one: the card
- *  draws its record where the open question's answer box stood, and the thread keeps its own
- *  reply box beside its newest reply. */
+/** An answered question with `replies` replies: the card draws its record where the open
+ *  question's answer box stood. The reader's answer is her last write in its thread, which takes
+ *  the thread out of her Inbox (`inbox-answer-dismisses.e2e.ts`), so it is read where a settled
+ *  ask stands, on its own Threads page; `seedAnsweredThread` is the one the Inbox lists. */
 export async function seedAnsweredQuestion(replies = 3): Promise<OpenAskSeed> {
   const seed = await seedOpenAsk({ replies });
   await answerAsk(seed.askId, { expected_edited_at: null, selected: [OPTIONS[0]] });
+  return seed;
+}
+
+/** An answered question as c-fixes row 12 reads it in the Inbox: three replies, the newest the
+ *  agent's, written after the reader's answer. Her own write takes a thread out of her Inbox
+ *  until somebody else writes (`inbox-answer-dismisses.e2e.ts`), so the agent's reply after the
+ *  answer is what brings the question back to her, as her Reply row (`reply:<ask>`): the card
+ *  draws its record where the open question's answer box stood, and the thread keeps its own
+ *  reply box beside its newest reply. */
+export async function seedAnsweredThread(): Promise<OpenAskSeed> {
+  const seed = await seedOpenAsk({ replies: 2 });
+  await answerAsk(seed.askId, { expected_edited_at: null, selected: [OPTIONS[0]] });
+  await replyUnder(seed, "agent", "Reply 3: the floor was measured again this week.");
+  await expectReadersThread(seed);
+  return seed;
+}
+
+/** Row 12's open questions whose turn line is not the bare one of `seedOpenAsk`, each with three
+ *  replies, as the row reads them (Verification v94's row 12): `handedBack`, the reader's own
+ *  turn after bob handed the question back to her, whose line still names who handed it on and
+ *  when; and `othersTurn`, the reader's question handed to bob, whose line names him. */
+export async function seedTurnLines(): Promise<{
+  handedBack: OpenAskSeed;
+  othersTurn: OpenAskSeed;
+}> {
+  const handedBack = await seedOpenAsk({
+    replies: 3,
+    title: "The mirror's window, handed back to the reader",
+  });
+  await handAskOn(handedBack.askId, "bob");
+  await handAskOn(handedBack.askId, "alice", { login: "bob" });
+  const back = (await getAsk(handedBack.askId)).ask;
+  expect(back.waiting_on_person, "the question is the reader's again").toBe("alice");
+  expect(back.asked_of_by, "bob handed it back").toBe("bob");
+  const othersTurn = await seedOpenAsk({
+    replies: 3,
+    title: "The mirror's window, handed to bob",
+  });
+  await handAskOn(othersTurn.askId, "bob");
+  expect((await getAsk(othersTurn.askId)).ask.waiting_on_person, "the question is bob's").toBe(
+    "bob"
+  );
+  return { handedBack, othersTurn };
+}
+
+/** An open question with three replies, as `seedOpenAsk` writes it, on an issue titled `title`,
+ *  whose hand-on to bob row 12 presses in the card and holds while it reads the card: a hand-on
+ *  in flight (Verification v94's row 12). Bob has signed in, which the hand-on route requires of
+ *  the person it names. */
+export async function seedHandOnInFlight(title: string): Promise<OpenAskSeed> {
+  const seed = await seedOpenAsk({ replies: 3, title });
+  await userHeaders("bob");
   return seed;
 }
 
@@ -911,12 +985,12 @@ async function replyUnder(seed: OpenAskSeed, by: Writer, body: string): Promise<
 }
 
 /** A new issue of the project, past the possible-duplicate guard: a row's issues are close to
- *  each other on purpose. */
+ *  each other on purpose. It is HAC's unless `project` names another. */
 async function newIssue(
   title: string,
-  more: { parent?: string; spec?: string } = {}
+  { project: inProject, ...more }: { parent?: string; project?: string; spec?: string } = {}
 ): Promise<{ key: string; primary_artifact_id: string; title: string }> {
-  const key = await project();
+  const key = inProject ?? (await project());
   const issue = await createIssue({ force: true, project: key, title, ...more });
   return { key: issue.key, primary_artifact_id: issue.primary_artifact_id, title: issue.title };
 }
@@ -2043,14 +2117,12 @@ interface SidebarUnitsSeed {
   readonly blocker: { readonly key: string; readonly title: string };
   /** Its parent, with a status of its own and a title the row draws beside the key. */
   readonly parent: { readonly key: string; readonly title: string };
-  /** The other pull request's repository and number, as the sidebar's Code group names them. */
+  /** The pull request's repository and number, as the sidebar's Code group names them. */
   readonly pull: { readonly number: number; readonly repository: string };
-  /** The highest-numbered pull request, owned by the header rather than Code. */
-  readonly primaryPull: { readonly number: number; readonly repository: string };
 }
 
-/** An issue with a parent, a blocker and two pull requests, for the units of the sidebar:
- *  the Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
+/** An issue with a parent, a blocker and a pull request, for the units of the sidebar: the
+ *  Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
  *  ("INFRA-" over "4869") and the pull request's number broke after its "#"
  *  (`issue-481-today-1440x900.png`, `sidebar-1196-new-1440x900-whole-2.png`; the triage's
  *  items 25 and 38). Every title here is long, so each wraps in the sidebar's column at every
@@ -2070,30 +2142,19 @@ export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
   );
   const repository = `cybermonklabs/hacledger${crypto.randomUUID().replaceAll("-", "")}`;
   const number = 2813;
-  const primaryNumber = 2814;
   await patchIssue(issue.key, {
     blocked_by: [blocker.key],
-    external_links: [
-      { kind: "github_pr", url: `https://github.com/${repository}/pull/${number}` },
-      { kind: "github_pr", url: `https://github.com/${repository}/pull/${primaryNumber}` },
-    ],
+    external_links: [{ kind: "github_pr", url: `https://github.com/${repository}/pull/${number}` }],
   });
   const read = await getIssue(issue.key);
   expect(read.parent, `${issue.key} stands under ${parent.key}`).toBe(parent.key);
   expect(read.blocked_by ?? [], `${blocker.key} blocks ${issue.key}`).toEqual([blocker.key]);
-  expect(read.external_links ?? [], `${issue.key} names both pull requests`).toHaveLength(2);
-  for (const pull of [number, primaryNumber]) {
-    expect(read.external_links ?? [], `${issue.key} names pull request ${pull}`).toContainEqual({
-      kind: "github_pr",
-      url: `https://github.com/${repository}/pull/${pull}`,
-    });
-  }
+  expect(read.external_links ?? [], `${issue.key} names its pull request`).toHaveLength(1);
   return {
     blocker: { key: blocker.key, title: blocker.title },
     issueKey: issue.key,
     parent: { key: parent.key, title: parent.title },
     pull: { number, repository },
-    primaryPull: { number: primaryNumber, repository },
   };
 }
 
@@ -3009,14 +3070,18 @@ async function holdOnCriteria(issue: { key: string; primary_artifact_id: string 
   return getIssue(issue.key);
 }
 
-/** A root issue the deployment's design gate holds, as the Legion daemon records it: its spec
- *  and its Verification document, each named by a gate of the issue
- *  (`PUT /api/v1/issues/{key}/design-gates`), with the gate holding the tree on the `criteria`
- *  step alone and no document approved. The sidebar's Review group names each of the two and
- *  says "The tree waits on its approval." under the step that holds (step 9's review, fix 13;
- *  the design's 11.2, Review). */
+/** A root issue the deployment's design gate holds, as the Legion daemon records it: an issue
+ *  of a project that gates both steps (`GATED_PROJECT`), with its spec and its Verification
+ *  document each named by a gate of the issue (`PUT /api/v1/issues/{key}/design-gates`), the
+ *  gate holding the tree on the `criteria` step alone and no document approved. The sidebar's
+ *  Review group names each of the two and says "The tree waits on its approval." under the step
+ *  that holds (step 9's review, fix 13; the design's 11.2, Review): one entry per gated step is
+ *  a root's of a project that gates steps (root spec v200 R31), and the issue's own gates say
+ *  which step holds. */
 export async function seedGatedTree(): Promise<{ issueKey: string }> {
-  const issue = await newIssue("The ledger's cutover, held by its design gate");
+  const issue = await newIssue("The ledger's cutover, held by its design gate", {
+    project: await gatedProject(),
+  });
   const stored = await holdOnCriteria(issue);
   expect(
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
@@ -3025,23 +3090,30 @@ export async function seedGatedTree(): Promise<{ issueKey: string }> {
   return { issueKey: issue.key };
 }
 
-/** A gated issue that is not a root of its project, as INFRA-481 is: it sits under another
- *  issue of the same project and carries its own two gates, with the tree held on its
- *  Verification. Its Review group named no gated document and never said "The tree waits on
- *  its approval", because only a project's root drew any step at all (the triage's item 10;
- *  `issue-481-today-1440x900.png`). */
+/** A gated child under `seedGatedTree`'s root, in the same gated project, with two gates, the
+ *  tree held on its Verification, and an open approval request of its spec. Root spec v200 R31
+ *  gives one entry per gated step only to a root of a project that gates steps, and the one chip
+ *  to every other issue (root Verification v136: "every child carries the one chip"), whatever
+ *  gates it carries. The request is what the chip says: a spec nobody asked to approve draws "Not
+ *  requested" in the chip's place. */
 export async function seedGatedChild(): Promise<{ issueKey: string; parentKey: string }> {
-  const parent = await newIssue("The ledger's cutover, the root of its own tree");
+  const { issueKey: parentKey } = await seedGatedTree();
   const issue = await newIssue("Phase 0 of the cutover, held by its own design gate", {
-    parent: parent.key,
+    parent: parentKey,
+    project: await gatedProject(),
+    spec: "# Phase 0\n\nThe mirror copies the ledger before the cutover.\n",
   });
   const stored = await holdOnCriteria(issue);
-  expect(stored.parent, `${issue.key} sits under ${parent.key}, so it is no root`).toBe(parent.key);
+  expect(stored.parent, `${issue.key} sits under ${parentKey}, so it is no root`).toBe(parentKey);
   expect(
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
     `${issue.key} records its two gates`
   ).toEqual(["criteria", "spec"]);
-  return { issueKey: issue.key, parentKey: parent.key };
+  const requested = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "Phase 0's plan." }, asker)
+  );
+  expect(requested.ask.kind, `${issue.key}: its spec's approval is asked for`).toBe("approval");
+  return { issueKey: issue.key, parentKey };
 }
 
 /** Waits until Dispatch holds the document `artifactId`'s approval in `state`, and gives the

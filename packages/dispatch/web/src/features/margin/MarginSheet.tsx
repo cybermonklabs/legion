@@ -137,9 +137,10 @@ export interface MarginSheetModel {
     showResolved: boolean;
   };
   sheet: {
-    /** Back and Escape hold while the reply is out, until its deadline.
-     *  Closing then keeps the typed, refused or stopped draft for this thread;
-     *  reopening it restores that draft (`useMarginSheet.closeThread`). */
+    /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
+     *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
+     *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
+     *  brings back what its reply kept (`useMarginSheet.closeThread`). */
     closeThread: () => void;
     expanded: boolean;
     /** That reply is out: Back holds. */
@@ -156,6 +157,10 @@ export interface MarginSheetModel {
     value: MarginTab;
   };
 }
+
+/** The document element's attribute that says a margin sheet stands expanded, which
+ *  `styles.css` docks the editor's selection bar by. */
+const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
@@ -188,9 +193,10 @@ interface MarginSheetProps {
  *
  * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
  * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
- * document. While it is expanded it publishes its height as `--margin-sheet-height`, and the
- * editor's selection bar docks 12 px above the sheet's top edge (`styles.css`), so the bar
- * neither covers the sheet's controls nor leaves the reader's reach.
+ * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
+ * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
+ * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
+ * sheet's controls nor leaves the reader's reach.
  */
 export function MarginSheet({
   collapsed = false,
@@ -294,6 +300,18 @@ export function MarginSheet({
       root.style.removeProperty("--margin-sheet-height");
     };
   }, [dialog.containerRef, modalSheet]);
+  // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
+  // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
+  // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
+  // a `:has()` search for the sheet: under one, every element the page adds would have the
+  // browser search the whole document for it again.
+  useLayoutEffect(() => {
+    if (!sheet.expanded) return;
+    document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
+    return () => {
+      document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
+    };
+  }, [sheet.expanded]);
 
   return (
     <>

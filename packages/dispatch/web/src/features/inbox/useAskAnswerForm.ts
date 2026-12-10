@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -13,9 +14,10 @@ import {
 
 import {
   ApiError,
+  answerAskRequest,
+  api,
   apiErrorMessage,
   isSpecFormRefusal,
-  type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -30,8 +32,6 @@ import type {
   AskEditWithTrees,
   AskRead,
   AskWithTrees,
-  Comment,
-  CreateCommentInput,
 } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
@@ -55,13 +55,13 @@ import {
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
 import { isViewer } from "../refs/actor";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
+import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
-import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import { clearAnswerDraft, setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { REQUEST_CHANGES } from "./ask-approval-answer";
-import { postAskComment } from "./ask-comment";
+import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
@@ -79,12 +79,6 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  createReply: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   getAskThread: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
@@ -194,8 +188,10 @@ export interface AskAnswerForm {
    *  Read from the form as a refusal found it while the form refuses
    *  (`refusedWhileOut`). */
   readonly answerRefusal: string | null;
-  /** Whether the server write itself is out, not the read after it. */
-  readonly answerWriting: boolean;
+  /** Whether an answer of this ask is out: the server write itself, not the Inbox's read after
+   *  it, or a kept answer of the ask made again. Answer says "Answering…" ("Saving…") while it
+   *  is, and the answer box takes no Quote reply. */
+  readonly answerOut: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
   readonly changing: boolean;
@@ -218,6 +214,9 @@ export interface AskAnswerForm {
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
+  /** Whether a question back of this ask is out: the form's own, or a kept one made again. Ask
+   *  back says "Sending…" while it is, and the answer box takes no Quote reply. */
+  readonly questionBackOut: boolean;
   /** The question's plain-text projection as a write's label names it (`useQuestionLabel`),
    *  read at the press: the ask body's Rewrite carries it, as the form's own writes do. */
   readonly questionLabel: () => string;
@@ -269,11 +268,11 @@ export interface AskAnswerForm {
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
  * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
- * again (`retryLast`). An approval the reader stopped is said in the request's words instead, as
- * the request's own Approve said it before the card answered approvals: it may have been
- * recorded, and another press of Approve sends a new approval, so the card offers no Retry of it
- * (`stoppedWriteNote`'s `anew`). Any other failure may pass on a retry. The Inbox's short row says
- * the same words of a refused answer (`AskShortRow`).
+ * again under its key (`retryLast`). An approval the reader stopped is said in the request's
+ * words instead, as the request's own Approve said it before the card answered approvals: it may
+ * have been recorded, and Retry makes that very press again under its key
+ * (`ASK_APPROVAL_WORDS.stopped`). Any other failure may pass on a retry. The Inbox's short row
+ * says the same words of a refused answer (`AskShortRow`).
  */
 export function answerFailure(answer: {
   /** Whether the ask is an approval request, whose refusals name its documents. */
@@ -281,15 +280,9 @@ export function answerFailure(answer: {
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
-  if (answer.approval && endedStopped(answer)) {
-    return {
-      message: stoppedWriteNote("your approval", "recorded", {
-        anew: "Pressing Approve again sends a new approval.",
-      }),
-      retryable: false,
-    };
-  }
-  const stopped = stoppedNote(answer, "your answer", "saved");
+  const stopped = answer.approval
+    ? stoppedNote(answer, ASK_APPROVAL_WORDS.stopped.what, ASK_APPROVAL_WORDS.stopped.done)
+    : stoppedNote(answer, ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done);
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
   }
@@ -345,8 +338,43 @@ export function answerFailure(answer: {
         // them before the card answered approvals (c-fixes row 12).
         return { message: apiErrorMessage(error, "Could not save your answer."), retryable: false };
     }
+    // Every other refusal of an approval request's answer is said in Dispatch's own words, as
+    // the request's own Approve said each before the card answered approvals.
+    if (answer.approval) {
+      return { message: apiErrorMessage(error, "Could not send your approval."), retryable: true };
+    }
   }
   return { message: "Could not save your answer.", retryable: true };
+}
+
+/** The subject an answer to the ask `askId` is of (`WriteSpec.subject`), which the form drawn
+ *  for that ask takes a kept one up by. An approval request's Approve is an answer too: one the
+ *  reading column kept under its own `approval:<ask id>` before the card answered requests there
+ *  is read back under this subject (`writes/write-storage.ts`'s `load`). */
+function answerSubject(askId: string): string {
+  return `answer:${askId}`;
+}
+
+/** The subject a question back on the ask `askId` is of (`WriteSpec.subject`), which the form
+ *  drawn for that ask takes a kept one up by. */
+function clarificationSubject(askId: string): string {
+  return `clarification:${askId}`;
+}
+
+/** The words of a kept answer, read back from the body of the request it was kept as
+ *  (`AnswerAskInput`): `""` for an answer of options alone, `undefined` where the body is none. */
+function keptAnswerText(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const { text } = body as { readonly text?: unknown };
+  return typeof text === "string" ? text : "";
+}
+
+/** The words of a kept question back, read back from the body of the request it was kept as
+ *  (`CreateCommentInput`), or `undefined` where the body holds none. */
+function keptClarificationText(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const { body: text } = body as { readonly body?: unknown };
+  return typeof text === "string" ? text : undefined;
 }
 
 /** What the card says of a question back the reader stopped, or that Dispatch refused: a stopped
@@ -366,9 +394,7 @@ export function clarificationFailure(clarification: {
 }
 
 export function useAskAnswerForm({
-  answer,
   ask,
-  createReply,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -385,13 +411,22 @@ export function useAskAnswerForm({
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
   // The Inbox holds the answer by ask through the read after its Send.
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) reads who is signed in as the
+  // cache holds it, without following the read.
+  const viewer = useQuery({
+    ...whoAmIQuery(),
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data?.login;
   // The picks the host opened the form with, taken once: later renders leave the reader's own
   // picks alone.
   const [selected, setSelected] = useState<string[]>(() => [...(initiallySelected ?? [])]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
+  const [keptRefusal, setKeptRefusal] = useState<{
+    readonly askId: string;
+    readonly error: Error;
+  } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   // The host hears each close of a change form (`onChangeClosed`): every way it closes sets
@@ -431,7 +466,7 @@ export function useAskAnswerForm({
   // so the focus goes back to this card and to no other place of the request. The key is the
   // request's own, which the header of each document the request names reads too.
   const formRefusalKey = requestRefusalKey(ask.id);
-  const refusalSurface = useRefusalSurface();
+  const refusalSurface = useRefusalSurface("card");
   const takeRefusalFocus = useCallback(
     (root: Element | null) => takeFormRefusalFocus(formRefusalKey, refusalSurface, root),
     [formRefusalKey, refusalSurface]
@@ -466,27 +501,122 @@ export function useAskAnswerForm({
   // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
   // made once a host has drawn the form for the next one names the question it answers.
   const question = useQuestionLabel(ask);
+  // A refusal of an answer, whichever press it answers: the card's own (`onError`), or a kept
+  // Retry's refusal this card is chosen to receive (`onKeptError`, `KeptRetryHold`).
+  // Dispatch refuses either for the same reasons, and
+  // the card answers the same way. `targetAsk` is the ask the answer was to, `at` the press a
+  // refusal of the form gives its focus back to, `isCurrent` whether the form is drawn for that
+  // ask now, and `fromKept` whether no press of this form made it, so the card keeps the refusal
+  // to say (`keptRefusal`): it is no error of the form's own write. It answers whether the
+  // refusal is kept for the request, which outlives the card (`setFormRefusal`), so an Inbox
+  // holds nothing of a kept answer's refusal of the form a second time (`onKeptError`).
+  const handleAnswerRefusal = (
+    error: Error,
+    targetAsk: Ask,
+    at: FormRefusalPress,
+    isCurrent: boolean,
+    fromKept: boolean
+  ): boolean => {
+    if (error instanceof ApiError && error.code === "ASK_EDITED") {
+      if (isCurrent) {
+        setAskChanged(true);
+        setSelected([]);
+        setOtherSelected(false);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      // A document of an approval request has a version the reader was not shown: read each
+      // one again, so the card offers the request at the versions it names now.
+      for (const { artifact_id: id } of approvalDocuments(targetAsk.approval)) {
+        void queryClient.invalidateQueries({ queryKey: ["artifact", id] });
+      }
+    }
+    if (
+      error instanceof ApiError &&
+      (error.code === "ASK_ANSWER_CHANGED" ||
+        error.code === "NOT_ANSWERER" ||
+        error.code === "ASK_APPROVAL_REVIEW")
+    ) {
+      // Each refusal meets the same change again, so the form it was sent from closes and the
+      // card shows the thread's current answer, not one this card recorded earlier.
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      if (isCurrent) {
+        replacing.current = undefined;
+        setJustAnswered(null);
+        setChanging(false);
+      }
+    }
+    if (isSpecFormRefusal(error)) {
+      // Dispatch refused the approval and wrote the reason a request for changes sends to the
+      // author: the card picks Request changes with that reason (below, from the kept refusal),
+      // and one more press sends it. The reason goes in the request's draft of the press's ask
+      // before the refusal shows, so Answer is ready for the focus that the press owes. The kept
+      // refusal of the form says it, so a kept answer's keeps no refusal of its own beside it.
+      const reason = error.changesReason ?? "";
+      setAnswerTextOf(targetAsk.id, (note) => withRefusalReason(reason, note));
+      setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at });
+      return true;
+    }
+    if (fromKept) setKeptRefusal({ askId: targetAsk.id, error });
+    return false;
+  };
   // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
   // the shell's indicator shows the answer only while it is out. The row's removal from the
   // Inbox and its restore on a refusal are the decline's too, and are written once, beside the
   // Inbox's own hold on the row while the write is out (`outstanding-answers.ts`). Each press
-  // carries the ask it answers: `retry()` runs the newest render's `write` and callbacks with the
-  // press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
+  // carries the ask it answers: `retry()` runs the newest render's `request` and callbacks with
+  // the press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
   // reads that ask again.
   const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
+    drawnFor: answerSubject(ask.id),
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
-    method: "POST",
+    // What the write does once it lands, which Pending changes says it may have done: an
+    // approval request's answer is recorded, as the request's own Approve said it.
+    made:
+      ask.kind === "approval"
+        ? ASK_APPROVAL_WORDS.stopped.done
+        : ASK_FORM_WORDS.stopped.answer_done,
+    // This card, when chosen under `KeptRetryHold`, receives a kept Retry's refusal for the ask and
+    // versions it draws now, and handles it as a refusal of its own press.
+    onKeptError: (error) =>
+      handleAnswerRefusal(
+        error,
+        ask,
+        pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
+        true,
+        true
+      ),
+    onKeptSuccess: (updatedAsk, _write, body) => {
+      setKeptRefusal(null);
+      setFormRefusal(requestRefusalKey(ask.id), undefined);
+      replacing.current = undefined;
+      setChanging(false);
+      setJustAnswered(updatedAsk);
+      // The words the kept answer carried - Dispatch's record of them, else the request it was
+      // kept as - leave the box only while the box still holds them: words the reader typed
+      // there while its Retry was out are theirs, and stay.
+      const sentText = updatedAsk === null ? keptAnswerText(body) : (updatedAsk.answer?.text ?? "");
+      if (sentText !== undefined) clearAnswerDraft(ask.id, sentText);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+      void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+      onAnswered?.(ask.id);
+      // A kept approval that lands has reviewed every document its request names, as a press's
+      // own landing has: their reads go stale with the owner's (`invalidateAnsweredAskReads`).
+      invalidateAnsweredAskReads(queryClient, ask);
+    },
+    request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
     scope: ask.kind === "approval" ? "request-approval" : undefined,
+    // The attempt that makes `request` registers the press under the write's key for its timing.
     write: (press: AnswerPress, bounds) => {
       if (press.timing !== undefined) {
         registerNamedWrite(bounds.key, press.timing);
         delete press.timing;
       }
-      return answer(press.ask.id, press.input, bounds);
+      return api.answerAsk(press.ask.id, press.input, bounds);
     },
+    subject: (press: AnswerPress) => answerSubject(press.ask.id),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
     // it, since Dispatch dismisses the thread for its writer as it records the answer.
@@ -498,44 +628,7 @@ export function useAskAnswerForm({
     },
     onError: (error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        if (drawnFor(press)) {
-          setAskChanged(true);
-          setSelected([]);
-          setOtherSelected(false);
-        }
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-        // A document of an approval request has a version the reader was not shown: read each
-        // one again, so the card offers the request at the versions it names now.
-        for (const { artifact_id: id } of approvalDocuments(press.ask.approval)) {
-          void queryClient.invalidateQueries({ queryKey: ["artifact", id] });
-        }
-      }
-      if (
-        error instanceof ApiError &&
-        (error.code === "ASK_ANSWER_CHANGED" ||
-          error.code === "NOT_ANSWERER" ||
-          error.code === "ASK_APPROVAL_REVIEW")
-      ) {
-        // Each refusal meets the same change again, so the form it was sent from closes and the
-        // card shows the thread's current answer, not one this card recorded earlier.
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-        if (drawnFor(press)) {
-          replacing.current = undefined;
-          setJustAnswered(null);
-          setChanging(false);
-        }
-      }
-      if (isSpecFormRefusal(error)) {
-        // Dispatch refused the approval and wrote the reason a request for changes sends to the
-        // author: the card picks Request changes with that reason (below, from the kept
-        // refusal), and one more press sends it. The reason goes in the request's draft of the
-        // press's ask before the refusal shows, so Answer is ready for the focus that the press
-        // owes.
-        const reason = error.changesReason ?? "";
-        setAnswerTextOf(press.ask.id, (note) => withRefusalReason(reason, note));
-        setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
-      }
+      handleAnswerRefusal(error, press.ask, press.at, drawnFor(press), false);
     },
     onSettled: () => {
       submitGuard.release();
@@ -614,17 +707,26 @@ export function useAskAnswerForm({
   });
   // A question back carries its ask as an answer does, for the same reason, and inside an Inbox
   // the Inbox holds it by ask as it holds the answer, so its refusal outlives this card. It
-  // leaves the ask's row in the Inbox's read: the turn it hands the asker is read afresh.
+  // leaves the ask's row in the Inbox's read: the turn it hands the asker is read afresh. It is
+  // the ask's (`clarification:<ask id>`), so a card drawn for the ask after a reload takes up one
+  // the reload ended without Dispatch's verdict (`kept`), with Retry under its own key.
   const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
+    drawnFor: clarificationSubject(ask.id),
     // The same line of the Writes indicator: `write-label` again (see above). An approval's
     // note box sends this write as its quiet "Reply", so the line says what the reader pressed.
     label: (press: ClarificationPress) =>
       `${press.ask.kind === "approval" ? "Reply" : "Question back"} on “${press.questionWords}”`,
-    method: "POST",
-    // The clarification is a comment, so a session the reader mentioned in its words is
-    // delivered it; the words are frozen with the attempt.
-    write: (press: ClarificationPress, bounds) =>
-      postAskComment(press.ask, press.text, bounds, createReply),
+    made: ASK_FORM_WORDS.stopped.clarification_done,
+    // A kept question back that lands from its Retry here does what a press's own landing does,
+    // but the box lets its words go only while it still holds them: words the reader typed there
+    // while its Retry was out are theirs, and stay.
+    onKeptSuccess: (comment, _write, body) => {
+      const sentText = comment?.body ?? keptClarificationText(body);
+      if (sentText !== undefined) clearAnswerDraft(ask.id, sentText);
+      setQuestionChoice(false);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+      invalidateOwnerReads(queryClient, ask);
+    },
     removesRow: () => false,
     onSettled: () => {
       submitGuard.release();
@@ -638,6 +740,11 @@ export function useAskAnswerForm({
       // not just the Inbox.
       invalidateOwnerReads(queryClient, press.ask);
     },
+    // The clarification is a comment, so a session the reader mentioned in its words is
+    // delivered it; the words are frozen with the press. It is made from its request alone, so
+    // the store keeps it from the press and a reload before it went out still holds it.
+    request: (press: ClarificationPress) => askCommentRequest(press.ask, press.text),
+    subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
   // The thread read is the truth once the question changed under the draft, and once the ask
@@ -710,7 +817,11 @@ export function useAskAnswerForm({
   // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
   // hands the focus on as the press's doing (`causedByReader`).
   useHeldThroughAnswer(inInbox && mutation.variables?.ask.id === ask.id && answerPending);
-  const isSubmitting = answerPending || clarification.isPending;
+  const answerOut = answerWriting || mutation.keptPending;
+  const questionBackOut = clarification.isPending || clarification.keptPending;
+  // Holds the form while its own press or any kept answer/question back of this ask is out, so a
+  // press then never sends the same words a second time under a new key.
+  const isSubmitting = answerPending || mutation.keptPending || questionBackOut;
   // What the reader wrote in the box, which every check of it reads: their own lines, without a
   // quote's (`> ` lines, Quote reply's), which are the asker's words. A box holding a quote alone
   // holds no answer, no reason and no question back; what is sent is the whole box, quote and all.
@@ -755,6 +866,7 @@ export function useAskAnswerForm({
     if (isSubmitting) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
+      setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       mutation.mutate({
         ask,
@@ -916,20 +1028,25 @@ export function useAskAnswerForm({
     mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
       : answerFailure({ approval: isApproval, error: mutation.error, method: mutation.method });
+  const keptFailure =
+    keptRefusal !== null && keptRefusal.askId === ask.id
+      ? answerFailure({ approval: isApproval, error: keptRefusal.error, method: undefined })
+      : null;
 
   return {
     answerFailure:
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({ approval: isApproval, error: formRefusal, method: undefined })),
+        : answerFailure({ approval: isApproval, error: formRefusal, method: undefined })) ??
+      (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerFieldId,
+    answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     answers,
     answerText,
     answerWith,
-    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -947,6 +1064,7 @@ export function useAskAnswerForm({
     mutation,
     onFormAttached,
     otherSelected,
+    questionBackOut,
     questionLabel: question.line,
     questionReads: question.reads,
     reasonFieldShownBefore,

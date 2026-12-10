@@ -112,7 +112,7 @@ export function IssuePropertiesRow({
           <span data-header-status={status}>
             {isClosed ? (
               <span className={dsGhostTrigger}>
-                <StatusGlyph set="chosen" status={status} />
+                <StatusGlyph set="rings" status={status} />
                 <span className="sr-only">{`${PROPERTY_LABELS.status} ${statusText(status)}`}</span>
               </span>
             ) : (
@@ -134,7 +134,7 @@ export function IssuePropertiesRow({
                     its own, which lays it out inline, so a squeezed line wrapped the mark and
                     the chevron onto lines of their own. */}
                 <span className="inline-flex items-center gap-1">
-                  <StatusGlyph set="chosen" status={status} />
+                  <StatusGlyph set="rings" status={status} />
                   <ChevronDownIcon />
                 </span>
               </MultiSelect>

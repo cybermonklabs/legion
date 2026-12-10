@@ -1072,7 +1072,10 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       });
 
       // The remaining shared question cards add their kind, urgency and explicit sends.
-      // Every seeded question waits on this reader, so none draws an own-turn label.
+      // Every seeded question waits on this reader, so none draws an own-turn label. Below 768 px
+      // Decline to answer is its icon alone, named by its label (Verification v91 row 23), so its
+      // words are drawn at the desktop width alone, and at the phone's its button, the icon's
+      // element, carries the page's mark.
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
       await expect(waiting.locator('[data-testid^="turn-"]')).toHaveCount(0);
@@ -1082,12 +1085,23 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
           ...labels,
           ASK_KIND_WORDS.question,
           URGENCY_LABELS.high,
-          ASK_DECLINE_WORDS.decline,
+          ...(width === DESKTOP_WIDTH ? [ASK_DECLINE_WORDS.decline] : []),
           ASK_FORM_WORDS.ask_back,
           ASK_FORM_WORDS.answer,
           ...authorLine.chrome,
         ],
       });
+      if (width === PHONE_WIDTH) {
+        const declines = waiting.getByRole("button", {
+          exact: true,
+          name: ASK_DECLINE_WORDS.decline,
+        });
+        await expect(declines, `every item ${at}: Decline to answer`).not.toHaveCount(0);
+        await expect(
+          declines.and(waiting.locator(`:not([${PAGE_CHROME_ATTRIBUTE}])`)),
+          `every item ${at}: a Decline to answer outside the page's mark`
+        ).toHaveCount(0);
+      }
     }
   });
 });

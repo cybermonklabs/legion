@@ -35,9 +35,9 @@ BROKER_LISTEN_ADDR=0.0.0.0:13380
 BROKER_PUBLIC_URL=https://secrets.internal.example
 BROKER_MACHINE_LOGIN_URL=https://dispatch.internal.example/credentials/machine
 BROKER_DATABASE_URL='postgres://broker:<password>@db.internal.example:5432/broker'
-BROKER_K8S_OIDC_ISSUER=https://<cluster issuer>
+BROKER_K8S_OIDC_ISSUER=first=https://<first cluster's issuer>,second=https://<second cluster's issuer>
 BROKER_K8S_OIDC_AUDIENCE=legion-broker
-BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch
+BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch=first
 BROKER_SIGNIN_ISSUER=https://accounts.google.com
 BROKER_SIGNIN_CLIENT_ID=<client id>.apps.googleusercontent.com
 BROKER_SIGNIN_CLIENT_SECRET_FILE=/var/run/secrets/broker-signin/client-secret
@@ -126,13 +126,97 @@ beside it only with `BROKER_DISPATCH_SIGNIN=on`), the DPoP signing algorithms it
 subject token types its exchange is configured with, so a client reads off one document what this
 deployment turned on rather than being configured with it twice.
 
+`BROKER_K8S_OIDC_ISSUER` names the issuer of each Kubernetes cluster whose ServiceAccount tokens
+the broker takes: comma-separated `<name>=<issuer URL>` entries, each name lowercase letters,
+digits and hyphens, at most 64 characters. Each GKE cluster signs its tokens as an issuer of its
+own, so a deployment whose pods run in two clusters names both, as above. One bare issuer URL is
+also taken, as the one issuer of a deployment of one cluster, with no name. The broker reads a
+token's `iss` claim before it trusts the token, and checks the token against the keys of that
+issuer alone. It refuses a token whose issuer the list does not name. The tokens of every issuer
+may carry any audience `BROKER_K8S_OIDC_AUDIENCE` lists: one list serves every issuer
+([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). The
+broker refuses to start on a malformed entry, on two entries of one name or of one URL, on a
+bare URL beside named entries, and on an issuer URL that holds a user name or a password, an `@`
+after its host, or a query or a fragment. Each refusal names the setting and the entry by its
+place in the list, and never any URL of the value, where a credential could have been pasted; a
+bare URL is refused by the setting alone.
+
+At its start the broker tries to read every issuer once, all at the same time and each for at most
+10 seconds, and then reads in the background each one it could not, so it starts and serves while
+one of them cannot be read. Until it reads an issuer, it answers the tokens of that issuer
+`503 ISSUER_UNAVAILABLE` with `Retry-After`. After that, it answers the same to a token whose key it
+cannot read: the token names a key that the broker does not hold from its last good read of the
+issuer's key set, and the key set cannot be read now. A token whose key the broker holds still
+verifies. It reads a discovery document or a key set that failed again at most once in 5 seconds,
+however many tokens arrive. A 503 decides nothing about the token, so the Legion daemon and a
+pod's renewer try again. At its start the broker logs one line for each issuer, saying whether it
+read it. After that it logs one line when it first answers a token of an issuer it had read
+`503 ISSUER_UNAVAILABLE`, and one line when an issuer it could not read, at its start or since,
+can be read again ([Health and logs](#health-and-logs)).
+
+The token exchange takes the tokens of the issuers that `BROKER_EXCHANGE_K8S_ISSUER` names, by
+their names in `BROKER_K8S_OIDC_ISSUER` and separated by commas (`first,second`), for
+`BROKER_EXCHANGE_K8S_AUDIENCE`. It refuses a token of any other issuer with `400 invalid_request`.
+It reads each of its issuers through the same background read, so an issuer it cannot read stops
+no start, and it answers that issuer's tokens `503 ISSUER_UNAVAILABLE` with `Retry-After`, beside
+OAuth's `temporarily_unavailable`, until it can. With one issuer the setting may be left out. With
+two or more, a broker that sets `BROKER_EXCHANGE_K8S_AUDIENCE` and leaves the setting out refuses
+to start, naming it. It refuses to start as well when the setting names an issuer the list does
+not hold, names one twice or an empty one, names any while the list is one bare URL, or is set
+without `BROKER_EXCHANGE_K8S_AUDIENCE`.
+
+Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of `BROKER_EXCHANGE_ACCOUNTS`
+is read as `<service account>=<project>=<person>[=<session>]`, with the session everything after
+the third `=`, so a fixed session may hold `=`, the entry gives no issuer field, and it takes the
+list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named `<name>=<issuer URL>` entries, an
+entry may name its issuers in a fifth `=`-separated field, after its session field (empty for
+none), as `<service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…]`, and
+the exchange takes that account's token only from those issuers. A pod of that account names the
+entry's project, for a private project's secrets, only while the issuer whose token enrolled it is
+one of them. An entry that names none takes the first issuer of `BROKER_K8S_OIDC_ISSUER` alone, so
+an entry written for one cluster keeps its meaning while that cluster stays first in the list.
+Beside named issuers, a session may hold `=` and the broker reads the issuer field after the
+entry's last `=`: everything after the third `=` is the session when it holds no `=`, and
+otherwise the session up to its last `=` and the issuer field after it, so a fixed session that
+holds `=` is written with the issuer field after it (`=<name>`). The broker refuses to start,
+naming `BROKER_EXCHANGE_K8S_ISSUER`, for an entry that names an issuer that setting does not name,
+names one issuer twice, or names none while that setting leaves out the first issuer of
+`BROKER_K8S_OIDC_ISSUER`. Beside named issuers, it refuses to start, too, for an entry with an
+empty issuer field, or an entry with no issuer field whose session is only issuer names of
+`BROKER_K8S_OIDC_ISSUER`, such as
+`<service account>=<project>=<person>=first,second`, which would write under the session
+`first,second`: write the names after an empty session,
+`<service account>=<project>=<person>==first,second`. An entry may leave its project empty,
+`<service account>==<person>`, which is the shared public-session account's entry: its tokens act
+for that person and name no project. Beside named issuers, such an entry names its issuers the same
+way, so `<service account>==<person>==first,second` names no project, no session and the issuers
+`first` and `second`.
+
 `BROKER_API_ACCOUNTS` lists the callers of the broker's named-caller routes, here Dispatch's
 server as the caller `dispatch`, each by its own account. An account is written in one of two
 forms, and the entry's own text says which: a Kubernetes ServiceAccount subject, as above, or
 `google:` and a Google service account's address
 (`listener=google:example-listener@example-project.iam.gserviceaccount.com`). A Kubernetes caller
 presents its projected token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists, verified against
-`BROKER_K8S_OIDC_ISSUER`, and is looked up by the token's `sub`, so such an entry needs that pair.
+the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, and is looked up by the token's
+`sub`, so such an entry needs that pair. A ServiceAccount of one name can exist in two clusters,
+so a Kubernetes entry may end with the names of the issuers its token is taken from,
+`=<issuer name>[,<issuer name>…]`, as `=first` does above. An entry that names none takes the
+first issuer of the list alone, so an entry written for one cluster keeps its meaning while that
+cluster stays first in the list. When you change `BROKER_K8S_OIDC_ISSUER` from one URL to named
+entries, list the cluster the broker trusted before first: an entry that names no issuer takes
+the first issuer, and a token login's credential or a pod's enrollment that records no issuer
+reads as the first issuer's. A broker of a release before migration 0058 writes such rows. At each
+start the broker writes the first issuer's URL into each credential and enrollment of a Kubernetes
+account that records no issuer, and logs how many it wrote
+([Health and logs](#health-and-logs)), so a later change of the list's order does not change the
+issuer those rows read as. Keep the cluster the broker trusted before first until every broker pod
+runs a release with migration 0058: a pod of an earlier release still writes rows that record no
+issuer, and a broker writes the first issuer into them only at its next start. So once the last pod
+of an earlier release has stopped, restart the broker once more with that cluster still first, and
+change the order of `BROKER_K8S_OIDC_ISSUER` only after that restart. A listed account's
+token from an issuer its entry does not name is answered `403 ACCOUNT_NOT_LISTED`, as an account
+the list does not name is.
 A Google caller presents its machine's own Google identity token for `BROKER_GOOGLE_OIDC_AUDIENCE`
 — the audience every machine of the deployment already holds a token for, so the Envoy listener on
 a machine presents what its metadata server already hands it and mints no second token — verified
@@ -169,11 +253,16 @@ it knows, so a typo cannot quietly produce a caller that reaches nothing.
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
-`BROKER_API_ACCOUNTS`: `edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>`, which lists the
-projects it serves, at most 16, each once. The account is written as `BROKER_API_ACCOUNTS` writes
-one and needs the same issuer: a Kubernetes service account needs `BROKER_K8S_OIDC_ISSUER`, and a
-`google:` account needs `BROKER_GOOGLE_OIDC_AUDIENCE`, for which it counts as a Google caller. An
-entry without its issuer refuses the start, naming the entry. It reaches
+`BROKER_API_ACCOUNTS`:
+`edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]`, which
+lists the projects it serves, at most 16, each once. The account is written as
+`BROKER_API_ACCOUNTS` writes one and needs the same issuer: a Kubernetes service account needs
+`BROKER_K8S_OIDC_ISSUER`, one URL or named entries, and a `google:` account needs
+`BROKER_GOOGLE_OIDC_AUDIENCE`, for which it counts as a Google caller. An entry whose issuer
+setting is unset refuses the start, naming the entry. A Kubernetes account's token is taken only
+from the issuers of `BROKER_K8S_OIDC_ISSUER` the entry names, or the first issuer alone where it
+names none; its token from another issuer is answered `403 NOT_AN_EDGE_LISTENER`, as an account
+no edge-listener entry names is. It reaches
 `GET /v1/project-repositories` alone, and only about the projects its entry lists: the
 repositories the issues of that project resolve to,
 which the broker reads from Dispatch on every call and never keeps. Any other account, the Envoy
@@ -193,8 +282,10 @@ other kind of entry without them refuses the start. The boot's `NATS auth servic
 runs, answers an edge listener's own connection with the edge listener's NATS grant for the
 projects its entry lists, so there an edge listener's entry needs its NATS audience as every
 other entry does: `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account and
-`BROKER_NATS_GOOGLE_AUDIENCE` for a Google one. Every entry is read once, at the start: an entry
-of no form refuses the start for its form,
+`BROKER_NATS_GOOGLE_AUDIENCE` for a Google one. It takes a Kubernetes account's token there only
+from the issuers its entry names, as it does every other entry's, and refuses its token of another
+issuer as an account no entry lists. Every entry is read once, at the start: an entry of no form
+refuses the start for its form,
 before any other check reads its kind or its account.
 
 Five settings turn the model judge on, which decides one narrow class of the requests that would
@@ -324,6 +415,8 @@ whitespace-separated `name=<service account>` entries, for example
 `BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:legion-worker` for the Legion daemon's
 worker pods. A service whose pods run as several accounts gets one entry for each, for example
 `legion-daemon=system:serviceaccount:legion:legion-worker legion-daemon=system:serviceaccount:legion:legion-controller`.
+An entry names no issuer: a pod of a listed account enrolls with a token of any issuer
+`BROKER_K8S_OIDC_ISSUER` names, so one entry serves the account's pods in every cluster.
 
 A pod gets the service's agent-tier secrets at once when two things hold: a machine login for the
 listed service, or for a service `BROKER_SERVICE_ENROLLERS` lists it for (below), enrolled it, and
@@ -369,14 +462,84 @@ only while the broker still keeps them,
 `BROKER_SESSION_CARRY_SECONDS` after that enrollment ended. While a pair stands, a pod of either
 account can claim any session name the other holds, not only its own role's, so remove the pairs
 with the old account once no live pod runs as it. The start line `session account pairs` names
-the pairs the broker read ([Health and logs](#health-and-logs)).
+the pairs the broker read ([Health and logs](#health-and-logs)). A pair names no issuer, as a
+session name's holder is the account alone, whichever cluster's issuer signed its pod's token: it
+reaches a pod only with a token the broker took where the token came in, from an issuer
+`BROKER_K8S_OIDC_ISSUER` names at an enrollment and from one the account's own
+`BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_JOB_ACCOUNTS` entry names at the exchange, so on a
+broker of several clusters a pod of the new account enrolls under the paired name with a token of
+any issuer `BROKER_K8S_OIDC_ISSUER` names, while its exchange of a token its entry does not take is
+refused and takes no name. Moving a service's pods to another cluster while they keep their account
+needs no pair: they hold the same session names there.
+
+`BROKER_SESSION_HANDOVERS` declares a separate, one-way handover of one retained session name,
+not an account pair. It is a JSON list with one object per session and exactly four
+case-sensitive string fields:
+
+- `session`: the exact retained session name.
+- `from`: the exact principal that must hold the name, such as `person:ada@example.com`.
+- `to`: the destination pod account's principal, `account:system:serviceaccount:<namespace>:<name>`.
+- `registrar`: the registrar's ServiceAccount subject, `system:serviceaccount:<namespace>:<name>`,
+  without the `account:` prefix.
+
+For example:
+
+```sh
+BROKER_SESSION_HANDOVERS='[
+  {
+    "session": "example-session",
+    "from": "person:ada@example.com",
+    "to": "account:system:serviceaccount:example-ns:example-worker",
+    "registrar": "system:serviceaccount:example-ns:example-daemon"
+  }
+]'
+```
+
+The exchange runs its existing pod registration and key checks first. The destination principal
+must equal `to`, and the registrar proved by those checks must equal `registrar`. The claim then
+compares the holder read under the session name's row lock with `from`. Only that exact holder
+can be replaced by the declaration, even if another claim committed while this one waited.
+A handover takes no fixed or reserved name, including a name beginning `legion-daemon:`.
+
+The broker refuses to start, naming `BROKER_SESSION_HANDOVERS`, on:
+
+- malformed JSON, trailing text, a value other than a JSON list, or an element other than an object.
+- an unknown, wrong-case or missing field, or a field whose value is not a string or is empty or blank.
+- a `to` outside the pod principal form above, or a `registrar` outside the ServiceAccount subject form.
+  Neither may name a namespace's `default` account.
+- an invalid session name: it must be printable UTF-8, contain no whitespace, `*` or `>`, and fit in 200 bytes.
+- a session name that the exchange configuration fixes, or one beginning `legion-daemon:`.
+- two entries naming the same session.
+- a pod account in `to` or `from` that `BROKER_POD_OPERATORS` maps to a person (below).
+
+Unset, blank and `[]` declare no handover. Configuration review is the protection:
+whoever can change and deploy this setting can declare a handover of another principal's name.
+The declaration is not the holder's consent.
+
+A handover changes the name claim alone. It moves no grants, pending requests, logins or
+withheld secret names. It is never enrollment consent, and an enrollment cannot use the
+declaration to take a name. It does not widen enrollment grant adoption
+([Concepts](/legion/broker/concepts/#requests-and-grants)).
+
+After the swap, a later pod of the same account trades under the name normally after its own
+registration and key checks. Removing the declaration after the swap does not return the name
+to its former holder. Startup logs list the declared sessions, a committed handover logs at INFO,
+and a refused declaration with a mismatched holder logs at WARN
+([Health and logs](#health-and-logs)). That holder stays in the operator log, not the caller's
+`invalid_grant` response.
 
 A service's launcher, such as the Legion daemon, logs in with its own projected ServiceAccount
 token, and no person approves it. `BROKER_SERVICE_LOGINS` lists which ServiceAccounts may log in
-as which service, whitespace-separated `<service>=<service account>` entries, for example
-`BROKER_SERVICE_LOGINS=legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion`,
+as which service, whitespace-separated `<service>=<service account>[=<issuer name>[,<issuer
+name>…]]` entries, for example
+`BROKER_SERVICE_LOGINS=legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion=first`,
 one entry per daemon. Each account is named exactly, with no wildcard, and logs in as the one
-service its entry names.
+service its entry names. Its token is taken only from the issuers its entry names, by their names
+in `BROKER_K8S_OIDC_ISSUER`, and an entry that names none takes the first issuer of that list
+alone. So a daemon logs in with a token of its own cluster, whichever cluster its pods run in. A
+listed account's token from an issuer its entry does not name is refused `403 ACCOUNT_NOT_LISTED`,
+and the broker refuses to start on an entry that names an issuer the list does not hold, names one
+twice, or names any while `BROKER_K8S_OIDC_ISSUER` is one bare URL or unset.
 The broker refuses to start on an entry naming a namespace's `default` account, which every pod in
 that namespace whose spec names no account runs as, so any pod there could log in as the daemon.
 An account `BROKER_SERVICES` binds for a service's pods may be listed here as well, which is a pod
@@ -386,21 +549,23 @@ enrols the one pod whose token made it: any other pod UID is refused `403 POD_SE
 A pod enrolling itself states no session name either, `403 POD_SELF_ENROLL_NO_SESSION`: the pods
 of one account enrol under one principal, so a name such a pod picked would be a sibling pod's,
 and the enrolment would take that sibling's grants. `agent-secrets enroll --pod` sends none.
-The broker verifies the token as it verifies a pod's, against `BROKER_K8S_OIDC_ISSUER` and an
-audience `BROKER_K8S_OIDC_AUDIENCE` lists, so the setting needs both, and refuses a
-token that lives longer than an hour from its issue (`exp` minus `iat`, beside a minute of skew) as
-`TOKEN_TOO_LONG_LIVED`: give the daemon's projected token an `expirationSeconds` of at most 3600,
-and `kubectl create token` a `--duration` of at most `1h`. Each account holds one launcher
-credential: every login moves it to the login's key and to the token's expiry, at most an hour
-away. A running daemon proves the same key at each login, so nothing about it changes but its
+The broker verifies the token as it verifies a pod's, against the issuer of `BROKER_K8S_OIDC_ISSUER`
+that the token names and an audience `BROKER_K8S_OIDC_AUDIENCE` lists, so the setting needs both,
+and refuses a token that lives longer than an hour from its issue (`exp` minus `iat`, beside a
+minute of skew) as `TOKEN_TOO_LONG_LIVED`: give the daemon's projected token an `expirationSeconds`
+of at most 3600, and `kubectl create token` a `--duration` of at most `1h`. Each account holds one
+launcher credential: every login moves it to the login's key and to the token's expiry, at most an
+hour away. A running daemon proves the same key at each login, so nothing about it changes but its
 expiry; a restart's login brings a new key, so the daemon's earlier key stops working at once and
 the pods it enrolled before the restart stay its own. A device-code login that names a service is
-refused `SERVICE_LOGS_IN_WITH_TOKEN`. Dispatch's machine-login page lists a daemon's token login
-for everyone signed in, naming its account and no approver, and anyone may revoke it, which ends
-every pod it enrolled at once; the daemon then logs in again with its token under a new credential,
-which enrolls the pods it launches next, while a pod already running stays without secrets until it
-is replaced. To stop a daemon logging in, remove its entry and redeploy the broker: its credential
-stops authenticating at its next call, and its next login is refused.
+refused `SERVICE_LOGS_IN_WITH_TOKEN`. Dispatch's machine-login page lists a daemon's token login for
+everyone signed in, naming its account and no approver, and anyone may revoke it, which ends every
+pod it enrolled at once; the daemon then logs in again with its token under a new credential, which
+enrolls the pods it launches next, while a pod already running stays without secrets until it is
+replaced. To stop a daemon logging in, remove its entry and redeploy the broker: its credential
+stops authenticating at its next call, and its next login is refused. A credential also stops
+authenticating once the account's entry no longer names the issuer whose token made it, since the
+credential records that issuer.
 
 `BROKER_SERVICE_ENROLLERS` lets the login of one service enrol the pods of another,
 whitespace-separated `<enroller service>=<pod service>` entries, for example
@@ -442,10 +607,13 @@ whitespace-separated `<registrar account>=<pod account>` entries, one entry per 
 The registrar is the account the caller logs in as, and the pod account is the subject of the pod
 token in the request's body. Each account is a ServiceAccount subject,
 `system:serviceaccount:<namespace>:<name>`, named exactly, as `BROKER_SERVICE_LOGINS` names its
-accounts. The route admits a registration only where an entry pairs the two accounts, and refuses
-every other one `403 POD_REGISTRAR_NOT_LISTED`, naming both accounts. A registrar may have several
-pod accounts, a pod account may have several registrars, and an entry may pair an account with
-itself, for a daemon that registers the sibling pods of its own account.
+accounts. An entry names no issuer: the registrar's own token is held to the issuers its
+`BROKER_SERVICE_LOGINS` entry names, and the pod token may come from any issuer
+`BROKER_K8S_OIDC_ISSUER` names, so a daemon registers the pods it starts in each cluster the
+broker trusts. The route admits a registration only where an entry pairs the two accounts, and
+refuses every other one `403 POD_REGISTRAR_NOT_LISTED`, naming both accounts. A registrar may
+have several pod accounts, a pod account may have several registrars, and an entry may pair an
+account with itself, for a daemon that registers the sibling pods of its own account.
 
 The broker refuses to start, naming the setting and the entry, on an entry without exactly one `=`,
 an account of any other form (a `google:` one included), a namespace's `default` account, and a pair
@@ -463,11 +631,12 @@ a deployment sets `BROKER_POD_REGISTRARS` before its first daemon sets `exchange
 
 `BROKER_POD_REGISTRATION_AUDIENCE` (optional) is an audience the route accepts for the pod token in
 the body, beside the audiences `BROKER_K8S_OIDC_AUDIENCE` lists, one of which the pod token a
-daemon sends today carries. The broker verifies a token of any of these audiences against
-`BROKER_K8S_OIDC_ISSUER`, which the setting needs. It refuses an expired token of any of them
-`401 POD_TOKEN_EXPIRED`, and every other token that does not verify, a token of none of these
-audiences included, `401 POD_TOKEN_INVALID`. A token it cannot check, because the cluster's key
-set cannot be read, is no refusal: the broker answers it `503 ISSUER_UNAVAILABLE` with `Retry-After`
+daemon sends today carries. The broker verifies a token of any of these audiences against the
+issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, and the setting needs that list. It
+refuses an expired token of any of them `401 POD_TOKEN_EXPIRED`, and every other token that does
+not verify, a token of none of these audiences included, `401 POD_TOKEN_INVALID`. A token it
+cannot check, because the discovery document or the key set of the token's issuer cannot be read,
+is no refusal: the broker answers it `503 ISSUER_UNAVAILABLE` with `Retry-After`
 ([What it depends on](#what-it-depends-on)). No other route accepts a token of this audience:
 enrolment and every ServiceAccount login verify the audiences `BROKER_K8S_OIDC_AUDIENCE` lists
 ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)),
@@ -478,15 +647,17 @@ that no other route takes.
 The broker refuses to start, naming `BROKER_POD_REGISTRATION_AUDIENCE` and the other setting, when
 the audience equals an audience `BROKER_K8S_OIDC_AUDIENCE` lists, `BROKER_EXCHANGE_K8S_AUDIENCE` or
 `BROKER_NATS_K8S_AUDIENCE`, since a token of it would then be spendable on that setting's routes
-too. It also refuses the audience equal to `BROKER_K8S_OIDC_ISSUER`, a trailing `/` on either
-aside, naming both settings, since the Kubernetes API server takes a token whose audience is its
-issuer. It refuses the audience set without `BROKER_K8S_OIDC_ISSUER` too. Unset, the route accepts
-the audiences `BROKER_K8S_OIDC_AUDIENCE` lists, and no other.
+too. It also refuses the audience equal to the URL of an issuer `BROKER_K8S_OIDC_ISSUER` names, a
+trailing `/` on either aside, naming both settings and that issuer's name, since the Kubernetes API
+server takes a token whose audience is its issuer. It refuses the audience set without
+`BROKER_K8S_OIDC_ISSUER` too. Unset, the route accepts the audiences `BROKER_K8S_OIDC_AUDIENCE`
+lists, and no other.
 
 The request carries the pod's own projected ServiceAccount token, which the broker verifies
-against the cluster's issuer as it verifies an enrolling pod's, bar the one check it does not make
-here, that the token names a pod: such a token verifies and the exchange then refuses the
-registration `400 POD_NOT_BOUND`. So a registrar registers a pod whose token it holds and no other.
+against the issuer that the token names as it verifies an enrolling pod's, bar the one check it
+does not make here, that the token names a pod: such a token verifies and the exchange then
+refuses the registration `400 POD_NOT_BOUND`. So a registrar registers a pod whose token it holds
+and no other.
 A caller whose own token names a pod may not register that pod, `403 POD_CALLER_IS_THE_POD` — a
 pod that wrote its own row would pick the session name it writes under, including a name a sibling
 pod holds. The refusal reads the caller's own token, so it never holds a caller whose token names
@@ -599,10 +770,10 @@ for that role's process.
 
 A daemon releases the session names it registered at `POST /v1/oauth/exchange/pod-sessions/release`,
 with the same login as the registration route, which answers `401` for a token that does not verify,
-`403 ACCOUNT_NOT_LISTED` for an account `BROKER_SERVICE_LOGINS` does not list, `403 PERSON_ACCOUNT`
-for an account `BROKER_POD_OPERATORS` maps to a person, `429` with `Retry-After`, and
-`503 ISSUER_UNAVAILABLE` with `Retry-After` for a token it cannot check because the cluster's key
-set cannot be read.
+`403 ACCOUNT_NOT_LISTED` for an account `BROKER_SERVICE_LOGINS` does not list or lists without the
+issuer that signed its token, `403 PERSON_ACCOUNT` for an account `BROKER_POD_OPERATORS` maps to a
+person, `429` with `Retry-After`, and `503 ISSUER_UNAVAILABLE` with `Retry-After` for a token it
+cannot check because the discovery document or the key set of the token's issuer cannot be read.
 `BROKER_POD_REGISTRARS` does not gate a release, since a release touches only the registrations of
 the account the caller logs in as. A registrar whose entry was taken out therefore still releases
 what it registered, unless `BROKER_POD_OPERATORS` then maps its account to a person: the route
@@ -614,9 +785,9 @@ when its `exchange_audience` is set: before it frees any of a claim's names, it 
 ids among them in one call, tries it up to three times, a second and then two apart, and frees them
 only after a `200` whose `sessions` counts the distinct names it sent. Any other answer frees
 nothing: the daemon refuses the release `503`, which a run again can change, or `502` for a `4xx`
-other than `404`, `405` and `429`, which a run again answers the same. No try goes before the
-wait a `503`'s `Retry-After` asks for, read as at most a minute, has passed, and a try the
-release's bound leaves no room for is not sent. A daemon with no
+other than `404`, `405` and `429`, which a run again answers the same. No try goes before the wait a
+`503`'s `Retry-After` asks for, read as at most a minute, has passed, and a try the release's bound
+leaves no room for is not sent. A daemon with no
 `exchange_audience` registers no pod session and makes no release call.
 
 The body is `{"sessions": ["<name>", ...]}`. A list that is missing, `null` or empty, or that holds
@@ -714,19 +885,19 @@ the daemon's namespace is that boundary: anyone who may create pods there naming
 create `serviceaccounts/token` for it, or exec into the daemon's pod and read its token file can
 get one. Deleting the daemon's ServiceAccount stops new tokens, but a token already issued keeps
 verifying until it expires, at most an hour after it was minted, because the broker checks tokens
-against the cluster's published keys rather than asking the API server. A token login spends its
-source address's rate-limit bucket before its token is verified and its account's own after, so a
-daemon behind an address other callers share is held to that address's bucket. A login whose token
-verified and that the broker then could not complete (a 5xx, such as while its database is away)
-spends neither bucket, and one answered `503 ISSUER_UNAVAILABLE`, a token the broker could not check
-because the cluster's key set could not be read, spends no address request, the one bucket it
-reached; any other failure before the token verifies keeps its address request. So the daemon's
-retries through either outage leave it free to log in once the outage ends. Set
-`BROKER_TRUSTED_PROXY_HEADER` behind a proxy, so each caller is keyed on its own address, and
-keep the daemon's and its pods' traffic to the broker on their own pod addresses rather than
-translated to a node's or a gateway's. The daemon renews halfway through its credential's life,
-which carries it through brief contention for its address's bucket; a caller that keeps that
-bucket drained for the rest of the credential's life stops it logging in.
+against the published keys of the token's issuer rather than asking the API server. A token login
+spends its source address's rate-limit bucket before its token is verified and its account's own
+after, so a daemon behind an address other callers share is held to that address's bucket. A login
+whose token verified and that the broker then could not complete (a 5xx, such as while its database
+is away) spends neither bucket, and one answered `503 ISSUER_UNAVAILABLE`, a token the broker could
+not check because the discovery document or the key set of the token's issuer could not be read,
+spends no address request, the one bucket it reached; any other failure before the token verifies
+keeps its address request. So the daemon's retries through either outage leave it free to log in
+once the outage ends. Set `BROKER_TRUSTED_PROXY_HEADER` behind a proxy, so each caller is keyed on
+its own address, and keep the daemon's and its pods' traffic to the broker on their own pod
+addresses rather than translated to a node's or a gateway's. The daemon renews halfway through its
+credential's life, which carries it through brief contention for its address's bucket; a caller
+that keeps that bucket drained for the rest of the credential's life stops it logging in.
 
 A service login a person approved through a device code before this broker keeps working until
 it expires, at most `BROKER_LAUNCHER_CREDENTIAL_SECONDS` (30 days by default) after its approval:
@@ -740,9 +911,13 @@ account acts as the person on the terms of the person's dev box
 person as they sign in, in lower case. A person may have several accounts, and each account maps
 to one person. Unset, the setting maps no account. Each mapped account logs in with its own token
 under a login service of its own, so it needs a `BROKER_SERVICE_LOGINS` entry, such as
-`person-ada=system:serviceaccount:example-ns:ada`. No `BROKER_SERVICES` or `BROKER_VM_SERVICES`
-entry may name that login service, and no `BROKER_SERVICES` entry may bind the account. The
-broker refuses to start, naming the entry or the account, on:
+`person-ada=system:serviceaccount:example-ns:ada`. An entry here names no issuer, as a
+`BROKER_POD_REGISTRARS` entry names none: the pod's token is taken only from the issuers the
+account's `BROKER_SERVICE_LOGINS` entry names, so a token of another issuer is refused
+`403 ACCOUNT_NOT_LISTED`, as every account's is, and a token whose issuer the broker cannot read is
+answered `503 ISSUER_UNAVAILABLE` with `Retry-After`. No `BROKER_SERVICES` or `BROKER_VM_SERVICES`
+entry may name that login service, and no `BROKER_SERVICES` entry may bind the account. The broker
+refuses to start, naming the entry or the account, on:
 
 - an entry that is not `<email>=system:serviceaccount:<namespace>:<name>`, or whose person is not a
   lower-case email;
@@ -771,6 +946,8 @@ broker refuses to start, naming the entry or the account, on:
   edge-listener entry, also by `GET /v1/project-repositories`;
 - a mapped account that either side of a `BROKER_SESSION_ACCOUNT_PAIRS` pair names, since a pair
   lets each account take the session names the other holds.
+- a mapped account that a `BROKER_SESSION_HANDOVERS` entry names in `to` or, as a pod principal,
+  in `from`, since a person's account shares no session name with another principal.
 
 A mapped account on the pod side of a `BROKER_POD_REGISTRARS` entry is not refused, so a daemon may
 register a person's pod under a session name. The registration's body carries that pod's token, and
@@ -931,13 +1108,29 @@ serves it on the GET routes it classes as reads, and answers it `403 READ_ONLY_T
 route. That token reads every read of Dispatch that needs no OAuth scope, for every project: each
 issue, closed and iceboxed ones included, with its documents, comments and asks, and each project's
 architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path. No setting
-holds a read entry to some projects. The Envoy listener answers it `401`. Both settings need
-`BROKER_K8S_OIDC_ISSUER` and `BROKER_EXCHANGE_K8S_AUDIENCE`, and the broker refuses to start on a
-read entry without the audience. It also refuses an entry with a missing field, a namespace's
-`default` account, a service that is not lowercase letters, digits and hyphens of at most 64 or is
-`shared`, and an account that one setting lists twice or that both settings list. A broker of a
-build older than this setting does not read it, so it mints those accounts no token. The boot line
-`token exchange state=on` counts the read entries as `read_accounts`.
+holds a read entry to some projects. The Envoy listener answers it `401`. Beside one bare issuer URL
+in `BROKER_K8S_OIDC_ISSUER`, each read entry is read as `<service account>=<service>=<session>`,
+with the session everything after the second `=`, so a session may hold `=`, the entry gives no
+issuer field, and it takes the list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named
+`<name>=<issuer URL>` entries, a read entry may name its issuers as an entry of
+`BROKER_EXCHANGE_ACCOUNTS` does, in a fourth `=`-separated field after its session, as
+`<service account>=<service>=<session>=<issuer name>[,<issuer name>…]`, and the exchange mints its
+account's read-only token only for a token of those issuers. A read entry that names none takes the
+first issuer of `BROKER_K8S_OIDC_ISSUER` alone, so an entry written for one cluster keeps its
+meaning while that cluster stays first in the list. The exchange refuses a token of an issuer the
+entry does not name with `400 invalid_request`, so a read account's pods exchange only on the
+clusters of the issuers its entry names. Beside named issuers, the broker reads the issuer field
+after the entry's last `=`, so a session that holds `=` is written with the issuer field after it
+(`=<name>`). The broker refuses to start, naming `BROKER_EXCHANGE_READ_ACCOUNTS`, the entry and
+`BROKER_EXCHANGE_K8S_ISSUER`, for a read entry that names an issuer that setting does not name,
+names one issuer twice, or names none while that setting leaves out the first issuer of
+`BROKER_K8S_OIDC_ISSUER`. Both settings need `BROKER_K8S_OIDC_ISSUER` and
+`BROKER_EXCHANGE_K8S_AUDIENCE`, and the broker refuses to start on a read entry without the
+audience. It also refuses an entry with a missing field or, beside named issuers, an empty issuer
+field, a namespace's `default` account, a service that is not lowercase letters, digits and hyphens
+of at most 64 or is `shared`, and an account that one setting lists twice or that both settings
+list. A broker of a build older than this setting does not read it, so it mints those accounts no
+token. The boot line `token exchange state=on` counts the read entries as `read_accounts`.
 
 A job that writes to Dispatch for no person, such as a sweeper or a release workflow, gets a job
 entry in place of an entry that names a person. `BROKER_EXCHANGE_JOB_ACCOUNTS` lists a pod's
@@ -970,16 +1163,38 @@ wherever a token that names no project may. An entry that fixes no session takes
 trade names, and the broker refuses a trade that names none; a daemon may register a pod of a job
 account whose entry fixes none (above).
 
+Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of
+`BROKER_EXCHANGE_JOB_ACCOUNTS` is read as `<service account>=<projects>[=<session>]`, with the
+session everything after the second `=`, so a fixed session may hold `=`, the entry gives no issuer
+field, and it takes the list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named
+`<name>=<issuer URL>` entries, an entry may name its issuers as an entry of
+`BROKER_EXCHANGE_ACCOUNTS` does, in a fourth `=`-separated field after its session field (empty for
+none), as `<service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…]`, for example
+`system:serviceaccount:example-ns:example-job=EXAMPLE==first,second`, and the exchange takes that
+account's token only from those issuers. An entry that names none takes the first issuer of
+`BROKER_K8S_OIDC_ISSUER` alone, and the exchange refuses a token of an issuer the entry does not
+name with `400 invalid_request`. Beside named issuers, the broker reads the issuer field after the
+entry's last `=`, so a fixed session that holds `=` is written with the issuer field after it
+(`=<name>`). The broker refuses to start on the issuer field for what it refuses of a
+`BROKER_EXCHANGE_ACCOUNTS` entry's: naming `BROKER_EXCHANGE_K8S_ISSUER`, an issuer that setting
+does not name, one issuer named twice, or none while that setting leaves out the first issuer of
+`BROKER_K8S_OIDC_ISSUER`; and an entry with no issuer field whose session is only issuer names, such
+as `<service account>=<projects>=first,second`, whose names go after an empty session,
+`<service account>=<projects>==first,second`. `BROKER_EXCHANGE_JOB_WORKFLOWS` and
+`BROKER_VM_EXCHANGE_JOB_ACCOUNTS` name no issuer: their tokens come from GitHub's issuer and from
+Google.
+
 The broker refuses to start, naming the entry, on an entry of either setting not of its form or
-with a blank field, a pod account that is not `system:serviceaccount:<namespace>:<name>` or is a
-namespace's `default` account, an identity listed twice, and projects of any other spelling. It
-also refuses an account that `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_ACCOUNTS` or
-`BROKER_EXCHANGE_READ_ACCOUNTS` both list, and a workflow that `BROKER_EXCHANGE_JOB_WORKFLOWS` and
-`BROKER_EXCHANGE_WORKFLOWS` both list, since one identity has one answer, and an account
-`BROKER_POD_OPERATORS` maps to a person (above). `BROKER_EXCHANGE_JOB_ACCOUNTS` needs
-`BROKER_K8S_OIDC_ISSUER` and `BROKER_EXCHANGE_K8S_AUDIENCE`, and `BROKER_EXCHANGE_JOB_WORKFLOWS`
-needs `BROKER_EXCHANGE_GITHUB_ISSUER` and `BROKER_EXCHANGE_GITHUB_AUDIENCE`. A broker of a build
-older than these settings does not read them, so it mints those identities no token. The boot line
+with a blank field or, beside named issuers, an empty issuer field, a pod account that is not
+`system:serviceaccount:<namespace>:<name>` or is a namespace's `default` account, an identity
+listed twice, and projects of any other spelling. It also refuses an account that
+`BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`
+both list, and a workflow that `BROKER_EXCHANGE_JOB_WORKFLOWS` and `BROKER_EXCHANGE_WORKFLOWS` both
+list, since one identity has one answer, and an account `BROKER_POD_OPERATORS` maps to a person
+(above). `BROKER_EXCHANGE_JOB_ACCOUNTS` needs `BROKER_K8S_OIDC_ISSUER` and
+`BROKER_EXCHANGE_K8S_AUDIENCE`, and `BROKER_EXCHANGE_JOB_WORKFLOWS` needs
+`BROKER_EXCHANGE_GITHUB_ISSUER` and `BROKER_EXCHANGE_GITHUB_AUDIENCE`. A broker of a build older
+than these settings does not read them, so it mints those identities no token. The boot line
 `token exchange state=on` counts their entries as `job_accounts` and `job_workflows`.
 
 A GitHub Actions job trades its run's own token, with no stored secret. Give the job the
@@ -1607,10 +1822,10 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | The memory store (`memory`, development only) | `BROKER_SECRETS_STORE=memory` holds the agent secrets in the process, read from the JSON file `BROKER_MEMORY_SECRETS_FILE` names: each secret's `name`, `tags` and `value`, with `off_key: true` for one the policy must refuse as off the agent-secrets key, and no key of its own, since nothing here calls a cloud. The broker reads the file again on every call it makes of the store, so an edit is a write. It is the one development store: a start that sets a local-only setting (a port-0 `BROKER_PUBLIC_URL`, an `http` edge URL, the airlock's test settings) is refused with any other store. The [configuration reference](/legion/broker/reference/config/#variables-the-broker-reads) gives the file's format. |
 | Dispatch | Dispatch's server calls the broker's account routes as its own ServiceAccount: it lists the requests and machine logins waiting on the signed-in person, each secret request with its page on the broker (`approve_url`), which its Inbox links to, and relays a person's machine-login decisions and revokes. Set Dispatch's `DISPATCH_AGENT_SECRETS_URL` to the broker's URL and `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` to the path of its projected token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists, and list that account in the broker's `BROKER_API_ACCOUNTS`. Without the URL, Dispatch hides its credential pages. Deploy a broker with the approval page before a Dispatch whose Inbox links it ([Approval sign-in](#approval-sign-in)). |
 | The sign-in provider | A person's browser signs in to the broker at the provider (Google, under the Workspace's internal consent screen), and the broker reaches its token endpoint and keys over HTTPS at a sign-in, and its discovery document at the first sign-in each process serves (kept once a read succeeds) and at the client check it takes at startup and every hour after. A discovery that could not be read, a code exchange the token endpoint answers `408`, `429` or `5xx`, answers with a body cut off before it arrives whole, or does not answer, or a key set to check the ID token against that could not be read, answers the page `503` with `Retry-After: 5`, naming the issuer, and logs `approval sign-in: reach the provider`; machines are served as before, and `GET /signin/status` reports `issuer_unreachable`: in `last_failed_sign_in_reason` for a failure at the sign-in's callback, and in `client_check` once a client check finds the provider down, which is the only field that shows a failure at the sign-in's start ([What the sign-in is doing](#what-the-sign-in-is-doing)). |
-| Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the cluster's service-account token issuer, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences the pods' and the services' projected tokens carry ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). The broker fetches the issuer's discovery document at startup and refuses to start if it cannot. Once it serves, a key set of the issuer that cannot be read refuses no token: each route that checks a token against it answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Every route but the token exchange still refuses a token of another issuer or audience, or an expired one, since it reads those from the token itself; the token exchange checks a token's signature first, so it answers such a token `503` too. |
+| Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the ServiceAccount token issuer of each cluster whose pods or services present a token, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences their projected tokens carry, one list that serves every issuer `BROKER_K8S_OIDC_ISSUER` names ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). At its start the broker tries to read each issuer's discovery document once, for at most 10 seconds, then reads in the background each one it could not, and starts whether or not it can; the token exchange reads the issuers `BROKER_EXCHANGE_K8S_ISSUER` names the same way. An issuer whose discovery document or key set cannot be read refuses no token: each route that checks a token of that issuer answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a discovery document or a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Meanwhile the broker serves every other issuer's tokens, and a token whose key it holds from its last good read of the issuer's key set still verifies. Every route but the token exchange still refuses a token of an issuer it does not take, since it reads the issuer from the token itself, and a token of another audience, or an expired one, the same way. A token exchange of two or more issuers also reads the issuer from the token first, and refuses a token of an issuer it does not take with `400 invalid_request`; a token exchange of one issuer checks every token's signature against that issuer's keys before it compares the token's issuer, so while that issuer cannot be read it answers a token of another issuer `503` too. The token exchange checks the signature of a token of an issuer it takes before its audience and its expiry, so it answers a token of another audience, or an expired one, `503` too. |
 | Google Cloud (optional) | To let machines trade their Google identity tokens, `BROKER_GOOGLE_OIDC_AUDIENCE` names the audience of those tokens, and `BROKER_VM_SERVICES`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` describe each fleet. The broker fetches Google's discovery document at startup and refuses to start if it cannot. A key set of Google's that cannot be read once the broker serves is answered as the row above says. |
 | Envoy (optional) | With `BROKER_ENVOY_URL`, the broker tells a waiting agent session, best effort, when its pending request expires. It calls the listener with its own projected ServiceAccount token, which `BROKER_ENVOY_ACCOUNT_TOKEN_FILE` names and which it reads for each notice, so the listener must admit that account. The shared bearer `BROKER_ENVOY_TOKEN` is removed, and a broker started with it refuses to start. |
-| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
+| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. `BROKER_NATS_SERVICES` lists whitespace-separated `<kind>/<machine id or ->/<* or ->=<account>[=<issuer name>[,<issuer name>…]]` entries, an `edge-listener` entry's projects in place of `*` or `-`. A Kubernetes account's token is verified against the issuer of `BROKER_K8S_OIDC_ISSUER` that it names, with the keys the broker reads for that issuer in the background, so an issuer it cannot read stops no start and its tokens are refused until it can. The token is taken only from the issuers the account's entry names, an `edge-listener` entry's and the `operator` entry's as any other's, by their names in `BROKER_K8S_OIDC_ISSUER`, and an entry that names none takes the first issuer of that list alone, so an entry written for one cluster keeps its meaning while that cluster stays first in the list. A listed account's token from an issuer its entry does not name is refused as an account no entry lists, and the broker refuses to start on an entry that names an issuer the list does not hold, names one twice, names one on a `google:` account, or names any while `BROKER_K8S_OIDC_ISSUER` is one bare URL or unset. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`, whose routes take the operator's token, as the auth service does, only from an issuer the `operator` entry names. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
 | The model judge (optional) | Outbound HTTPS access to the model endpoint `BROKER_JUDGE_MODEL_URL` names, which the broker reaches with its machine's own Google identity token for `BROKER_JUDGE_MODEL_AUDIENCE`, and to the Dispatch `BROKER_JUDGE_DISPATCH_URL` names, which it reads with the projected ServiceAccount token in the file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names, read at call time and never at boot, so a rotation needs no restart. It reads one issue, that issue's spec document and the ask the reason cites there for the judge, and one issue's assignee for a Legion worker pod's request for a shared secret, through Dispatch's `/api/v1` routes, and writes nothing; each read names the broker in its `User-Agent` as `envoy-broker-judge/<commit>`, the commit its image was built from, so Dispatch's access log tells the judge's reads apart. With those settings unset the broker makes neither call and runs no judge ([Concepts](/legion/broker/concepts/#the-model-judge)). With `BROKER_JUDGE_MODEL_ACCOUNT` set, the token it presents to the model is that service account's, which it mints at IAM Service Account Credentials' `generateIdToken`, so it also needs outbound HTTPS to `iamcredentials.googleapis.com` on 443, and a read of the metadata server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`, plain HTTP on the node's own link) for the access token the mint spends; the broker's principal holds `roles/iam.serviceAccountOpenIdTokenCreator` on the account; and the account's project has the IAM Service Account Credentials API turned on. A mint that fails hands the request to its person, and the broker never falls back to the metadata server's identity token. |
 | Dispatch's project access (optional) | `BROKER_PROJECT_ACCESS_URL` names the Dispatch the broker asks about projects and people, through Dispatch's `GET /api/v1/access/projects/{key}` and `GET /api/v1/access/person` routes, and `BROKER_PROJECT_ACCESS_TOKEN_FILE` names the broker's own projected ServiceAccount token for Dispatch's audience, read at call time and never at boot. No Dispatch release serves those routes yet: leave both unset until the broker can reach one that does, since against one that does not, every trade naming a project, and every trade of a machine login's token, is refused `temporarily_unavailable`, every enrollment under a person's machine login or pod login, and every secret request, release and new airlock call of a person's session, is refused `503 MEMBER_KIND_UNCHECKABLE`, and every approval of one decides nothing (the approval page says it could not decide the request). Dispatch must list that account as one that may ask: until it does, Dispatch answers 403, every trade that asks it is refused `server_error`, saying Dispatch refused the broker's account, an enrollment under a person's machine login or pod login is refused `503 MEMBER_KIND_UNCHECKABLE` saying the same, a person's session enrollment under a sign-in is refused `503 PROJECTS_UNCHECKED` whether it names projects or not (where an outage enrolls one naming none), and every other question below is answered as Dispatch being unreachable; the trade and the enrollments are refused the same way while the broker cannot read the token file. While Dispatch answers a member kind the broker does not know, a trade naming no project is refused, so is a person's session enrollment under a sign-in naming none, and every enrollment under that person's machine login or pod login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`; a sign-in's enrollment naming projects asks only whether its person may see each. The two are set together or not at all. The same two settings build the hold of refused people: the broker asks Dispatch's person route whether Dispatch holds the person a credential names, and refuses a held person `403 MEMBERSHIP_HELD` on its session and machine-credential routes, its airlock and its approval page, and `membership_held` at its token endpoint, while it still serves a held person's refresh grant, lease renewal and the calls that only end access. It keeps each answer, so while Dispatch cannot be asked a person it last answered held stays held and everyone else is served, with one WARN line a minute per person and `broker_hold_unchecked_total{last_answer}`; a broker that cannot tell is `503 HOLD_UNCHECKABLE`, or `server_error` at its token endpoint. A Dispatch that answers no `held` field is handled as an older Dispatch: the broker serves each person on their last answer, logs one WARN line a minute for the deployment and counts none; a kept held answer stays held, a kept not-held answer is served, and a person of whom no answer is kept is served unless the deadline rule below requires one. `BROKER_HOLD_REQUIRES_DEADLINE` is `true` on the broker of a deployment whose Dispatch runs behind Identity-Aware Proxy (`DISPATCH_IDENTITY=iap`), and unset or `false` everywhere else. With it `true`, the hold serves Dispatch's answer that a person is not held only until the deadline Dispatch put on it (`not_held_until`), refuses an answer naming no deadline as one it cannot tell, refuses a person of whom it keeps no answer while Dispatch cannot be asked, and says in each refusal of a held person that the Workspace Directory, not a sign-in, ends the hold. The broker refuses to start with it `true` and `BROKER_PROJECT_ACCESS_URL` unset, since that broker holds nobody, and with a value strconv.ParseBool does not accept (`BROKER_HOLD_REQUIRES_DEADLINE must be true or false`); it accepts `1` and `t` as true and `0` and `f` as false. The broker asks: at the token exchange, whether a person may see a project a token names and what kind of member a person is; at every enrollment under a person's machine login or pod login, every secret request, every approval and every release of a person's session, and every airlock connection of its grants, what kind of member that person is; at a person's session enrollment, whether its person may see each project its `--projects` list names, and, for a session under a sign-in naming none, what kind of member its person is (a service's pod and a machine's own session ask nothing; a person's pod whose account `BROKER_POD_OPERATORS` no longer maps to that person, or maps to another, is still asked about as the person it was made for); at each release of a secret carrying a `dispatch-project` tag, and at each airlock connection of a grant holding one, whether that project is private and whether the credential's person may still see it; for a `project-channels` secret asked for by a credential that names a private project, which Slack channels that project's owner named; for the approval page, the pending lists and each decision, whether the signed-in person may see the projects a request touches (its secrets' tags, the projects of the credential that asked and of the one the request hangs off now, and the project of each issue key its reason names: at most 16 projects for a new request, which `400 REQUEST_INVALID` enforces when it is made, and every project, at most 80 in a reason of 400 characters, for a request made before that rule or by a broker with neither setting; the broker keeps at most 4,096 answers, and keeps no new one past that); and, for the model judge, what kind of member the session's person is and whether a request is a private project's, which the judge then leaves to a person: before the model, inside the 5 seconds its policy, project and issue reads share, and again, afresh, when its approval is written. A pending list or a grant list gives its questions at most 3 seconds from the moment it reads its rows, inside the 5 seconds Dispatch waits for it, and leaves out, with a log line naming it, a request or grant whose answers have not come by then; it reads up to 64 of the rows waiting on its reader at once and asks Dispatch at most 16 questions at once, a row waiting on another row's question taking none of them, so one project Dispatch does not answer costs the list only the rows that name it, unless they are the first 64 rows waiting on its reader that it reads: a row waiting on such a project keeps its place until the 3 seconds have run out, so the rows after those 64 start only then, and each is listed only where it asks Dispatch nothing or the broker already holds every answer it needs. While the pending list reads the requests that name someone else as responsible, for at most 2 seconds, those reads take one of the 64 places between them, so for that long 63 rows waiting on its reader are read at once, and a row behind 63 such rows starts when those reads end, inside the 3 seconds. Answers are kept 30 seconds, apart from that last question, which is always asked of Dispatch, and every question is asked before a database transaction begins. No decision rests on an answer older than 30 seconds: the questions are asked in turn, a request's projects 16 at a time and each once for a whole list, so when the later ones take long enough for an earlier answer to pass 30 seconds before the decision, the broker asks every question again, and refuses as though Dispatch could not be asked if the answers pass 30 seconds a second time. While Dispatch does not answer, the reads of one person's member kind in flight together share one call, and a read that failed is the answer to that person's next reads for 2 seconds after it came back. What that leaves is one call at a time for each person: a caller in the first 2 seconds of a call waits for it up to its own bound; a later one is answered at once from what the broker kept, as when Dispatch does not answer, so a Dispatch that answers in 2 to 10 seconds is read as down for that person's other reads; and the first caller after the failure's 2 seconds starts the next call. While Dispatch cannot be asked, a token naming no project is minted as before, but for a machine login's: a machine login's trade asks what kind of member the login's approver is, since a restricted member's machine login is held to one project, and it is refused `temporarily_unavailable`, a list naming no project included, unless the broker keeps Dispatch's last answer that the approver is a full member. An operator entry's token naming no project whose entry names a person asks that person's member kind afresh, never answered by a failure the broker kept, and each such mint logs a warning naming the account, the session and the person, so such mints stop as soon as Dispatch answers again; where the broker keeps Dispatch's last answer that the person is a full member, it logs instead, at most once a minute per person, that it serves them as one. Every trade naming a project, an operator entry's included, is refused `temporarily_unavailable`, and each trade naming a person is held to the hold above as well. The same setting holds a restricted member's agents to no secret at all: an enrollment under a machine login or a pod login whose person Dispatch calls a restricted member is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, and each secret request, each approval, each release and each call the airlock proxy carries asks again of the session's person, so a session such a person already had, enrolled while the setting was unset, is denied every secret `restricted-member`, an approval of a request it left pending is recorded as the policy's denial `restricted-member`, and its grants end at their next use, the airlock proxy refusing its next call `407 GRANT_NOT_LIVE` though it already holds the grant's values. While Dispatch cannot be asked, a person whose kept full member kind is no older than an hour (`projectaccess.KeptAnswerTTL`) is served at these checks, with one WARN line a minute and `broker_member_kind_unchecked_total{kept="full"}`; a restricted, missing, unreadable or stale kept kind refuses. A check with no serving full kind refuses: while the broker cannot learn from Dispatch whether a person is a restricted member, every enrollment under that person's machine login or pod login, every secret request of their sessions, every release of their grants and every new call the airlock proxy would carry for them is refused `503 MEMBER_KIND_UNCHECKABLE` naming the person and why, and every approval of one is refused (the approval page says it could not decide the request), with nothing written and nothing released; the caller asks again. What is logged depends on the path. The API port (enrollments, secret requests, releases) logs an error naming the person and the failure, and writes no line when the caller hung up first, which it counts as an answer the caller cancelled. The airlock proxy logs an error, or an INFO line when the caller hung up. The approval page writes no error, only its usual decision line, whose outcome says the request was unavailable. The model judge logs a warning that the request waits for its person, and hands it to that person. A person's sign-in on a machine is not held to the member-kind check at enrollment, since the broker checked its domain itself; its session is held to the list rule alone. With neither set the broker asks Dispatch nothing: it refuses every secret carrying a `dispatch-project` tag as `project-unchecked` and serves every other secret as before; a token naming no project and an operator entry's token are minted as before; a person's trade naming a project is refused, and so is a session enrollment naming projects (`503 PROJECTS_UNCHECKED`); every other enrollment and request is decided as before, a restricted member's included; and a new request or machine login whose reason names the issue keys of more than 16 projects is taken as before, since only a broker that asks Dispatch about a reason's projects refuses one (`400 REQUEST_INVALID`). The boot log's `project access check state=on` or `state=off` line says which. The same URL and token serve `GET /v1/project-repositories`, which asks Dispatch's `GET /api/v1/access/projects/{key}/repositories` on every call an edge listener makes and keeps no answer; with both unset, and whenever Dispatch's whole answer does not arrive within 2 seconds, that route answers `503 REPOSITORIES_UNKNOWN`. Each question above, and this route's, is its own call to that Dispatch, and every one of those calls goes through the same code (`internal/cipher/dispatchread`) with the same account token, so a token Dispatch refuses, or a token file the broker cannot read, is the broker's own credential failing for each of them alike: each question above is then answered as its sentence above says, and this route answers `503 REPOSITORIES_UNKNOWN`, with an error log line saying the broker's own account token was refused or could not be read. Every one of those calls names the broker in its `User-Agent`, the questions above as `envoy-broker-project-access/<commit>` and this route's as `envoy-broker-project-repositories/<commit>`, the commit its image was built from, and goes to Dispatch's `/api/v1` as the judge's reads do, so a Dispatch whose deployment has ended `/api/v1` answers each of them `410 API_V1_ENDED`. |
 
@@ -1668,8 +1883,9 @@ The move takes four steps:
 ## Moving callers to another pod-token audience
 
 `BROKER_K8S_OIDC_AUDIENCE` takes one or more audiences, separated by white space (spaces, tabs or
-line feeds), for example `example-pod-new example-pod-old`. All of them are audiences of the tokens
-of the one issuer `BROKER_K8S_OIDC_ISSUER` names. A value of one audience is read as before.
+line feeds), for example `example-pod-new example-pod-old`. A token of any listed audience may come
+from any issuer `BROKER_K8S_OIDC_ISSUER` names: one list serves every issuer. Each route below
+takes it from the issuers that route's entry takes. A value of one audience is read as before.
 
 The broker takes a token of any listed audience, each where it took a token of the one audience
 before:
@@ -1692,10 +1908,11 @@ refused as expired. Each route gives it the code it gives an expired token, such
 `403 POD_TOKEN_EXPIRED` at enrolment. A token of an audience the setting does not list is refused
 as before, expired or not: `403 POD_IDENTITY_MISMATCH` at enrolment, for example. A token login's
 `401 TOKEN_INVALID` for such a token names every listed audience. A token of a listed audience
-that the broker cannot check, because the issuer's key set cannot be read, is refused by none of
-these routes: each answers it `503 ISSUER_UNAVAILABLE` with `Retry-After`
-([What it depends on](#what-it-depends-on)). The broker reads a token's audience and expiry from
-the token itself, so the refusals above stand while the key set cannot be read.
+that the broker cannot check, because the discovery document or the key set of the token's issuer
+cannot be read, is refused by none of these routes: each answers it `503 ISSUER_UNAVAILABLE` with
+`Retry-After` ([What it depends on](#what-it-depends-on)). The broker reads a token's audience and
+expiry from the token itself, so the refusals above stand while the discovery document or the key
+set cannot be read.
 
 With `BROKER_K8S_OIDC_ISSUER` set, the broker refuses to start:
 
@@ -1704,12 +1921,13 @@ With `BROKER_K8S_OIDC_ISSUER` set, the broker refuses to start:
 - on a listed audience that `BROKER_EXCHANGE_K8S_AUDIENCE`, `BROKER_POD_REGISTRATION_AUDIENCE` or
   `BROKER_NATS_K8S_AUDIENCE` names too, naming both settings. A token of that audience would be
   spendable on the routes of both settings. This holds for one listed audience too.
-- on a listed audience equal to `BROKER_K8S_OIDC_ISSUER`, a trailing `/` on either aside, naming
-  both settings. The Kubernetes API server takes a ServiceAccount token whose audience is its
-  issuer, since its `--api-audiences` defaults to its `--service-account-issuer`, so a token of
-  that audience would be a Kubernetes API token of its account too. The broker refuses
-  `BROKER_EXCHANGE_K8S_AUDIENCE`, `BROKER_NATS_K8S_AUDIENCE` and `BROKER_POD_REGISTRATION_AUDIENCE`
-  equal to the issuer the same way.
+- on a listed audience equal to the URL of an issuer `BROKER_K8S_OIDC_ISSUER` names, a trailing
+  `/` on either aside, naming both settings and that issuer's name, and never its URL. The
+  Kubernetes API server takes a ServiceAccount token whose audience is its issuer, since its
+  `--api-audiences` defaults to its `--service-account-issuer`, so a token of that audience would
+  be a Kubernetes API token of its account too. The broker refuses `BROKER_EXCHANGE_K8S_AUDIENCE`,
+  `BROKER_NATS_K8S_AUDIENCE` and `BROKER_POD_REGISTRATION_AUDIENCE` equal to an issuer's URL the
+  same way.
 
 A deployment lists a second audience only while it moves its callers from one audience to another.
 The move takes three steps:
@@ -2448,6 +2666,11 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `approval sign-in refused …` | At WARN: a sign-in made no session, the line saying why: the provider refused it, its state or return path was not the sign-in's, the code exchange or ID token failed, or the person is outside `BROKER_SIGNIN_DOMAIN` or unverified. |
 | `approval page decision login=<email> record=<record id> decision=<approve or deny> outcome=<outcome>` | A person decided a secret request on the page; `outcome` is what became of it (`granted`, for one). |
 | `approval sign-in: reach the provider issuer=<issuer> error=…` | At ERROR, and the page answered `503` with `Retry-After: 5`, naming the issuer: at the start of a sign-in, the provider's discovery document could not be read; at its callback, the discovery document could not be read, the token endpoint answered the code exchange `408`, `429` or a `5xx`, answered with a body cut off before it arrived whole, or did not answer, or the provider's key set could not be read to check the ID token. That closed set is the provider down; every other answer of the token endpoint is the provider answering, which this line never logs: the sign-in is refused `403` and logs `approval sign-in refused`. A failure at the callback writes `issuer_unreachable` to `last_failed_sign_in_reason` in `GET /signin/status`; one at the start writes no status, and `client_check` says `issuer_unreachable` once a client check, at startup or on the hour, finds the provider down ([What the sign-in is doing](#what-the-sign-in-is-doing)). A callback whose browser left during the exchange is not this line: it logs `approval sign-in refused`, and writes no status. |
+| `broker: kubernetes issuer name=<name> url=<issuer URL> read=<true or false>` | At startup, one line for each issuer of `BROKER_K8S_OIDC_ISSUER` (with no `name` for one bare URL), after one try to read each, all at once: `read=true` when its discovery document was read, `read=false` when it was not, and the broker then reads it in the background and answers its tokens `503 ISSUER_UNAVAILABLE` with `Retry-After` until it can. No issuer refuses the start. Each of those 503 answers also logs `broker: <operation> failed`, as every `ISSUER_UNAVAILABLE` does. |
+| `broker: kubernetes issuer recorded on rows that recorded none name=<name> url=<issuer URL> credentials=<n> enrollments=<n>` | At INFO, at startup, after the `broker: kubernetes issuer` lines, on a broker with `BROKER_K8S_OIDC_ISSUER` set: the broker wrote the URL of the list's first issuer (with no `name` for one bare URL) into `credentials` token logins' credentials of Kubernetes accounts and `enrollments` pods' enrollments that recorded no issuer, which a broker of a release before migration 0058 writes. Such a row reads as the first issuer's, so once it records that issuer's URL, a change of the list's order does not change the issuer it reads as. Both counts are `0` while every such row records an issuer. A write that fails refuses the start. |
+| `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
+| `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
+| `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
 | `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
@@ -2456,6 +2679,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker edge listening addr=<host:port> url=<BROKER_EDGE_URL> verification_uri=<BROKER_EDGE_MACHINE_LOGIN_URL> workspace_domains=<domains>` | After `broker listening`, and after `airlock proxy listening` where the deployment has an airlock, on a broker with `BROKER_EDGE_LISTEN_ADDR` set: the edge is bound at this address, takes request objects and proofs naming `url`, sends a person to `verification_uri`, and refuses a login on any of `workspace_domains` ([The edge](#the-edge-device-login-from-outside-the-private-network)). A broker with no edge writes no such line. |
 | `broker metrics listening addr=<host:port>` | After `broker listening`, after `airlock proxy listening` where the deployment has an airlock, and after `broker edge listening` where it has an edge: the metrics port is bound at this address ([Metrics](#metrics)). A pod that cannot bind it does not start, and logs `broker: fatal` naming the address. |
 | `session account pairs state=on pairs=<pairs>` / `session account pairs state=off detail=…` | At INFO, at startup, after `broker metrics listening` and before the broker serves its first request: `state=on` names each pair `BROKER_SESSION_ACCOUNT_PAIRS` gives, as `<account>=<account>` in the setting's order, joined by one space, and `state=off` says the setting is unset, so an account is refused a session name another account holds. |
+| `session handovers state=on sessions=<sessions>` / `session handovers state=off detail=…` | At INFO, at startup, beside `session account pairs` and before the broker serves its first request. `state=on` lists the session names from `BROKER_SESSION_HANDOVERS` in declaration order, joined by one space. With no declarations, `state=off` has `detail="BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged"`. |
 | `broker: fatal error=…` | Startup refused; the error names the variable or dependency. The process exits 1. |
 | `agent secret policy refused name=<secret's name in the store> reason=<reason> owner=<owner tag> first_load=<true or false>` | At ERROR, when a secret becomes one the broker refuses to serve, and when it is refused for another reason than before, with `was=<the reason before>`: one line at the change, not one for each read of the store. A pod's first load writes one for each secret it refuses, each with `first_load=true`. A load or a reread that finds a secret refused for the reason it had writes nothing, and `broker_unservable_secrets` ([Metrics](#metrics)) holds every secret refused now. `name` is the secret's whole name in the store, such as `production/agent-secrets/deel-api-key`, or `profile:<NAME>` for a profile of the profiles file that the broker refuses against its source. `owner` is its owner tag (a profile's is its source's), and empty for `owner-tag-missing` and `owner-tag-malformed`. A refusal of the profiles file's ends with `detail=<what fails>`: the source and its own reason, the account or scope a block names that the source does not, the looser tier, requester or `maxGrant`. Reasons include `owner-tag-missing`, `owner-tag-malformed` (among others, a `group:` owner whose address is no lowercase email), `tier-tag-missing`, `tier-tag-malformed`, `name-malformed` (a store id that gives no name, or an uppercase name with `BROKER_UPPERCASE_NAMES=off`), `name-kind-mismatch` (a dotted secret whose first label is not the kind its `proxy` tag names, or a dotted profile whose first label is not the kind its source's `proxy` tag or its own `proxy` string names), `namespace-owner-mismatch` (a secret or profile in an undeclared namespace whose owner is a person whose email's local part is not that namespace), `namespace-undeclared` (the same, with an owner that is no person: `shared`, a service or a `group:` owner), `name-is-access-word` (a stored secret or a file profile whose dotted name has `github` as its first label, three or more labels and one of the five access words as its last), `service-owner-human-tier`, `not-on-agent-secrets-key`, `no-current-value`, `type-unknown`, `github-owners-missing`, `github-owners-malformed`, `requesters-malformed` (a `requesters` list holding a comma, naming nobody, carrying an email with a capital letter, holding a `group:` entry whose address is no lowercase email, or naming a service the deployment does not register), `type-human-tier` (an `anthropic-federation` secret that is not human tier), `max-grant-required` (an `admin` secret, or a `google-service-account` or `anthropic-federation` one, with no `max-grant` or one longer than an hour), `requesters-not-owner` (a `google-service-account` or `anthropic-federation` secret whose `requesters` do not name its owner once, a person or a group, and no other person or group, or that lists a service it may not: any service at agent tier, and any service at all on a secret `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a `dev-<name>` account), `admin-malformed` (an `admin` tag set to anything but `true`), `admin-tier` (an `admin` secret that is not human tier), `admin-requesters` (an `admin` secret with no `requesters` list), `scopes-malformed` (a `scopes` list holding a comma, naming no scope, naming one twice, or holding an entry that is no scope name, a whole `https://www.googleapis.com/auth/…` URL among them), `scopes-type` (a `scopes` tag on a secret that is not a `google-service-account` one), `project-tag-misspelled` (a tag key that differs from `dispatch-project` or `project-channels` only in case or in its separators, such as `Dispatch-Project`, `dispatch_project` or `PROJECT-CHANNELS`, which the broker would otherwise read as no project tag at all), `project-malformed` (a `dispatch-project` tag that is not one Dispatch project key), `project-unchecked` (a `dispatch-project` tag on a broker with no `BROKER_PROJECT_ACCESS_URL`), `project-channels-malformed` (a `project-channels` tag set to anything but `slack`), `max-grant-malformed`, `default-grant-malformed` and `value-malformed` (a `github-app`, `github-installations`, `google-login`, `google-service-account`, `azure-login` or `anthropic-federation` secret whose stored value that type's minter could not mint from, among them a `github-installations` value of a `shapeVersion` other than 1 or of none: [the value read](#the-value-read)); of the airlock's kinds, `proxy-kind-unknown` (a `proxy` tag that names no kind of the profiles file; the detail names the tag's value), `proxy-way-not-in-kind` (the way the secret's type takes, `swap`, `mint`, `sign` or `exchange`, is not one of its kind's `ways`; the detail names both), `proxy-max-grant-above-kind` (a secret of a kind with a `max_grant` that sets no `max-grant`, or one above the kind's; the detail names both), `proxy-kind-conflict` (a profile whose `proxy` string names another kind than its source's `proxy` tag), `proxy-narrowed-malformed` (a `proxy-narrowed` tag set to anything but `true`), `proxy-narrowed-profiles` (a secret tagged `proxy-narrowed=true` that no profile names, whose one profile has no `allow`, or that more than one profile names; the secret and each such profile are refused); and, of the profiles file, `profile-source-missing` (the profile's source is no secret the broker serves: absent, refused, waiting for its value, or itself a profile), `profile-name-taken` (the profile's name is a stored secret's other than its source, and that stored secret carries no `superseded-by` tag whose value is exactly the profile's source; that stored secret is refused by its own name too. With such a tag the profile is served by the name and the stored secret is not), `profile-block-mismatch` (a `github` or `google` block that does not fit the source's type, `github-owners` or `scopes`, a `github` or `google` block behind a kind whose `ways` hold no `mint`, a `github.value` of `app` on a source that is no `github-app` secret, or a `github-app` or `github-installations` source's profile with no `github` block), `profile-looser` (agent tier on a human-tier source, a requester the source's `requesters` does not name, or a `maxGrant` above the source's `max-grant`), `profile-source-not-proxied` (a profile whose source is a stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy` tag and no `proxy` string; the source is refused by its own name too. A profile whose `github.value` is `app` and that is behind no kind is refused the same, and its source is not, since only the proxy puts the App's JSON Web Token into a call), `profile-allow-not-narrowed` (a profile with an `allow` of its own whose source carries no `proxy-narrowed=true` tag), `profile-allow-outside-kind` (a row of a profile's `allow` that no row of its kind's `allow` covers; the detail names the row), `profile-allow-host` (a row of a profile's `allow` naming a host its kind does not bind), `github-app-by-name` (a `github-app` secret that no profile names and that has no access words, which the broker refuses by its own name, or a file profile named as a dotted App's own name) and `github-installations-no-profile` (the same of a `github-installations` secret). A dotted App that serves its access words is refused by its own name only when someone asks for it: the request answers `PROFILE_REFUSED` with `github-app-by-name`, and the broker writes no `agent secret policy refused` line for it and counts it in no `broker_unservable_secrets` series. A profile is held to the tag rules on its own tags over its source's, so a profile of an `admin` source can be refused `admin-tier`, and an agent-tier profile of an `anthropic-federation` source `type-human-tier`. Every secret behind a kind whose `max_grant` is set needs a `max-grant` tag no longer than it, or it is refused `proxy-max-grant-above-kind`: before a deployment adds a `max_grant` to a kind, it gives each secret of that kind such a tag (`agent-secrets secret retag NAME --max-grant <duration>`). |
 | `broker: profiles applied served=<count> refused=<count> file_digest=<SHA-256 of the file>` | At INFO, once for each broker process, at its first load: how many of the profiles file's entries the broker serves and how many it refuses, each refused one beside it as an `agent secret policy refused` line named `profile:<NAME>`, and the SHA-256 of the file it read (empty when `BROKER_PROFILES_FILE` names none). A pod that wrote it read its profiles; one that did not has not loaded its policy. |
@@ -2469,7 +2693,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `agent secret uses legacy classifier tag; retag it with --type name=<secret's name in the store> old_tag=kind tag=type` | At WARN, once per secret for as long as the broker process runs, the first time a load or a reread reads a secret's type from the old `kind` tag because the secret carries no `type` tag. The broker serves the secret as that type. `agent-secrets secret retag NAME --type <type>` writes `type`, after which the line is not written again for that secret. |
 | `broker: answer refused answer_id=<id> status=<status> code=<code> method=<method> route=<route> caller_class=<class> caller=<caller> secrets=[<names>] secrets_count=<n>` | At WARN, once for each refusal of the API port, of the edge and of the airlock's proxy port: every answer from 400 to 499 but a `429` and the two answers a machine gets while it polls a device login, `slow_down` and `authorization_pending`, which are counted and not logged. It is written before the answer is sent, and it names the answer id the refused caller was given ([Refusals and the answer id](#refusals-and-the-answer-id)). It lists the first secret names the request named, up to 32 KiB of names as the line writes them (JSON-escaped, each with its two quotes), counts them all in `secrets_count`, and adds `secrets_omitted=<n>` when it left names out, since Cloud Logging refuses an entry over 256 KiB. An answer Go's HTTP server writes itself before any of the broker's code runs, such as a `400` for a malformed request line, has no answer id and writes no line. The edge's lines add `port=edge`. The edge writes no refusal line, and only counts, for the `404` and `405` its router answers to a path or a method it serves no route for, the `400` its router answers to a request for `*` (such as `GET * HTTP/1.1`), and the refusals its two login routes make before any bucket: a request with no one `X-Forwarded-For` line or with a body that is not a form (`REQUEST_INVALID`), a grant it does not take (`EDGE_GRANT_REFUSED`) and a device authorization naming a person of the Workspace (`EDGE_WORKSPACE_LOGIN`). Anyone on the internet can send those at any rate; `broker_answers_total` still counts each with its `code` and `port="edge"`, and each writes its `broker: edge request` line (below). A search of this line for the private ports leaves the edge out with `NOT jsonPayload.port="edge"` in Cloud Logging; the API port's and the proxy port's lines carry no `port`. |
 | `broker: edge request method=<method> path=<path> protocol=<protocol> status=<status> user_agent=<User-Agent> x_forwarded_for=<X-Forwarded-For>` | At INFO, once for each request the edge answers, once its handler has returned: the edge's access log ([The edge](#the-edge-device-login-from-outside-the-private-network)). Every request writes one, the health check, a `404` or `405` of the edge's router and a refusal before any bucket among them. It names the method, the path without its query string, the protocol, the status the broker answered with, the `User-Agent` and `X-Forwarded-For`, its lines joined by `, `, and nothing else of the request: never the query string, the `Referer`, the body, the `Authorization` header, the DPoP proof or a cookie. The status is the handler's: a client the load balancer's 30-second backend timeout or the server's write timeout cut off first gets an error instead. The method, the path and the `User-Agent` keep their first 256 bytes and `X-Forwarded-For` its last 256, which hold the entries the load balancer appends after what the caller sent. A handler that panics writes it as a `500` with `aborted=true`. An answer Go's HTTP server writes itself before any of the broker's code runs writes none, and the API port and the airlock's proxy port write no such line. |
-| `broker: <operation> failed error=…` | A request failed with a 500 or 503; the line carries the cause the response does not. A token whose check reached no verdict, because the key set of its issuer could not be read, is one of these: the line names the check, such as `broker: verify the caller's identity token failed`, or `broker: OAuth request failed` on the token endpoint, and the route answers `503 ISSUER_UNAVAILABLE` with `Retry-After` ([What it depends on](#what-it-depends-on)). A reread whose caller went away before it finished is not one of these: it answers `503 REQUEST_ENDED`, logs nothing and is counted `cancelled`, since anyone can end a request. A reread that reached its route's 25-second bound first is one, `reread secret failed` with a `500`: the store did not answer in time ([Request bounds](#request-bounds)). One reread whose request ended only while it read the value of a `github-app`, `github-installations`, `google-login`, `google-service-account`, `azure-login` or `anthropic-federation` secret has already put the secret's new tags in force on that pod, so it still tells the other pods to reread the secret, as a `200` does, whichever way its request ended. A held read of a request (`GET /v1/requests/{id}?wait=`) whose caller went away before its wait ran out or in the half second after it, by a Ctrl-C, a timeout of its own or a front door that cut the call, is not one of these either: it answers `503 REQUEST_ENDED`, logs nothing, and is counted `cancelled`, not `failed` ([Metrics](#metrics)). Nor is a session's release of a grant's values (`POST /v1/grants/{id}/values`), a read of the pending list (`GET /v1/pending`), a grant's revoke Dispatch relays (`POST /v1/grants/{id}/revoke-by-approver`) or an OAuth request, a token revocation (`POST /v1/oauth/revoke`) among them, whose caller went away before it finished, so that a read of the store, a mint or a token exchange's wait for its issuer's key set failed on that end: the release, the list and the revoke answer `503 REQUEST_ENDED`, an OAuth request gets the library's own answer, or `503 ISSUER_UNAVAILABLE` where its key-set wait ended, and each logs nothing, not `read grant values failed`, `list pending requests failed`, `revoke grant failed`, `OAuth request failed`, `OAuth revocation failed` or `mint failed`, and is counted `cancelled`. A release whose minter refused the stored value still writes its `mint failed` line, of class `stored-value`, whoever waits (below). One that reached its route's bound first, 25 seconds for a release, 4 for the list and the revoke and 8 for an OAuth request ([Request bounds](#request-bounds)), waited on a store or an upstream too slow to answer, which is a failure: it writes its line and is counted `failed`, so a store that stalls on every request leaves a line for each request whose caller waits out that bound. Every other read of a request that ends early is one of these, `read request failed` with a failed `503 DATABASE_UNAVAILABLE`: a read with no wait, which owes its answer at once, and a held read the database stalled until its caller gave up or the 45-second bound ended it. A held read's wait counts from when the request arrived, before its proof is checked, so a caller that goes away while its proof is still being checked leaves inside its wait; one that goes away while the broker looks its enrollment up or records its proof's jti ends that check instead, which is `verify proof failed`, a failed `503 DATABASE_UNAVAILABLE`. |
+| `broker: <operation> failed error=…` | A request failed with a 500 or 503; the line carries the cause the response does not. A token whose check reached no verdict, because the discovery document or the key set of its issuer could not be read, is one of these: the line names the check, such as `broker: verify the caller's identity token failed`, or `broker: OAuth request failed` on the token endpoint, and the route answers `503 ISSUER_UNAVAILABLE` with `Retry-After` ([What it depends on](#what-it-depends-on)). A reread whose caller went away before it finished is not one of these: it answers `503 REQUEST_ENDED`, logs nothing and is counted `cancelled`, since anyone can end a request. A reread that reached its route's 25-second bound first is one, `reread secret failed` with a `500`: the store did not answer in time ([Request bounds](#request-bounds)). One reread whose request ended only while it read the value of a `github-app`, `github-installations`, `google-login`, `google-service-account`, `azure-login` or `anthropic-federation` secret has already put the secret's new tags in force on that pod, so it still tells the other pods to reread the secret, as a `200` does, whichever way its request ended. A held read of a request (`GET /v1/requests/{id}?wait=`) whose caller went away before its wait ran out or in the half second after it, by a Ctrl-C, a timeout of its own or a front door that cut the call, is not one of these either: it answers `503 REQUEST_ENDED`, logs nothing, and is counted `cancelled`, not `failed` ([Metrics](#metrics)). Nor is a session's release of a grant's values (`POST /v1/grants/{id}/values`), a read of the pending list (`GET /v1/pending`), a grant's revoke Dispatch relays (`POST /v1/grants/{id}/revoke-by-approver`) or an OAuth request, a token revocation (`POST /v1/oauth/revoke`) among them, whose caller went away before it finished, so that a read of the store, a mint or a token exchange's wait for its issuer's key set failed on that end: the release, the list and the revoke answer `503 REQUEST_ENDED`, an OAuth request gets the library's own answer, or `503 ISSUER_UNAVAILABLE` where its key-set wait ended, and each logs nothing, not `read grant values failed`, `list pending requests failed`, `revoke grant failed`, `OAuth request failed`, `OAuth revocation failed` or `mint failed`, and is counted `cancelled`. A release whose minter refused the stored value still writes its `mint failed` line, of class `stored-value`, whoever waits (below). One that reached its route's bound first, 25 seconds for a release, 4 for the list and the revoke and 8 for an OAuth request ([Request bounds](#request-bounds)), waited on a store or an upstream too slow to answer, which is a failure: it writes its line and is counted `failed`, so a store that stalls on every request leaves a line for each request whose caller waits out that bound. Every other read of a request that ends early is one of these, `read request failed` with a failed `503 DATABASE_UNAVAILABLE`: a read with no wait, which owes its answer at once, and a held read the database stalled until its caller gave up or the 45-second bound ended it. A held read's wait counts from when the request arrived, before its proof is checked, so a caller that goes away while its proof is still being checked leaves inside its wait; one that goes away while the broker looks its enrollment up or records its proof's jti ends that check instead, which is `verify proof failed`, a failed `503 DATABASE_UNAVAILABLE`. |
 | `broker: mint failed name=<NAME> type=<type> class=<class> attempts=<attempts> error=…` | At ERROR, for each release of a type secret its minter could not make, but one whose caller went away first and whose stored value the minter did not refuse. `class` says whose fix it is: `stored-value`, the secret's value is not a key or login the type takes, so its owner stores a new one; `binding`, a `google-service-account` or `anthropic-federation` secret the deployment binds to no account, or to an account its stored value does not name, so the operator fixes `BROKER_SERVICE_ACCOUNT_SECRETS` — this one is not the secret's owner to fix by storing a new value, and the mint is refused before any call reaches Google; `refused`, GitHub, Google or Anthropic answered and refused, such as a Google login that needs a new sign-in, a GitHub App with no installation on a listed account, or Anthropic's `401 authentication_error` when no federation rule admits the account's token (its Console's authentication history names why), so its owner signs in again, fixes the App or fixes the rule; `upstream`, GitHub, Google or Anthropic could not be asked, did not answer before the release reached the broker's bound on it ([Request bounds](#request-bounds)), answered no usable reply or rate limited the call, or answered a narrowed GitHub token holding more than the narrowing asked, which the broker revokes at GitHub, so check the broker's egress and the upstream's status. For an `anthropic-federation` mint, a failure to mint the identity token at Google is `upstream`, with Google's own reason in the error, and so is an answer from Anthropic whose token does not start `sk-ant-oat01-` or names no lifetime. For a `github-installations` secret, a token its minter stored with 20 minutes or less left is `upstream`, naming the token's `expires_at`: check the minter, whose next write serves again. `attempts` is how many times the broker sent the call the mint failed at, `1` to `3` ([the mint retry](#the-mint-retry)), and `0` for a failure that was no call's, such as a stored value the minter could not read. An `upstream` failure of a call that could be retried names fewer than `3` when the time left before the release's bound did not hold the next wait and a whole 5-second attempt after it, so the broker made no further attempt. An `anthropic-federation` exchange is sent once and never again (`attempts=1`): the identity token it carries may be good for one exchange only, so the next release mints a new one and asks again. A `stored-value` failure also refuses the secret as `value-malformed`, so its grants release nothing until a value that decodes is stored. The minter refuses the value before any call, so a `stored-value` failure writes this line and refuses the secret whoever waits: a release whose caller went away meanwhile does both. A narrowing the caller got wrong is never this line: see `broker: narrowing refused`. A mint of any other class whose release's caller went away first is never this line either: the call it cut short is counted `cancelled` in `broker_mint_attempts_total`, the release answers `503 REQUEST_ENDED` (the line above), and nothing of the secret changes. The error never holds the stored value, a token or a value from GitHub's answer. The session is answered `502 MINT_FAILED` with the same error. |
 | `airlock proxy: a grant could not be read read=<connection, enrollment, values or azure access placeholder> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each check of a call the proxy carries; `enrollment`, the other live grants of its enrollment that bind the host; `values`, the grant's values, which is the release itself; and `azure access placeholder`, the placeholder of an access token the proxy exchanged for. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone. The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts; those of each check of a carried call end 25 seconds after the check starts ([Request bounds](#request-bounds)). So a store that stalls writes this line. A read whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before a grant could be read read=… error=…` | At INFO, in place of the line above, for a grant read whose command went away before it answered: the command closed its connection or ended its request, or the call the proxy carried ended before its check's read answered. It says nothing of the store. Where the command still reads, it is answered `503 GRANT_UNREADABLE`; that answer is counted `cancelled`, not `failed` ([Metrics](#metrics)), and a carried call is left alone. |
@@ -2496,6 +2720,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix and PEM private key, wherever it came from; an argument the cut ended loses any end that starts one of them. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
 | `broker: the token exchange took a session name from the account paired with its own session=<session> from=<principal> to=<principal>` | At WARN, once the exchange has committed: the same take, made by a pod's token exchange rather than its enrollment. The pod's next enrollment under the name takes what the holder's enrollments of it hold that a login of the same account enrolled, and nothing where another daemon's login enrols it. |
+| `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares session=<session> from=<principal> to=<principal> registrar=<account>` | At INFO, only after the exchange commits a declared handover of a retained name. `from` is the replaced holder, `to` is the destination principal, and `registrar` is the ServiceAccount subject whose registration the exchange proved. Only the name claim changes. No grant, request, login or withheld name moves, and later trades by the same account write no second handover line. |
+| `broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares session=<session> declared_from=<principal> holder=<principal> to=<principal> registrar=<account>` | At WARN, when the destination and proved registrar match a declaration but the locked name claim refuses the take because its holder is not `from`. `declared_from` is the configured holder and `holder` is the actual holder read under the row lock. These principals stay in the operator log. The caller gets the ordinary held-name `invalid_grant` response, with neither holder disclosed, and no name or token changes. |
 | `broker: the assignee of a Legion pod's issue could not be read; its request is listed for everyone issue=… enrollment=… error=… bound_reached=…` | At WARN, once for a Legion worker pod's request for a shared secret whose issue's assignee the broker could not read: Dispatch refused the read or answered nothing it could decode, the read ran past its three seconds (`bound_reached=true`), or the broker could not read the pod's own requester first. `issue` is the issue the pod's claim names and `enrollment` the pod's enrollment. The request is listed in every person's Inbox, as when the issue has no assignee, which logs nothing ([Concepts](/legion/broker/concepts/#approvals)). A line on every such request means that step is off: check the token file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names and that `BROKER_JUDGE_DISPATCH_URL` answers. The error names no token. |
 | `an approver's list leaves out a row whose project Dispatch could not be asked about; it is listed again once Dispatch answers list=<pending or grants> record=… grant=… error=…` | At WARN: a reader's own Inbox or Settings list left out a row of a private project, or one whose reason names an issue, because Dispatch did not answer whether the reader may see it (`grant` appears on the grants list only), or because the broker's own read of it panicked (the ERROR line below). The row is listed again once Dispatch answers. Written at most once every 30 seconds for each row, however often the list is read. |
 | `requests: a read of whose request this is panicked, and the row it was read for fails closed error=… stack=…` | At ERROR: a read of whether a person may see a request or a grant panicked, a defect in the broker. The read's row fails closed: a list leaves it out, with the WARN line above, or the one below for a request whose responsible person is someone else, and goes on; a decision or a record's page answers as though Dispatch could not be asked. `stack` is the stack of the goroutine that panicked; report the line with it. |
@@ -2686,9 +2912,13 @@ A refusal of the airlock's proxy port has more fields:
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below).
 
-The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder
-outside the allowed host, methods or paths. The rule allows only `GET` and `HEAD` at or under
-`/app` on `api.github.com`. A refused call does not reach GitHub.
+The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder outside its selected scope.
+The default allows only `GET` and `HEAD` at or under `/app` on the configured GitHub API host, normally `api.github.com`.
+With `github.operations: webhook-deliveries`, only `GET /app/hook/deliveries` and bodyless `POST /app/hook/deliveries/<decimal-id>/attempts` are allowed.
+The list accepts only `per_page`, `cursor` and `status` query keys.
+The POST accepts no query.
+Other methods and paths, a body on the POST, unrecognized query keys, malformed queries and method overrides are refused before GitHub.
+The selector replaces the default scope rather than extending it.
 
 A call the proxy carried, or could not carry, writes `airlock proxy: a call to a bound host` at
 INFO, with `answer_id`, `enrollment`, `grant`, `secret`, `issue`, `host`, `method`, `path`

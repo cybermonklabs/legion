@@ -1,7 +1,6 @@
 /** @stack real asserts the fake Envoy's state across resets; status writes re-read; writes
  *  persisted and re-read */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CODE_GROUP_ID } from "../web/src/features/issue/IssueSidebar";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -1518,9 +1517,9 @@ test("an issue's whole title wraps at every width, whether prose or one unbroken
 // one issue to the next: the design's 11.4 names "The Details panel, closed by default" among
 // what goes ("Shift+M, which opened it, opens and closes the sidebar below 1280 px"), and 11.2
 // folds the sidebar to one line of its group names from 761 to 1279 px, where a press or
-// Shift+M opens it for the page the reader is on. The header owns the primary pull request;
-// open, Code draws the other pull request under "Pull requests" and the generic link under
-// "Links", each a list the layout rule caps (`pull-requests`, `links`).
+// Shift+M opens it for the page the reader is on. Open, it draws a pull request under "Pull
+// requests" and any other link under "Links", each a list the layout rule caps
+// (`pull-requests`, `links`).
 test("the sidebar folds for the width, not for the reader, and keeps a pull request apart from other links", async ({
   browser,
 }) => {
@@ -1529,11 +1528,9 @@ test("the sidebar folds for the width, not for the reader, and keeps a pull requ
   const second = await createIssue({ project: "CORE", title: "Second issue" });
   const third = await createIssue({ project: "CORE", title: "Third issue" });
   const notes = "https://example.com/design-notes/issue-header-details";
-  const primaryPull = "https://github.com/sjawhar/legion/pull/2052";
   await patchIssue(second.key, {
     external_links: [
       { kind: "github_pr", url: "https://github.com/sjawhar/legion/pull/2051" },
-      { kind: "github_pr", url: primaryPull },
       { kind: "url", url: notes },
     ],
   });
@@ -1556,38 +1553,21 @@ test("the sidebar folds for the width, not for the reader, and keeps a pull requ
     await expect(heading("Second issue")).toBeVisible();
     // The next issue starts folded again: the fold is the page's own, and no choice outlives it.
     await expect(sidebarFold(page)).toHaveAttribute("aria-expanded", "false");
-    const header = page.getByTestId("issue-header");
-    const primaryLink = header.locator(`[data-header-pull-request] a[href="${primaryPull}"]`);
-    await expect(primaryLink).toBeVisible();
-    await expect(primaryLink).toContainText("sjawhar/legion#2052");
-    await expect(page.locator(`a[href="${primaryPull}"]`)).toHaveCount(1);
-    await expect(header.getByRole("link", { exact: true, name: "+1 more" })).toHaveAttribute(
-      "href",
-      `#${CODE_GROUP_ID}`
-    );
     await openIssueDetails(page);
     await expect(issueDetailsRow(page, "repository")).toBeVisible();
-    // Code owns only the other pull request, in its own row; the plain link stays under Links.
+    // The pull request is a row of its own, and the plain link is under Links, as its address.
     const pullRequests = issueDetailsRow(page, "pull-requests");
     await expect(pullRequests.locator("> span")).toHaveText("Pull requests");
     await expect(pullRequests.locator('[data-layout-group="pull-requests"] a')).toHaveAttribute(
       "href",
       "https://github.com/sjawhar/legion/pull/2051"
     );
-    await expect(page.locator('a[href="https://github.com/sjawhar/legion/pull/2051"]')).toHaveCount(
-      1
-    );
-    await expect(issueSidebar(page).locator(`#${CODE_GROUP_ID}`)).toContainText(
-      "sjawhar/legion#2051"
-    );
-    await expect(issueSidebar(page).locator(`a[href="${primaryPull}"]`)).toHaveCount(0);
     const links = issueDetailsRow(page, "links");
     await expect(links.locator("> span")).toHaveText("Links");
     await expect(
       links.locator('[data-layout-group="links"]').getByRole("link", { name: notes })
     ).toHaveAttribute("href", notes);
     await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
-    await expect(links.locator('a[href*="/pull/"]')).toHaveCount(0);
 
     await sidebarFold(page).click();
     await expect(issueSidebar(page)).toBeHidden();

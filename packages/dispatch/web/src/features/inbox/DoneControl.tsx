@@ -28,11 +28,12 @@ const TRAY_GLYPH = (
  * design, 6.2): the tray glyph and the word, a toggle pressed (`aria-pressed`) while Done shows,
  * whose press there goes back to the Inbox. It stands where "Answered by you" stood - the end of
  * the head line from 1280 px, the end of the head's one row from the split width, between the
- * drawer's search box and its Close - in the bar's quiet look at the bar's height (`bar-control`),
- * and on a phone as the first row of the "Inbox options" sheet (`sheet`), with a chevron, and a
- * check in the selected blue while Done shows. Where the control stands is questions 3 and 4 of
- * the design's section 14: this one control, and its row in the phone's sheet, are the places
- * the Inbox draws (`Inbox.tsx`'s `doneControl` and `phone.lead`).
+ * drawer's search box and its Close - in the bar's quiet look at the design language's control
+ * height for the width (`ds-control bar-control`, `styles.css`), and on a phone as the first row
+ * of the "Inbox options" sheet (`sheet`), with a chevron, and a check in the selected blue while
+ * Done shows. Where the control stands is questions 3 and 4 of the design's section 14: this one
+ * control, and its row in the phone's sheet, are the places the Inbox draws (`Inbox.tsx`'s
+ * `doneControl` and `phone.lead`).
  */
 export function DoneControl({
   done,

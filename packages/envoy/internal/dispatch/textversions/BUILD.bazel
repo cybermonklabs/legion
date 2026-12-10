@@ -51,6 +51,7 @@ go_test(
         "reread_bench_test.go",
         "reread_plan_test.go",
         "reread_test.go",
+        "rollback_cancellation_test.go",
         "specvectors_test.go",
     ],
     args = [

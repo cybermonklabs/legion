@@ -6214,10 +6214,11 @@ test("the project List's header filters draw no count while the closed issues th
 // to its issue reads "Reaches 2" while the issue's subscriber read
 // (`GET /api/v1/issues/{key}/subscribers`) is out, and "Reaches 3" once it answers. The card counts
 // the subscriber read's rows as none while it has no answer
-// (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:276) and holds
-// the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
-// heading draws `reachLabel` over the followers alone. The Recipients list stands in the card's
-// Reaches disclosure (`openAskRecipients`), under that `Reaches N` heading.
+// (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:301), so it
+// holds the count back until that read has answered (`const counted = !readsSubscribers ||
+// (!subscribersQuery.isPending && !subscribersQuery.isError)`, :322), and its Reaches control
+// reads "Recipients" until then (:420). The Recipients list stands in the card's Reaches
+// disclosure (`openAskRecipients`), which finds it by either name, as this row does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({
@@ -6273,7 +6274,9 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const reaches = (await openAskRecipients(card)).getByRole("button", { name: /^Reaches\b/u });
+    const reaches = (await openAskRecipients(card)).getByRole("button", {
+      name: /^(?:Reaches|Recipients)\b/u,
+    });
     await expect(reaches).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
     // The subscriber read is held, so the disclosure cannot claim an answered count.

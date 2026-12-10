@@ -659,7 +659,7 @@ export function IssueHeader({
                   of its own, which lays them out inline, so a squeezed head wrapped the mark
                   and the chevron onto lines of their own. */}
               <span className="inline-flex items-center gap-1">
-                <StatusGlyph set="chosen" status={shownStatus} />
+                <StatusGlyph set="rings" status={shownStatus} />
                 {isClosed ? null : <ChevronDownIcon />}
               </span>
             </MultiSelect>

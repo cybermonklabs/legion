@@ -20,6 +20,14 @@ The full name remains available to assistive technology and as a pointer tooltip
 The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
 Avatar initials and their kind badge stay separate inside the row's lead.
 An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
+Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
+Gated documents keep the order the project publishes.
+The focused row's facts show Recipients open; an ask card keeps that list behind its control.
+Recipient entries wrap their route and reachability mark within the available width.
+A decision block names who asked and when above its question, including after the issue closes.
+At 760 px and below, "Referenced by" follows the issue's properties.
+Phone rows use the same pending-write and refusal notes as desktop rows, below the 56 px block.
+Snooze and hand-on keep their Retry controls there, as they do beside the reading pane.
 
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.
@@ -52,10 +60,12 @@ From 761 to 1279 px the properties remain in the expandable group line under the
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
 In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
 
-Both issue pages show the primary pull request once, in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
-The Code group holds only the other pull requests, reached by the header's "+N more".
+Both issue pages show the primary pull request in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
+The Code group keeps the complete pull-request list, reached by the header's "+N more" when there are other pull requests.
 The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.
 On the new page, that address opens the sidebar's list.
+At phone widths the Review group waits for the body above it, including the lazy Dashboard, the shared Markdown engine and its pending paints.
+The wait keeps the existing first-screen and after-body limits.
 
 Ask cards use the same structure on each page.
 An answered approval request uses its own recorded answer.
@@ -63,8 +73,6 @@ Its head shows "Approved vN" for the reviewed version, or "Changes requested".
 A later document review does not change that result.
 Only an approved choice has a green tick.
 Other recorded choices use the ink.
-The byline of a settled card owns who asked and when; bare records keep their own asker and creation time.
-The record still names who answered or resolved it and when, even if that action shares the creation time.
 
 An untitled agent reads as "An agent" in the card's author and waiting-on lines.
 An approval mark keeps its state when this build does not know the gate step's name.
@@ -75,13 +83,26 @@ Today's issue page and the Inbox use the square.
 The new issue page uses the bars.
 A settled card shows no priority chevron.
 
+Priority and urgency use shades of grey for every reader: P0, P1 and card High use the page's ink; Blocking stays red.
+Issue status controls and Inbox status icons use the rings set.
+Settings keeps the separate New issue page checkbox and its browser preference; it no longer offers prototype colour or icon switches.
+
 One rule separates the question from its thread.
 "Referenced by (N)" follows the controls.
 The thread order control appears when there are at least two replies.
 
+Quoting an open or settled card keeps authored questions and options, but omits the host's approval-state line.
+
 On a phone, a byline's agent name truncates only between whole words.
 A trailing issue key remains whole.
 Ages and reference separators stay with their neighbouring words.
+
+Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
+Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
+After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
+
+A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
+Its accessible name does not wait for the remaining document blocks to finish building.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
@@ -328,7 +349,7 @@ The copy removes physical and logical maximum/minimum width constraints and flex
 A constrained copy is an invalid reading, never evidence that a capped block is content-sized.
 It skips blocks marked `data-keeps-width` and their descendants.
 At each width `e2e/layout-check.ts` waits for `waitForRouteSettled` and runs `measureLayout` in the page.
-It refuses sideways page scroll, unexplained internal sideways scroll, unmarked clipping, invalid counted groups, missing required groups and pages below their route's element floor.
+It refuses sideways page scroll, a box that scrolls sideways for anything but a code block, one picture wider than the box, a data table, a board's lanes or an issue map's own box, unmarked clipping, invalid counted groups, missing required groups and pages below their route's element floor.
 Each direct child of `data-layout-group` is one entry except its single `data-layout-more` control.
 The rows run in `e2e/layout-rule.stub.e2e.ts` against recorded HTTP answers and document/live socket frames.
 `bun run e2e:stub:record -- layout-rule.stub` re-records them after a seed or read changes.
@@ -503,6 +524,12 @@ The reader widens each cohort's reading by whole UTC days, up to seven. A row wi
 than 20 events gives its count only.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
+On the Inbox it times the first visible paint of a row's age in either list layout or the open row's owner line.
+The credential requests heading supplies the target only when requests are the sole settled content, including beside a refused-thread line.
+It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
+A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
+The 15-second bound still applies while a load is pending.
+Below 1024 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
@@ -753,7 +780,7 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 Run the fixtures and the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -

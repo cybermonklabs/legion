@@ -12,7 +12,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
-import { answerThreadReads } from "../../../__tests__/send-answers";
+import { answerIssueComments, answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -530,7 +530,9 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     const sent = answerThreads();
     const user = userEvent.setup();
-    const create = spyOn(api, "createComment").mockResolvedValue({
+    // A clarification is a comment made from its request alone (`askCommentRequest`), which the
+    // route of the issue's comments answers (`answerIssueComments`).
+    const create = answerIssueComments().mockResolvedValue({
       ...(OPEN_ASK?.thread.replies[0] ?? {}),
       body: "The ones its session begins.",
       id: "ask-clarification",

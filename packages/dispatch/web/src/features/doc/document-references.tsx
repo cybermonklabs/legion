@@ -31,7 +31,7 @@ import {
   shortForm,
 } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
-import { useTextReferences } from "../refs/useTextReferences";
+import { useTextReferencesRead } from "../refs/useTextReferences";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import type { EditorHandle } from "./editor";
 
@@ -93,19 +93,24 @@ interface ReferenceName {
  *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. */
 function ReferenceTitle({
   onName,
+  onSettled,
   reference,
   route,
 }: {
   onName(reference: string, name: ReferenceName | undefined): void;
+  onSettled?: (reference: string, settled: boolean) => void;
   reference: string;
   route: DispatchReferenceRoute;
 }): null {
   const target = useReferenceTarget(route, { text: false });
-  const { known, status } = target;
+  const { known, settled, status } = target;
   // The editor titles a reference standing as its own words alone, which reads by the naming
   // rule (`useReferenceLabel`), by whether those words are its address.
-  const { text: title } = useReferenceLabel(route, target, true);
-  const { text: pointer } = useReferenceLabel(route, target, false);
+  const titleLabel = useReferenceLabel(route, target, true);
+  const pointerLabel = useReferenceLabel(route, target, false);
+  const title = titleLabel.text;
+  const pointer = pointerLabel.text;
+  const nameSettled = settled && titleLabel.settled && pointerLabel.settled;
   useEffect(() => {
     onName(
       reference,
@@ -114,6 +119,10 @@ function ReferenceTitle({
         : { known, pointer, status, title }
     );
   }, [known, onName, pointer, reference, status, title]);
+  useEffect(() => {
+    onSettled?.(reference, nameSettled);
+    return () => onSettled?.(reference, false);
+  }, [nameSettled, onSettled, reference]);
   // A reference the text no longer holds takes its name with it.
   useEffect(() => () => onName(reference, undefined), [onName, reference]);
   return null;
@@ -156,30 +165,50 @@ function drawnTitle(
  * `source` is the record the text is - the document itself - whose question map the server
  * answers for, so a `#id` in the editor resolves exactly as it does in a rendered body
  * (`useTextReferences`). Text of no record resolves no `#id`.
+ * `onReady` reports only after this editor's first synchronous candidate scan and after the
+ * resolved titles have been handed back to it. Later reference updates remain live.
  */
 export function DocumentReferences({
   editor,
+  onReady,
   source,
 }: {
   editor: EditorHandle | undefined;
+  onReady?: (editor: EditorHandle) => void;
   source: TextSource | undefined;
 }): ReactNode {
   // The references the editor last offered: every candidate its reader found in the document,
   // which is what this resolves - never the markdown the page loaded, which a typed reference is
   // not in.
-  const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
+  const [offers, setOffers] = useState<
+    { editor: EditorHandle | undefined; keys: readonly OfferedReference[] } | undefined
+  >(undefined);
+  const offered =
+    offers !== undefined && (onReady === undefined || offers.editor === editor)
+      ? offers.keys
+      : NO_OFFERS;
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
+  const [titles, setTitles] = useState<
+    { editor: EditorHandle | undefined; references: ReadonlySet<string> } | undefined
+  >(undefined);
+  const [scanned, setScanned] = useState<EditorHandle>();
+  const offerOwner = onReady === undefined ? undefined : editor;
 
-  const onKeys = useCallback((keys: readonly OfferedReference[]) => {
-    setOffered((current) =>
-      current.length === keys.length &&
-      current.every(
-        (one, index) => one.key === keys[index]?.key && one.mention === keys[index]?.mention
-      )
-        ? current
-        : [...keys]
-    );
-  }, []);
+  const onKeys = useCallback(
+    (keys: readonly OfferedReference[]) => {
+      setOffers((current) =>
+        current !== undefined &&
+        current.editor === offerOwner &&
+        current.keys.length === keys.length &&
+        current.keys.every(
+          (one, index) => one.key === keys[index]?.key && one.mention === keys[index]?.mention
+        )
+          ? current
+          : { editor: offerOwner, keys: [...keys] }
+      );
+    },
+    [offerOwner]
+  );
   const onName = useCallback((reference: string, name: ReferenceName | undefined) => {
     setNames((current) => {
       const now = current[reference];
@@ -200,6 +229,23 @@ export function DocumentReferences({
       return next;
     });
   }, []);
+  const onTitleSettled = useCallback(
+    (reference: string, settled: boolean) => {
+      setTitles((current) => {
+        const previous =
+          current !== undefined && current.editor === editor ? current.references : undefined;
+        if ((previous?.has(reference) ?? false) === settled) return current;
+        const next = new Set(previous);
+        if (settled) {
+          next.add(reference);
+        } else {
+          next.delete(reference);
+        }
+        return { editor, references: next };
+      });
+    },
+    [editor]
+  );
   // Every candidate the one reader finds, resolved or not: what a candidate resolves to is the
   // host's answer below, so facts the editor never sees cannot change where a candidate is.
   const scan = useCallback(
@@ -243,7 +289,10 @@ export function DocumentReferences({
 
   // Each candidate is read as the whole mention it was, on its own: the editor's words never
   // become one text, so nothing another word holds can end this one (`readTextCandidates`).
-  const { reading } = useTextReferences(readable, source);
+  const {
+    references: { reading },
+    settled,
+  } = useTextReferencesRead(readable, source);
   const resolved = useMemo(() => {
     const found: ResolvedReference[] = [...mentioned];
     for (const reference of reading.references) {
@@ -291,9 +340,28 @@ export function DocumentReferences({
     [mentions, onKeys, scan, targets]
   );
   useEffect(() => {
-    editor?.setReferences(references);
-    return () => editor?.setReferences(null);
-  }, [editor, references]);
+    if (editor === undefined) return;
+    editor.setReferences(references);
+    // setReferences scans the current document synchronously. The plugin reports changed keys
+    // before returning, but reports nothing for an empty scan, whose keys keep their identity.
+    // Wait for the next render to use that report, never the initial empty NO_OFFERS.
+    if (onReady !== undefined) setScanned(editor);
+    return () => editor.setReferences(null);
+  }, [editor, onReady, references]);
+
+  useEffect(() => {
+    if (
+      editor !== undefined &&
+      scanned === editor &&
+      settled &&
+      resolved.every(
+        (one) =>
+          titles !== undefined && titles.editor === editor && titles.references.has(one.reference)
+      )
+    ) {
+      onReady?.(editor);
+    }
+  }, [editor, onReady, resolved, scanned, settled, titles]);
 
   // One mount per reference, since a title is a query of its own; a reference two candidates
   // write differently is read once.
@@ -311,7 +379,13 @@ export function DocumentReferences({
   return (
     <RecordIssue.Provider value={source?.issue}>
       {read.map(([reference, route]) => (
-        <ReferenceTitle key={reference} onName={onName} reference={reference} route={route} />
+        <ReferenceTitle
+          key={reference}
+          onName={onName}
+          onSettled={onReady === undefined ? undefined : onTitleSettled}
+          reference={reference}
+          route={route}
+        />
       ))}
     </RecordIssue.Provider>
   );

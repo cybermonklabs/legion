@@ -502,7 +502,7 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
 
 /**
  * The one-line preview a reader still meets: an answered ask's question on its row in Done, the
- * Inbox's view of what the reader dismissed and answered, which `/answers` opens
+ * Inbox's view of what the reader dismissed and answered, which `/?show=done` opens
  * (`web/src/features/inbox/Inbox.tsx`'s answered row, a `MarkdownPreview`). Its host is a record
  * a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
  * links (`ReferenceHostIs`).

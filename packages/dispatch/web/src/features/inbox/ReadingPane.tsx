@@ -98,6 +98,7 @@ interface PaneFlowProps {
 function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string): AskCardHead {
   return {
     assigns: true,
+    elementTiming: "inbox-content",
     issueLine: true,
     openPage: openPagePath(ask, sectionBlockId),
     snoozes: true,
@@ -123,7 +124,7 @@ function QuestionCard({
     <AskCard
       ask={ask}
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
-      head={head ?? { issueLine: true }}
+      head={head ?? { elementTiming: "inbox-content", issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -448,6 +449,10 @@ function ApprovalDocument({
   // against has landed with it: the view takes the baseline as it mounts, so a version drawn
   // before it stands unmarked under a marking line that counts nothing.
   const [drawn, setDrawn] = useState<DrawnVersion | undefined>(undefined);
+  const [readyVersion, setReadyVersion] = useState<DrawnVersion>();
+  const onVersionReady = useCallback(() => {
+    setReadyVersion(drawn);
+  }, [drawn]);
   const read = isText(versionQuery.data) ? versionQuery.data : undefined;
   const drawnId = drawn?.artifact.id;
   const drawnVersion = drawn?.version;
@@ -551,8 +556,13 @@ function ApprovalDocument({
   const opening =
     !failed &&
     (drawn === undefined
-      ? !settled || user === undefined || version === undefined || !baselineSettled
-      : drawn.artifact.id !== artifactId || drawn.version !== version);
+      ? !settled ||
+        user === undefined ||
+        version === undefined ||
+        !baselineSettled ||
+        versionQuery.isPending ||
+        read !== undefined
+      : drawn.artifact.id !== artifactId || drawn.version !== version || readyVersion !== drawn);
   // Told once the panel holds what it was asked for - or has failed to read it - and the box
   // it draws has held its height for `COLUMN_QUIET_MS`: what answers the request is drawn only
   // then, so Approve and Request changes take the place they will keep at the first frame that
@@ -635,6 +645,8 @@ function ApprovalDocument({
           definePlace={documentPlace(drawn.artifact)}
           issueKey={drawn.artifact.issue_key}
           keyScope="inbox"
+          key={`${drawn.artifact.id}:${drawn.version}`}
+          onReady={onVersionReady}
           owner={
             drawn.artifact.issue_key === null
               ? { project: drawn.artifact.project, slug: drawn.artifact.slug }
@@ -806,10 +818,15 @@ function ApprovalBody({
             requestDocuments.some(({ approved, failed }) => approved === undefined && failed))
         }
         approvalState={
-          <>
+          // 8 px between the gate lines and the request's state under them: a gate line's chip
+          // is a design control, whose 44 px press square hangs up to 8 px past its box under a
+          // finger (`styles.css`), and with no room between the two that square would lie over
+          // the state's block and take the presses meant for it (the press-square audit of
+          // `e2e/header-ask-card.e2e.ts`, on an approval of two documents).
+          <div className="flex flex-col gap-2">
             <ApprovalLines gate={gate} review={gateReview} reviewDocument={reviewDocument} />
             {reviewDocument === undefined || separateGateReview ? review : null}
-          </>
+          </div>
         }
         ask={ask}
         documentPanel={

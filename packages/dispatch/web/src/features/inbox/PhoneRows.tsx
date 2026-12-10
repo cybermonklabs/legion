@@ -26,6 +26,7 @@ import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./Mar
 import { RowApprovalMark, RowPriorityTag, RowStatusMark, RowUrgencyColumn } from "./RowMarks";
 import {
   AnsweredQuestion,
+  INBOX_CONTENT_TIMING,
   ownerPlace,
   placeWords,
   type RowPlace,
@@ -66,6 +67,7 @@ function PhoneRowFrame({
   selected,
   status,
   text,
+  writeNotes,
 }: Pick<InboxRowProps, "group" | "onRelease" | "row" | "section"> &
   ShortRowProps & {
     check: ReactNode;
@@ -78,6 +80,8 @@ function PhoneRowFrame({
     status: string | undefined;
     /** What the row's writer wrote, on one line that ends in an ellipsis. */
     text: ReactNode;
+    /** The Inbox's notes and controls of this row's writes, below its unchanged two lines. */
+    writeNotes?: ReactNode;
   }): ReactNode {
   // Who wrote what the row shows; null where the reader wrote it, who reads as "You": an
   // answered ask's row in Done.
@@ -138,11 +142,13 @@ function PhoneRowFrame({
             className={`shrink-0 whitespace-nowrap ${textMutedOnSurfaceMuted}`}
             data-inbox-row-age=""
             dateTime={rowLastActivityAt(row)}
+            {...INBOX_CONTENT_TIMING}
           >
             {formatAskAge(rowLastActivityAt(row))}
           </time>
         </div>
       </div>
+      {writeNotes}
     </InboxRowShell>
   );
 }
@@ -177,7 +183,7 @@ function PhoneRowKey({ onOpen, place }: { onOpen: () => void; place: RowPlace })
 
 /** An open question on the phone layout: who asked, the issue's status and key or the document's
  *  name, the priority and the urgency, then the issue's approval, the question's first line and
- *  how long it has waited. */
+ *  how long it has waited. The Inbox hands it the same write notes the desktop row draws. */
 export function PhoneAskRow({
   ask,
   group: groupKey,
@@ -189,7 +195,8 @@ export function PhoneAskRow({
   row,
   section,
   selected,
-}: InboxRowProps & ShortRowProps & { ask: InboxRow }): ReactNode {
+  writeNotes,
+}: InboxRowProps & ShortRowProps & { ask: InboxRow; writeNotes: ReactNode }): ReactNode {
   const owner = inboxAskOwner(ask);
   return (
     <PhoneRowFrame
@@ -217,6 +224,7 @@ export function PhoneAskRow({
           tree={ask.question_tree}
         />
       }
+      writeNotes={writeNotes}
     />
   );
 }
@@ -224,7 +232,7 @@ export function PhoneAskRow({
 /** A Reply or an Agent row on the phone layout: who replied, the issue's status and key or the
  *  document's name (an Agent row has neither), then the first line of what they wrote, in bold
  *  while the thread is unread, and when. In Done its text starts with how it got there
- *  (`handled`), in the quiet colour (the panels design, 6.4). */
+ *  (`handled`), in the quiet colour (the panels design, 6.4). The Inbox hands it any write note. */
 export function PhoneThreadRow({
   group: groupKey,
   handled,
@@ -236,7 +244,9 @@ export function PhoneThreadRow({
   section,
   selected,
   thread,
-}: InboxRowProps & ShortRowProps & { handled?: string; thread: MyReplyRow }): ReactNode {
+  writeNotes,
+}: InboxRowProps &
+  ShortRowProps & { handled?: string; thread: MyReplyRow; writeNotes: ReactNode }): ReactNode {
   return (
     <PhoneRowFrame
       check={
@@ -252,6 +262,7 @@ export function PhoneThreadRow({
       selected={selected}
       status={thread.issue?.status}
       text={<ThreadReplyLine className="" thread={thread} />}
+      writeNotes={writeNotes}
     />
   );
 }

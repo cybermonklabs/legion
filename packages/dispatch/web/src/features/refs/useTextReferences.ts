@@ -1,16 +1,17 @@
 import { useQueries } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   issueSummaryQuery,
   questionReferences,
   REFERENCE_READ,
   referencesQuery,
   resolvedPrefixItems,
-  useQuestionMap,
+  useQuestionMapRead,
 } from "./reference-target";
 import {
   readTextCandidates,
@@ -65,12 +66,28 @@ export interface TextReferences extends ReferenceLinking {
  * which are read one by one rather than joined into a text (`readTextCandidates`).
  *
  * A body that writes no key, no `#id` and no prefix - almost every body - starts no query at all
- * and is read once.
+ * and is read once. A body drawn under a hold (`ReferenceReadsHeld`) asks none of its queries
+ * until the hold ends: it links what the cache already answers, and the rest as the words stand.
  */
 export function useTextReferences(
   text: string | readonly string[],
   source?: TextSource
 ): TextReferences {
+  return useTextReferencesRead(text, source).references;
+}
+
+export interface TextReferencesRead {
+  readonly references: TextReferences;
+  /** Whether the existing candidate-resolution reads have answered, including failures. */
+  readonly settled: boolean;
+}
+
+/** The same reading and observers, with readiness separate from the linking value. Rendered
+ * bodies key their painting on that value, so a status-only change must not repaint them. */
+export function useTextReferencesRead(
+  text: string | readonly string[],
+  source?: TextSource
+): TextReferencesRead {
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
   // own, and says which keys, question and prefixes the rest waits on. It is read again when the
@@ -88,18 +105,25 @@ export function useTextReferences(
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
   // while the set of issues that exist is unchanged, however often the queries report.
+  const subscribed = !useContext(ReferenceReadsHeld);
   const issues = useQueries({
     queries: keys.map((key) => ({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false })),
-    combine: (summaries): readonly string[] =>
-      keys.filter((_, index) => summaries[index]?.isSuccess === true),
+    combine: (summaries) => ({
+      issues: keys.filter((_, index) => summaries[index]?.isSuccess === true),
+      settled: summaries.every((answer) => !answer.isPending && !answer.isFetching),
+    }),
+    subscribed,
   });
 
   // Only a text that writes a `#id` asks for the map (`needs.questions`), and only one that
   // names the record its text is can: the route answers for a source, not for a page. The map
   // drawn is the one read of the document that source belongs to (`useQuestionMap`). A `#id`
   // typed after the text mounted is such a read made late (`useReferenceQuery`).
-  const questionMap = useQuestionMap(source, questions);
-  const askedQuestions = useMemo(() => questionReferences(questionMap) ?? NO_MAP, [questionMap]);
+  const questionMap = useQuestionMapRead(source, questions);
+  const askedQuestions = useMemo(
+    () => questionReferences(questionMap.data) ?? NO_MAP,
+    [questionMap.data]
+  );
 
   const items = useQueries({
     queries: prefixes.map((reference) => ({
@@ -107,25 +131,30 @@ export function useTextReferences(
       ...REFERENCE_READ,
       retry: false,
     })),
-    combine: (resolutions): Readonly<Record<string, string>> => {
+    combine: (resolutions) => {
       const resolved: Record<string, string> = {};
       for (const answer of resolutions) {
         Object.assign(resolved, resolvedPrefixItems(answer.data));
       }
-      return resolved;
+      return {
+        items: resolved,
+        settled: resolutions.every((answer) => !answer.isPending && !answer.isFetching),
+      };
     },
+    subscribed,
   });
 
   const facts = useMemo(
-    () => ({ issues, items, origins, questions: askedQuestions }),
-    [askedQuestions, issues, items, origins]
+    () => ({ issues: issues.issues, items: items.items, origins, questions: askedQuestions }),
+    [askedQuestions, issues.issues, items.items, origins]
   );
   const reading: TextReading = useMemo(
     () =>
       keys.length === 0 && prefixes.length === 0 && !questions ? written : readText(text, facts),
     [facts, keys.length, prefixes.length, questions, text, written]
   );
-  return useMemo(() => {
+  const settled = issues.settled && items.settled && questionMap.settled;
+  const references = useMemo(() => {
     const cited = new Set<string>();
     for (const reference of reading.references) {
       if (reference.reference !== undefined) {
@@ -134,4 +163,5 @@ export function useTextReferences(
     }
     return { cited, facts, reading, written };
   }, [facts, reading, written]);
+  return { references, settled };
 }

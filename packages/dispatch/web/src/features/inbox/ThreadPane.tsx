@@ -73,7 +73,7 @@ function ThreadBodyContent({
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
-      <ThreadBody openAtFirstUnread quote={quote} thread={thread} />
+      <ThreadBody elementTiming="inbox-content" openAtFirstUnread quote={quote} thread={thread} />
     </div>
   );
 }
@@ -247,10 +247,11 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
         anchoredThread={undefined}
         around={(document, at) => (
           <AskCard
-            ask={ask}
+            ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
             approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
             documentPanel={document}
             head={{
+              elementTiming: "inbox-content",
               issueLine: true,
               // The thread's own page: the document the block stands in, at the section the
               // column is opened at, as the column's head opened it before the frame's "⋯"

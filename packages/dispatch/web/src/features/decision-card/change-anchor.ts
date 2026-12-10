@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { api, createCommentRequest } from "../../api/client";
 import type {
   Artifact,
   CreateCommentInput,
@@ -14,6 +14,7 @@ import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { storedReading } from "./stored-reading";
 
 /**
@@ -35,9 +36,9 @@ import { storedReading } from "./stored-reading";
  * `decisionDocumentId`, `decisionWords` and `flat`, and `issue-page/decision-review.ts` reads
  * `decisionBlockId`. Keep and Change are written by the same rules on
  * both pages (`useDecisionWrites.ts`, `issue-page/DecisionActions.tsx`): the entry a Keep settles
- * (`keptDecisions`), the comment a Change is (`changeCommentInput`) and the anchor it is sent with
- * (`readChangeAnchor`). This module, as every file under `features/decision-card/`, imports no
- * file under `features/issue-page/` (R22).
+ * (`keptDecisions`), the comment a Change is (`changeCommentInput`), the anchor it is sent with
+ * (`readChangeAnchor`) and the subject a reload keeps it under (`changeSubject`). This module, as
+ * every file under `features/decision-card/`, imports no file under `features/issue-page/` (R22).
  */
 
 /** The fields of the issue read a decision's document is found by, where the decisions read names
@@ -245,14 +246,24 @@ export function readChangeAnchor(
     .then((tree) => changeAnchor(decision, tree) ?? { quote });
 }
 
+/** One press of a Change: the decision's words it is anchored on, and the reader's own. */
+export interface ChangeInput {
+  readonly anchor: ChangeAnchor;
+  readonly body: string;
+}
+
+/** The subject a Change of the decision at `ref` (`DecisionEntry.ref`) is of (`WriteSpec.subject`):
+ *  the decision card and the issue page's controls each name it so, so either takes up the
+ *  Change a reload kept of the other's (`useKeyedWrite`'s `drawnFor`). */
+export function changeSubject(ref: string): string {
+  return `change:${ref}`;
+}
+
 /** The comment a Change is: the issue's own, anchored to the decision's words (`anchor`) in the
  *  document `documentId` its block stands in. A comment on an issue's document is the issue's own
  *  write: the artifact route refuses it, naming the issue route (`send-request.ts` follows the
  *  same rule for a thread's replies). */
-export function changeCommentInput(
-  documentId: string,
-  input: { readonly anchor: ChangeAnchor; readonly body: string }
-): CreateCommentInput {
+export function changeCommentInput(documentId: string, input: ChangeInput): CreateCommentInput {
   return {
     anchor: {
       artifact: documentId,
@@ -261,6 +272,30 @@ export function changeCommentInput(
     },
     body: input.body,
   };
+}
+
+/** What a Change of the decision at `ref` writes, in the document `documentId` its block stands in
+ *  of issue `issueKey`, whichever control presses it (`useKeyedWrite`'s spec): the issue's own
+ *  comment made from its request alone, what it may have been once it ends without Dispatch's
+ *  verdict, and its subject (`changeSubject`) on no target line. The decision card and the issue
+ *  page's controls each write it so, so either takes up the Change a reload kept of the other's. */
+export function changeWrite(issueKey: string, documentId: string, ref: string) {
+  return {
+    made: DECISION_ACT_WORDS.stopped.change_done,
+    request: (input: ChangeInput) =>
+      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
+    subject: () => changeSubject(ref),
+    target: () => undefined,
+  };
+}
+
+/** The words a Change's kept request body (`changeCommentInput`) was made of; `undefined` for a
+ *  body that is no Change's. */
+export function changeWordsOf(body: unknown): string | undefined {
+  const input = body as CreateCommentInput | undefined;
+  const quote = input?.anchor?.quote;
+  if (typeof quote !== "string" || typeof input?.body !== "string") return undefined;
+  return input.body;
 }
 
 /** The decisions read `view` once a Keep of `decision`, of the text whose sum it holds, has landed

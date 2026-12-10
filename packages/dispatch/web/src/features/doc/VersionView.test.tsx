@@ -7,8 +7,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
-import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
+import { ApiError, api } from "../../api/client";
+import type {
+  AuthenticatedUser,
+  Definition,
+  DisplayTree,
+  IssueReferenceSummary,
+} from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
@@ -41,6 +46,8 @@ function renderVersionView({
   highlight,
   markdown,
   markdownTree,
+  onReady,
+  seed,
   whoAmI = signedIn,
 }: {
   changeBaseline?: ChangeBaseline;
@@ -53,6 +60,8 @@ function renderVersionView({
    *  own reading of that text otherwise, and `null` for an answer that carries no reading at
    *  all, which is what a pod of the build before this one sends. */
   markdownTree?: DisplayTree | null;
+  onReady?: () => void;
+  seed?: (client: QueryClient) => void;
   /** The answer `/auth/whoami` holds before the first render; `null` leaves the key unset, for a
    *  row where the person arrives after the version's text. */
   whoAmI?: AuthenticatedUser | null;
@@ -68,6 +77,7 @@ function renderVersionView({
   if (whoAmI !== null) {
     queryClient.setQueryData<AuthenticatedUser>(["whoami"], whoAmI);
   }
+  seed?.(queryClient);
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -79,7 +89,7 @@ function renderVersionView({
   });
   // Inside a router, as the document page renders it: a click on a reference in the version
   // opens what it names (`document-references.tsx`).
-  const tree = (shown: { by: string; id: string; quote: string } | undefined) => (
+  const tree = (shown: { by: string; id: string; quote: string } | undefined, version = 1) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
@@ -92,8 +102,9 @@ function renderVersionView({
             highlight={shown}
             issueKey="CORE-1"
             keyScope="document"
+            onReady={onReady}
             owner={undefined}
-            version={1}
+            version={version}
           />
         </DocumentRuntime.Provider>
       </QueryClientProvider>
@@ -109,7 +120,18 @@ function renderVersionView({
       queryClient.setQueryData<AuthenticatedUser>(["whoami"], user);
     });
   };
-  return { ...runtime, rerender, setWhoAmI, view };
+  const showVersion = (number: number, text: string) => {
+    act(() => {
+      queryClient.setQueryData(["artifact", "artifact-1", "version", number], {
+        authors: [{ id: "alice", kind: "user" }],
+        markdown: text,
+        markdown_tree: treeOf(text),
+        number,
+      });
+    });
+    view.rerender(tree(highlight, number));
+  };
+  return { ...runtime, queryClient, rerender, setWhoAmI, showVersion, view };
 }
 
 // The parent builds `highlight` afresh on every render. An editor rebuilt for each such render
@@ -532,6 +554,339 @@ test("VersionView draws the version's tree and parses nothing, on either engine"
     expect(editors[0]?.focused).toEqual(["comment-1"]);
   } finally {
     counted.parse = enginesParse;
+    view.unmount();
+  }
+});
+
+test("an approval version reveals only after its first scan's titles have been applied, and keeps updating them", async () => {
+  const ready = jest.fn();
+  const title = Promise.withResolvers<IssueReferenceSummary>();
+  const summary = spyOn(api, "getIssueSummary").mockReturnValue(title.promise);
+  const markdown = "Read dispatch://CORE-2/artifact/design here.";
+  const { editors, queryClient, view } = renderVersionView({
+    createEditor: reportInitialReferences,
+    highlight: undefined,
+    markdown,
+    onReady: ready,
+  });
+  try {
+    await waitFor(() => expect(summary).toHaveBeenCalledTimes(1));
+    expect(editors[0]?.revealed).toBe(false);
+    expect(ready).not.toHaveBeenCalled();
+    await act(async () => {
+      title.resolve({
+        documents: [
+          {
+            id: "design",
+            kind: "doc",
+            latest_version: 1,
+            name: "Design",
+            primary: false,
+            slug: "design",
+          },
+        ],
+        key: "CORE-2",
+        project: "CORE",
+        status: "in_progress",
+        title: "The design",
+      });
+    });
+    await waitFor(() => expect(editors[0]?.revealed).toBe(true));
+    expect(editors[0]?.references?.targets.get("dispatch://CORE-2/artifact/design")?.title).toBe(
+      "Design"
+    );
+    expect(ready).toHaveBeenCalledTimes(1);
+    act(() => {
+      queryClient.setQueryData(["issue-summary", "CORE-2"], {
+        ...queryClient.getQueryData<IssueReferenceSummary>(["issue-summary", "CORE-2"]),
+        documents: [
+          {
+            id: "design",
+            kind: "doc",
+            latest_version: 1,
+            name: "Updated design",
+            primary: false,
+            slug: "design",
+          },
+        ],
+      });
+    });
+    await waitFor(() =>
+      expect(editors[0]?.references?.targets.get("dispatch://CORE-2/artifact/design")?.title).toBe(
+        "Updated design"
+      )
+    );
+    expect(editors[0]?.revealed).toBe(true);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(summary).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("an approval version with no reference candidates reveals after the completed empty scan", async () => {
+  const ready = jest.fn();
+  const { editors, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Nothing is cited here.",
+    onReady: ready,
+  });
+  try {
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(editors[0]?.references).toBeDefined();
+    expect(editors[0]?.revealed).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The real plugin offers its initial candidates synchronously inside setReferences. The fake
+ * editor holds only text, so these rows report the same reader's candidates at that seam. */
+function reportInitialReferences(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await inner(root, options);
+    const apply = handle.setReferences;
+    handle.setReferences = (references) => {
+      apply(references);
+      references?.onKeys(
+        references.scan(root.textContent ?? "").map(({ key }) => ({ key, mention: false }))
+      );
+    };
+    return handle;
+  };
+}
+
+test.each([
+  ["bare key", "CORE-2", "getIssueSummary", 503],
+  ["question map", "#q2", "getReferenceQuestions", 503],
+  ["short id", "dispatch://CORE-1/comment/5b0e2c41", "getReferences", 503],
+  ["target", "dispatch://CORE-1/comment/5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b", "getComment", 503],
+  [
+    "missing target",
+    "dispatch://CORE-1/comment/5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b",
+    "getComment",
+    404,
+  ],
+] as const)(
+  "an approval version settles a failed %s read without hiding the document forever",
+  async (_kind, words, method, status) => {
+    const answer = Promise.withResolvers<never>();
+    const failed = spyOn(api, method).mockReturnValue(answer.promise);
+    const ready = jest.fn();
+    const { editors, view } = renderVersionView({
+      createEditor: reportInitialReferences,
+      highlight: undefined,
+      markdown: `Read ${words} here.`,
+      onReady: ready,
+    });
+    try {
+      await waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+      expect(editors[0]?.revealed).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+      await act(async () => {
+        answer.reject(new ApiError(status, { code: "UNAVAILABLE", error: "title unavailable" }));
+      });
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+      expect(editors[0]?.revealed).toBe(true);
+      expect(failed).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      failed.mockRestore();
+    }
+  }
+);
+
+test("an approval version whose headline cannot be drawn settles with the existing untitled outcome", async () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the headline engine is not loaded");
+  const text = "The cited block";
+  const textTree = treeOf(text);
+  const ready = jest.fn();
+  const address = "dispatch://CORE-1/spec#b-one";
+  const draw = spyOn(engine, "draw").mockReturnValue(undefined);
+  const { editors, view } = renderVersionView({
+    createEditor: reportInitialReferences,
+    highlight: undefined,
+    markdown: `Read ${address} here.`,
+    onReady: ready,
+    seed: (client) => {
+      client.setQueryData(["references", "to", address], {
+        edges: [],
+        node: { id: "b-one", kind: "block", text, text_tree: textTree },
+      });
+    },
+  });
+  try {
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(draw).toHaveBeenCalledWith(textTree);
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.references?.targets.get(address)).toBeNull();
+  } finally {
+    view.unmount();
+    draw.mockRestore();
+  }
+});
+
+test("a previous version's late title cannot reveal the current approval version", async () => {
+  const first = Promise.withResolvers<IssueReferenceSummary>();
+  const second = Promise.withResolvers<IssueReferenceSummary>();
+  const summary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+    key === "CORE-2" ? first.promise : second.promise
+  );
+  const ready = jest.fn();
+  const { editors, showVersion, view } = renderVersionView({
+    createEditor: reportInitialReferences,
+    highlight: undefined,
+    markdown: "Read dispatch://CORE-2 here.",
+    onReady: ready,
+  });
+  const answer: IssueReferenceSummary = {
+    documents: [],
+    key: "CORE-2",
+    project: "CORE",
+    status: "in_progress",
+    title: "The cited issue",
+  };
+  try {
+    await waitFor(() => expect(summary).toHaveBeenCalledWith("CORE-2"));
+    showVersion(2, "Read dispatch://CORE-3 here.");
+    await waitFor(() => expect(summary).toHaveBeenCalledWith("CORE-3"));
+    expect(editors[0]?.destroyed).toBe(true);
+    await act(async () => {
+      first.resolve(answer);
+    });
+    expect(editors[1]?.revealed).toBe(false);
+    expect(ready).not.toHaveBeenCalled();
+    await act(async () => {
+      second.resolve({ ...answer, key: "CORE-3" });
+    });
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(editors[1]?.revealed).toBe(true);
+    expect(editors[1]?.references?.targets.get("dispatch://CORE-3")?.title).toBe("CORE-3");
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("an approval version reports its existing rendering failure without keeping the request loading", async () => {
+  const ready = jest.fn();
+  const { editors, view } = renderVersionView({
+    createEditor: (inner) => async (root, options) => {
+      const handle = await inner(root, options);
+      handle.setDocumentJSON = () => {
+        throw new Error("this version cannot be drawn");
+      };
+      return handle;
+    },
+    highlight: undefined,
+    markdown: "The version text.",
+    onReady: ready,
+  });
+  try {
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(within(view.container).getByRole("alert")).toHaveTextContent(
+      "This version could not be rendered: this version cannot be drawn"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a cancelled version's editor failure leaves the current approval document and its references alone", async () => {
+  const failedBuild = Promise.withResolvers<never>();
+  const started = jest.fn();
+  const ready = jest.fn();
+  const { editors, showVersion, view } = renderVersionView({
+    createEditor: (inner) => async (root, options) => {
+      started();
+      if (started.mock.calls.length === 1) await failedBuild.promise;
+      return inner(root, options);
+    },
+    highlight: undefined,
+    markdown: "The first version.",
+    onReady: ready,
+  });
+  try {
+    await waitFor(() => expect(started).toHaveBeenCalledTimes(1));
+    showVersion(2, "The current version.");
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      failedBuild.reject(new Error("the old build failed"));
+    });
+    expect(editors).toHaveLength(1);
+    expect(editors[0]?.root.textContent).toBe("The current version.");
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.references).not.toBeNull();
+    expect(within(view.container).queryByRole("alert")).toBeNull();
+    expect(ready).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval version's first visible document already holds its change decorations", async () => {
+  const markdown = "The plan ships behind a canary.\n\nThe end.";
+  const baseline = baselineOf("The plan ships behind a flag.\n\nAn old note.\n\nThe end.");
+  const doc = renderedDocument(markdown);
+  const drawn: ChangeDecorations[] = [];
+  const firstVisible: ChangeDecorations[][] = [];
+  const ready = jest.fn();
+  const { view } = renderVersionView({
+    changeBaseline: baseline,
+    createEditor: (inner) => async (root, options) => {
+      const handle = await recordMarks(doc, drawn)(inner)(root, options);
+      const reveal = handle.reveal;
+      handle.reveal = () => {
+        firstVisible.push([...drawn]);
+        reveal();
+      };
+      return handle;
+    },
+    highlight: undefined,
+    markdown,
+    onReady: ready,
+  });
+  try {
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const marks = changeMarksAgainst(baseline, doc);
+    expect(marks.widgets.length).toBeGreaterThan(0);
+    expect(firstVisible).toEqual([[marks]]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval version waits for the editor's final build before scanning or revealing its body", async () => {
+  const build = Promise.withResolvers<void>();
+  const ready = jest.fn();
+  const markdown = "The whole version, not a first batch.";
+  const { editors, view } = renderVersionView({
+    createEditor: (inner) => async (root, options) => {
+      const handle = await inner(root, options);
+      await build.promise;
+      return handle;
+    },
+    highlight: undefined,
+    markdown,
+    onReady: ready,
+  });
+  try {
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.documentJSON).toBeUndefined();
+    expect(editors[0]?.references).toBeUndefined();
+    expect(editors[0]?.revealed).toBe(false);
+    expect(ready).not.toHaveBeenCalled();
+    await act(async () => {
+      build.resolve();
+    });
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(editors[0]?.root.textContent).toBe(markdown);
+    expect(editors[0]?.references).toBeDefined();
+    expect(editors[0]?.revealed).toBe(true);
+  } finally {
     view.unmount();
   }
 });

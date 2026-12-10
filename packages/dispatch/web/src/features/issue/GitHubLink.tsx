@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 import { api, isGitHubTokenUnavailable } from "../../api/client";
 import { GITHUB } from "../../api/queries";
-import type { ExternalLink, IssueDetails } from "../../api/types";
+import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
@@ -104,29 +104,6 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
  *  that way is told by its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
-}
-
-/** The header owns the attributed pull request, or the highest-numbered link without one.
- *  Keep its stored link when present, including its label; the sidebar draws only the others. */
-export function primaryPullRequest(
-  issue: Pick<IssueDetails, "external_links" | "pull_request">
-): ExternalLink | undefined {
-  const attributed = issue.pull_request;
-  let shown: ExternalLink | undefined;
-  let highest = -1;
-  for (const link of issue.external_links ?? []) {
-    if (!isPullRequestLink(link)) continue;
-    if (attributed !== undefined) {
-      if (link.url === attributed.url) return link;
-    } else {
-      const number = Number(link.url.match(/\/pull\/(\d+)/)?.[1] ?? 0);
-      if (number > highest) {
-        shown = link;
-        highest = number;
-      }
-    }
-  }
-  return attributed === undefined ? shown : { kind: "url", url: attributed.url };
 }
 
 /** The page's own word for a pull request's state, inside `NoTooltips` (the design's 11.1 row

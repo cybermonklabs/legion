@@ -24,7 +24,7 @@ import {
 } from "../../theme/classes";
 import {
   pageMutedText,
-  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
@@ -108,10 +108,10 @@ export function RowAvatar({ actor, type }: { actor: Actor | null; type: InboxRow
 }
 
 /** The issue's status as its one compact mark with no word beside it (spec R2's icon; the
- *  panels design, 18.2), read from the list's own read: the status's icon in the set the reader
- *  chose in Settings, as the ask card's head draws it, an image named and titled by the status's
- *  words (`StatusGlyph`'s `chosen` set). Its fixed box gives it the design's 16 px (Part 5, 21.2
- *  rule 3). A row with no issue, or read from a server that sends no status, draws none. */
+ *  panels design, 18.2), read from the list's own read: the status's rings icon, as the ask card's
+ *  head draws it, named and titled by the status's words. Its fixed box gives it the design's
+ *  16 px (Part 5, 21.2 rule 3). A row with no issue, or read from a server that sends no status,
+ *  draws none. */
 export function RowStatusMark({ status }: { status: string | undefined }): ReactNode {
   if (status === undefined || status === "") return null;
   return (
@@ -119,7 +119,7 @@ export function RowStatusMark({ status }: { status: string | undefined }): React
       className="flex size-4 shrink-0 items-center text-[16px] leading-none"
       data-inbox-status={status}
     >
-      <StatusGlyph set="chosen" status={status} />
+      <StatusGlyph set="rings" status={status} />
     </span>
   );
 }
@@ -169,12 +169,15 @@ function approvalWords(line: ApprovalGateLine): {
 
 /** Each state's colour (the panels design, 18.2): an approval in the green Part 5's rule 7 gives
  *  it, a state that waits on a person in the text colour, and "Not requested" quiet. The words
- *  state each state, so the colour alone states nothing. */
+ *  state each state, so the colour alone states nothing. The quiet words, these and the mark's
+ *  step and "changed since", take the stronger muted shade whether or not the row is selected:
+ *  the selected row's background is the muted surface (`InboxRowShell`), on which the plain
+ *  muted shade falls under 4.5:1. */
 const APPROVAL_TONES: Record<string, string> = {
   approved: dsStatusDoneText,
   awaiting: textPrimaryOnSurface,
   changes_requested: textPrimaryOnSurface,
-  not_requested: textMutedOnSurface,
+  not_requested: textMutedOnSurfaceMuted,
   stale: dsStatusDoneText,
 };
 
@@ -202,7 +205,7 @@ export function RowApprovalMark({
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
   return (
     <span className="shrink-0 text-xs font-medium whitespace-nowrap" data-inbox-approval={state}>
-      {step === undefined ? null : <span className={textMutedOnSurface}>{`${step} · `}</span>}
+      {step === undefined ? null : <span className={textMutedOnSurfaceMuted}>{`${step} · `}</span>}
       <span
         className={
           Object.hasOwn(APPROVAL_TONES, state) ? APPROVAL_TONES[state] : textPrimaryOnSurface
@@ -210,7 +213,7 @@ export function RowApprovalMark({
       >
         {words}
       </span>
-      {changed ? <span className={textMutedOnSurface}> · changed since</span> : null}
+      {changed ? <span className={textMutedOnSurfaceMuted}> · changed since</span> : null}
     </span>
   );
 }

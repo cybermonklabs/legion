@@ -172,7 +172,7 @@ across it, the rows stay put until the pointer rests, leaves the list, or you cl
 
 ### Whose asks you see
 
-Every ask waits on one person: whoever it was handed to, else the assignee of its issue, else the
+Every ask waits on one person: its explicit recipient, else the assignee of its issue, else the
 project's default assignee. Every project names a default assignee, so every ask reaches
 somebody. The **Assignee** field inside **Filter** picks whose asks the Inbox holds. Its value
 reads **You** by default. Its choices offer you, **Unassigned** and everyone who has signed in,
@@ -194,6 +194,7 @@ yours, so an ask nobody handed on is in your own list, and your counts, from the
 project document belongs to no issue and never has one.
 
 To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
+An open question waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the question is on a project document.
 Hand a question on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
 The card works the same wherever the question is drawn: the Inbox, the issue page and a document's margin.
 Once the question waits on somebody else, the line under it reads, for example, `Waiting on bruno, handed on by dana 20 minutes ago`.
@@ -364,22 +365,26 @@ message, select **Stop trying** to stop the earlier request without leaving the 
 Return to the original recipient and destination to see a stopped or refused send.
 Below the editor, a separate notice shows the exact text you typed for each other unconfirmed
 send to that destination. **Retry** sends the text in the editor, as **Send** does.
-If you change the destination for that recipient, the editor names where each earlier unconfirmed
-message may have arrived, even after its key expires. It does not show a Dispatch refusal at
-another destination.
-For an unconfirmed send, Compose reuses the original key and request within 24 hours of the
-first attempt if the text and destination match. After that, sending the same text makes a
-new message. If the first message arrived, the same text can be delivered twice.
+If you change the destination for that recipient, the editor names where each earlier unconfirmed send went, even after its key expires.
+It names each as what it was there: a comment that may have been posted, or a message that may have been delivered.
+Sending from the new destination is a new write, so your text may appear twice.
+The editor does not show a Dispatch refusal at another destination.
+For an unconfirmed send, Compose reuses the original key and request within 24 hours of the first attempt if the text and destination match.
+After that, sending the same text makes a new comment on the issue, or a new direct message.
+If the first comment was posted or the first message delivered, the same text can appear twice.
 If no send matches, Compose makes a new request and keeps the earlier unconfirmed sends.
 A resend replaces every earlier Dispatch refusal for that recipient at the destination you send to.
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
-If the server refuses the message, **Send** comes back with the error. Once the server answers,
-the dialog shows where the message went, for each recipient: sent, stored for later, failed with
-its error, or left out with its reason. It updates as each delivery settles. **Done** closes the
-dialog and puts the focus back where you were: the **New message** control, or the row you were
-on.
+If the server refuses the message, **Send** comes back with the error. If you select **Stop
+trying** for a broadcast or for a comment to several recipients, the dialog says that Dispatch has
+not confirmed it and that it may have been delivered (a broadcast) or posted (a comment), never
+that it was not sent. **Send** with the same text then tries it again under its key, as **Retry**
+does elsewhere. Once the server answers, the dialog shows where the message went, for each
+recipient: sent, stored for later, failed with its error, or left out with its reason. It updates
+as each delivery settles. **Done** closes the dialog and puts the focus back where you were: the
+**New message** control, or the row you were on.
 
 When you close the dialog without discarding, any stopped or refused one-recipient issue comments
 appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
@@ -465,8 +470,9 @@ The box's checks read only your own lines: a quote alone is no answer.
 
 An answer you gave stays yours to change. Its card shows **Change answer**, to you and nobody
 else. Choose it and the form opens with your current pick and note filled in; change them and
-choose **Save answer**, or **Cancel** to keep the answer you had. Approvals have no Change answer:
-record a new review on the document instead.
+choose **Save answer**, or **Cancel** to keep the answer you had.
+The first control has focus and is fully visible when the form opens.
+Approvals have no Change answer: record a new review on the document instead.
 
 The agent that asked receives the new answer as it received the first, with the answer it
 replaces. Every earlier answer stays on the ask: the card reads `Changed <time>` and **Show 1
@@ -538,6 +544,10 @@ The column says nothing was approved. It offers the request again with the new v
 For refusals from Dispatch, the card shows Dispatch's reason. A refusal for the form of The Spec
 appears once and fills the request-for-changes reason, keeping your note. **Send request for
 changes** sends those findings to the author.
+After a form refusal, focus moves to the reason box in the card where you pressed **Approve**.
+If you pressed the header's **Approve**, focus returns to that button.
+This also applies when the page redraws the card or header.
+Focus you moved elsewhere stays there.
 
 Where you approved the document before, every block that changed since the version you approved is
 marked, and **Next change** moves the column to the next one.

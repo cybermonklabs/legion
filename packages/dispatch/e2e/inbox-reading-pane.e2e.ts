@@ -1011,12 +1011,32 @@ function requestDocuments(card: Locator): Locator {
   return card.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
 }
 
-/** The chip over that list, which says the request's own state: the line under it no longer
- *  repeats the chip's state (step 9's review, fix 21), so each row that reads the line reads
- *  the chip beside it and asserts no less than it did. The chip is the first control of the
- *  state block; the actions it can carry stand after it (`inbox/ApprovalRequestReview.tsx`). */
-function requestChip(card: Locator): Locator {
-  return card.locator("[data-approval-state]").getByRole("button").first();
+/** The request's own state in the card, beside the documents it covers
+ *  (`inbox/ApprovalRequestReview.tsx`'s `ApprovalState`): while a document of the request waits
+ *  on the reader, which one, or how many (`RequestAwaits`). Each line of the list under it says
+ *  its own document's state. */
+function requestState(card: Locator): Locator {
+  return card.locator("[data-approval-state] [data-request-state]");
+}
+
+/** The chip of the request's first document, its spec, on the issue's approval line over the
+ *  request's state (`inbox/ReadingPane.tsx`'s `ApprovalLines`): it says that document's own
+ *  approval, and opens its Reviews. */
+function specChip(card: Locator): Locator {
+  return card.locator('[data-inbox-approval-lines] button[aria-haspopup="dialog"]');
+}
+
+/** Checks what the card says of a request a document of which waits on the reader: its state
+ *  names what waits (`awaits`) and reads nothing as approved, and the spec's chip says the
+ *  spec's own approval (`spec`). */
+async function expectRequestAwaits(card: Locator, awaits: string, spec: string): Promise<void> {
+  const state = requestState(card);
+  await expect(
+    state.locator("[data-request-awaits]"),
+    "the card does not name what awaits the reader"
+  ).toHaveText(awaits);
+  await expect(state, "the card reads the request as approved").not.toContainText("Approved");
+  await expect(specChip(card), "the spec's chip does not say its own approval").toHaveText(spec);
 }
 
 // SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
@@ -1044,78 +1064,48 @@ test("an approval whose Verification changed since its request is approved from 
     // Approve first: the head that read the spec alone drew none for this request.
     const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
-    // The line names each document the request covers and its version, and a state of its own
-    // only where that state is not the one the chip over it says (the design's Part 2, 9.6
-    // row 2; INFRA-6758's architect, 2026-12-03, step 9's review, fix 21): the chip reads
-    // "Approved v1" for the spec, so the Verification document's own state stands here.
+    // Each line names its document, version and own state (design Part 2, 9.6 row 2).
+    // The request's state names the waiting Verification document, not the spec's "Approved v1".
     await expect(requestDocuments(card)).toHaveText([
-      "spec.md v1",
+      "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    await expect(requestChip(card), "the chip says the spec's approval").toHaveText("Approved v1");
+    await expectRequestAwaits(card, "Verification v2 awaits you", "Approved v1");
     if (!hasReadingPane(page)) {
-      // A phone's strip says what awaits the reader, on one line beside its controls, and not
-      // the spec's chip alone, which read "Approved v1" for this request.
+      await expect(
+        requestState(card).locator("[data-request-awaits]"),
+        "the waiting state has the wrong title"
+      ).toHaveAttribute("title", "Verification v2 awaits you");
+      const width = page.viewportSize()?.width;
+      if (width === undefined) throw new Error("the phone row has no preset viewport width");
+      const stateRight = await card
+        .locator("[data-approval-state]")
+        .first()
+        .evaluate((box) => box.getBoundingClientRect().right);
+      expect(stateRight, "the card's approval state ends past the screen").toBeLessThanOrEqual(
+        width + 0.5
+      );
+      // A phone's strip carries no approval mark: the card says the request's state (the card
+      // the owner accepted at `d49eae81` draws the approval's column with no head,
+      // `ReadingPane.tsx`'s `head={null}`).
       const strip = readingView(page).locator("[data-inbox-reading-bar]");
       await expect(
         strip.locator("[data-request-awaits]"),
-        "the strip does not say what awaits the reader"
-      ).toHaveText("Verification v2 awaits you");
+        "the strip shows a waiting document"
+      ).toHaveCount(0);
+      await expect(
+        strip.locator('button[aria-haspopup="dialog"]'),
+        "the strip holds an approval chip"
+      ).toHaveCount(0);
       await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
-      const fit = await strip.evaluate((bar) => {
-        const mark = bar.querySelector("[data-request-awaits]");
-        const title = bar.querySelector("[data-inbox-reading-title]");
-        const previous = bar.querySelector("[data-inbox-previous]");
-        // The strip's last control: Next. The view draws no More where its panel would hold
-        // nothing, which is every question and every thread now (step 9's review, fix 5).
-        const last = bar.querySelector("[data-inbox-next]");
-        if (mark === null || title === null || previous === null || last === null) {
-          throw new Error("the strip lost its mark, its title or one of its controls");
-        }
-        // The mark's shown words, its first text, beside the words it reads out alone.
-        const words = document.createRange();
-        words.selectNodeContents(mark.firstChild ?? mark);
-        // The item's key: the first text of the title that the page itself draws. The status
-        // icon before it is an SVG whose `<title>` child is a text node the browser never
-        // draws, and a range over that node has no box at all, so a walk that takes the first
-        // text node reads 0 for the key and holds nothing (the finding of 2026-12-03).
-        const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
-        let keyNode: Node | null = null;
-        for (let node = walker.nextNode(); node !== null && keyNode === null; ) {
-          const holder = node.parentElement;
-          const drawn =
-            holder !== null && holder.closest("svg") === null && (node.textContent ?? "").trim();
-          if (drawn) keyNode = node;
-          else node = walker.nextNode();
-        }
-        if (keyNode === null) throw new Error("the strip's title draws no key");
-        const key = document.createRange();
-        key.selectNodeContents(keyNode);
-        return {
-          keyLeft: key.getBoundingClientRect().left,
-          lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
-          markRight: mark.getBoundingClientRect().right,
-          lastRight: last.getBoundingClientRect().right,
-          previousLeft: previous.getBoundingClientRect().left,
-          width: window.innerWidth,
-        };
-      });
-      expect(fit.lines, "the strip's mark wraps").toBe(1);
-      // The strip draws the mark before the title (`inbox/PhoneReadingView.tsx`), so the key
-      // begins where the mark ends: neither is drawn over the other.
-      expect(fit.keyLeft, "the strip's mark covers the item's key").toBeGreaterThanOrEqual(
-        fit.markRight - 0.5
-      );
-      expect(fit.markRight, "the strip's mark runs under its controls").toBeLessThanOrEqual(
-        fit.previousLeft + 0.5
-      );
-      expect(fit.lastRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
+      await specChip(card).click();
+      const reviews = page.getByRole("dialog", { name: "Reviews" });
+      await expect(reviews, "the spec's chip does not open the Reviews dialog").toBeVisible();
+      await reviews.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(reviews, "the Reviews dialog stays open after Close").toHaveCount(0);
       // The strip's one rule, at every width and with every key: no part of a letter is drawn
       // cut, and a label the strip shortens ends in an ellipsis (INFRA-6757's Verification v17).
-      const label = await strip.evaluate(readDrawnText, {
-        allowEllipsis: true,
-        width: fit.width,
-      });
+      const label = await strip.evaluate(readDrawnText, { allowEllipsis: true, width });
       expect(label.cutText, `the strip draws a cut letter: ${label.cutText}`).toBeNull();
     }
     await approve.click();
@@ -1153,12 +1143,12 @@ test("an approval whose spec changed since its request is approved from the Inbo
     const page = await alice.newPage();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const card = await pairedCard(page, seed.askId);
-    // Both documents await, as the chip over them says, so the line names each and its
-    // version alone (fix 21, as above).
-    await expect(requestDocuments(card)).toHaveText(["spec.md v2", "verification.md v1"]);
-    await expect(requestChip(card), "the chip says the request awaits the reader").toHaveText(
-      "Awaiting approval"
-    );
+    // Both documents await, and each line says so.
+    await expect(requestDocuments(card)).toHaveText([
+      "spec.md v2 · Awaiting approval",
+      "verification.md v1 · Awaiting approval",
+    ]);
+    await expectRequestAwaits(card, "2 await you", "Awaiting approval");
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
@@ -1220,10 +1210,10 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const card = await pairedCard(page, seed.askId);
     await expect(requestDocuments(card)).toHaveText([
-      "spec.md v1",
+      "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    await expect(requestChip(card), "the chip says the spec's approval").toHaveText("Approved v1");
+    await expectRequestAwaits(card, "Verification v2 awaits you", "Approved v1");
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
     let held = 0;
@@ -1262,10 +1252,10 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     // The Inbox read again holds the request at version 3, which the card offers anew.
     release.resolve();
     await expect(requestDocuments(card)).toHaveText([
-      "spec.md v1",
+      "spec.md v1 · Approved",
       "verification.md v3 · Awaiting approval",
     ]);
-    await expect(requestChip(card), "the chip says the spec's approval").toHaveText("Approved v1");
+    await expectRequestAwaits(card, "Verification v3 awaits you", "Approved v1");
     await expect(card.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     expect(sent).toHaveLength(1);
   } finally {

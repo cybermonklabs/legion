@@ -19,6 +19,7 @@ import {
 } from "../lib/browser-timings";
 import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
+import { commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
@@ -221,6 +222,7 @@ async function onTimedShell(
       spyOn(api, "getIssueEvents").mockResolvedValue([]),
       spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
       spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
@@ -514,7 +516,11 @@ test("a load of the old Replies address times the Inbox's Reply rows from the lo
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
+      // The desktop window draws the Inbox's columns, which pick the first row into the address
+      // (`?item=`), so the address is read by the parts the redirect writes.
+      const address = new URL(location.href);
+      expect(address.pathname).toBe("/");
+      expect(address.searchParams.get("type")).toBe("reply");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

@@ -171,8 +171,9 @@ const WRITTEN_FOR_ISSUE = `${elsewhere.address.before}${COMPOSER_ANSWER_WORDS.ad
 const WRITTEN_AS_REPLY = elsewhere.reply;
 
 /** What the box says of a stopped reply the reader carried to the issue (`SendMovedError`): the
- *  page's sentence around where it went, as a reply. */
-const MOVED_REPLY_NOTE = `${COMPOSER_ANSWER_WORDS.stopped.moved.before}${COMPOSER_ANSWER_WORDS.address.reply}${COMPOSER_ANSWER_WORDS.stopped.moved.after}`;
+ *  page's sentence around where it went, as a reply, in the words of what it was - a comment. */
+const { moved } = COMPOSER_ANSWER_WORDS.stopped;
+const MOVED_REPLY_NOTE = `${moved.comment.before}${COMPOSER_ANSWER_WORDS.address.reply}${moved.comment.after}`;
 
 /** What the box says of a send Dispatch refused with a code the box has no sentence of its own
  *  for (`REFUSAL`), in place of Dispatch's words. */
@@ -198,7 +199,8 @@ const BOBS_REPLY: ReplyTarget = {
 };
 
 /** The sends a stopped cell seeds, as the box's lines make them: a comment on the issue, a reply
- *  to bob's comment, a comment on the statement, and an edit of the reader's comment. */
+ *  to bob's comment, a comment on the statement, and an edit of the reader's comment, held to the
+ *  ETag its editor read of the comment's body (`"0"`, as `answerBoxReads` answers it). */
 const STOPPED_ON_ISSUE = { key: SEND_KEY, request: sentRequest(BODY, null) };
 const STOPPED_REPLY = { key: SEND_KEY, request: sentRequest(BODY, BOBS_REPLY) };
 const STOPPED_ON_STATEMENT = {
@@ -210,7 +212,13 @@ const STOPPED_ON_STATEMENT = {
 const STOPPED_EDIT = {
   key: EDIT_KEY,
   request: sentRequest(BODY, null, {
-    edit: { base: OWN_WORDS, carried: undefined, id: "comment-2", save: saveCommentEdit },
+    edit: {
+      base: OWN_WORDS,
+      blocks: undefined,
+      id: "comment-2",
+      ifMatch: '"0"',
+      save: saveCommentEdit,
+    },
   }),
 };
 
@@ -259,12 +267,12 @@ interface Box {
 const restores: (() => void)[] = [];
 
 let createComment: Mock<typeof api.createComment>;
-let editComment: Mock<typeof api.editComment>;
+let editComment: Mock<typeof api.saveCommentBody>;
 
 beforeEach(() => {
   const reads = answerBoxReads(BOX_READS);
   createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
-  editComment = spyOn(api, "editComment").mockRejectedValue(REFUSAL);
+  editComment = spyOn(api, "saveCommentBody").mockRejectedValue(REFUSAL);
   restores.push(() => {
     reads.restore();
     createComment.mockRestore();

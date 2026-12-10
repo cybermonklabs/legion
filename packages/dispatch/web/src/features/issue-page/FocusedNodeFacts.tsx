@@ -257,10 +257,12 @@ function AskThreadFacts({
               earlier wording of the question takes the words' own ink, never the old application's
               link blue. `AskRecipients` draws no renderer or row chip. */}
           <AskEditHistory ask={ask} edits={thread.edits ?? []} renderText={markdownText} />
-          {/* Its own room here: the control spaces itself nowhere, since the card's box line
-              spaces it there (`inbox/AskRecipients.tsx`). */}
+          {/* Its own room here: the heading spaces itself nowhere, since the card's box line
+              spaces its control there (`inbox/AskRecipients.tsx`). The facts draw the list open
+              under its `Reaches N` heading; only the card folds it behind that control. */}
           <div className="mt-4">
             <AskRecipients
+              alwaysOpen
               askId={ask.id}
               claimant={thread.claimant}
               followers={thread.followers ?? []}

@@ -36,7 +36,8 @@ declare global {
  * page with `phase` and `gotoIssue` (`e2e/issue-page.ts`) and measure the header to the view
  * row's `filterRow`.
  *
- * This is the header rows' own file: no other part's rows read it.
+ * Other parts' rows import from it too, such as `reference-picker.e2e.ts` and
+ * `issue-page-dashboard.e2e.ts`.
  *
  * - **The header** `header[data-issue-header]` inside `[data-issue-page]`, drawing no box of its
  *   own (`display: contents`), and in it the band that stays from 761 px up,
@@ -877,7 +878,8 @@ function readLabelsAgainstTheCount(box: Element): LabelsAgainstTheCount {
     }
   }
   const count = group.querySelector("[data-layout-more]");
-  // This runs in the page, so the count's state is read in the frame its chips are measured in.
+  // This runs in the page (`labelsReading`'s `functionInPage`), in one synchronous pass that no
+  // render can split, so the DOM's own `getAttribute` and the count's text below read one state.
   const expanded = count?.getAttribute("aria-expanded") === "true";
   return {
     cut,

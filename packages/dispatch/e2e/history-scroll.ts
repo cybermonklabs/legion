@@ -68,12 +68,15 @@ export async function scrollHistoryBy(page: Page, delta: number): Promise<void> 
   })()`);
 }
 
-/** The box the history is clipped to: the scrollport's own, or, where the page itself scrolls
- *  it, the band the page places content in - the window less its `scroll-padding`, which keeps
- *  the band that stays at the top of the screen clear of whatever a scroll brings into view
- *  (`styles.css`, `placingPort` in `features/doc/readers-place.ts`). It is what the page
+/** The box the history is clipped to: the scrollport's own, cut to the window, or, where the page
+ *  itself scrolls it, the band the page places content in - the window less its `scroll-padding`,
+ *  which keeps the band that stays at the top of the screen clear of whatever a scroll brings into
+ *  view (`styles.css`, `placingPort` in `features/doc/readers-place.ts`). It is what the page
  *  measures the reader's place against (`features/shell/ViewportAnchor.tsx`'s `rowAtCenter`,
- *  Details' own landings), so a test that reads where the reader is reads the same box. */
+ *  Details' own landings), so a test that reads where the reader is reads the same box. A
+ *  scrollport is cut to the window because the part of it past the window's edges is no part of
+ *  what the reader sees: a landing that put the focus there would have put it out of sight, and
+ *  the scrollport's own box would call it in view. */
 export function historyViewport(page: Page): Promise<{ bottom: number; top: number }> {
   return page.evaluate(`(() => {
     const port = ${FIND_SCROLLPORT};
@@ -85,7 +88,7 @@ export function historyViewport(page: Page): Promise<{ bottom: number; top: numb
       };
     }
     const box = port.getBoundingClientRect();
-    return { bottom: box.bottom, top: box.top };
+    return { bottom: Math.min(box.bottom, window.innerHeight), top: Math.max(box.top, 0) };
   })()`) as Promise<{ bottom: number; top: number }>;
 }
 

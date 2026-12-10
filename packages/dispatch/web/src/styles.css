@@ -998,6 +998,18 @@ html:has([data-issue-page]) {
     transform: translate(-50%, -50%);
   }
 
+  /* A design control drawn in a 1 px border (`border`) lays its `::after` inside that border:
+     an absolutely positioned box is placed in its containing block's padding box. A square of
+     100% alone stops 1 px short of each edge of the box the control draws, so in the band the
+     square hangs past a 36 px control's top and foot, under the border's own two columns, a
+     press would meet neither the square nor the control (the gate line's approval chip,
+     `components/Pill.tsx`'s `approvalPillClassName`). The square takes the border in on each
+     side, and stays 44 px where the control is smaller. */
+  .ds-control.border:is(a, button, label, [role])::after {
+    width: max(calc(100% + 2px), 44px);
+    height: max(calc(100% + 2px), 44px);
+  }
+
   /* A field inside the box that carries its square - its design control's label, or a box
      marked `ds-press` - stands above that square, so a press on the field lands on the field
      itself and one beside it on the box, which hands it on to the field
@@ -1059,6 +1071,21 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The ask card's split button (`components/SplitButton.tsx`'s `look="card"`) draws Answer, a
+   1 px rule and More actions' chevron side by side, each half a design control, and the chevron
+   is narrower than 44 px. A square centred on it would reach over the rule and 1 px into
+   Answer's box, where a press on Answer goes to the chevron, drawn over it (the pairwise check
+   of `e2e/header-ask-card.e2e.ts`'s audit). So the chevron's square starts at Answer's edge,
+   over the rule, and runs its 44 px from there: the two squares meet and neither reaches into
+   the other, and neither half's box moves. */
+@media (any-pointer: coarse) {
+  [data-ask-action] ~ button.ds-control[data-ask-menu-button]::after {
+    left: -1px;
+    width: max(calc(100% + 1px), 44px);
+    transform: translateY(-50%);
+  }
+}
+
 /* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
    16 px mark's own box, and the press square around it is its `::after` at every pointer: the
    short row it stands in opens on a press anywhere else, so a pointer that misses the box by a
@@ -1084,6 +1111,23 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
   width: 44px;
   height: 44px;
   transform: translateX(-50%);
+}
+
+/* The compact row (`inbox/Inbox.tsx`'s `ShortRowFrame`) draws no `py-1` column: its lead stands
+   in the middle of its 56 px, and the mark's label is the lead's 52 px under a mouse and the
+   mark's own 16 px under a finger (`[data-inbox-row-check]` below). A square lifted 4 px off the
+   label would reach 2 px above the row under a mouse and 4 px below it under a finger. So the
+   square is centred on the mark, which stands in the row's middle, and takes the label's height
+   where the label is taller than 44 px, as a design control's square does (`max(100%, 44px)`
+   above): a 44 px square on the 52 px label would leave the label's 4 px above and below it
+   outside the square, a cross whose corners take no press. Under a mouse the square is 44 by
+   52 px and stands 2 px inside the row's top and its foot; under a finger it is 44 by 44 px and
+   stands 6 px inside them. */
+[data-inbox-compact-row]
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
+  top: 50%;
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
 }
 
 /* The mark itself stands above that square, as a design control's field does above its label's:
@@ -1171,6 +1215,27 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   [data-inbox-phone-bar] {
     position: relative;
     z-index: 1;
+  }
+}
+
+/* The Inbox head's own controls in the bar's line - Answered by you, Dismissed and Done
+   (`inbox/Inbox.tsx`'s `doneControl`, `inbox/DoneControl.tsx`) - are design controls
+   (`ds-control`), not the bar's: each takes the design language's one control height for the
+   width, 28 px from 768 px and 36 px below it, whichever pointer the device has, where the bar
+   above sets its own controls' height by the primary pointer; and 8 px between its glyph and its
+   words, a step of the scale, where the bar's recipe draws 6 px (Part 3, 15.1; Verification rows
+   6 and 27, and c-quality's height and spacing audits). A finger's 44 px press square is the
+   design control's own `::after` above, and the bar's coarse rule still keeps each 44 px wide.
+   The element's kind puts the selector level with the bar's `:is(...)`, (0,3,1), which it
+   follows. */
+:is(a, button).ds-control.bar-control:not([hidden]) {
+  --bar-control-height: 28px;
+  gap: 8px;
+}
+
+@media (width < 48rem) {
+  :is(a, button).ds-control.bar-control:not([hidden]) {
+    --bar-control-height: 36px;
   }
 }
 
@@ -1784,9 +1849,15 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
    foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
-   docked styling is the library's own, for the bar that is already docked. */
+   docked styling is the library's own, for the bar that is already docked.
+
+   The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
+   `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
+   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
+   would have the browser search the whole document for the sheet again, below 80rem, which on
+   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
-  body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
+  html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
@@ -2190,6 +2261,20 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   font-size: 0.8571429em;
 }
 
+/* Count an inline code chip's side padding on every wrapped fragment, so a long chip stays
+   inside the card's content edge (12 px on a phone), rather than painting its last padding
+   into that inset. Code blocks keep their own scrolling box. */
+[data-ask-card] .dispatch-markdown :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A compact Inbox row's preview is 12 px on both layouts. Keep inline code on that type step
+   rather than shrinking it again by prose's relative code size, including in an ask footer. */
+[data-inbox-row] [data-inbox-row-line="two"] [data-inbox-row-text] .dispatch-markdown code {
+  font-size: var(--text-xs);
+}
+
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
@@ -2249,20 +2334,6 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
-}
-
-/* Count an inline code chip's side padding on every wrapped fragment, so a long chip stays
-   inside the card's content edge (12 px on a phone), rather than painting its last padding
-   into that inset. Code blocks keep their own scrolling box. */
-[data-ask-card] .dispatch-markdown :not(pre) > code {
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-
-/* A compact Inbox row's preview is 12 px on both layouts. Keep inline code on that type step
-   rather than shrinking it again by prose's relative code size, including in an ask footer. */
-[data-inbox-row] [data-inbox-row-line="two"] [data-inbox-row-text] .dispatch-markdown code {
-  font-size: var(--text-xs);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)

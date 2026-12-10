@@ -36,6 +36,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -790,7 +791,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
 test("Enter sends the change the reader typed, instead of putting a caret in the row", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const sent = spyOn(api, "createComment").mockResolvedValue({ id: "comment-1" } as never);
+  const sent = answerIssueComments().mockResolvedValue({ id: "comment-1" } as never);
   const read = readSpecText();
   const root = node({
     children: [
@@ -893,7 +894,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
   setViewport(1440);
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
-  const sent = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const sent = answerIssueComments().mockReturnValue(answer.promise);
   const read = readSpecText();
   const view = renderTree(decisionTree(), {
     artifacts: [specDocument],

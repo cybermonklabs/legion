@@ -40,6 +40,9 @@
     "priority_from": {
       "type": "string"
     },
+    "project": {
+      "type": "string"
+    },
     "question": {
       "type": "string"
     },
@@ -64,6 +67,9 @@
     },
     "resolved_priority": {
       "type": "integer"
+    },
+    "root": {
+      "type": "string"
     },
     "urgency": {
       "type": "string"

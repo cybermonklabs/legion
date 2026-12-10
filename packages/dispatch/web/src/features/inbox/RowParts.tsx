@@ -4,8 +4,7 @@ import { Link } from "react-router-dom";
 
 import type { MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText } from "../../theme/shell-classes";
+import { linkHoverText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -15,6 +14,10 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { AnsweredAsk } from "./list-row";
 import { threadWordsTone } from "./ThreadTitle";
+
+/** Makes the element the Inbox's first-screen timing target (`FIRST_SCREEN_TARGETS.inbox` in
+ *  `lib/browser-timings.ts`). */
+export const INBOX_CONTENT_TIMING = { elementtiming: "inbox-content" } as const;
 
 /** Where a row's item is, as the row's key names it: an issue's key, or a project document's
  *  name in its place (spec R9, R15); the owner its hover card reads; and where the key links. */
@@ -59,12 +62,14 @@ export function placeWords(place: RowPlace): { fit: string; words: ReactNode } {
  * the issue's key, never cut, or the project document's name in its place, which shortens
  * (`placeWords`). On an ask's row it is the link `o` follows (`data-inbox-owner`), to the ask
  * inside its issue or document, with the owner's hover card; on a thread's row the subject is
- * that link (`ThreadTitle`), so the key is words alone.
+ * that link (`ThreadTitle`), so the key is words alone. The muted text is the stronger shade
+ * whether or not the row is selected: the selected row's background is the muted surface
+ * (`InboxRowShell`), on which the plain muted shade falls under 4.5:1.
  */
 export function RowKey({ owner, place }: { owner: boolean; place: RowPlace | null }): ReactNode {
   if (place === null) return null;
   const { fit, words } = placeWords(place);
-  const className = `${fit} text-sm ${textMutedOnCanvas}`;
+  const className = `${fit} text-sm ${textMutedOnSurfaceMuted}`;
   return owner ? (
     <Link
       className={`${className} ${linkHoverText}`}

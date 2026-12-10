@@ -113,10 +113,16 @@ export function approvalDocuments(
   ];
 }
 
+/** A mounted refusal surface: its draw order and the kind of place it can replace. */
+interface RefusalSurface {
+  readonly id: number;
+  readonly kind: "card" | "header";
+}
+
 /** One press of Approve: the surface where the person pressed it (`useRefusalSurface`), when,
  *  and the versions it judged (`requestVersions`). */
 export interface FormRefusalPress {
-  readonly surface: number;
+  readonly surface: RefusalSurface;
   readonly at: number;
   readonly versions: string | undefined;
 }
@@ -128,20 +134,21 @@ let moments = 0;
 /** The surfaces that are in the page now. */
 const drawn = new Set<number>();
 
-/** This surface's number, in the order of draws and presses, for as long as it is in the page. */
-export function useRefusalSurface(): number {
-  const [surface] = useState(() => ++moments);
+/** This surface, kept for as long as it is in the page: its kind, and as its id the next of
+ *  `moments`, which names it and orders its draw against each press (`takeFormRefusalFocus`). */
+export function useRefusalSurface(kind: RefusalSurface["kind"]): RefusalSurface {
+  const [surface] = useState<RefusalSurface>(() => ({ id: ++moments, kind }));
   useEffect(() => {
-    drawn.add(surface);
+    drawn.add(surface.id);
     return () => {
-      drawn.delete(surface);
+      drawn.delete(surface.id);
     };
   }, [surface]);
   return surface;
 }
 
 /** A press of Approve on `surface`, for the versions it judges (`requestVersions`). */
-export function pressOn(surface: number, versions: string | undefined): FormRefusalPress {
+export function pressOn(surface: RefusalSurface, versions: string | undefined): FormRefusalPress {
   return { at: ++moments, surface, versions };
 }
 
@@ -169,16 +176,24 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
 /**
  * Whether `surface` takes the focus that the press of `key`'s refusal owes, and takes it once.
  * The surface where the person pressed takes it. When its host took that surface out of the page,
- * a surface drawn after the press stands in for it, while the focus is on no control or inside
- * `root`. Another surface that shows the refusal, such as a second ask body of the same request on
- * the page, takes no focus: the focus stays where the person pressed.
+ * a surface of the same kind drawn after the press stands in for it, while the focus is on no
+ * control or inside `root`. A header cannot replace a card, nor a card a header. Another surface
+ * already showing the refusal takes no focus: the focus stays where the person pressed.
  */
-export function takeFormRefusalFocus(key: string, surface: number, root: Element | null): boolean {
+export function takeFormRefusalFocus(
+  key: string,
+  surface: RefusalSurface,
+  root: Element | null
+): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
   const { press } = refusal;
-  const standsIn = !drawn.has(press.surface) && surface > press.at && focusIsFreeFor(root);
-  if (surface !== press.surface && !standsIn) return false;
+  const standsIn =
+    !drawn.has(press.surface.id) &&
+    surface.kind === press.surface.kind &&
+    surface.id > press.at &&
+    focusIsFreeFor(root);
+  if (surface.id !== press.surface.id && !standsIn) return false;
   refusal.focusOwed = false;
   return true;
 }

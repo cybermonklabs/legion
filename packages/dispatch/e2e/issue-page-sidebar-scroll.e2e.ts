@@ -1,9 +1,14 @@
 /** @stack real the server holds the empty issue and the blockers whose long titles make its
  *  sidebar taller than the window */
 
+import {
+  COLUMNS_ROW_ATTRIBUTE,
+  CONDENSED_AFTER,
+  IDENTITY_HEIGHT_PROPERTY,
+} from "../web/src/features/issue-page/identity-block";
 import { createIssue, createProject, patchIssue } from "./api";
 import { settledScrollTop } from "./frames";
-import { gotoIssue, issueSidebar, sidebarFold, viewportAt } from "./issue-page";
+import { contentsPane, gotoIssue, issueSidebar, sidebarFold, viewportAt } from "./issue-page";
 import { expectIssuePageDrawn, focusThePage, nodeRows } from "./issue-page-g";
 import { historyHeading, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -17,12 +22,13 @@ const test = dispatchTest.extend({
   },
 });
 
-/** Five long blockers make the sidebar tall without adding a node to the body's empty outline. */
-async function seedTallSidebar(): Promise<string> {
+/** Long blockers, five unless `count` says otherwise, make the sidebar tall without adding a node
+ *  to the body's empty outline. */
+async function seedTallSidebar(count = 5): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A short body beside a tall sidebar" });
   const blockers: string[] = [];
-  for (let index = 0; index < 5; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const blocker = await createIssue({
       force: true,
       project: "CORE",
@@ -55,6 +61,32 @@ function placeOf(column: Locator) {
       };
     })
   );
+}
+
+/** A stuck column's own box, which `placeOf` cuts to the window, with the page's scroll, the
+ *  window's height, the band's height the page publishes (`IDENTITY_HEIGHT_PROPERTY`) and whether
+ *  what the column holds is taller than its box, read together after they stop moving. */
+function ownBoxOf(column: Locator) {
+  return settledValue(`${column}'s own box`, () =>
+    column.evaluate((element, property) => {
+      const box = element.getBoundingClientRect();
+      const band = getComputedStyle(document.documentElement).getPropertyValue(property);
+      return {
+        band: Number.parseFloat(band) || 0,
+        bottom: box.bottom,
+        overflows: element.scrollHeight > element.clientHeight,
+        page: scrollY,
+        screen: innerHeight,
+        top: box.top,
+      };
+    }, IDENTITY_HEIGHT_PROPERTY)
+  );
+}
+
+/** Puts the page at `top` by script and waits until it holds still. */
+async function scrollPageTo(page: Page, top: number): Promise<void> {
+  await page.evaluate((to) => window.scrollTo(0, to), top);
+  await settledScrollTop(page);
 }
 
 /** Wheel over the visible part of the host, rather than scrolling an element through script. */
@@ -138,6 +170,120 @@ test("from 1280 px a tall sidebar scrolls independently while a wheel over the b
     const composer = await boxOf(page.getByTestId("issue-composer"));
     expect(composer.x + composer.width).toBeLessThanOrEqual((await boxOf(column)).x + 1);
     expect(composer.y + composer.height).toBeLessThanOrEqual(900);
+  }
+});
+
+// From 1280 px the sidebar, and from 1024 px on Conversation the Contents pane, stick under the
+// band in the row below the header's properties line and the view row, so at the page's top that
+// row stands lower than the band. Each column ends at the window's foot and never below it: what
+// a column holds below the window cannot be seen, and the history's Show more brings its focus
+// into the sidebar's own box. Each reading is the column's own box, not `placeOf`'s, which cuts
+// it to the window. The sidebar is read before the pane at each width, and the widths where it
+// stands beside the body before 1024 px, so a wrong sidebar height fails first on the sidebar.
+// SLOW(>=2s): nine issues, then four loads, each read at the page's top, part way down and stuck.
+test("from 1280 px the sidebar and from 1024 px the Contents pane end inside the window at the page's top, part way down the properties line and stuck under the band", async ({
+  page,
+}) => {
+  // Eight blockers, so the sidebar is taller than its column at 1920x1080 as well.
+  const blockers = 8;
+  const key = await seedTallSidebar(blockers);
+  const sizes = [
+    viewportAt(1280),
+    viewportAt(1440),
+    { height: 1080, width: 1920 },
+    viewportAt(1024),
+  ];
+  for (const size of sizes) {
+    const at = `at ${size.width}x${size.height}`;
+    await page.setViewportSize(size);
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await expectIssuePageDrawn(page);
+    // The sidebar's own column in the row beside the body: the fold below 1280 px is an `aside`
+    // of the same mark too (`SidebarFold`), but it stands above the row, in the page's flow.
+    const sidebar = page.locator(`[${COLUMNS_ROW_ATTRIBUTE}] > aside[data-issue-sidebar-slot]`);
+    const beside = size.width >= 1280;
+    await expect(sidebar, `${at} the sidebar's own column`).toHaveCount(beside ? 1 : 0);
+    await expect(contentsPane(page), `${at} Conversation draws no Contents pane`).toBeVisible();
+    if (beside) await expect(issueSidebar(page)).toContainText(`Blocker ${blockers - 1}:`);
+    const columns: (readonly [string, Locator])[] = [
+      ...(beside ? [["the sidebar", sidebar] as const] : []),
+      ["the Contents pane", contentsPane(page)] as const,
+    ];
+    // The sidebar's column is as tall as its bound only where what it holds is taller, and a
+    // shorter one ends wherever its groups end; the pane's height is its own whatever it holds.
+    const tallEnough = (name: string, reading: { readonly overflows: boolean }, when: string) => {
+      if (name !== "the sidebar") return;
+      expect(
+        reading.overflows,
+        `${at} ${when} the sidebar's groups fit its column, so the reading proves nothing`
+      ).toBe(true);
+    };
+
+    for (const [name, column] of columns) {
+      const top = await ownBoxOf(column);
+      expect(top.page, `${at} the page did not load at its top`).toBe(0);
+      expect(
+        top.top,
+        `${at} ${name} starts at the band at the page's top, so the reading proves nothing`
+      ).toBeGreaterThan(top.band + 1);
+      tallEnough(name, top, "at the page's top");
+      expect(
+        top.bottom,
+        `${at} at the page's top ${name} ends at ${top.bottom} px, below the window's foot at ${top.screen} px`
+      ).toBeLessThanOrEqual(top.screen + 1);
+      console.log(
+        `D4-COLUMN width=${size.width} height=${size.height} column="${name}" place=top band=${top.band} top=${top.top} bottom=${top.bottom}`
+      );
+    }
+
+    // Part way down the properties line: a scroll shorter than the line, and no longer than the
+    // page scrolls before the band turns slim (`CONDENSED_AFTER`), so the row still stands
+    // below the band.
+    const line = await boxOf(page.getByTestId("issue-state-actions"));
+    const partWay = Math.min(Math.floor(line.height / 2), CONDENSED_AFTER);
+    expect(partWay, `${at} the properties line has no height to scroll into`).toBeGreaterThan(0);
+    await scrollPageTo(page, partWay);
+    for (const [name, column] of columns) {
+      const scrolled = await ownBoxOf(column);
+      expect(scrolled.page, `${at} the page is not ${partWay} px down`).toBe(partWay);
+      expect(
+        scrolled.top,
+        `${at} ${name} is stuck ${partWay} px down, so the reading proves nothing`
+      ).toBeGreaterThan(scrolled.band + 1);
+      tallEnough(name, scrolled, `${partWay} px down`);
+      expect(
+        scrolled.bottom,
+        `${at} ${partWay} px down ${name} ends at ${scrolled.bottom} px, below the window's foot at ${scrolled.screen} px`
+      ).toBeLessThanOrEqual(scrolled.screen + 1);
+      console.log(
+        `D4-COLUMN width=${size.width} height=${size.height} column="${name}" place=${partWay} band=${scrolled.band} top=${scrolled.top} bottom=${scrolled.bottom}`
+      );
+    }
+
+    // Stuck: the page at its end, the row's top far above the band.
+    await scrollPageTo(page, await page.evaluate(() => document.documentElement.scrollHeight));
+    for (const [name, column] of columns) {
+      const stuck = await ownBoxOf(column);
+      expect(stuck.page, `${at} the page did not scroll past ${partWay} px`).toBeGreaterThan(
+        partWay
+      );
+      expect(
+        Math.abs(stuck.top - stuck.band),
+        `${at} ${name} stands at ${stuck.top} px with the page ${stuck.page} px down, not stuck under the band of ${stuck.band} px`
+      ).toBeLessThanOrEqual(1);
+      tallEnough(name, stuck, "stuck");
+      expect(
+        stuck.bottom,
+        `${at} stuck ${name} ends at ${stuck.bottom} px, below the window's foot at ${stuck.screen} px`
+      ).toBeLessThanOrEqual(stuck.screen + 1);
+      expect(
+        stuck.bottom,
+        `${at} stuck ${name} ends at ${stuck.bottom} px, short of the window's foot at ${stuck.screen} px`
+      ).toBeGreaterThanOrEqual(stuck.screen - 1);
+      console.log(
+        `D4-COLUMN width=${size.width} height=${size.height} column="${name}" place=stuck page=${stuck.page} band=${stuck.band} top=${stuck.top} bottom=${stuck.bottom}`
+      );
+    }
   }
 });
 

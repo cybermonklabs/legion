@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -64,17 +64,21 @@ export interface AskBlockCardProps {
 
 /** The decision block's host for the one ask card every surface shares. It portals into the
  * node view's two slots (see `AskBlockView`): the header names the block type and urgency; the
- * footer is the Inbox's `AskCard` — who asked and when, the exchange, and the composer or the
- * recorded outcome — once the server has indexed the block into an ask row and the surface is
- * live. Until then, and on a read-only surface (closed issue, version view), the block reads its
- * own attributes: the options with the chosen ones ticked and the note, and the header names who
- * answered. The one exception is `rowResolution`: there a block whose attribute and ask row are
- * both resolved shows the row's resolution record (its badge and who resolved it), with no
- * composer. A block copied from another document's ask has no ask of its own: it shows its
- * source's state, and the header links to the document where that ask is answered. Under all of
- * that, a block standing in a body a reader reads (`inBody`) draws one line: the question is
- * text, and it must be opened as an ask before anyone can answer it. The question itself is the
- * editor's content, so no part of this card repeats it. */
+ * footer is the Inbox's `AskCard` — the exchange, and the composer or the recorded outcome —
+ * once the server has indexed the block into an ask row and the surface is live, and that card's
+ * byline, who asked and when, stands in the header under its line, above the question, as the
+ * first line stands above the question on every other surface (root R42). Until then, and on a
+ * read-only surface (closed issue, version view), the block reads its own attributes: the
+ * options with the chosen ones ticked and the note, and the header names who asked and when and
+ * who answered. The one exception is `rowResolution`: there a block whose attribute and ask row
+ * are both resolved shows the row's resolution record, with no composer, under the header that
+ * names who asked and when above the question, as a read-only block's does; the record under the
+ * question says how it ended and names no asker of its own. A block copied from another
+ * document's ask has no ask of its own: it shows its source's state, and the header links to the
+ * document where that ask is answered. Under all of that, a block standing in a body a reader
+ * reads (`inBody`) draws one line: the question is text, and it must be opened as an ask before
+ * anyone can answer it. The question itself is the editor's content, so no part of this card
+ * repeats it. */
 export function AskBlockCard({
   ask,
   detached = false,
@@ -103,9 +107,11 @@ export function AskBlockCard({
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
       : undefined;
-  // Whether the footer shows a card naming who asked and how it ended, so the header does not:
-  // that card's byline names who asked and when.
-  const carded = hosted || resolvedRow !== undefined;
+  // Only a hosted card names who asked, in its byline, which stands in the header's own slot
+  // under its line (`bylineIn`), above the question; so the header then draws neither who asked
+  // nor when (`carded`). A resolved row's record is no such card: the header names who asked and
+  // when above the question, and the record draws no asker of its own under it (`sourceLine`).
+  const [bylineIn, setBylineIn] = useState<HTMLElement | null>(null);
   return (
     <>
       {createPortal(
@@ -113,7 +119,7 @@ export function AskBlockCard({
           <AskHeader
             ask={ask}
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
-            carded={carded}
+            carded={hosted}
             leading={
               /* The kind with its mark, as every other head draws it: "◆ Decision" (the
                  design's Part 2, 9.2 row 1; Part 5, 21.2 rules 1 and 7). Drawn as a bare word
@@ -134,7 +140,7 @@ export function AskBlockCard({
             owner={owner}
             trailing={
               <>
-                {!carded && answered ? (
+                {!hosted && answered ? (
                   // From 36rem of header it follows the header's first line where it fits and
                   // takes the next row where it does not; below 36rem it is a row of its own,
                   // under who asked and when (`BlockAskHeader`). Its words wrap as text does, the
@@ -163,6 +169,7 @@ export function AskBlockCard({
               </>
             }
           />
+          {hosted ? <div data-ask-block-byline="" ref={setBylineIn} /> : null}
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
@@ -180,6 +187,7 @@ export function AskBlockCard({
           ) : hosted ? (
             <AskCard
               ask={ask}
+              bylineIn={bylineIn}
               frame="block"
               markRead
               onAnswered={onAnswered}
@@ -194,6 +202,7 @@ export function AskBlockCard({
               documentLink={false}
               edits={[]}
               frame="block"
+              sourceLine={null}
             />
           ) : (
             <AttributeRecord ask={ask} facts={facts} />

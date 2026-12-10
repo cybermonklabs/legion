@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   COMPOSING,
@@ -32,7 +32,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as markdownEngine from "../refs/markdown-engine";
 import { dueDateControlName } from "./DueDateControl";
 import { mockHeaderReads } from "./header-fixture";
 import { HeaderWithSidebar } from "./header-host-fixture";
@@ -42,7 +42,7 @@ import { stateForIssue } from "./pins";
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await markdownEngine.warmMarkdownRenderer();
 });
 
 // The issue's header, read with the real `IssueHeader`: its title's editor in the shell's main
@@ -916,6 +916,49 @@ function narrowWindow(): () => void {
   };
 }
 
+test.each(["the Dashboard chunk", "the Markdown engine", "a Markdown paint"] as const)(
+  "after the body, Review waits for %s beyond a quiet window",
+  async (waitingFor) => {
+    const widen = narrowWindow();
+    const panel = document.createElement("div");
+    panel.id = "issue-dashboard-panel";
+    const engine = Promise.withResolvers<void>();
+    const warm =
+      waitingFor === "the Markdown engine"
+        ? spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(engine.promise)
+        : undefined;
+    if (waitingFor !== "the Dashboard chunk") {
+      const body = panel.appendChild(document.createElement("div"));
+      if (waitingFor === "a Markdown paint") body.setAttribute("data-markdown-pending", "true");
+    }
+    document.body.append(panel);
+    try {
+      await onFakeClock(async () => {
+        const view = header(details);
+        try {
+          await act(settle);
+          await tick(600, 50);
+          const review = screen.getByTestId("issue-review");
+          expect(review.querySelector("[data-approval-loading]")).not.toBeNull();
+          await act(async () => {
+            panel.replaceChildren(document.createElement("p"));
+            engine.resolve();
+          });
+          await tick(250, 50);
+          expect(review.querySelector("[data-approval-loading]")).toBeNull();
+          expect(within(review).getByText("Not requested")).toBeTruthy();
+        } finally {
+          view.unmount();
+        }
+      });
+    } finally {
+      panel.remove();
+      warm?.mockRestore();
+      widen();
+    }
+  }
+);
+
 // At 760 px and below the pull request stands under the title and nowhere else (the design's
 // 11.1, "Order"). The header mounted a second copy in the state line, hidden by its class, which
 // read the pull request's state and checks a second time; and on an issue with no pull request
@@ -960,8 +1003,10 @@ test("at 760 px and below the header draws its pull request once, under the titl
       expect(state.contains(pull), "the pull request stands in the state line").toBe(false);
       expect(
         document.querySelectorAll('a[href="https://github.com/acme/widgets/pull/7"]')
-      ).toHaveLength(1);
-      expect(document.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
+      ).toHaveLength(2);
+      expect(document.querySelector('[data-sidebar-row="Pull requests"]')?.textContent).toContain(
+        "Ship the widgets"
+      );
     } finally {
       linked.unmount();
     }
@@ -977,7 +1022,7 @@ test.each([
   ["an attributed pull request with no stored link", 5, [7, 12, 3], 5],
   ["the only linked pull request", undefined, [7], 7],
 ] as const)(
-  "the header owns %s once and Code holds only the other pull requests",
+  "the header draws %s and Code keeps every linked pull request",
   async (_name, attributed, linked, primary) => {
     const url = (number: number) => `https://github.com/acme/widgets/pull/${number}`;
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
@@ -1010,8 +1055,14 @@ test.each([
       const others = linked.filter((number) => number !== primary);
       for (const number of new Set([primary, ...linked])) {
         const links = document.querySelectorAll(`a[href="${url(number)}"]`);
-        expect(links, `pull ${number} has more than one owner`).toHaveLength(1);
-        expect((number === primary ? head : sidebar).contains(links[0] ?? null)).toBe(true);
+        expect(
+          links,
+          `pull ${number} is drawn in the header and the complete Code list`
+        ).toHaveLength(number === primary && linked.some((value) => value === number) ? 2 : 1);
+        expect([...links].some((link) => head.contains(link))).toBe(number === primary);
+        expect([...links].some((link) => sidebar.contains(link))).toBe(
+          linked.some((value) => value === number)
+        );
       }
       expect(
         within(sidebar).getByRole("link", { name: "https://example.com/design" })
@@ -1019,14 +1070,13 @@ test.each([
       const more = within(head).queryByRole("link", { name: `+${others.length} more` });
       if (others.length === 0) {
         expect(more).toBeNull();
-        expect(sidebar.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
       } else {
         expect(more?.getAttribute("href")).toBe(`#${CODE_GROUP_ID}`);
-        for (const number of others) {
-          await within(sidebar).findByRole("link", {
-            name: new RegExp(`acme/widgets\\s*#${number}\\s+Live pull ${number}\\b`),
-          });
-        }
+      }
+      for (const number of linked) {
+        await within(sidebar).findByRole("link", {
+          name: new RegExp(`acme/widgets\\s*#${number}\\s+Live pull ${number}\\b`),
+        });
       }
     } finally {
       view.unmount();

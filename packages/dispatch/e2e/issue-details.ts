@@ -54,9 +54,8 @@ export async function agentsFollowing(page: Page, count: number): Promise<Locato
 
 /** The sidebar row each row of the Details panel became, by the id that panel gave it. The
  *  sidebar names a row by its label (`SidebarRow`), the design's own word for the property
- *  (`issue-page/page-structure.ts`'s `PROPERTY_LABELS`). The header owns the primary pull request;
- *  Code's plural Pull requests row holds only the others, and is absent when the primary is
- *  the only pull request. */
+ *  (`issue-page/page-structure.ts`'s `PROPERTY_LABELS`); the issue's pull requests are one row
+ *  of the Code group holding every one of them, so its label is the plural the group draws. */
 const SIDEBAR_LABEL_OF: Readonly<Record<string, string>> = {
   advances: PROPERTY_LABELS.advances,
   collaborators: PROPERTY_LABELS.collaborators,
