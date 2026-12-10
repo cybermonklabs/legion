@@ -757,12 +757,13 @@ origins, and the gate both legs make before a real person from outside is named 
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
 them, what each row reads, and the controls.
-`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases against stand-ins.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs eight credential-protection cases against stand-ins, three of them families of rows.
 The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
 They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
 In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
 They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
-The mixed grants case keeps its aggregation assertions and controls beside the no-probe assertions.
+The grants probe is read only from an existing service holder's own metadata, before and after the run, and no run reads a full member's list of credential grants.
+Three holder-contract families carry the mixed grants case: they reject every unsafe or changed holder read and keep each driver row's verdict.
 When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
 That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
