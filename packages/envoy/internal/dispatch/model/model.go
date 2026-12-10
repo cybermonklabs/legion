@@ -1213,11 +1213,11 @@ type SearchResult struct {
 	Issue    *SearchIssue    `json:"issue,omitempty"`
 	Artifact *SearchArtifact `json:"artifact,omitempty"`
 	ID       string          `json:"id"`
-	// BlockID is the block of the hit whose own text matched, read from the window of blocks the
-	// meaning leg found (INFRA-370): for a document the block of the document, for a comment or
-	// a message a block of its body, for an ask the part of its question, options or answer. It
-	// is nil on an issue hit, which has no blocks, and on a hit only the keyword list found,
-	// which matched the item's whole text rather than one of its windows.
+	// BlockID is the block of the hit whose own text matched, among the blocks the window the
+	// meaning leg found covers: for a document a block of the document, for a comment or a message
+	// a block of its body, for an ask the part of its question, options or answer. It is nil on an
+	// issue hit, which has no blocks, and on a hit only the keyword list found, which matched the
+	// item's whole text rather than one of its windows.
 	BlockID *string `json:"block_id,omitempty"`
 	Snippet string  `json:"snippet"`
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
@@ -3303,8 +3303,8 @@ type MyAnswerReply struct {
 	DeletedBy *Actor      `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerRow is one answer or reply written by the caller, newest first.
-type MyAnswerRow struct {
+// MyAnswerItem is the frozen v2 answer row, shared with the v1 row.
+type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
 	AskID    string    `json:"ask_id"`
@@ -3322,9 +3322,42 @@ type MyAnswerRow struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 }
 
+// MyAnswerRow adds the v1 history's optional issue context without widening the
+// closed v2 wire shape. A standalone project document has no issue tree.
+type MyAnswerRow struct {
+	MyAnswerItem
+	Project string `json:"project,omitempty"`
+	Root    string `json:"root,omitempty"`
+}
+
 // MyAnswersResponse is a page of the caller's answers and ask replies.
 type MyAnswersResponse struct {
 	Rows   []MyAnswerRow `json:"rows"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
+}
+
+// MyReviewDocument identifies the document a direct review was given on.
+type MyReviewDocument struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+}
+
+// MyReviewRow is a person's document review made without an approval ask.
+type MyReviewRow struct {
+	ArtifactReview
+	Document MyReviewDocument `json:"document"`
+	Ref      string           `json:"ref"`
+	Project  string           `json:"project,omitempty"`
+	Root     string           `json:"root,omitempty"`
+}
+
+// MyReviewsResponse is one offset page of direct document reviews.
+type MyReviewsResponse struct {
+	Rows   []MyReviewRow `json:"rows"`
 	Total  int           `json:"total"`
 	Limit  int           `json:"limit"`
 	Offset int           `json:"offset"`
