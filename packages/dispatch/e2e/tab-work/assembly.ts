@@ -68,6 +68,7 @@ import {
   isLiveSocketAddress,
   type ServerFrameReading,
   type SpanRead,
+  settlesOf,
   type TabLogEntry,
   type WindowState,
 } from "./window";
@@ -515,6 +516,7 @@ export function finalizeTabWorkReport(
             requests: read.requests,
             ...unknownSizesPart(read.unknownSizes),
           })),
+          settles: settlesOf(log, page, outcome.openedSeq, outcome.flushedSeq),
           source,
           unknown,
         },

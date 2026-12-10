@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 
 import type { EventType } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -62,7 +63,9 @@ import {
   accountSpan,
   clientFrame,
   heldCounts,
+  logSettle,
   type ServerFrameReading,
+  type SettleTime,
   serverFrame,
   subscriptionsOf,
   type TabLogEntry,
@@ -391,6 +394,18 @@ async function runFixture(
         observeRead(page, ask.pathWithQuery);
       }
     }
+    // The window's settle answers in time, and its wait goes into the log of each tab the run
+    // still reads, as the row's own settles do.
+    await boundedTabCall(
+      what,
+      Promise.resolve(),
+      600_000,
+      async () => {
+        throw new Error("a settle that answers in time probes no tab");
+      },
+      settleCall(measured()),
+      (wait) => logSettle(log, measured(), wait)
+    );
     const flushedSeq = log.length;
     return {
       after: new Map(before),
@@ -745,6 +760,46 @@ describe("reading the event head before a window", () => {
   });
 });
 
+// The wall time a settle waited, which `boundedTabCall` hands its `waited` for every settle and
+// not only for one that reaches its bound, read on the clock and from the start its bound reads.
+describe("the wall time a settle waited", () => {
+  test("a settle that answers in time records that it returned and the wall time from the start of its wait to its answer, and probes no tab", async () => {
+    const what = "context.clock.runFor for comment.created's settle";
+    const call = Promise.withResolvers<string>();
+    const probed: (Omit<SettleAtBound, "probes"> | undefined)[] = [];
+    const waits: SettleTime[] = [];
+    const before = performance.now();
+    const waiting = boundedTabCall(
+      what,
+      call.promise,
+      600_000,
+      async (_, atBound) => {
+        probed.push(atBound);
+        return { closed: 0, probes: [] };
+      },
+      settleCall(TAB_WORK_PAGE_NAMES),
+      (wait) => {
+        waits.push(wait);
+      }
+    );
+    // The call's wait started before `boundedTabCall` handed back its promise, and nothing has
+    // answered it yet.
+    const startedBy = performance.now();
+    expect(waits).toEqual([]);
+    const answeredFrom = performance.now();
+    call.resolve("moved");
+    expect(await waiting).toBe("moved");
+    const after = performance.now();
+    expect(probed).toEqual([]);
+    expect(waits).toEqual([{ ended: "returned", waitedMs: expect.any(Number), what }]);
+    const waitedMs = waits[0]?.waitedMs ?? Number.NaN;
+    // At least from the latest the wait can have started to the earliest the call can have
+    // answered, and at most the span in which the caller saw the whole wait.
+    expect(waitedMs).toBeGreaterThanOrEqual(answeredFrom - startedBy);
+    expect(waitedMs).toBeLessThanOrEqual(after - before);
+  });
+});
+
 // `boundedTabCall` at a settle's bound. Where every tab the context holds open answered its probe,
 // the probe's readings alone decide the stop, whatever the call does during the probe; a call that
 // is no settle and answers during the probe goes on. A tab that answered no probe is lost first,
@@ -768,13 +823,14 @@ describe("a call at its bound, and a settle's probe readings", () => {
 
   /** Runs `boundedTabCall` at a bound of 1 ms inside `completeMeasuredRun`, as the row runs its
    *  measured calls, on a call that answers `"moved"` while its tabs are probed, the probe
-   *  answering `probed`. Answers what the call came to, what each probe was handed, and each stop
-   *  the run recorded. */
+   *  answering `probed`. Answers what the call came to, what each probe was handed, each stop
+   *  the run recorded, and each wait the call's `waited` heard. */
   async function probedCall(probed: TabProbeResult, settle?: SettleCall) {
     const call = Promise.withResolvers<string>();
     const handed: (Omit<SettleAtBound, "probes"> | undefined)[] = [];
     const outcome: CallOutcome = {};
     const stops: RunStop[] = [];
+    const waits: SettleTime[] = [];
     await completeMeasuredRun({
       at: () => ({ page: null, what, where: "ask.answered" }),
       cleanup: () => [],
@@ -794,7 +850,10 @@ describe("a call at its bound, and a settle's probe readings", () => {
               call.resolve("moved");
               return probed;
             },
-            settle
+            settle,
+            (wait) => {
+              waits.push(wait);
+            }
           );
         } catch (error) {
           outcome.error = error;
@@ -806,7 +865,7 @@ describe("a call at its bound, and a settle's probe readings", () => {
         stops.push(stop);
       },
     });
-    return { handed, outcome, stops };
+    return { handed, outcome, stops, waits };
   }
 
   /** The verdict of a run that `stop` stopped in the ask.answered window, every step before it
@@ -929,6 +988,37 @@ describe("a call at its bound, and a settle's probe readings", () => {
     expect(judgeSettle({ ...atBound, probes }).why).toStartWith(
       "not a busy settle: a tab did not answer the probe; "
     );
+  });
+
+  test("a settle at its bound records the wait its bound measured: a busy settle the wall time its breach names, and one that goes on once a hung tab is lost the time to its answer, past that bound", async () => {
+    const settle = settleCall(TAB_WORK_PAGE_NAMES);
+    const busy = await probedCall(
+      { closed: 0, probes: [settleProbe("issue", STALLED_CLOCK_MS, BUSY_TASK_MS), ...settled] },
+      settle
+    );
+    const { error } = busy.outcome;
+    if (!(error instanceof BusySettleError)) throw new Error(`no busy settle: ${String(error)}`);
+    // The call answered during the probe, and the bound still decided: the wait ended there.
+    expect(busy.waits).toEqual([{ ended: "unanswered", waitedMs: error.busy.waitedMs, what }]);
+
+    const hung: SettleProbe = {
+      answered: false,
+      clockMs: null,
+      clockRead: "unanswered",
+      page: "agents",
+      taskTime: { state: "unanswered" },
+    };
+    const open = TAB_WORK_PAGE_NAMES.filter((page) => page !== "agents");
+    const goesOn = await probedCall(
+      { closed: 1, probes: [...open.map((page) => settleProbe(page)), hung] },
+      settle
+    );
+    expect(goesOn.outcome).toEqual({ value: "moved" });
+    expect(goesOn.stops).toEqual([]);
+    const boundWaitedMs = goesOn.handed[0]?.waitedMs;
+    if (boundWaitedMs === undefined) throw new Error("the probe was handed no settle");
+    expect(goesOn.waits).toEqual([{ ended: "returned", waitedMs: expect.any(Number), what }]);
+    expect(goesOn.waits[0]?.waitedMs).toBeGreaterThanOrEqual(boundWaitedMs);
   });
 });
 
@@ -1231,6 +1321,55 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(verdict.summary).toContain("sign-in (checked): 0 breaches, 0 UNKNOWN");
     expect(verdict.summary).toContain(`  listed apart: issue GitHub GET ${githubPath}: 10`);
     expect(exitOf(verdict)).toBe(1);
+  });
+
+  test("each class window's settle that ends in time is on each page's class line and in its raw log with how its wait ended and how long it waited, beside the same breaches and no UNKNOWN; a tab lost before the window holds none of it", async () => {
+    const out = directories();
+    const { verdict } = await runFixture(out, "none");
+    expect(verdict.unknowns).toEqual([]);
+    expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
+    expect(exitOf(verdict)).toBe(1);
+    /** The settle the fixture runs in `classType`'s window, with any wall time. */
+    const settleOf = (classType: EventType) => ({
+      ended: "returned",
+      waitedMs: expect.any(Number),
+      what: `context.clock.runFor for ${classType}'s settle`,
+    });
+    const lines = linesOf(out);
+    const first = lines[0]?.classes.map((item) => item.settles);
+    for (const line of lines) {
+      expect(line.classes.map((item) => item.settles)).toEqual(
+        classes.map((classType) => [settleOf(classType)])
+      );
+      // One settle moves every tab's clock, so each page holds the same wall times.
+      expect(line.classes.map((item) => item.settles)).toEqual(first);
+      const raw: TabLogEntry[] = JSON.parse(
+        readFileSync(join(out, "raw", `${line.page}.json`), "utf8")
+      );
+      expect(raw.filter((entry) => entry.entry === "settle")).toEqual(
+        classes.map((classType) => ({
+          ...settleOf(classType),
+          entry: "settle",
+          page: line.page,
+          seq: expect.any(Number),
+        }))
+      );
+    }
+    for (const settles of first ?? []) expect(settles[0]?.waitedMs).toBeGreaterThanOrEqual(0);
+
+    // The Board crashed as the first window began, so the measure no longer read it at that
+    // window's settle.
+    const refused = directories();
+    await runFixture(refused, "refused");
+    for (const line of linesOf(refused)) {
+      expect(line.classes.map((item) => item.settles)).toEqual([
+        line.page === "board" ? [] : [settleOf("architecture.sync_failed")],
+      ]);
+    }
+    const board: TabLogEntry[] = JSON.parse(
+      readFileSync(join(refused, "raw", "board.json"), "utf8")
+    );
+    expect(board.some((entry) => entry.entry === "settle")).toBe(false);
   });
 
   test("an owner transport exception keeps the completed hook window UNKNOWN, never another owner's", async () => {

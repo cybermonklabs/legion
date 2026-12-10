@@ -169,6 +169,7 @@ import {
   heldCounts,
   isLiveSocketAddress,
   learnTimers,
+  logSettle,
   MAX_FLUSH_STEPS,
   MAX_OPEN_FLUSHES,
   nextMove,
@@ -179,6 +180,7 @@ import {
   receivesEvents,
   SETTLE_MS,
   type ServerFrameReading,
+  type SettleTime,
   STEP_LIMIT_STEPS,
   serverFrame,
   settledWindow,
@@ -1019,15 +1021,17 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
    *  bound alone tells a renderer that stopped answering: each time it passes, each tab that
    *  answers no probe is lost and closed (`loseHung`), which ends the call's wait on it, and the
    *  wait goes on. Where every tab answered and the call still has no answer, its wait is the
-   *  run's own failure, and it throws naming the call. */
+   *  run's own failure, and it throws naming the call. `waited` hears how the wait ended and how
+   *  long it took, on the bound's own clock (`boundedTabCall`). */
   const bounded = async <T>(
     what: string,
     call: Promise<T>,
     page: TabWorkPage | null = null,
-    settle?: SettleCall
+    settle?: SettleCall,
+    waited?: (wait: SettleTime) => void
   ): Promise<T> => {
     doing(what, page);
-    return boundedTabCall(what, call, LOAD_TIMEOUT_MS, loseHung, settle);
+    return boundedTabCall(what, call, LOAD_TIMEOUT_MS, loseHung, settle, waited);
   };
   const record = async (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
@@ -1199,7 +1203,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
    *  as after a crash. Where the call then returns, the hung tab held it in the step that moves
    *  each page's clock, which drops a closed page's failure (`safeNonStallingEvaluateInAllFrames`),
    *  so every other tab's clock moved once and the call is not run again: a `runFor` run twice
-   *  would move them twice. Any other failure is the run's. */
+   *  would move them twice. Any other failure is the run's. A settle, a call with `targetMs`,
+   *  writes the wall time each run of it waited into the log of each tab the measure still reads
+   *  (`logSettle`), a run that failed and the run after it each on its own. */
   const onClock = async (what: string, call: () => Promise<void>, targetMs?: number) => {
     const closes = `the close of each tab the measure closed and of each forgotten tab's list capture, before ${what}`;
     await bounded(closes, Promise.all([...closing, ...captureClosing]));
@@ -1222,7 +1228,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         );
         settle = { starts, targetMs, where: stepNow };
       }
-      await bounded(what, call(), null, settle);
+      await bounded(
+        what,
+        call(),
+        null,
+        settle,
+        settle === undefined ? undefined : (wait) => logSettle(log, measured(), wait)
+      );
     };
     try {
       await runClock();

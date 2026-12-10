@@ -46,6 +46,13 @@ const line = (page: TabWorkLine["page"]): TabWorkLine => ({
       reads: [
         { bytes: 700, judged: "changed", key: "GET /api/v1/issues/SHAPE-1/comments", requests: 1 },
       ],
+      settles: [
+        {
+          ended: "returned",
+          waitedMs: 1_840.5,
+          what: "context.clock.runFor for comment.created's settle",
+        },
+      ],
       source: "write",
       unknown: null,
     },

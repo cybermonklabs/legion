@@ -28,7 +28,7 @@ import {
   parseCompareArgs,
   singleRunLines,
 } from "../tab-work/compare";
-import { formatLine, type TabWorkLine } from "../tab-work/line";
+import { formatLine, LINE_PREFIX, type TabWorkLine } from "../tab-work/line";
 import type { TabWorkPage } from "../tab-work/pages";
 import { leftOutLines } from "../tab-work/reads";
 import { readGitRun, readVerdict, type TabWorkRun, type TabWorkVerdict } from "../tab-work/report";
@@ -54,6 +54,18 @@ const pageLine = (
       framesReceived: 2,
       reads: [
         { bytes: 700, judged: "changed", key: "GET /api/v1/issues/SHAPE-1/comments", requests: 1 },
+      ],
+      settles: [
+        {
+          ended: "returned",
+          waitedMs: 1_840.5,
+          what: "context.clock.runFor for comment.created's settle",
+        },
+        {
+          ended: "returned",
+          waitedMs: 212.25,
+          what: "context.clock.runFor for comment.created's flush",
+        },
       ],
       source: "write",
       unknown: null,
@@ -433,6 +445,26 @@ test("compare retains known byte totals and prints UNKNOWN sizes instead of sile
   const output = singleRunLines("incomplete/verdict.json", verdict);
   expect(output).toContain(
     "issue: load 2 requests 9000 bytes + UNKNOWN bytes of 1 requests; 1 classes 3 requests 700 bytes + UNKNOWN bytes of 2 requests; /ws/live 1, /ws/doc 0"
+  );
+});
+
+test("a line's settle times change no total, and a line an earlier run wrote, which holds no settle times, reads and compares as before", () => {
+  const page = pageLine("issue");
+  // JSON leaves out a field whose value is undefined, as a line written before the field was.
+  const earlier = `${LINE_PREFIX}${JSON.stringify({
+    ...page,
+    classes: page.classes.map((window) => ({ ...window, settles: undefined })),
+  })}`;
+  expect(earlier).not.toContain("settles");
+  const withSettles = makeVerdict({ lines: [formatLine(page)] });
+  const withoutSettles = makeVerdict({ lines: [earlier] });
+  expect(singleRunLines("run/verdict.json", withoutSettles)).toEqual(
+    singleRunLines("run/verdict.json", withSettles)
+  );
+  expect(
+    compareRunsLines("earlier/verdict.json", withoutSettles, "head/verdict.json", withSettles)
+  ).toEqual(
+    compareRunsLines("earlier/verdict.json", withSettles, "head/verdict.json", withSettles)
   );
 });
 

@@ -19,6 +19,7 @@ import {
   heldCounts,
   isPlaceableView,
   learnTimers,
+  logSettle,
   MAX_FLUSH_STEPS,
   nextMove,
   nextQuietMove,
@@ -26,10 +27,12 @@ import {
   QUIET_STEPS,
   receivesEvents,
   SETTLE_MS,
+  type SettleTime,
   SILENCE_MARGIN_MS,
   STEP_LIMIT_STEPS,
   serverFrame,
   settledWindow,
+  settlesOf,
   stepWindow,
   subscriptionsOf,
   type TabLogEntry,
@@ -1066,5 +1069,87 @@ describe("the open of a window over the head read just before it", () => {
       "the window holds a second event: event 73 (user_state.updated on SHAPE-1)",
     ]);
     expect(moves).toEqual([{ open: "ready" }]);
+  });
+});
+
+// A settle of the page clock goes into the log of each tab the measure still reads (`logSettle`),
+// and is no work of a tab: it counts in no read, frame, view or write, and `settlesOf` reads it
+// back by its span.
+describe("a settle in the log", () => {
+  test("a settle is written into each page's log at a place of its own, counts in no read, frame, view or write, and is read back by the span it ran in", () => {
+    const log: TabLogEntry[] = [
+      { entry: "socket-opened", page: "issue", seq: 0, socket: 1, url: "ws://h/ws/live" },
+      {
+        entry: "frame-sent",
+        frameText: '{"type":"subscribe","sub":"e1","view":{"kind":"events"}}',
+        page: "issue",
+        seq: 1,
+        socket: 1,
+      },
+      {
+        entry: "request",
+        method: "GET",
+        page: "issue",
+        requestHeaders: {},
+        requestId: 1,
+        seq: 2,
+        url: `${ORIGIN}/api/v1/issues/SHAPE-1`,
+      },
+    ];
+    const settle: SettleTime = {
+      ended: "returned",
+      waitedMs: 1_250.5,
+      what: "context.clock.runFor for comment.created's settle",
+    };
+    const flush: SettleTime = {
+      ended: "returned",
+      waitedMs: 3.25,
+      what: "context.clock.runFor for comment.created's flush",
+    };
+    logSettle(log, ["issue", "inbox"], settle);
+    log.push({
+      entry: "finished",
+      failed: false,
+      page: "issue",
+      requestId: 1,
+      responseBytes: 100,
+      seq: log.length,
+    });
+    logSettle(log, ["issue"], flush);
+    expect(log.slice(3).map(({ entry, page, seq }) => [entry, page, seq])).toEqual([
+      ["settle", "issue", 3],
+      ["settle", "inbox", 4],
+      ["finished", "issue", 5],
+      ["settle", "issue", 6],
+    ]);
+    expect(settlesOf(log, "issue", 0, log.length)).toEqual([settle, flush]);
+    expect(settlesOf(log, "inbox", 0, log.length)).toEqual([settle]);
+    expect(settlesOf(log, "issue", 4, log.length)).toEqual([flush]);
+    expect(settlesOf(log, "issue", 0, 3)).toEqual([]);
+    // What each tab did reads as though the log held no settle.
+    expect(accountSpan(log, "issue", 0, log.length, ORIGIN)).toEqual({
+      events: [],
+      framesReceived: 0,
+      page: "issue",
+      reads: [
+        {
+          bytes: 100,
+          key: "GET /api/v1/issues/SHAPE-1",
+          kind: "dispatch",
+          pathWithQuery: "/api/v1/issues/SHAPE-1",
+          requestHeaders: {},
+          requests: 1,
+        },
+      ],
+    });
+    expect(accountSpan(log, "inbox", 0, log.length, ORIGIN)).toEqual({
+      events: [],
+      framesReceived: 0,
+      page: "inbox",
+      reads: [],
+    });
+    expect(heldCounts(subscriptionsOf(log, "issue"))).toEqual({ agentStreams: 0, views: 1 });
+    expect(subscriptionsOf(log, "inbox").size).toBe(0);
+    expect(tabWroteSince(log, [], 0, ORIGIN)).toBe(false);
   });
 });

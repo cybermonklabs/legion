@@ -22,6 +22,14 @@
  *   answers, and `unknown`, why the window is UNKNOWN for this page, or null. A window in which
  *   the page crashes, goes silent or stops answering, and every later window, is UNKNOWN for that
  *   loss beside any other cause. It retains the work measured before the loss.
+ * - `classes[].settles`: each settle of the page clock in the window, the class's settle and each
+ *   flush step after it, in the order they ran: its clock call (`what`), how its wait ended
+ *   (`ended`: `returned`, `failed` or `unanswered`) and `waitedMs`, the wall time it waited,
+ *   measured from the start and on the clock its 600 s bound measures (`SettleTime`,
+ *   `e2e/tab-work/window.ts`), for every settle and not only one that reached the bound. A settle
+ *   moves every tab's clock, so each page the measure still read at a settle holds it; a clock call
+ *   run twice, after a crash or a hung tab, holds one entry for each run. A line an earlier run
+ *   wrote holds no `settles`.
  * - `hidden`: the requests while hidden, the views and agent streams held at 5 minutes, and each
  *   read once shown with its requests and their bytes; `polls`: each read of the quiet step with
  *   its kind, requests and bytes; null where the step did not run, or where the page was lost in
@@ -45,6 +53,7 @@ import type {
 } from "./bounds";
 import type { TabWorkPage } from "./pages";
 import type { RequestKind } from "./reads";
+import type { SettleTime } from "./window";
 
 /** One read of a span of a page, as a line prints it: `unknownSizes` only where a request's
  *  response size is UNKNOWN (`SpanRead`). */
@@ -66,6 +75,8 @@ export interface ClassLine {
   readonly eventFrames: number;
   readonly changedReads: readonly string[];
   readonly unknown: string | null;
+  /** Each settle of the page clock in the window, as this file's header says. */
+  readonly settles: readonly SettleTime[];
 }
 
 /** One page's `tab-work` line. */

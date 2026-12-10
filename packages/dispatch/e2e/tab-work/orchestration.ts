@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 
 import {
+  type Bounded,
   type BusySettle,
   field,
   HANG_PROBE_MS,
@@ -12,6 +13,7 @@ import {
   withinDeadline,
 } from "./bounds";
 import type { TabAnswer } from "./reads";
+import type { SettleTime } from "./window";
 
 /** The first line of a failure, for the judgment that names it. */
 export function failureLine(error: unknown): string {
@@ -166,32 +168,63 @@ export class BusySettleError extends Error {
  *  page probe loses a tab. Responsive probes with no call answer stop the run. At a settle's
  *  bound, its probe readings alone decide that stop, whatever the call does during the probe: a
  *  busy settle is a breach and any other settle an UNKNOWN. Every other call that answers during
- *  the probe goes on. */
+ *  the probe goes on.
+ *
+ *  `waited` hears once how the wait ended (`SettleTime`), timed on the clock and from the start
+ *  that the bound's own `waitedMs` reads: to the call's answer where the wait ends on it, read as
+ *  the answer comes, so a call that answers during a probe and goes on is timed to its answer and
+ *  not to the probe's end; or, where the bound stops the wait, whatever the call did during the
+ *  probe, to that bound, the time a settle's judgment reads. */
 export async function boundedTabCall<T>(
   what: string,
   call: Promise<T>,
   ms: number,
   loseHung: (what: string, settle?: Omit<SettleAtBound, "probes">) => Promise<TabProbeResult>,
-  settle?: SettleCall
+  settle?: SettleCall,
+  waited?: (wait: SettleTime) => void
 ): Promise<T> {
   const startedAtMs = performance.now();
+  let answeredAtMs: number | undefined;
+  const answered = () => {
+    answeredAtMs = performance.now();
+  };
+  // Registered before any wait on the call, so it reads the answer's time first.
+  void call.then(answered, answered);
+  const end = (ended: SettleTime["ended"], atMs: number) =>
+    waited?.({ ended, waitedMs: atMs - startedAtMs, what });
+  /** The call's answer within `bound`, or nothing where the bound passes first; an answer, its
+   *  value or its failure, ends the wait. */
+  const waitOn = async (bound: number): Promise<Bounded<T>> => {
+    let waitedOn: Bounded<T>;
+    try {
+      waitedOn = await withinBound(call, bound);
+    } catch (error) {
+      end("failed", answeredAtMs ?? performance.now());
+      throw error;
+    }
+    if (waitedOn.settled) end("returned", answeredAtMs ?? performance.now());
+    return waitedOn;
+  };
   for (;;) {
-    const waited = await withinBound(call, ms);
-    if (waited.settled) return waited.value;
+    const waitedOn = await waitOn(ms);
+    if (waitedOn.settled) return waitedOn.value;
+    const boundAtMs = performance.now();
     const atBound =
       settle === undefined
         ? undefined
-        : { ...settle, boundMs: ms, waitedMs: performance.now() - startedAtMs, what };
+        : { ...settle, boundMs: ms, waitedMs: boundAtMs - startedAtMs, what };
     const probed = await loseHung(what, atBound);
     if (probed.closed === 0) {
       const never = `${what}: no answer in ${ms / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`;
       if (atBound !== undefined) {
         const judged = judgeSettle({ ...atBound, probes: probed.probes });
+        end("unanswered", boundAtMs);
         if (judged.busy) throw new BusySettleError(judged.settle, judged.why);
         throw new Error(`${never}; ${judged.why}`);
       }
-      const late = await withinBound(call, 0);
+      const late = await waitOn(0);
       if (late.settled) return late.value;
+      end("unanswered", boundAtMs);
       throw new Error(never);
     }
   }

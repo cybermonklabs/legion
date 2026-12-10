@@ -352,6 +352,7 @@ A missing, rejected or unanswered task-time read, or an answer with no `TaskDura
 The busy-settle breach names each stalled page, the class or step, the operation, the wall-time bound, the wall time waited, each stalled tab's task time beside its read-to-read wall time, and every probe answer.
 The run stops and each class and group it could not measure, including its own run UNKNOWN, has that busy settle as its one cause.
 A settle that is not busy stays UNKNOWN and prints the bound, every probe answer, and each stalled tab's page clock against the target and task time or why it has none.
+Every settle, one that ends in time included, records how its wait ended and the wall time it waited, from the start and on the clock the 600 s bound measures, in the `raw/` log of each tab the run still reads and, for a class window's settle and flush steps, in that class's `settles` on each page's line.
 A failure from the pages' load through the hidden step and final capture settles also stops the run, naming the page where established.
 A failure or an expired bound while closing the captures, tabs' context or observer also records a stop.
 The run prints the full error, measures nothing more, waits at most 600 s for the sizes of the requests that ended before the stop, attempts each close once on a bounded wait and writes its captured observations and UNKNOWNs for all unmeasured work, including never-run windows and sign-in where checked.
@@ -368,7 +369,7 @@ Each open and close of the sign-in step's contexts, and each of its other lifecy
 The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
 The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
 Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.
-The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames and each settle's wall time, and the measure's own subscription).
 A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
 A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.

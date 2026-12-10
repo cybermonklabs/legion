@@ -1,7 +1,9 @@
 /**
  * The window protocol of the tab-work measure and its accounting, over one ordered log of what
  * each tab did: its requests (start, finish, bytes), its `/ws/live` sockets and every frame each
- * sent and received, and the observer's frames (`e2e/tab-work/observer.ts`).
+ * sent and received, and the observer's frames (`e2e/tab-work/observer.ts`). The log also holds
+ * the real time each settle of the page clock waited on the tabs (`SettleTime`), which counts as
+ * no work of a tab.
  *
  * THE CLOCK. The five tabs share one browser context, and Playwright's clock is the context's:
  * `context.clock` moves every page of it at once, so the measure moves it once per step, never in
@@ -13,7 +15,9 @@
  *   once, at that point (Playwright's fast-forward moves each timer's due time up to it);
  * - a window's settle, `context.clock.runFor(SETTLE_MS)`, which fires each timer at its own time
  *   (the event feed's batch, then the refresh scheduler's interval), as
- *   `e2e/question-map-load.e2e.ts` does; and each of its flush steps, the same.
+ *   `e2e/question-map-load.e2e.ts` does; and each of its flush steps, the same. Each such step's
+ *   wall time goes into the log of every tab the measure still reads (`logSettle`), since it moves
+ *   every tab's clock.
  *
  * So the measure knows, for every request a tab starts, the grid step it started in.
  *
@@ -468,7 +472,20 @@ export function withoutOwnWrites(
 // ---------------------------------------------------------------------------------------------
 // The log
 
-/** One thing a tab did, in the order the measure saw it (`seq`). */
+/** How one settle of the page clock waited on the tabs: its clock call `what`, how the wait ended,
+ *  and `waitedMs`, the real time it waited, read on the clock and from the start that the call's
+ *  bound reads (`boundedTabCall`, `e2e/tab-work/orchestration.ts`). A call that answered, with its
+ *  value (`returned`) or with its failure (`failed`), waited until its answer, past a bound at
+ *  which a tab that answered no probe was lost included. A call whose bound passed with every open
+ *  tab answering a probe is waited on no more (`unanswered`): it waited until that bound. */
+export interface SettleTime {
+  readonly what: string;
+  readonly ended: "returned" | "failed" | "unanswered";
+  readonly waitedMs: number;
+}
+
+/** One thing a tab did, or a settle of the page clock that waited on it, in the order the measure
+ *  saw it (`seq`). */
 export type TabLogEntry =
   | {
       readonly seq: number;
@@ -504,7 +521,22 @@ export type TabLogEntry =
       readonly entry: "frame-sent" | "frame-received";
       readonly socket: number;
       readonly frameText: string;
-    };
+    }
+  | ({
+      readonly seq: number;
+      readonly page: TabWorkPage;
+      readonly entry: "settle";
+    } & SettleTime);
+
+/** Writes `settle` into the log of each of `pages`, the tabs the measure still reads, each entry at
+ *  its own place: one settle moves the clock of every tab of the context. */
+export function logSettle(
+  log: TabLogEntry[],
+  pages: readonly TabWorkPage[],
+  settle: SettleTime
+): void {
+  for (const page of pages) log.push({ ...settle, entry: "settle", page, seq: log.length });
+}
 
 /** Whether a socket's address is a tab's one live socket (`e2e/live-socket-watch.ts`). */
 export function isLiveSocketAddress(url: string): boolean {
@@ -534,7 +566,8 @@ export function subscriptionsOf(
     // The log is in `seq` order: nothing after the first entry past the span is in it.
     if (entry.seq >= toSeq) break;
     if (entry.page !== page) continue;
-    if (entry.entry === "request" || entry.entry === "finished") continue;
+    if (entry.entry === "request" || entry.entry === "finished" || entry.entry === "settle")
+      continue;
     if (entry.entry === "socket-opened") {
       if (isLiveSocketAddress(entry.url)) sockets.set(entry.socket, new Map());
       continue;
@@ -624,7 +657,8 @@ function firstAtOrPast(log: readonly TabLogEntry[], seq: number): number {
  *  the read they started, against the app's origin `origin`. A request that started in the span
  *  counts in it, wherever it finished. A request finishes after it starts, so no entry before the
  *  span counts in it, and the walk starts at `fromSeq`. A request the log holds no end of, or whose
- *  response size could not be read, adds no byte: it counts in its read's `unknownSizes`. */
+ *  response size could not be read, adds no byte: it counts in its read's `unknownSizes`. A settle
+ *  of the page clock is no work of the tab, so it counts here in nothing (`settlesOf`). */
 export function accountSpan(
   log: readonly TabLogEntry[],
   page: TabWorkPage,
@@ -681,6 +715,24 @@ export function accountSpan(
     page,
     reads: [...reads.values()].sort((a, b) => a.key.localeCompare(b.key)),
   };
+}
+
+/** Each settle of the page clock the log holds for `page` from `fromSeq` (inclusive) to `toSeq`
+ *  (exclusive), in the order the settles ran. */
+export function settlesOf(
+  log: readonly TabLogEntry[],
+  page: TabWorkPage,
+  fromSeq: number,
+  toSeq: number
+): SettleTime[] {
+  const settles: SettleTime[] = [];
+  for (let at = firstAtOrPast(log, fromSeq); at < log.length; at += 1) {
+    const entry = log[at];
+    if (entry === undefined || entry.seq >= toSeq) break;
+    if (entry.entry !== "settle" || entry.page !== page) continue;
+    settles.push({ ended: entry.ended, waitedMs: entry.waitedMs, what: entry.what });
+  }
+  return settles;
 }
 
 // ---------------------------------------------------------------------------------------------
