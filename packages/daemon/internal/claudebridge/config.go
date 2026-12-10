@@ -82,9 +82,9 @@
 //     seconds, the bridge returns not_taken. A stop whose turn ends while a delivery it may
 //     withdraw still waits for the transcript's read settles once that read ends, or, where
 //     its step ended a delivery with a uuid unechoed, once a read that succeeds ends; it
-//     returns not_taken if the same three seconds pass first, or stopped, naming the
-//     deliveries it withdrew, where a failed read had it withdraw what it captured. A refusal
-//     returns ok:false and error.
+//     returns not_taken if the same three seconds pass first. Where a failed read had it
+//     withdraw what it captured, it returns stopped, naming those deliveries, when those
+//     three seconds pass or Claude Code exits first too. A refusal returns ok:false and error.
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
 //
