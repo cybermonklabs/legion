@@ -367,10 +367,16 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 }
 
 // openKnownOn opens the known-session store on conn with the clock now and any extra options,
-// and waits for its cache.
+// and waits for its cache. Each of the store's bucket calls waits to the shared give-up rather
+// than 10 s (WithKnownSessionServeWait), unless extra sets its own wait. It returns once the store
+// reports its bucket open: WaitForCacheReady answers nil at once for a store whose first lookup
+// missed its open wait, which opens later on an attempt of its own, and a test that reads such a
+// store before then finds no record whatever the bucket holds.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now)}, extra...)
+	options := append([]KnownSessionsOption{
+		WithKnownSessionReplicas(1), WithKnownSessionClock(now), WithKnownSessionServeWait(testwait.UntilGiveUp(t)),
+	}, extra...)
 	known, err := OpenKnownSessions(t.Context(), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -379,6 +385,10 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
+	testwait.Until(t, "the known-session store to hold a complete cache", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	return known
 }
 

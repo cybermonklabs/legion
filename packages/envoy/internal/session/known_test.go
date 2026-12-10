@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -116,8 +117,10 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 // readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	t.Parallel()
-	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	// The store's sweeper and its watcher read the clock on goroutines of their own
+	// (sweepUntilStopped, knownCache.Apply), so the test moves the clock through knownClock's lock.
+	clock := &knownClock{at: time.Now()}
+	known := openKnown(t, clock.Now)
 	const sessionID = "ses_newer_build"
 	const field, value = "newer_build_field", `{"kept":["by","both"]}`
 	kv := watchHandle(known)
@@ -126,7 +129,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	storeNewer := func(title string) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"session_id":%q,"title":%q,"capabilities":["aside"],"topics":["notifications.team.newer"],"last_seen":%d,%q:%s}`,
-			sessionID, title, clock.UnixMilli(), field, value)
+			sessionID, title, clock.Now().UnixMilli(), field, value)
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
@@ -148,8 +151,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 			t.Fatalf("the record %s stored is no JSON object: %v: %s", rewrite, err, entry.Value())
 		}
-		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.UnixMilli()) {
-			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.UnixMilli(), entry.Value())
+		want := clock.Now().UnixMilli()
+		if got := string(stored["last_seen"]); got != fmt.Sprint(want) {
+			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, want, entry.Value())
 		}
 		got, ok := stored[field]
 		if !ok {
@@ -161,7 +165,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	}
 
 	storeNewer("written by a newer build")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := register(t, known, KnownSession{
 		SessionID:    sessionID,
 		Title:        "registered through this build",
@@ -174,7 +178,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordRegistrationWithin")
 
 	storeNewer("written by a newer build again")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.RecordWithin(context.Background(), KnownSession{
 		SessionID:    sessionID,
 		Title:        "its topics changed through this build",
@@ -186,7 +190,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordWithin")
 
 	storeNewer("written by a newer build once more")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
@@ -338,11 +342,7 @@ func knownBucketGrant() []string {
 func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.Client(t, uri)
 	srv.Stop(t)
 	testwait.Until(t, "the connection to enter RECONNECTING after its server stopped", func() (nats.Status, bool) {
 		status := client.Conn.Status()
@@ -395,6 +395,8 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
+		// Each call of the bucket, once it opens, waits to the shared give-up rather than 10 s.
+		WithKnownSessionServeWait(testwait.UntilGiveUp(t)),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		// The production schedule's first wait is a second and its cap five minutes, which a
 		// test would spend waiting; every attempt it makes is the same.
@@ -477,10 +479,15 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	// whole question, and a handful of records would be filled whether it waits or not.
 	const records = 2000
 	const topic = "notifications.team.late-open"
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
+	// Each of the store's bucket calls waits to the shared give-up rather than 10 s. Its sweeper
+	// runs until StopWatch (sweepUntilStopped), so the test's end stops it as well, for a failure
+	// that comes before the stop below.
+	filling, err := OpenKnownSessions(t.Context(), conn,
+		WithKnownSessionReplicas(1), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
+	t.Cleanup(filling.StopWatch)
 	for index := range records {
 		id := fmt.Sprintf("ses_late_open_%04d", index)
 		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
@@ -499,6 +506,8 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	grant.Grant(t, "nothing.this.store.uses")
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
+		// Each call of the bucket, once it opens, waits to the shared give-up rather than 10 s.
+		WithKnownSessionServeWait(testwait.UntilGiveUp(t)),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
@@ -597,10 +606,15 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	client := setupNATS(t)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
-	filling, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1))
+	// Each of the store's bucket calls waits to the shared give-up rather than 10 s. Its sweeper
+	// runs until StopWatch (sweepUntilStopped), so the test's end stops it as well, for a failure
+	// that comes before the stop below.
+	filling, err := OpenKnownSessions(t.Context(), client.Conn,
+		WithKnownSessionReplicas(1), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
+	t.Cleanup(filling.StopWatch)
 	for _, id := range ids {
 		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
@@ -1011,10 +1025,15 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
+	// Each of the store's bucket calls waits to the shared give-up rather than 10 s. Its sweeper
+	// runs until StopWatch (sweepUntilStopped), so the test's end stops it as well, for a failure
+	// that comes before the stop below.
+	filling, err := OpenKnownSessions(t.Context(), conn,
+		WithKnownSessionReplicas(1), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
+	t.Cleanup(filling.StopWatch)
 	for _, id := range held {
 		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
@@ -1039,6 +1058,8 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	logged := logs.String
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
+		// Each call of the bucket, once it opens, waits to the shared give-up rather than 10 s.
+		WithKnownSessionServeWait(testwait.UntilGiveUp(t)),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
 		withKnownSessionWatch(kvwatch.WithAfterFunc(after)))
@@ -1133,6 +1154,8 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	t.Cleanup(conn.Close)
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
+		// Each call of the bucket, once it opens, waits to the shared give-up rather than 10 s.
+		WithKnownSessionServeWait(testwait.UntilGiveUp(t)),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)

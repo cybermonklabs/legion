@@ -102,7 +102,7 @@ func TestAStartThatCreatesTheStreamAtThreeCopiesServesItsFirstPublish(t *testing
 func TestAStartThatRaisesTheStreamToThreeCopiesServesItsFirstPublish(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	startOnCluster(t, cluster, answered(t, WithReplicas(1))...).Close()
+	closeClient(t, startOnCluster(t, cluster, answered(t, WithReplicas(1))...))
 	client := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-raised", Source: "dispatch",
@@ -402,7 +402,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	wait := forgedWait(t)
-	startOnCluster(t, cluster, answered(t, WithReplicas(1))...).Close()
+	closeClient(t, startOnCluster(t, cluster, answered(t, WithReplicas(1))...))
 	// Another program's raise, made as a start makes one (raiseStream), so an update the server
 	// leaves unanswered is read again rather than taken for a refusal.
 	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {
@@ -426,8 +426,10 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 // does, whatever the server sent back. So the server has taken the first create, its answer never
 // reaches the start, and the start sends the create again (sentAgain), on any machine. It records
 // whether an answer the start took for a create sent again named no leader (answeredNoLeader).
+// The listener runs on a goroutine of its own, which t's end cancels and joins.
 type earlyAnswerJetStream struct {
 	nats.JetStreamContext
+	t       *testing.T
 	wait    context.Context
 	creates *nats.Subscription
 	sent    int
@@ -445,15 +447,31 @@ func (js *earlyAnswerJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.J
 		}
 		return info, err
 	}
+	// The listener waits under cut, which it cancels once it has seen the create, ending the
+	// create's send. cut derives from wait, so wait's end can end the send before the listener has
+	// written first: the call returns only once the listener has returned (done). A start can
+	// abandon this call (sentAgain), so t's end cancels cut and joins the listener too.
 	cut, cancel := context.WithCancel(js.wait)
+	done := make(chan struct{})
+	js.t.Cleanup(func() {
+		cancel()
+		bound := testwait.UntilGiveUp(js.t)
+		if js.t.Failed() {
+			bound = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, bound); !ok {
+			js.t.Error("the listener for the start's first create did not return after cancellation")
+		}
+	})
 	go func() {
+		defer close(done)
 		defer cancel()
-		if seen, err := js.creates.NextMsgWithContext(js.wait); err == nil {
+		if seen, err := js.creates.NextMsgWithContext(cut); err == nil {
 			js.first = seen.Data
 		}
 	}()
 	_, _ = js.JetStreamContext.AddStream(cfg, append(slices.Clone(opts), nats.Context(cut))...)
-	<-cut.Done()
+	<-done
 	return nil, context.DeadlineExceeded
 }
 
@@ -484,7 +502,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 		t.Fatalf("flush the listener: %v", err)
 	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
-	early := &earlyAnswerJetStream{JetStreamContext: js, wait: wait, creates: creates}
+	early := &earlyAnswerJetStream{JetStreamContext: js, t: t, wait: wait, creates: creates}
 	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
@@ -598,7 +616,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { closeClient(t, client) })
 	var after atomic.Bool
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
 		after.Store(true)

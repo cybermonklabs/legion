@@ -142,7 +142,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	}
 
 	// The old task exits, which releases its binding.
-	old.Close()
+	bustest.Close(t, old)
 	listener.waitHealthy(t)
 	listener.WaitForOutput(t, "durable bound")
 }

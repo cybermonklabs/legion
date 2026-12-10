@@ -55,7 +55,7 @@ func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectO
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { closeClient(t, client) })
 	return client
 }
 
@@ -327,7 +327,7 @@ func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { closeClient(t, client) })
 	js := client.JS()
 	envelope := func(i int) contracts.Envelope {
 		return contracts.Envelope{
@@ -401,11 +401,30 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 	acked := map[uint64]string{}
 	var failed int
 	raised := make(chan struct{})
+	releaseRaised := sync.OnceFunc(func() { close(raised) })
+	stop := make(chan struct{})
+	cancel := sync.OnceFunc(func() { close(stop) })
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		releaseRaised()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			t.Error("the publisher did not return after cancellation and the raise's release")
+		}
+	})
 	go func() {
 		defer close(done)
 		after := 0
 		for i := 0; after < 50; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			select {
 			case <-raised:
 				after++
@@ -421,8 +440,8 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 		}
 	}()
 	startOnCluster(t, cluster, WithReplicas(3))
-	close(raised)
-	<-done
+	releaseRaised()
+	testwait.Receive(t, "the publisher to finish after the raise", done)
 
 	testnats.AwaitSettledStream(t, js, Stream)
 	if len(acked) == 0 {
@@ -452,6 +471,7 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 	}
 
 	errs := make([]error, 2)
+	clients := make([]*Client, 2)
 	var wg sync.WaitGroup
 	for i := range errs {
 		wg.Add(1)
@@ -462,11 +482,21 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 				errs[i] = err
 				return
 			}
-			defer client.Close()
+			clients[i] = client
 			_, errs[i] = EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 		}()
 	}
 	wg.Wait()
+	for _, client := range clients {
+		if client != nil {
+			t.Cleanup(func() { closeClient(t, client) })
+		}
+	}
+	for _, client := range clients {
+		if client != nil {
+			closeClient(t, client)
+		}
+	}
 	for i, err := range errs {
 		if err != nil {
 			t.Errorf("start %d: %v", i, err)
@@ -493,7 +523,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 
 	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
 	if err == nil {
-		client.Close()
+		t.Cleanup(func() { closeClient(t, client) })
 		t.Fatal("a start raised the stream to five copies on three servers")
 	}
 	var apiErr *nats.APIError
@@ -643,7 +673,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	if err != nil {
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { closeClient(t, client) })
 	js := cluster.JetStream(t)
 	info := testnats.AwaitStreamLeader(t, js, Stream, cluster.Name(stopped))
 	if info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
@@ -672,7 +702,7 @@ func TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
 	if err == nil {
-		client.Close()
+		t.Cleanup(func() { closeClient(t, client) })
 		t.Fatal("a start created the stream at five copies on three servers")
 	}
 	var apiErr *nats.APIError
@@ -712,11 +742,11 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 				if err != nil {
 					t.Fatalf("deploy the stream: %v", err)
 				}
-				client.Close()
+				closeClient(t, client)
 			}
 			client, err := ConnectOwningStream([]string{uri}, row.options...)
 			if err == nil {
-				client.Close()
+				t.Cleanup(func() { closeClient(t, client) })
 				t.Fatal("the server took the stream")
 			}
 			var apiErr *nats.APIError
@@ -743,7 +773,7 @@ func TestASecondStartOnASingleServerWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { closeClient(t, client) })
 	const bucket = "envoy_single_test"
 	if _, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the bucket: %v", err)

@@ -57,12 +57,34 @@ func atBound(what, want string, call func(context.Context) error) heldRow {
 // row answers within heldBound and heldMargin, and within the handshake attempt held when the rows
 // began: no later attempt has reached the hold, and nats.go's lock is still held
 // (testnats.RequireLockHeld). Each answer must be ErrReconnecting, carry ctx's
-// context.DeadlineExceeded, and read its row's want.
+// context.DeadlineExceeded, and read its row's want. A row that has not answered when the test
+// fails still runs on its own goroutine, so the test's end releases the hold and joins every row
+// before the client closes.
 func answerByName(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, rows []heldRow) {
 	t.Helper()
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		hold.Release()
+		done := make(chan struct{})
+		go func() {
+			running.Wait()
+			close(done)
+		}()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			t.Error("the rows' calls did not return after the hold's release")
+		}
+	})
 	calls := make([]func() error, len(rows))
 	for i, row := range rows {
-		calls[i] = row.run
+		running.Add(1)
+		calls[i] = func() error {
+			defer running.Done()
+			return row.run()
+		}
 	}
 	attempt := hold.Attempts()
 	answers := testnats.AnswersWithin(t, heldBound+heldMargin, "a call during the held handshake", calls...)
