@@ -295,7 +295,10 @@ note "Postgres at $addr:5432, databases legion (the daemon's store) and sessions
 docker run -d --name "$nats" --network "container:$net" --cpus 1 --memory 512m "$nats_image" -js -m 8222 >/dev/null
 await "$nats" "http://$addr:8222/healthz?js-enabled-only=true" 60
 note "NATS with JetStream at $addr:4222 ($nats_image)"
-printf '%s\n' PORT=9020 ENVOY_LISTEN_HOST=0.0.0.0 ENVOY_MACHINE_ID=cmroll "NATS_URLS=nats://$addr:4222" \
+# The listener shares NATS's network namespace, so it reaches NATS on loopback: the listener
+# refuses any other address unless ENVOY_ALLOW_REMOTE_NATS=1 (packages/envoy/internal/bus/reach.go),
+# and this is the shape of packages/envoy/deploy/compose/single-node.compose.yml, which needs none.
+printf '%s\n' PORT=9020 ENVOY_LISTEN_HOST=0.0.0.0 ENVOY_MACHINE_ID=cmroll "NATS_URLS=nats://127.0.0.1:4222" \
   "ENVOY_API_TOKEN=$(cat "$work/secrets/envoy-token")" >"$work/secrets/listener.env"
 docker run -d --name "$listener" --network "container:$net" --cpus 1 --memory 512m --user "$(id -u):$(id -g)" \
   -v "$work:$work" --env-file "$work/secrets/listener.env" "$kind_busybox" "$work/listener" >/dev/null
