@@ -12,10 +12,11 @@
  * (packages/proof-editor/docs/upstream.md), and packages/proof-editor/src/whole-text-input.ts puts
  * in a text that holds a line break.
  *
- * Each row but the last puts its word shapes into as many copies of one place in one document,
- * each copy after a paragraph `Case <n>.`, and reads the Markdown the server saves for each copy.
- * The last opens one document in two editors and reads its blocks, as the server saves them and as
- * each editor draws them.
+ * Most rows put their word shapes into as many copies of one place in one document, each copy
+ * after a paragraph `Case <n>.`, and read the Markdown the server saves for each copy. The rows of a
+ * selection across blocks put the words in over a selection of a document of two paragraphs. The
+ * last opens one document in two editors and reads its blocks, as the server saves them and as each
+ * editor draws them.
  *
  * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
@@ -26,7 +27,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { createIssue, createProject, getArtifactText } from "./api";
-import { documentEditor, openSpec, paste, placeCaret } from "./editor";
+import { documentEditor, openSpec, paste, placeCaret, selectTextIn } from "./editor";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 
 /** The word shapes, in the order of the document's copies. */
@@ -407,6 +408,40 @@ function composed(cdp: CDPSession): (words: string) => Promise<void> {
   };
 }
 
+/** Opens a spec of `spec`, selects with `select`, puts `words` in as one inserted text, and waits
+ *  until the server saves `expected`. Attaches the Markdown the server saved. */
+async function expectSavedOver(
+  page: Page,
+  spec: string,
+  select: () => Promise<void>,
+  words: string,
+  expected: string
+): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec,
+    title: "Words put in over a selection",
+  });
+  await openSpec(page, issue.key, "Bravo");
+  await select();
+  await page.keyboard.insertText(words);
+  let markdown = "";
+  try {
+    await expect
+      .poll(async () => {
+        markdown = (await getArtifactText(issue.primary_artifact_id)).markdown;
+        return markdown;
+      })
+      .toBe(expected);
+  } finally {
+    await test.info().attach("markdown over a selection.json", {
+      body: JSON.stringify({ markdown }, null, 2),
+      contentType: "application/json",
+    });
+  }
+}
+
 for (const place of SHAPE_PLACES) {
   const { name } = PLACES[place];
 
@@ -539,6 +574,65 @@ test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webk
     (words) => page.keyboard.insertText(words),
     ["Alpha x <strong>Zed</strong>Bravo"],
     markedWords
+  );
+});
+
+// An input method updates its composition as its words grow, and Chromium edits the page at each
+// update. A build whose repair holds only for a composition set whole in one step doubles words
+// and splits the paragraph here.
+// SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+test("words with a line break an input method composes in growing steps inside a paragraph keep every character", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  const lineBreak = SHAPES.indexOf("Zed\nMore");
+  await expectSaved(
+    page,
+    "paragraph",
+    ["Zed\nMore"],
+    async (words) => {
+      for (const step of ["Z", "Ze", "Zed", "Zed\nM", words]) await compose(cdp, step);
+      await cdp.send("Input.insertText", { text: words });
+    },
+    [WHOLE.paragraph[lineBreak]]
+  );
+});
+
+// A selection that runs from one paragraph into the next, or over the whole document, ends in
+// another text block than it starts in. The text put in over it keeps its line break as a hard
+// break in the one paragraph the text lands in, as at a caret: left to the browser, Chromium and
+// WebKit split the paragraph at the line break, and Firefox makes it a space over the whole
+// document.
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece over a selection
+// that runs across text blocks.
+test("words with a line break put in as one inserted text over a selection across two paragraphs keep the line break @firefox @webkit", async ({
+  page,
+}) => {
+  await expectSavedOver(
+    page,
+    "Alpha\n\nBravo\n",
+    () => selectTextIn(page, documentEditor(page), "phaBra"),
+    "Zed\nMore",
+    "AlZed\\\nMorevo\n"
+  );
+});
+
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece over a selection
+// that runs across text blocks.
+test("words with a line break put in as one inserted text over the whole document keep the line break @firefox @webkit", async ({
+  page,
+}) => {
+  await expectSavedOver(
+    page,
+    "Alpha\n\nBravo\n",
+    async () => {
+      await placeCaret(page, "after", "Alpha");
+      await page.keyboard.press("ControlOrMeta+a");
+    },
+    "Zed\nMore",
+    "Zed\\\nMore\n"
   );
 });
 
