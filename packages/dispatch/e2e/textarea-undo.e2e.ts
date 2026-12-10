@@ -5,18 +5,30 @@
  *  of its own, and undo updates the saved draft. An attachment that arrives without focus leaves
  *  focus and native history alone. */
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
+import { setLiveSessions } from "./agents";
 import {
   answerAsk,
+  createAsk,
   createComment,
+  createIssue,
   createMessage,
+  createProject,
+  patchIssue,
   publishAgentStreamFrame,
   requestApproval,
 } from "./api";
-import { selectWords } from "./ask-card";
+import { selectWords, startAskBack } from "./ask-card";
+import { holdFirstRequest } from "./editor";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { askCard, inboxPane } from "./inbox-pane";
-import { seedAskThread } from "./inbox-threads";
-import { composerField } from "./issue-page-l";
+import {
+  asSession,
+  holdReadMarks,
+  openThread,
+  seedAskThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
@@ -116,6 +128,15 @@ function commentBox(page: Page): Locator {
   return page
     .getByRole("form", { name: "Comment composer" })
     .getByRole("textbox", { exact: true, name: "Comment" });
+}
+
+/** The Conversation's `New` marks that show. A card's mark stays on the page, hidden, once the
+ *  read mark clears it (`ConversationTab`'s `UnreadMark`), so a count of every `New` counts it. */
+function shownNewMarks(page: Page): Locator {
+  return page
+    .getByRole("list", { name: "Conversation turns" })
+    .getByText("New", { exact: true })
+    .filter({ visible: true });
 }
 
 function liveComposer(page: Page): Locator {
@@ -357,6 +378,120 @@ test("agent live composer: a typed run after a refused Send is one undo step", a
   await expectPlainUndo(browser, liveComposer(page));
 });
 
+// After a refused Send, the issue page line's reason line lost its words' Text node at the first
+// key, and Chromium ended the run of typing there; each engine ends a run by its own rules.
+// SLOW(>=2s): opens the issue page, presses its Send with nothing typed, then types and undoes.
+test("issue page composer: a typed run after a refused Send is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await withIssuePage(page.context(), "alice");
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = composerField(page);
+  await expect(field).toBeVisible();
+  const form = composerForm(page);
+  const send = form.getByRole("button", { exact: true, name: "Send" });
+  await send.click({ force: true });
+  const line = form.getByText("Type a message first.", { exact: true });
+  await expect(line).toBeVisible();
+  await expect(line).not.toHaveClass(/\bsr-only\b/);
+  await expect(send).toHaveAccessibleDescription("Type a message first.");
+  await expectPlainUndo(browser, field);
+});
+
+/** Why the open ask's Answer refuses an empty box while no option is picked. */
+const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
+/** Why Ask back and Reply refuse an empty box. */
+const EMPTY_DRAFT_REFUSAL = "Write something first.";
+/** The options of the ask a row answers over options: none of them picked, Answer refuses any
+ *  text that asks nothing. */
+const ASK_OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
+
+/** An ask's box in the Inbox, empty, and the send under it, which refuses the box so. */
+interface AskSend {
+  /** The send: the card's split button's action, or the answered ask's Reply. */
+  readonly button: Locator;
+  /** What draws the box and the line under it: the ask's card, or the answered ask's thread. */
+  readonly card: Locator;
+  readonly field: Locator;
+  /** Why the send refuses the empty box. */
+  readonly reason: string;
+}
+
+/** Seeds one ask on an issue of its own and opens its box in the Inbox: the open ask's Answer
+ *  over two options, which stays refused as the box fills, or over none, whose refusal the first
+ *  key ends; its Ask back; or the Reply under an answered ask. */
+async function askSend(
+  page: Page,
+  send: "Answer over options" | "free-text Answer" | "Ask back" | "Reply"
+): Promise<AskSend> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Refused sends" });
+  if (send === "Reply") {
+    const id = await seedAskThread(issue.key, "Ship the replay change?", "Shipping it tonight.");
+    const thread = (await openThread(page, id)).getByTestId(`thread-${id}`);
+    return {
+      button: thread.getByRole("button", { exact: true, name: "Reply" }),
+      card: thread,
+      field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
+      reason: EMPTY_DRAFT_REFUSAL,
+    };
+  }
+  const options = send === "Answer over options" ? ASK_OPTIONS : undefined;
+  const ask = await createAsk(
+    issue.key,
+    { options, question: "Which way does it go?" },
+    asSession()
+  );
+  await holdReadMarks(page);
+  await page.goto("/");
+  const card = await askCard(page, ask.id);
+  await expect(card.locator("[data-ask-option]")).toHaveCount(options?.length ?? 0);
+  if (send === "Ask back") await startAskBack(card);
+  return {
+    button: card.locator("[data-ask-action]"),
+    card,
+    field: card.locator("[data-ask-answer]"),
+    reason: send === "Ask back" ? EMPTY_DRAFT_REFUSAL : EMPTY_ANSWER_REFUSAL,
+  };
+}
+
+for (const send of ["Answer over options", "Ask back", "Reply"] as const) {
+  // After a refused press, the line under the box left the page at the first key, and Chromium
+  // ended the run of typing there. Over options Answer stays refused as the box fills, so the
+  // line alone left; that key ends Ask back's and Reply's refusal as well. Each engine ends a run
+  // of typing by its own rules.
+  // SLOW(>=2s): opens the ask's box in the Inbox, presses its refused send, then types and undoes.
+  test(`${send === "Reply" ? "ask reply" : "ask answer"}: a typed run after a refused ${send} is one undo step @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const { button, card, field, reason } = await askSend(page, send);
+    await button.focus();
+    await button.scrollIntoViewIfNeeded();
+    await button.click({ force: true });
+    await expect(button).toBeFocused();
+    const line = card.getByText(reason, { exact: true });
+    await expect(line).toBeVisible();
+    await expect(line).not.toHaveClass(/\bsr-only\b/);
+    await expectPlainUndo(browser, field);
+  });
+}
+
+// Answer's own hidden reason left the page at the first key, which ends a free-text ask's
+// refusal, and Chromium ended the run of typing there; each engine ends a run by its own rules.
+// SLOW(>=2s): opens a free-text ask's box in the Inbox, then types and undoes in it.
+test("ask answer: a typed run that ends a free-text Answer's refusal is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const { button, field, reason } = await askSend(page, "free-text Answer");
+  await expect(button).toHaveAccessibleDescription(reason);
+  await expectPlainUndo(browser, field);
+});
+
 for (const box of ["comment", "agent live composer"] as const) {
   for (const door of ["[[", "@", "#"] as const) {
     // A key that filtered the list's last row out took the row off the page and drew the note in
@@ -481,6 +616,239 @@ test("comment: a typed run that replaces a written mention is one undo step @web
     { by: "press", keys: "ControlOrMeta+a" },
     { by: "press", keys: "Backspace", until: () => expect(targets).toHaveCount(0) },
     { keys: "x" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+});
+
+// Taking the first of two references out of the draft took its pill off the page once the pills
+// read the draft again, and Chromium ended the run of typing there; each engine ends a run by its
+// own rules. The run starts once both pills are drawn with their targets' answers.
+// SLOW(>=2s): opens the issue's Conversation, takes one of two references out and undoes once.
+test("comment: a typed run that takes one of two references out is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const pills = page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("region", { name: "References" });
+  // The issue's pill is named by its key, its status and its title once its summary is read.
+  const issuePill = pills.getByRole("link", { name: new RegExp(`^${world.target}, `) });
+  const sessionPill = pills.getByRole("link", { name: `@${SESSION.title}` });
+  const steps: ListStep[] = [
+    {
+      by: "fill",
+      keys: `${world.target}\n${SESSION_MENTION}`,
+      until: async () => {
+        await expect(pills.getByRole("link")).toHaveCount(2);
+        await expect(issuePill).toBeVisible();
+        await expect(sessionPill).toBeVisible();
+      },
+    },
+    // The first line, the issue's key, selected whole.
+    { by: "press", keys: "Control+Home" },
+    { by: "press", keys: "Shift+End" },
+    {
+      by: "press",
+      keys: "Backspace",
+      until: async () => {
+        await expect(pills.getByRole("link")).toHaveCount(1);
+        await expect(sessionPill).toBeVisible();
+      },
+    },
+    { keys: "x" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+});
+
+// A pill draws the words the draft wrote until its target answers, then the target's name after
+// its status mark: the answer took the words' node out of the pill, and Chromium ended the run of
+// typing at the key after it; each engine ends a run by its own rules. The answer is the server's
+// own, held until the address is typed and let through between two keys.
+// SLOW(>=2s): opens the issue's Conversation, types an issue's address while its summary is held,
+// lets the summary through between two keys and undoes once.
+test("comment: a typed run through a reference whose target answers between two keys is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const address = `dispatch://${world.target}`;
+  const answer = Promise.withResolvers<void>();
+  let asked = 0;
+  await page.route(`**/api/v1/issues/${world.target}/summary`, async (route) => {
+    asked += 1;
+    await answer.promise;
+    await route.continue();
+  });
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const pill = page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("region", { name: "References" })
+    .getByRole("link");
+  const steps: ListStep[] = [
+    {
+      keys: `See ${address}`,
+      // An address needs no read to be a pill, which draws it as written while its summary waits.
+      until: async () => {
+        await expect(pill).toHaveAccessibleName(address);
+        await expect.poll(() => asked).toBeGreaterThan(0);
+      },
+    },
+    {
+      keys: " now",
+      // The issue's pill is named by its key, its status and its title once its summary is read.
+      until: async () => {
+        answer.resolve();
+        await expect(pill).toHaveAccessibleName(new RegExp(`^${world.target}, `));
+      },
+    },
+    { keys: " please" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+});
+
+// A stored reference's status mark swapped its shape's own nodes when its issue's status moved
+// into another group, and Chromium ended the run of typing in the box below at the key after it;
+// each engine ends a run by its own rules. The move is the server's own, written between two keys,
+// from a group whose shape holds a part the next one lacks. The run starts once the read mark has
+// cleared the Conversation's `New` marks, so the status move is the one change between two keys.
+// SLOW(>=2s): opens the issue's Conversation over a comment citing another issue, waits out its
+// read mark, moves that issue's status between two keys and undoes once.
+test("comment: a typed run while a cited issue's status moves between two keys is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await patchIssue(world.target, { status: "in_progress" });
+  const citing = await createComment(world.host, {
+    body: `Blocked on dispatch://${world.target}.`,
+  });
+  // Alice has read nothing of the host, so the dwell on its newest card writes her read mark.
+  const readMark = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v1/me/issues/${world.host}/state`
+  );
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  // The cited issue is named by its key, its status and its title once its summary is read.
+  const cited = page
+    .locator(`[data-turn="comment:${citing.id}"]`)
+    .getByRole("link", { name: new RegExp(`^${world.target}, `) });
+  await expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, In progress, `));
+  await readMark;
+  await expect(shownNewMarks(page)).toHaveCount(0);
+  const steps: ListStep[] = [
+    { keys: "abc" },
+    {
+      keys: "d",
+      until: async () => {
+        await patchIssue(world.target, { status: "todo" });
+        await expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, Todo, `));
+      },
+    },
+    { keys: "e" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+});
+
+// The read mark clears each unread card's `New` about a second after the Conversation is on
+// screen: that took the marks off the page, and Chromium ended the run of typing in the box at
+// the key after it; each engine ends a run by its own rules. The mark's write is the page's own,
+// held until the run is under way and let through between two keys.
+// SLOW(>=2s): opens the issue's Conversation with its cards unread, lets the read mark through
+// between two keys and undoes once.
+test("comment: a typed run while the Conversation's New marks clear is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  // Alice has read nothing of the host, whose cards the session and other people wrote.
+  const world = await seedWritingBoxes();
+  const { held } = await holdFirstRequest(page, /\/api\/v1\/me\/issues\/[^/]+\/state$/, {
+    method: "PUT",
+  });
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const marks = shownNewMarks(page);
+  await expect(marks.first()).toBeVisible();
+  const steps: ListStep[] = [
+    {
+      keys: "abc",
+      until: async () => {
+        await (await held).continue();
+        await expect(marks).toHaveCount(0);
+      },
+    },
+    { keys: "Ze" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+});
+
+// A picture a body embeds draws its version's bytes, and the reference it names in their place
+// once those bytes fail: the failure took the picture's node out of the page, and Chromium ended
+// the run of typing in the box below at the key after it; each engine ends a run by its own
+// rules. The failure is the server's own answer for a version it does not hold, held until the
+// run is under way and let through between two keys.
+// SLOW(>=2s): opens the issue's Conversation over a comment embedding a picture whose bytes are
+// held, lets their answer through between two keys and undoes once.
+test("comment: a typed run while a body's picture fails between two keys is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const slug = "absent-layout-png";
+  const embedding = await createComment(world.host, {
+    body: `![The absent layout](dispatch://${world.host}/artifact/${slug}@v1)`,
+  });
+  const answer = Promise.withResolvers<void>();
+  let asked = 0;
+  await page.route(
+    new RegExp(`/api/v1/issues/${world.host}/artifacts/${slug}/versions/1(\\?|$)`),
+    async (route) => {
+      asked += 1;
+      await answer.promise;
+      await route.continue();
+    }
+  );
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const pictures = page
+    .locator(`[data-turn="comment:${embedding.id}"]`)
+    .locator(`img[src*="/artifacts/${slug}/versions/1"]`);
+  await expect.poll(() => pictures.count()).toBeGreaterThan(0);
+  await expect.poll(() => asked).toBeGreaterThan(0);
+  // Every picture of the version is off the page or hidden once its bytes have failed.
+  const failed = () =>
+    pictures.evaluateAll((drawn) => drawn.every((picture) => picture.closest("[hidden]") !== null));
+  expect(await failed()).toBe(false);
+  const steps: ListStep[] = [
+    { keys: "abc" },
+    {
+      keys: "d",
+      until: async () => {
+        answer.resolve();
+        await expect.poll(failed).toBe(true);
+      },
+    },
+    { keys: "e" },
   ];
   const run = await typeThroughList(field, steps);
   expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
