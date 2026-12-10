@@ -57,6 +57,7 @@ go_test(
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "limits_test.go",
+        "meaning_codes_test.go",
         "nothingtoembed_test.go",
         "pace_claim_test.go",
         "queue_test.go",
