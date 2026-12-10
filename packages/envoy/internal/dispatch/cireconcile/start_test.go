@@ -550,42 +550,57 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 }
 
 // A new process's first pass reads the CI rollups of its heads within a share of the pass's period
-// of its own (RollupShare), so a GitHub slow to answer the queries leaves the heads the rest of
-// their share of the bound. The process starts behind UnreadPerPass heads with no record and no CI
-// at all, of one installation, so its read of their rollups takes five queries; its first pass is
-// bound as a deployment's is, at one Interval and a pace of five seconds, one Interval after the
-// restart, and the CI-results runs it reads in its share of the bound include run 8001, created 59
-// minutes before the restart, with no read recorded. GitHub takes ten seconds of the pass's clock
-// over each query and answers it 502, or takes fifteen seconds and answers it. A query that fails
-// ends the read, and a query whose wait after the query before it would pass the read's share is
-// not sent: either way the pass sends GitHub one query, its rollups line counts unread every head
-// that query did not class and names the failure that ended the read, the share where the share
-// did, and the pass reads at least 20 heads, the newest head the read left unread first, and
-// records run 8001. The control is a read that goes on past a failed query and has no share of its
-// own: its five queries, each after the first waiting five times the query before it, spend the
-// heads' share of the bound at ten seconds a query, so the pass reads no head in that share, and
-// the whole bound at fifteen, which ends the pass inside the read.
+// of its own, and its first failed query ends that read (RollupShare), so a GitHub slow to answer
+// the queries, or failing them, leaves the heads the rest of their share of the bound. The process
+// starts behind UnreadPerPass heads with no record and no CI at all, of one installation, so its
+// read of their rollups takes five queries; its first pass is bound as a deployment's is, at one
+// Interval and a pace of five seconds, one Interval after the restart, and the CI-results runs it
+// reads in its share of the bound include run 8001, created 59 minutes before the restart, with no
+// read recorded. GitHub takes five seconds of the pass's clock over each query and answers it 502;
+// or takes fifteen seconds and answers it; or answers each at once with no field and an errors
+// entry that names none, which fails the whole query. A query that fails ends the read, and a
+// query whose wait after the query before it would pass the read's share is not sent: either way
+// the pass sends GitHub one query, its rollups line counts unread every head that query did not
+// class and names the failure that ended the read, the share where the share did, and the pass
+// reads at least 20 heads, the newest head the read left unread first, and records run 8001. The
+// controls are a read that goes on past a failed query, which sends a second query after a 502 at
+// five seconds, its wait of 25 seconds inside the share, and four more after the answer that names
+// no field; and a read with no share of its own, whose five queries at fifteen seconds, each after
+// the first waiting five times the query before it, go past the whole bound and end the pass
+// inside the read.
 func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// took is how long GitHub takes over each query on the pass's clock, and status what it
-		// answers each with, zero for its route's answer.
+		// answers each with, zero for its route's answer; answer, where it is not nil, makes
+		// GitHub answer each query so.
 		took   time.Duration
 		status int
-		// classed is how many heads the one query sent classes, each with no CI, and share says
-		// the read's share of the bound ended it.
+		answer func(*fakeGitHub)
+		// classed is how many heads the one query sent classes, each with no CI; share says the
+		// read's share of the bound ended it, and names a word the failure the line names holds.
 		classed int
 		share   bool
+		names   string
 	}{{
-		name:   "GitHub answers each query 502 after ten seconds",
-		took:   10 * time.Second,
+		name:   "GitHub answers each query 502 after five seconds",
+		took:   5 * time.Second,
 		status: http.StatusBadGateway,
 	}, {
 		name:    "GitHub answers each query after fifteen seconds",
 		took:    15 * time.Second,
 		classed: rollupsPerQuery,
 		share:   true,
+	}, {
+		name: "GitHub answers each query with an errors entry that names no field",
+		answer: func(g *fakeGitHub) {
+			g.answerGraphQL(map[string]any{
+				"data":   map[string]any{},
+				"errors": []any{map[string]any{"message": "Something went wrong while executing your query."}},
+			})
+		},
+		names: "Something went wrong",
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -601,6 +616,9 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			h.github.atGraphQL(func() { h.bound.Advance(row.took) })
 			if row.status != 0 {
 				h.github.answerStatus(graphQLPath, row.status)
+			}
+			if row.answer != nil {
+				row.answer(h.github)
 			}
 			// The heads, each event newer than the one before it, so the batch holds them newest
 			// first, the last seeded first.
@@ -623,15 +641,15 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 				t.Errorf("the rollups line is %v, want it to name what ended the read", rollups)
 			} else if row.share && !strings.Contains(failure, "bound") {
 				t.Errorf("the rollups line's error is %q, want it to name the read's bound", failure)
+			} else if row.names != "" && !strings.Contains(failure, row.names) {
+				t.Errorf("the rollups line's error is %q, want it to name %s", failure, row.names)
 			}
 			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 				t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
 			}
 			// The heads' share of the bound is four fifths of Interval, 240 s (CIResultsShare). The
 			// read spends row.took of it, and a head with no CI two requests five seconds apart, 10
-			// s, so some 22 heads fit in the 225 s or 230 s left. The control's read spends 250 s
-			// of it at ten seconds a query, leaving no head read in it, and goes past the whole
-			// bound, 300 s, at fifteen.
+			// s, so some 22 heads fit in the 225 s to 240 s left.
 			if read := number(t, h.passLine(), "heads"); read < 20 {
 				t.Errorf("the new process's first pass read %d heads, want at least 20 in what the read of the rollups left of the heads' share", read)
 			}

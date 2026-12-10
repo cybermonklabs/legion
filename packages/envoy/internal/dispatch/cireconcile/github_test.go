@@ -67,6 +67,9 @@ type fakeGitHub struct {
 	// refusedRollups is the commits, keyed "owner/repo@sha", whose CI rollup the GraphQL query is
 	// refused, as GitHub refuses it a token that cannot read checks (refuseRollup).
 	refusedRollups map[string]struct{}
+	// graphQLAnswer is what every GraphQL query is answered with, at 200, in place of its route's
+	// answer, and nil for the route's answer (answerGraphQL).
+	graphQLAnswer map[string]any
 	// etags is the ETag the stand-in last answered each URL with, so a test can read one.
 	etags map[string]string
 	// requests is every request the stand-in received, oldest first.
@@ -326,11 +329,19 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	// installation lookup reads f.repos, and one hideRepository hides -- answers its field null,
 	// with GitHub's NOT_FOUND entry against the field's path, beside the other fields' data. A
 	// commit whose rollup GitHub refuses (refuseRollup) answers its commit with the rollup null,
-	// and GitHub's FORBIDDEN entry against the rollup's path. A body that is not JSON is answered
-	// 400 as GitHub answers it, and fails no test here: the pass reads that answer as a failed
-	// query, which its rollups line shows, and a body whose read a client's giving up cut short
-	// (stall, the pass's bound) is no fault of the pass.
+	// and GitHub's FORBIDDEN entry against the rollup's path. A test can answer every query with
+	// an answer of its own (answerGraphQL). A body that is not JSON is answered 400 as GitHub
+	// answers it, and fails no test here: the pass reads that answer as a failed query, which its
+	// rollups line shows, and a body whose read a client's giving up cut short (stall, the pass's
+	// bound) is no fault of the pass.
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		fixed := f.graphQLAnswer
+		f.mu.Unlock()
+		if fixed != nil {
+			f.encode(w, fixed)
+			return
+		}
 		var asked struct {
 			Variables map[string]any `json:"variables"`
 		}
@@ -729,6 +740,14 @@ func (f *fakeGitHub) refuseRollup(repository, sha string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refusedRollups[repository+"@"+sha] = struct{}{}
+}
+
+// answerGraphQL answers every GraphQL query from now on with answer, at 200, in place of what its
+// route would answer.
+func (f *fakeGitHub) answerGraphQL(answer map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.graphQLAnswer = answer
 }
 
 // answerStatus answers every request to path with status and GitHub's short message for it,
