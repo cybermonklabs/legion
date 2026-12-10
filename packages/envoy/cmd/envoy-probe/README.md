@@ -56,6 +56,7 @@ A hub it cannot connect to within the bus's ten first tries ends the probe, exit
 
 At its start the probe serves `/metrics`, dials the hub, subscribes its session's relay subject (`bus.DeliverSubject`), registers both sessions in consumer delivery (`POST /v1/interests/subscribe`) under one client instance id it makes for this run, and claims its role for its session as that instance (`POST /v1/roles/set`).
 It registers both again every 90 s, a session plugin's heartbeat (`contracts.SessionHeartbeat`), on the real clock, and claims again at that heartbeat a role whose claim did not land.
+A session whose registration the listener refuses or does not answer, or whose answer the probe cannot read, registers again 20 to 40 s later, a fresh draw for each retry and a session plugin's own window (`heartbeatRetryDelayMs` in `packages/envoy-client`), on the real clock and on top of the heartbeat, and again after each retry that fails, until a registration of it succeeds; the holder's retry that succeeds claims the role too where its claim did not land.
 The session's registration carries its resume point once the listener or a frame named the stream: the highest sequence it answered done, raised to the one below its consumer's start.
 
 One interval after its start, and every interval from then on, the probe sends, as its sender session, a direct message to its session (`POST /v1/messages/send`) and a role message to its role (`POST /v1/messages/publish`, topic `notifications.role.<role>`).
