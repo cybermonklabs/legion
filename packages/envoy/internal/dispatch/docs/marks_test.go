@@ -1521,9 +1521,8 @@ func waitForPersistedUpdates(t *testing.T, service *Service, artifactID string, 
 
 // waitFor waits until condition holds, failing the test naming description. It waits for the
 // fact, not for a span: its one bound is the test binary's deadline less testwait's margin
-// (testwait.Until), so a loaded machine slows the wait and does not fail it. The span a caller
-// passes is not read.
-func waitFor(t *testing.T, _ time.Duration, description string, condition func() bool) {
+// (testwait.Until), so a loaded machine slows the wait and does not fail it.
+func waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, description, func() (bool, bool) {
 		held := condition()

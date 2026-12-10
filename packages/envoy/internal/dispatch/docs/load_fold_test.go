@@ -217,7 +217,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	// test's goroutines blocked in foldRead's select, its one select, the wait for a slot, and two
 	// transactions open and idle on the test's database, which are theirs, since the holder
 	// committed its read before its fold.
-	waitFor(t, 0, "both later loads to wait for the slot inside their read transactions", func() bool {
+	waitFor(t, "both later loads to wait for the slot inside their read transactions", func() bool {
 		return selectsIn(t.Name(), "docs.(*PgVersioned).foldRead(") == 2 && idleInTransaction(t, database) == 2
 	})
 	select {

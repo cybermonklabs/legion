@@ -125,14 +125,14 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 		t.Fatalf("hold reference_excerpt_freshness: %v", err)
 	}
 
-	runEditNoticeLoop(t, "the excerpt reconciliation", func(ctx context.Context) {
+	runUntilTheTestEnds(t, "the excerpt reconciliation", func(ctx context.Context) {
 		first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil)
 	})
 	pid := testwait.Receive(t, "the first runner's marking statement to identify its backend", started.pid)
 	if _, early := storetest.WaitForQueuedBehind(t, gate, pid, firstPassed); early {
 		t.Fatalf("the first runner finished its attempt before backend %d queued behind the reference_excerpt_freshness gate", pid)
 	}
-	runEditNoticeLoop(t, "the excerpt reconciliation", func(ctx context.Context) {
+	runUntilTheTestEnds(t, "the excerpt reconciliation", func(ctx context.Context) {
 		other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil)
 	})
 	// The second runner's boot attempt and first retry both find the lease held.

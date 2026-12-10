@@ -174,7 +174,7 @@ func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 // returns the rest of that message.
 func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decoder {
 	t.Helper()
-	_ = connection.SetReadDeadline(readGiveUp(t))
+	_ = connection.SetReadDeadline(socketDeadline(t))
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
 	for {
 		_, message, err := connection.ReadMessage()
@@ -530,7 +530,7 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 // nothing.
 func requireRevokedClose(t *testing.T, connection *gws.Conn, what string) {
 	t.Helper()
-	_ = connection.SetReadDeadline(readGiveUp(t))
+	_ = connection.SetReadDeadline(socketDeadline(t))
 	for {
 		_, _, err := connection.ReadMessage()
 		if err == nil {
@@ -703,7 +703,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// that outlives its own deadline by closing the connection with no close frame
 	// (sjawhar/ygo provider/websocket/peer.go, writeToConn), which the page reads as 1006.
 	documentFrames := 0
-	_ = reader.SetReadDeadline(readGiveUp(t))
+	_ = reader.SetReadDeadline(socketDeadline(t))
 	for {
 		_, message, err := reader.ReadMessage()
 		if err != nil {

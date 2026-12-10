@@ -149,7 +149,7 @@ var statusFrameShapes = []statusFrameShape{
 			waitForLandedAppends(t, service, artifactID)
 			release := holdRoomAppendsUntilCleanup(t, service, artifactID)
 			socket.sendSync(ygsync.EncodeUpdate(typedParagraph(t, "An edit whose store the hold keeps.")))
-			waitFor(t, 0, "the room to take the edit and wait on its store", func() bool {
+			waitFor(t, "the room to take the edit and wait on its store", func() bool {
 				return service.hasDurableAppend(artifactID)
 			})
 			closed := make(chan error, 1)

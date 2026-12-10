@@ -125,9 +125,10 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 }
 
 // advanceArmedSettlement decides at most one move of the fake per call, once every admitted
-// awareness query has finished and settlement is the sole due timer. settleLastPeer, which runs a
-// departing browser's settlement at once, can take the timer between the reading and the move.
-// Return so the outer wait reads the document and its armed settlement again.
+// awareness query has finished and settlement is the sole due timer (moveToSoleDue).
+// settleLastPeer, which runs a departing browser's settlement at once, can take the timer between
+// the reading and the move. Return so the outer wait reads the document and its armed settlement
+// again.
 func (f closedSettlementFixture) advanceArmedSettlement(t *testing.T) {
 	t.Helper()
 	state := f.service.lockExistingState(f.artifactID)
@@ -139,10 +140,7 @@ func (f closedSettlementFixture) advanceArmedSettlement(t *testing.T) {
 	f.service.unlockState(f.artifactID, state)
 	if ready {
 		testwait.Returns(t, "the admitted browser's awareness query to finish before settlement", f.service.awarenessRelay.sends.Wait)
-		f.fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
-			due := dueBy(pending, armed)
-			return armed, len(due) == 1 && due[0].Equal(armed)
-		})
+		moveToSoleDue(f.fake, armed)
 	}
 }
 

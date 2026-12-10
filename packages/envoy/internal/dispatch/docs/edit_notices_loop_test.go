@@ -30,9 +30,10 @@ func newEditNoticeSweeper(t *testing.T, database *store.Store, fake *clocktest.F
 	return service
 }
 
-// runEditNoticeLoop runs a loop until the test ends and fails the test if the loop does not
-// return after cancellation.
-func runEditNoticeLoop(t *testing.T, what string, run func(ctx context.Context)) {
+// runUntilTheTestEnds runs run on a goroutine of its own, on a context that ends when the test
+// ends or the shared wait gives up (testwait.Context), and fails the test, naming what, if run does
+// not return once that context ended.
+func runUntilTheTestEnds(t *testing.T, what string, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := make(chan struct{})
@@ -150,7 +151,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	sweeper := newEditNoticeSweeper(t, database, fake, nil)
 	waits := editNoticeLoopWaits(sweeper)
 	leases := excerptLeases(t, database)
-	runEditNoticeLoop(t, "the edit notice sweep", func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runUntilTheTestEnds(t, "the edit notice sweep", func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
 
 	// Only a completed boot pass can have read the due time and armed this timer.
 	armed := editNoticeLoopOneTimer(t, fake, "the boot sweep's timer for the later notice")
@@ -195,7 +196,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	sweeper := newEditNoticeSweeper(t, service.store, fake, nil)
 	waits := editNoticeLoopWaits(sweeper)
 	leases := excerptLeases(t, service.store)
-	runEditNoticeLoop(t, "the edit notice sweep", func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake) })
+	runUntilTheTestEnds(t, "the edit notice sweep", func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake) })
 	editNoticeLoopRequireRest(t, fake, waits, "the boot sweep's read of the due time to be answered with nothing due")
 
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -265,7 +266,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 
 	fake := editNoticeLoopFake()
 	sweeper := newEditNoticeSweeper(t, database, fake, logger)
-	runEditNoticeLoop(t, "the edit notice sweep", func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runUntilTheTestEnds(t, "the edit notice sweep", func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
 	retry := requireHeldLeaseRetries(t, fake, logs, editNoticeLease, editNoticeMinGap)
 	if edits := humanEdits(t, database, document); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices while the lease was held elsewhere; want none", len(edits))

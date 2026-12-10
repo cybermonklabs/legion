@@ -744,19 +744,14 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	requireCensusReadsZero(t, database, "after the previous release, which only dropped a block while it held the block-index lease, left, with no second backfill")
 }
 
-// pastTheRun is how far past the database's now() registerProcess stamps a stand-in's heartbeat:
-// a day, longer than any go test -timeout a CI job gives a package (envoy-go-race-docs runs 60 m),
-// so the registry reads the stand-in as live for the whole run on any machine, and no beat moves
-// its stamp.
-const pastTheRun = 24 * time.Hour
-
 // registerProcess records a live server process serving commit as a stand-in, a row the test
 // writes through the registry's own insert (processes.StandInForTest) for a process it does not
-// run, with the fixtures' shared key (signingKeyFingerprints) and its heartbeat stamped past the
-// run (pastTheRun), so the block-index tick reads it live on any machine however long the test
-// takes, and nothing beats on it. It answers the call that leaves, which deletes the row and which
-// the test's cleanup makes too where the test has not. It fails the test where the insert wrote no
-// row in server_process_excerpts_owed_by_document, the row that marks a process of this build.
+// run, with the fixtures' shared key (signingKeyFingerprints) and its heartbeat stamped stagedAhead
+// past the database's now(), so the block-index tick reads it live on any machine however long the
+// test takes, and nothing beats on it. It answers the call that leaves, which deletes the row and
+// which the test's cleanup makes too where the test has not. It fails the test where the insert
+// wrote no row in server_process_excerpts_owed_by_document, the row that marks a process of this
+// build.
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
 	id, leave, err := processes.StandInForTest(context.Background(), database.Pool, processes.Instance{
@@ -764,7 +759,7 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		SigningKeys:     signingKeyFingerprints(t),
 		SchemaVersion:   pmdoc.SchemaVersion(),
 		SchemaCreatable: pmdoc.SchemaCreatable(),
-	}, pastTheRun)
+	}, stagedAhead)
 	if err != nil {
 		t.Fatalf("stand in for a process serving commit %q: %v", commit, err)
 	}

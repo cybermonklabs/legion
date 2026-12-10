@@ -645,7 +645,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			})
 			testwait.Receive[struct{}](t, "the stand-in for the "+row.lease+" pass to take its lease", held)
 
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
+			runUntilTheTestEnds(t, "the refs forms reconciliation", func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
 
 			testwait.Until(t, "the duty to re-index the comment while "+row.lease+" is held", func() (bool, bool) {
 				indexed := citesIssue(t, database, "comment", comment, "CORE-2")

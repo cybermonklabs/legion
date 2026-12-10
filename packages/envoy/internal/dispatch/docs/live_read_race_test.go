@@ -599,7 +599,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 		time.Sleep(rand.N(gap))
 		return true
 	})
-	waitFor(t, 0, "the peer's first "+label, func() bool {
+	waitFor(t, "the peer's first "+label, func() bool {
 		select {
 		case <-first:
 			return true
@@ -612,7 +612,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 		}
 		return false
 	})
-	waitFor(t, 0, "the room to load", func() bool {
+	waitFor(t, "the room to load", func() bool {
 		return service.srv.GetDoc(artifactID) != nil
 	})
 	return peer.Doc.ClientID()
@@ -801,7 +801,7 @@ func awaitPeerApplied(t *testing.T, service *Service, artifactID string, peer *d
 		return room.StateVector().Clock(client), true
 	}
 	ended := false
-	waitFor(t, 0, "the room to apply the peer's last update, or the peer's reader to end", func() bool {
+	waitFor(t, "the room to apply the peer's last update, or the peer's reader to end", func() bool {
 		select {
 		case <-peer.Ended:
 			ended = true

@@ -42,13 +42,6 @@ func socketURL(serverURL, id string) string {
 		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
-// readGiveUp is the moment the shared wait gives up (testwait.GiveUpAt) as a socket's read
-// deadline: the zero time, so no deadline, under -timeout 0, where the shared wait has no end.
-func readGiveUp(t testing.TB) time.Time {
-	deadline, _ := testwait.GiveUpAt(t)
-	return deadline
-}
-
 // admitSocket opens id's document socket as alice's browser does and returns it once the room has
 // sent the first frame of its sync, so the socket's admission, and a cold room's load, are done.
 // The read of that frame gives up where the test's waits do (testwait.GiveUpAt), so a cold room
@@ -251,7 +244,7 @@ func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 		t.Fatalf("open the room an update took outside the schema: response=%v err=%v, want an upgrade the server closes", response, err)
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
-	_ = connection.SetReadDeadline(readGiveUp(t))
+	_ = connection.SetReadDeadline(socketDeadline(t))
 	_, message, err := connection.ReadMessage()
 	var closed *gws.CloseError
 	if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
@@ -304,7 +297,7 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	}
 	testcleanup.Add(t, func() { _ = overtakenSocket.connection.Close() })
 	// Both reads below give up where the test's waits do (testwait.GiveUpAt).
-	_ = overtakenSocket.connection.SetReadDeadline(readGiveUp(t))
+	_ = overtakenSocket.connection.SetReadDeadline(socketDeadline(t))
 	if _, message, err := overtakenSocket.connection.ReadMessage(); err != nil {
 		t.Fatalf("the overtaken socket's first frame = %q (%v), want the room's sync", message, err)
 	}
@@ -672,7 +665,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 		t.Fatalf("the held cold socket was refused (%v), want it admitted to the resident room", socket.err)
 	}
 	testcleanup.Add(t, func() { _ = socket.connection.Close() })
-	_ = socket.connection.SetReadDeadline(readGiveUp(t))
+	_ = socket.connection.SetReadDeadline(socketDeadline(t))
 	if _, message, err := socket.connection.ReadMessage(); err != nil {
 		t.Fatalf("the held socket's first frame = %q (%v), want the room's sync", message, err)
 	}
@@ -735,7 +728,7 @@ func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
 	if err := connection.WriteMessage(gws.BinaryMessage, []byte("frame")); err != nil {
 		t.Fatalf("write a frame: %v", err)
 	}
-	_ = connection.SetReadDeadline(readGiveUp(t))
+	_ = connection.SetReadDeadline(socketDeadline(t))
 	if _, message, err := connection.ReadMessage(); err != nil || string(message) != "frame" {
 		t.Fatalf("the echoed frame = %q (%v), want %q", message, err, "frame")
 	}

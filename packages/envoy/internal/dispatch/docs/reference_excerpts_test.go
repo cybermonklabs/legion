@@ -141,7 +141,7 @@ func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T
 	}
 	service := newExcerptService(t, database, nil)
 	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil) })
+	runUntilTheTestEnds(t, "the excerpt reconciliation", func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil) })
 
 	for name, document := range map[string]string{
 		"no freshness row": withoutFreshness,
@@ -303,22 +303,6 @@ func newExcerptClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 }
 
-// runExcerpts runs the reconciliation loop until the test ends. It cancels the loop's context
-// and waits for it to return.
-func runExcerpts(t *testing.T, run func(ctx context.Context)) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		testwait.Receive(t, "the reconciliation to return once its context ended", done)
-	})
-}
-
 type excerptWait struct {
 	at    time.Time
 	armed bool
@@ -329,7 +313,7 @@ func observeExcerptLoop(t *testing.T, service *Service, wake <-chan struct{}) <-
 	t.Helper()
 	leases := excerptLeases(t, service.store)
 	waits := make(chan excerptWait)
-	runExcerpts(t, func(ctx context.Context) {
+	runUntilTheTestEnds(t, "the excerpt reconciliation", func(ctx context.Context) {
 		service.excerptWaiting = func(at time.Time, ok bool) {
 			select {
 			case waits <- excerptWait{at: at, armed: ok}:

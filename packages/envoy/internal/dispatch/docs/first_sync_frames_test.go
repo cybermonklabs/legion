@@ -314,7 +314,7 @@ func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T)
 // own, before any answer to what that browser asks.
 func waitForTheRoomAndItsPeersToAgree(t *testing.T, service *Service, artifactID string, peers []*docstest.Peer) {
 	t.Helper()
-	waitFor(t, 30*time.Second, "the room to hold what its peers wrote", func() bool {
+	waitFor(t, "the room to hold what its peers wrote", func() bool {
 		room := service.srv.GetDoc(artifactID).StateVector()
 		for _, peer := range peers {
 			client := peer.Doc.ClientID()
@@ -324,7 +324,7 @@ func waitForTheRoomAndItsPeersToAgree(t *testing.T, service *Service, artifactID
 		}
 		return true
 	})
-	waitFor(t, 30*time.Second, "every peer to hold the room's document", func() bool {
+	waitFor(t, "every peer to hold the room's document", func() bool {
 		room := service.srv.GetDoc(artifactID).StateVector()
 		for _, peer := range peers {
 			held := peer.Doc.StateVector()
@@ -421,7 +421,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
 			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
 		}
-		waitFor(t, 0, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
+		waitFor(t, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
 			room := service.srv.GetDoc(rung.room)
 			return room != nil && len(room.StateVector()) > rung.clients
 		})

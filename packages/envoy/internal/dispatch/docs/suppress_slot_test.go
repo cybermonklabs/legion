@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -148,7 +147,7 @@ func startParkedConsume(t *testing.T, service *Service, update []byte, what stri
 		taken, _ := service.consumeSuppressedPersistence("room", update)
 		consumed <- taken
 	}()
-	waitFor(t, 10*time.Second, what+" to park on a slot in the room's persistence", func() bool {
+	waitFor(t, what+" to park on a slot in the room's persistence", func() bool {
 		select {
 		case taken := <-consumed:
 			t.Fatalf("%s went by (took a slot: %t) before the writer it waits for finished", what, taken)

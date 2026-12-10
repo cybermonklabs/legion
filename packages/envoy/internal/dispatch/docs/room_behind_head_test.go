@@ -163,22 +163,28 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 }
 
 // settleOnFake moves fake to armed, the deadline the test saw a settlement armed for
-// (AwaitArmedAt), which runs that settlement, and moves it only while that settlement's timer is
-// the one timer due at or before armed. The relay bounds each of its sends by roomSyncSendTimeout
-// on the service's clock, so a send in flight holds a timer on the fake due that bound after the
-// moment it armed it, and a move to or past that timer ends the send (see the top of this file).
-// With no other timer due at or before armed, no send whose bound the move reaches is in flight,
-// whatever moment it armed its bound at. Each reading and the move it decides are one hold of the
-// fake's lock (SetWhen), so no send arms its bound between the two. SetWhen hands the deadlines
-// earliest first, which makes their prefix due by armed (dueBy) every timer due at or before
-// armed. A send in flight is waited out, through the shared wait.
+// (AwaitArmedAt), which runs that settlement, once that settlement's timer is the one timer due at
+// or before armed (moveToSoleDue). A send in flight is waited out, through the shared wait.
 func settleOnFake(t *testing.T, fake *clocktest.Fake, what string, armed time.Time) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to be the one timer due at or before %s, and the fake moved there", what, armed.Format(time.RFC3339Nano)), func() (string, bool) {
-		pending, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
-			return armed, slices.EqualFunc(dueBy(pending, armed), []time.Time{armed}, time.Time.Equal)
-		})
+		pending, moved := moveToSoleDue(fake, armed)
 		return fmt.Sprintf("armed on the fake: %v", pending), moved
+	})
+}
+
+// moveToSoleDue moves fake to armed, a settlement's deadline, only while that settlement's timer
+// is the one timer due at or before armed, and answers the deadlines armed on fake and whether it
+// moved. The relay bounds each of its sends by roomSyncSendTimeout on the service's clock, so a
+// send in flight holds a timer on the fake due that bound after the moment it armed it, and a move
+// to or past that timer ends the send (see the top of this file). With no other timer due at or
+// before armed, no send whose bound the move reaches is in flight, whatever moment it armed its
+// bound at. The reading and the move it decides are one hold of the fake's lock (SetWhen), so no
+// send arms its bound between the two. SetWhen hands the deadlines earliest first, which makes
+// their prefix due by armed (dueBy) every timer due at or before armed.
+func moveToSoleDue(fake *clocktest.Fake, armed time.Time) (pending []time.Time, moved bool) {
+	return fake.SetWhen(func(_ time.Time, deadlines []time.Time) (time.Time, bool) {
+		return armed, slices.EqualFunc(dueBy(deadlines, armed), []time.Time{armed}, time.Time.Equal)
 	})
 }
 
@@ -1177,7 +1183,7 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 			testcleanup.Add(t, server.Close)
 			browser := connectPeer(t, server.URL, artifactID, "alice")
-			waitFor(t, 10*time.Second, "the browser to join the document's room", func() bool {
+			waitFor(t, "the browser to join the document's room", func() bool {
 				return service.srv.GetDoc(artifactID) != nil
 			})
 			editLiveTree(t, service, artifactID, replaceRun("before", "after"))
@@ -1230,7 +1236,7 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			tookOver := fake.Now().Add(DefaultSettle)
 			fake.AwaitArmedAt(t, "the settlement the write took over, armed a settle delay on from the write's end,", tookOver)
 			settleOnFake(t, fake, "the settlement the write took over", tookOver)
-			waitFor(t, 10*time.Second, "the settlement the write took over to settle the document", func() bool {
+			waitFor(t, "the settlement the write took over to settle the document", func() bool {
 				owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 				return err == nil && !owed
 			})

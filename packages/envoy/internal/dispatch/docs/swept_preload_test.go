@@ -98,7 +98,7 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 			t.Fatalf("the cold socket was refused (%v), want it admitted to the resident room", socket.err)
 		}
 		testcleanup.Add(t, func() { _ = socket.connection.Close() })
-		_ = socket.connection.SetReadDeadline(readGiveUp(t))
+		_ = socket.connection.SetReadDeadline(socketDeadline(t))
 		if _, message, err := socket.connection.ReadMessage(); err != nil {
 			t.Fatalf("the cold socket's first frame = %q (%v), want the room's sync", message, err)
 		}

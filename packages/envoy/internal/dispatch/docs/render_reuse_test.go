@@ -1557,7 +1557,7 @@ func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, renderin
 // waitForDrainedLog waits until rendering's update log holds no undelivered commits.
 func waitForDrainedLog(t *testing.T, rendering *roomRendering) {
 	t.Helper()
-	waitFor(t, 0, "the room never delivered its latest commit", func() bool {
+	waitFor(t, "the room never delivered its latest commit", func() bool {
 		return rendering.log.Pending() == 0
 	})
 }

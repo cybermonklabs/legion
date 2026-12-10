@@ -625,14 +625,14 @@ func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 30*time.Second, "the evicted room's document to be collected", func() bool {
+	waitFor(t, "the evicted room's document to be collected", func() bool {
 		runtime.GC()
 		return key.Value() == nil
 	})
 	if rendering.Value() != nil {
 		t.Fatal("the collection that took the evicted room's document kept its rendering state")
 	}
-	waitFor(t, 30*time.Second, "the evicted room's listing to go", func() bool {
+	waitFor(t, "the evicted room's listing to go", func() bool {
 		_, listed := service.renderings.Load(key)
 		return !listed
 	})
@@ -667,7 +667,7 @@ func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Po
 	if resident == nil {
 		t.Fatal("the written room's rendering state went while the room is resident")
 	}
-	waitFor(t, 10*time.Second, "the written room's log to drain", func() bool {
+	waitFor(t, "the written room's log to drain", func() bool {
 		return resident.log.Pending() == 0
 	})
 	return key, rendering
@@ -705,11 +705,11 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 30*time.Second, "the evicted room's document to be collected", func() bool {
+	waitFor(t, "the evicted room's document to be collected", func() bool {
 		runtime.GC()
 		return key.Value() == nil
 	})
-	waitFor(t, 30*time.Second, "the evicted room's load record to go: a running Dispatch process keeps one service for its whole life, so a record left behind is one more for every room the process ever loads", func() bool {
+	waitFor(t, "the evicted room's load record to go: a running Dispatch process keeps one service for its whole life, so a record left behind is one more for every room the process ever loads", func() bool {
 		_, recorded := service.roomLoads.Load(artifactID)
 		return !recorded
 	})

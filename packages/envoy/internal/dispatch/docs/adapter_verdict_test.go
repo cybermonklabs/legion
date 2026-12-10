@@ -603,7 +603,7 @@ func (c *verdictCall) awaitRecovery(t *testing.T) {
 // test if the call returns first.
 func (c *verdictCall) awaitTaken(t *testing.T, answered <-chan verdictAnswer) {
 	t.Helper()
-	waitFor(t, 0, "the adapter's call to take its update's class", func() bool {
+	waitFor(t, "the adapter's call to take its update's class", func() bool {
 		requireUnanswered(t, answered, "took its update's class")
 		c.record.mu.Lock()
 		defer c.record.mu.Unlock()
@@ -615,7 +615,7 @@ func (c *verdictCall) awaitTaken(t *testing.T, answered <-chan verdictAnswer) {
 // record's appendLinger (roomBatchThrough), and fails the test if the call returns first.
 func (c *verdictCall) awaitLinger(t *testing.T, answered <-chan verdictAnswer) {
 	t.Helper()
-	waitFor(t, 0, "the adapter's call to linger before its batch", func() bool {
+	waitFor(t, "the adapter's call to linger before its batch", func() bool {
 		requireUnanswered(t, answered, "lingered before its batch")
 		c.record.mu.Lock()
 		defer c.record.mu.Unlock()
