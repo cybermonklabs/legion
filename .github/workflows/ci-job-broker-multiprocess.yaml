@@ -58,9 +58,9 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: broker-multiprocess/broker-multiprocess
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      BAZEL_TARGETS: //packages/envoy/cmd/cipherd:cipherd_test
+      BAZEL_UNIT_2: broker-multiprocess/step-files
+      BAZEL_TARGETS_2: //.github/ci/jobs:broker-multiprocess_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +84,16 @@ jobs:
         with:
           job: broker-multiprocess
           export-go-env: 'true'
+      # The static checks need no runtime filter from the behavior suite's tagged-test list.
+      # Preserve the action's no-changes and unsuccessful-changes fallback.
+      - name: Check the job step files with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['step-files'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-files
       # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so the
       # filter comes from go-tagged-tests.sh at run time
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
