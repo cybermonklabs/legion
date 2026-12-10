@@ -3,7 +3,7 @@
  *
  *  Two readers in this tree take their rule from that classification, both in
  *  `e2e/configurations.ts`. `projectsOnCommandLine` asks about a DASH token - is this
- *  `--project` an option of the run or another option's value? `clockFileOnCommandLine` asks
+ *  `--project` an option of the run or another option's value? `timingFileWithoutProject` asks
  *  the same of a `--ui` and of a `--`, and asks of a NON-DASH token whether it is a positional
  *  filter or some option's value. A raise of Playwright that adds, renames, drops or
  *  reclassifies an option that takes a value moves both readings silently, and each answers

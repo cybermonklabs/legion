@@ -606,9 +606,10 @@ server (`webServer` in `e2e/playwright.config.ts`) - and whether it is the stubb
 start nothing. That module says why each question is asked and why the third travels to the
 workers in an environment variable.
 
-`clockFile`:
+`timingFile`:
 A command that names a timing spec file as a filter without the project that runs it
-(`clockFileOnCommandLine`, e2e/configurations.ts), of either of two kinds.
+(`timingFileWithoutProject`, e2e/configurations.ts), of either of two kinds, which the answer
+names (`TimingFile`'s `kind`).
 A wall-clock spec file in a command that names no project: the three wall-clock projects
 (`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
 names no project holds a row of the file such a command named, whatever Playwright then does
@@ -620,9 +621,10 @@ stem, its file name or that name with a line number, in a command whose projects
 `chromium-alone` among them. No project but `chromium-view-ack-timing` selects that file
 (`viewAckTimingProjects`), so such a command holds none of its rows either. A longer name that
 only begins with the stem is left alone.
-No such answer names a cure; this says the command that does run the file. For a wall-clock
-file the first line is `bun run e2e -- --project=chromium-alone <filter> --workers=1`, and for
-the view-switch timing file it is
+No such answer names a cure; this says the command that does run the file, in the message the
+answer's kind picks. For a wall-clock file the first line is
+`bun run e2e -- --project=chromium-alone <filter> --workers=1`, and for the view-switch timing
+file it is
 `bun run e2e -- --project=chromium-view-ack-timing <filter> --workers=1`, followed by a line that
 says the project is out of the default selection, CI and `bun run e2e:clock`. Throwing as this
 module evaluates is what puts the message on standard error and the run's status above zero,
@@ -1080,7 +1082,7 @@ and it also pulled the whole suite in behind any
 command naming one of their files, because a filter narrows a project it selects and
 never a project selected to run before it. With no dependency and no place in the default
 selection, such a command now selects nothing at all, so the configuration refuses it at the
-top of `e2e/playwright.config.ts` (`clockFile`) and prints the command that runs the file.
+top of `e2e/playwright.config.ts` (`timingFile`) and prints the command that runs the file.
 What gives these rows the quiet machine is no longer the order they run in: it is a run one
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
@@ -1088,7 +1090,7 @@ letting it report a reading of what the other workers were running, so such a re
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
 `agent-workspace-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather
 than using that guard.
-For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
+For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
 however wide the run is: `workers: 1` in `e2e/playwright.config.ts` is that config's default, which a command
@@ -1136,7 +1138,7 @@ measurement taken by hand, and they add no time to CI or to `bun run e2e:clock`.
 `workers: 1`: each case reads a wall clock against its 200 ms bound, so the project's own rows
 run one at a time however wide the run is, as the paragraph of `aloneProjects` says that cap
 works. Another project's rows can still run beside them, which is why the command the
-configuration prints (`clockFile`) and the one in "Projects" name `--workers=1` for the run.
+configuration prints (`timingFile`) and the one in "Projects" name `--workers=1` for the run.
 `retries: 0`: a switch that misses its bound on the first attempt and meets it on a second would
 be reported `flaky` and leave the run green, which is the paragraph of `aloneProjects`'s reason
 too.
@@ -1280,9 +1282,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
-stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
-paragraph gives.
+none of its own: the three `-alone` projects, `chromium-view-ack-timing`, `chromium-bus`, the
+two `visual` ones, the two stubbed ones and the multiprocess one each set `retries: 0`, each
+for a reason its own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`

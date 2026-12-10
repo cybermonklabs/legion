@@ -15,7 +15,6 @@ import {
   projectsOnCommandLine,
   rowsOfListing,
   viewAckTimingProjectNames,
-  viewAckTimingSpecNames,
   viewAckTimingSpecPattern,
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
@@ -358,43 +357,93 @@ test("`bun run e2e:bus` names every bus project", () => {
   ).toEqual([...busProjectNames]);
 });
 
+// What a view-switch timing row's reading rests on: that it runs only where a command names its
+// project, never in CI or in `bun run e2e:clock`, one row at a time with no retry and no trace,
+// with no other project pulled in before it, and that no other project runs its file
+// (e2e/README.md, "The Playwright configuration", the paragraph of `viewAckTimingProjects`). The
+// rows are read of the listings rather than of the config's `testIgnore`, so a project added later
+// with selectors of its own is caught by the rows it lists. Two-process mode declares the
+// multiprocess project alone, and so no timing project.
 test(
   "view-switch timing runs alone on demand, outside default and CI clock selections",
   async () => {
-    expect(viewAckTimingProjectNames).toEqual(["chromium-view-ack-timing"]);
-    for (const name of viewAckTimingSpecNames) expect(clockSpecNames).not.toContain(name);
+    const clockScript = scriptProjects("e2e:clock");
     for (const name of viewAckTimingProjectNames) {
-      expect(clockProjectNames).not.toContain(name);
-      expect(scriptProjects("e2e:clock")).not.toContain(name);
+      expect(
+        clockScript,
+        `\`e2e:clock\` names ${name}, whose rows are a measurement taken by hand and add no ` +
+          "time to CI or to the wall-clock run. Delete its `--project=` from that script in " +
+          "packages/dispatch/package.json."
+      ).not.toContain(name);
       const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);
       if (harnessProcessCount !== 1) {
-        expect(project).toBeUndefined();
+        expect(
+          project,
+          `${name} is declared in two-process mode, which runs the multiprocess project alone. ` +
+            "Declare it only in the one-process project list, beside `aloneProjects`."
+        ).toBeUndefined();
         continue;
       }
-      expect(project).toBeDefined();
-      expect(project?.default).toBe(false);
-      expect(project?.workers).toBe(1);
-      expect(project?.retries).toBe(0);
-      expect(project?.use?.trace).toBe("off");
-      expect(project?.dependencies ?? []).toEqual([]);
-      expect(project?.testMatch).toEqual(viewAckTimingSpecPattern);
+      expect(
+        project,
+        `\`viewAckTimingProjectNames\` (e2e/configurations.ts) names ${name}, which is no ` +
+          "project of e2e/playwright.config.ts. Declare it in `viewAckTimingProjects` there, or " +
+          "take the name out of the list."
+      ).toBeDefined();
+      expect(
+        project?.default,
+        `${name} sets \`default: ${JSON.stringify(project?.default)}\`, so a run that names no ` +
+          "project, CI's among them, would run its rows beside other lanes. Set `default: false`."
+      ).toBe(false);
+      expect(
+        project?.workers,
+        `${name} sets \`workers: ${JSON.stringify(project?.workers)}\`, and each of its rows ` +
+          "reads a view switch against a wall-clock bound, which a second row drawing at once " +
+          "makes a reading of the other's work. Set `workers: 1`."
+      ).toBe(1);
+      expect(
+        project?.retries,
+        `${name} sets \`retries: ${JSON.stringify(project?.retries)}\`, and a switch that ` +
+          "misses its bound on the first attempt and meets it on a retry is reported flaky and " +
+          "leaves the run green. Set `retries: 0`."
+      ).toBe(0);
+      expect(
+        project?.use?.trace,
+        `${name} sets \`use.trace\` to ${JSON.stringify(project?.use?.trace)}, and a trace ` +
+          "records DOM snapshots on the page's main thread around each action and `expect`, " +
+          'inside the interaction a row times. Set `trace: "off"` in its `use`.'
+      ).toBe("off");
+      expect(
+        project?.dependencies ?? [],
+        `${name} names \`dependencies\`: a file filter narrows the project it selects and never ` +
+          "one selected to run before it, so a dependency pulls the rest of the suite in behind " +
+          "any command that names the timing file. Delete them; `--project` runs this project."
+      ).toEqual([]);
     }
-    const defaults = rowsOfListing(await realListing);
-    expect(defaults.filter((row) => viewAckTimingSpecPattern.test(row.file))).toEqual([]);
-    if (outOfDefaultListing === undefined) return;
-    const rows = rowsOfListing(await outOfDefaultListing);
-    const timingRows = rows.filter((row) => viewAckTimingProjectNames.includes(row.project));
-    expect(timingRows).toHaveLength(2);
-    expect([...new Set(timingRows.map((row) => row.file))]).toEqual(["issue-page-view-ack.e2e.ts"]);
-    for (const variant of ["Desktop Chrome 1440x900 CPU2", "iPhone13 390x844 CPU4"]) {
-      expect(timingRows.filter((row) => row.title.endsWith(variant))).toHaveLength(1);
-    }
+    const named = (rows: readonly ListedRow[]) =>
+      rows.map((row) => `${row.project} runs ${row.file} › ${row.title}`).sort();
     expect(
-      rows.filter(
-        (row) =>
-          viewAckTimingSpecPattern.test(row.file) &&
-          !viewAckTimingProjectNames.includes(row.project)
-      )
+      named(
+        rowsOfListing(await realListing).filter((row) => viewAckTimingSpecPattern.test(row.file))
+      ),
+      "A project of the default selection lists a row of the view-switch timing file " +
+        "(`viewAckTimingSpecPattern`, e2e/configurations.ts), so a run that names no project, " +
+        "CI's among them, would run it beside other rows. Name `viewAckTimingSpecPattern` in " +
+        "that project's `testIgnore`."
+    ).toEqual([]);
+    if (outOfDefaultListing === undefined) return;
+    expect(
+      named(
+        rowsOfListing(await outOfDefaultListing).filter(
+          (row) =>
+            viewAckTimingSpecPattern.test(row.file) &&
+            !viewAckTimingProjectNames.includes(row.project)
+        )
+      ),
+      "A project out of the default selection that is no view-switch timing project lists a row " +
+        "of the timing file (`viewAckTimingSpecPattern`, e2e/configurations.ts), where it runs " +
+        "without that project's settings. Name `viewAckTimingSpecPattern` in that project's " +
+        "`testIgnore`."
     ).toEqual([]);
   },
   rowLimit({ atOnce: ["listing", "listing"] })

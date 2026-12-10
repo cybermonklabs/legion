@@ -5,7 +5,6 @@ import {
   askCardPicturesProject,
   askCardPicturesVariable,
   busSpecPattern,
-  clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
@@ -13,7 +12,7 @@ import {
   stubProjectNames,
   stubSpecs,
   tagged,
-  viewAckTimingSpecNames,
+  timingFileWithoutProject,
   viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
@@ -80,19 +79,21 @@ const stub = stubSelection({
 });
 
 // Fails at load when a timing file lacks its project, printing the explicit one-worker command
-// for that non-default project (e2e/README.md, "The Playwright configuration").
-const clockFile = clockFileOnCommandLine(process.argv);
-if (clockFile !== undefined) {
-  if (viewAckTimingSpecNames.some((name) => clockFile.includes(name))) {
+// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
+// configuration").
+const timingFile = timingFileWithoutProject(process.argv);
+if (timingFile !== undefined) {
+  const { file, kind } = timingFile;
+  if (kind === "view-switch") {
     throw new Error(
-      `bun run e2e -- --project=chromium-view-ack-timing ${clockFile} --workers=1\n` +
+      `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
         "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
         "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
     );
   }
   throw new Error(
-    `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
-      `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
+    `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
+      `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
       `projects - ${clockProjectNames.join(", ")} - are out of the default selection, because ` +
       "their rows are read from the wall clock and need the machine to themselves, so no run " +
       "that names no project holds a row of that file, whatever Playwright then does with the " +

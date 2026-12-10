@@ -6,10 +6,11 @@ import { useLocation } from "react-router-dom";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock } from "../../../api/types";
+import { FRAME_WAIT_MS } from "../../../components/after-components";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { waitInAct } from "../outline-fixtures";
+import { framesByHand, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES } from "../page-words";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
@@ -221,26 +222,40 @@ test("the stage takes the first thing a view says for each following of an addre
   }
 });
 
-/** Holds presentation while a race happens, without changing the destination or its reads. */
-function holdStageFrames() {
-  let id = 0;
-  const waiting = new Map<number, FrameRequestCallback>();
-  const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    waiting.set(++id, callback);
-    return id;
-  });
-  const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((at) => {
-    waiting.delete(at);
+/** Holds every timer set through `window.setTimeout` from here on until `run` runs it or
+ *  `restore` gives the window its timers back. `due` answers each held timer neither run nor
+ *  cleared through `window.clearTimeout` since, by its id, with the delay it was set with. A
+ *  timer the window set before is cleared by the window's own `clearTimeout`. */
+function timersByHand(): {
+  due: () => Map<number, number>;
+  run: (timer: number) => void;
+  restore: () => void;
+} {
+  const held = new Map<number, { delay: number; handler: TimerHandler }>();
+  // Held timers count down from -1, so no id the window gave a timer set before names one here.
+  let last = 0;
+  const nativeClearTimeout = window.clearTimeout;
+  const set = spyOn(window, "setTimeout").mockImplementation(((
+    handler: TimerHandler,
+    delay?: number
+  ) => {
+    last -= 1;
+    held.set(last, { delay: delay ?? 0, handler });
+    return last;
+  }) as typeof window.setTimeout);
+  const clear = spyOn(window, "clearTimeout").mockImplementation((id) => {
+    if (typeof id !== "number" || !held.delete(id)) Reflect.apply(nativeClearTimeout, window, [id]);
   });
   return {
-    run() {
-      const batch = [...waiting];
-      waiting.clear();
-      for (const [, callback] of batch) callback(performance.now());
+    due: () => new Map([...held].map(([timer, { delay }]) => [timer, delay] as const)),
+    run: (timer) => {
+      const handler = held.get(timer)?.handler;
+      held.delete(timer);
+      if (typeof handler === "function") handler();
     },
-    restore() {
-      frame.mockRestore();
-      cancel.mockRestore();
+    restore: () => {
+      clear.mockRestore();
+      set.mockRestore();
     },
   };
 }
@@ -273,7 +288,7 @@ function raceViews(mounted: string[]) {
 
 test("a superseded view never mounts, including a return to the view just left and history addresses", async () => {
   const reads = stubReads();
-  const frames = holdStageFrames();
+  const frames = framesByHand();
   const mounted: string[] = [];
   const spec = presetPath(KEY, "spec");
   const plan = presetPath(KEY, "plan");
@@ -288,17 +303,17 @@ test("a superseded view never mounts, including a return to the view just left a
       "true"
     );
     // Its frame has run, but its task has not: a newer address still wins.
-    act(() => frames.run());
+    act(() => frames.runNow());
     stage.follow(spec);
     stage.follow(decisions);
-    await waitInAct(0, frames.run);
+    await waitInAct(0, frames.runNow);
     expect(mounted).toEqual([spec, decisions]);
     expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
 
     for (const path of [spec, decisions]) {
       stage.follow(path);
       expect(stage.queryByRole("treeitem")).toBeNull();
-      await waitInAct(0, frames.run);
+      await waitInAct(0, frames.runNow);
       expect(stage.getByRole("treeitem")).toHaveTextContent(path);
     }
     expect(mounted).toEqual([spec, decisions, spec, decisions]);
@@ -309,20 +324,95 @@ test("a superseded view never mounts, including a return to the view just left a
   }
 });
 
-test("leaving the page during a switch cancels its destination even after its frame", async () => {
+// A switch mounts its destination a frame and a task after its loading line (`useViewMount`,
+// through `afterComponents`), and leaving the page cancels what that mount still waits on: before
+// the frame, the frame and the timer that bounds the wait for it (`FRAME_WAIT_MS`); once the
+// frame has run, the task it queued. The case holds frames and timers by hand and reads what is
+// still due once the page has gone, not what React does with a state set after the unmount, which
+// it drops. With the cleanup gone - `useViewMount`'s effect calling `afterComponents` without
+// returning what it answers - the frame and the bounding timer stay due before the frame, and the
+// task after it, and the case fails.
+test.each(["before its frame", "after its frame queued its task"] as const)(
+  "leaving the page during a switch cancels the mount of its destination %s",
+  async (phase) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+      views: raceViews([]),
+    });
+    const timers = timersByHand();
+    try {
+      const before = new Set(frames.asked());
+      stage.follow(presetPath(KEY, "plan"));
+      const switchFrames = frames.asked().filter((frame) => !before.has(frame));
+      expect(switchFrames, "the switch asked for no frame to mount after").not.toEqual([]);
+      const due = [...timers.due()].filter(([, delay]) => delay === FRAME_WAIT_MS);
+      expect(due, "the switch set no timer to bound its wait for a frame").not.toEqual([]);
+      if (phase === "after its frame queued its task") {
+        const held = new Set(timers.due().keys());
+        await frames.run(switchFrames);
+        const task = [...timers.due()].filter(([timer]) => !held.has(timer));
+        expect(task, "the switch's frame queued no task to mount in").not.toEqual([]);
+        due.push(...task);
+      }
+      stage.unmount();
+      expect(
+        frames.asked().filter((frame) => switchFrames.includes(frame)),
+        "the switch's frame is still asked for once the page has gone"
+      ).toEqual([]);
+      const still = timers.due();
+      expect(
+        due.filter(([timer]) => still.has(timer)),
+        "a timer of the switch's mount is still due once the page has gone"
+      ).toEqual([]);
+    } finally {
+      stage.unmount();
+      timers.restore();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+// The task that mounts a switch's destination commits it with its effects (`useViewMount`'s
+// `flushSync`), so the destination's stage takes the focus and watches its tree before the next
+// frame, in which the chord that opened the view looks for that tree (`reachPart`). The case runs
+// that task inside `act` and reads the page before the `act` ends: the destination is drawn and
+// its row holds the focus. A commit at normal priority would leave the commit and its effects to
+// the end of the `act` - in a browser, to a later task of React's scheduler, which can come after
+// that frame - and the read would find the loading line.
+test("a switch's destination mounts with its stage's effects in the task that mounts it", async () => {
   const reads = stubReads();
-  const frames = holdStageFrames();
-  const mounted: string[] = [];
-  const spec = presetPath(KEY, "spec");
-  const stage = drawAtBrowserEntry(spec, issueDetails(), { views: raceViews(mounted) });
+  const frames = framesByHand();
+  const plan = presetPath(KEY, "plan");
+  const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+    views: raceViews([]),
+  });
+  const timers = timersByHand();
   try {
-    stage.follow(presetPath(KEY, "plan"));
-    act(() => frames.run());
-    stage.unmount();
-    await waitInAct(0);
-    expect(mounted).toEqual([spec]);
+    const before = new Set(frames.asked());
+    stage.follow(plan);
+    const held = new Set(timers.due().keys());
+    await frames.run(frames.asked().filter((frame) => !before.has(frame)));
+    const queued = [...timers.due().keys()].filter((timer) => !held.has(timer));
+    expect(queued, "the switch's frame queued no task to mount in").not.toEqual([]);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    let inTask: { drawn?: string | null; focused?: string | null } = {};
+    act(() => {
+      for (const timer of queued) timers.run(timer);
+      inTask = {
+        drawn: stage.queryByRole("treeitem")?.textContent,
+        focused: document.activeElement?.closest('[role="treeitem"]')?.textContent,
+      };
+    });
+    expect(
+      inTask,
+      "the task that mounts the destination left its commit, or its stage's take of the focus, " +
+        "to a later task"
+    ).toEqual({ drawn: plan, focused: plan });
   } finally {
     stage.unmount();
+    timers.restore();
     frames.restore();
     for (const read of reads) read.mockRestore();
   }
@@ -331,7 +421,7 @@ test("leaving the page during a switch cancels its destination even after its fr
 test("a reader who moves focus or presses blank space before the destination mounts keeps that place", async () => {
   const reads = stubReads();
   const control = document.body.appendChild(document.createElement("button"));
-  const frames = holdStageFrames();
+  const frames = framesByHand();
   try {
     for (const to of [control, document.body]) {
       const mounted: string[] = [];
@@ -346,7 +436,7 @@ test("a reader who moves focus or presses blank space before the destination mou
           else to.focus();
         });
         expect(document.activeElement).toBe(to);
-        await waitInAct(0, frames.run);
+        await waitInAct(0, frames.runNow);
         expect(stage.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
         expect(document.activeElement).toBe(to);
         expect(stage.getAllByRole("treeitem").filter((row) => row.tabIndex === 0)).toHaveLength(1);
@@ -363,7 +453,7 @@ test("a reader who moves focus or presses blank space before the destination mou
 
 test("an addressed-row fallback does not undo a reader's act made before the view mounted", async () => {
   const reads = stubReads();
-  const frames = holdStageFrames();
+  const frames = framesByHand();
   saying.drawn = false;
   const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
     views: { ...raceViews([]), plan: SayingView },
@@ -374,7 +464,7 @@ test("an addressed-row fallback does not undo a reader's act made before the vie
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       (document.activeElement as HTMLElement | null)?.blur();
     });
-    await waitInAct(0, frames.run);
+    await waitInAct(0, frames.runNow);
     const line = await waitFor(() => stage.getByRole("heading", { name: "No row for this block" }));
     expect(drawnSlot(stage)).toBe("the body");
     expect(line).not.toHaveFocus();
@@ -390,7 +480,7 @@ test.each([false, true])(
   "a refused Plan view's Retry hands focus to its addressed fallback after a pre-mount intervention (%s)",
   async (intervene) => {
     const reads = stubReads();
-    const frames = holdStageFrames();
+    const frames = framesByHand();
     const plan = artifact("artifact-plan", "plan-md");
     const issue = issueDetails();
     const answered = Promise.withResolvers<ArtifactBlock[]>();
@@ -417,7 +507,7 @@ test.each([false, true])(
           (document.activeElement as HTMLElement | null)?.blur();
         });
       }
-      await waitInAct(0, frames.run);
+      await waitInAct(0, frames.runNow);
       const retry = await stage.findByRole("button", { name: CONTROL_LABELS.retry });
       expect(stage.container.querySelector("[data-plan-body]")).toBeInTheDocument();
       if (intervene) expect(document.activeElement).toBe(document.body);
@@ -441,8 +531,8 @@ test.each([false, true])(
 );
 
 // The outline drawn in a view's place - a view whose slot is not filled, at an address beside it -
-// stays mounted when the next preset draws the outline too, as before the switch's loading line:
-// no line is drawn, and the same outline takes the new address.
+// stays mounted when the next preset draws the outline too: the stage draws no loading line, and
+// the same outline takes the new address.
 test("a switch from the outline drawn in a view's place to a preset that draws the outline too keeps that outline mounted, with no loading line", () => {
   const reads = stubReads();
   const block = "#b-no-such-block";

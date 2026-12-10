@@ -321,8 +321,8 @@ export const clockProjectNames: readonly string[] = [
 ];
 
 /** A wall-clock file is spelled once here and read twice: by the pattern below, which the
- *  projects use to select files, and by `clockFileOnCommandLine`, which refuses a command that
- *  names one of these files without a project. */
+ *  projects use to select files, and by `timingFileWithoutProject`, which finds a command that
+ *  names one of these files without a project, for the configuration to refuse. */
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
@@ -412,13 +412,24 @@ export function busRunOf(projects: readonly string[]): boolean {
   return true;
 }
 
-/** The timing spec file a Playwright command names without its required project, of either
- *  kind - a wall-clock file where the command names no project, or the view-switch timing file
- *  where it names no `chromium-view-ack-timing` - or `undefined`. The configuration throws on an
- *  answer: both kinds of project are out of the default selection, so such a command cannot run
- *  the file it names. Playwright may answer "No tests found", or run the default selection after
- *  dropping a filter behind `--` (the post-dash drop below). Neither answer names the command
- *  that runs the requested file.
+/** A timing spec file a Playwright command names as a filter without the project that runs it
+ *  (`timingFileWithoutProject`): `file` is the filter as the command wrote it, and `kind` says
+ *  which file it names, and so which project runs it. `"wall-clock"` is a wall-clock file
+ *  (`clockSpecNames`) in a command that names no project, run by `chromium-alone` among the
+ *  wall-clock projects. `"view-switch"` is the view-switch timing file (`viewAckTimingSpecNames`)
+ *  in a command that names no `chromium-view-ack-timing`, the one project that runs it. */
+export interface TimingFile {
+  readonly file: string;
+  readonly kind: "view-switch" | "wall-clock";
+}
+
+/** The timing spec file a Playwright command names without its required project, with its kind
+ *  (`TimingFile`): a wall-clock file where the command names no project, or the view-switch
+ *  timing file where it names no `chromium-view-ack-timing`; else `undefined`. The configuration
+ *  throws on an answer, with the message its kind picks: both kinds of project are out of the
+ *  default selection, so such a command cannot run the file it names. Playwright may answer "No
+ *  tests found", or run the default selection after dropping a filter behind `--` (the post-dash
+ *  drop below). Neither answer names the command that runs the requested file.
  *
  *  Reading begins after the `test` command word, and a command line with no such word answers
  *  `undefined`. A worker re-evaluates this configuration with Playwright's own argv rather than
@@ -448,8 +459,8 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  A user-interface command line answers `undefined`: any `--ui` token and any spelling
  *  beginning `--ui-`, read INSIDE the scan below and before the `valuesTakenAt` step, so that a
  *  `--ui` an option swallowed is no carve-out and a `--ui` behind the `--` is none either. A
- *  wall-clock file the scan has already found is held rather than answered until the scan ends,
- *  so a `--ui` written after the file yields all the same.
+ *  timing file the scan has already found is held rather than answered until the scan ends, so a
+ *  `--ui` written after the file yields all the same.
  *
  *  Playwright has two listing paths and they read `default: false` differently. A plain command
  *  line leaves the flag unset - `runAllTestsWithConfig` calls
@@ -520,13 +531,13 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  that read more than that refuses commands that DO run the files they name - `--grep
  *  heavy-bodies`, `--reporter list e2e/claim.e2e.ts`, `--shuffle e2e/heavy-bodies.e2e.ts`,
  *  whose path is a seed - which is the failure mode that matters here. */
-export function clockFileOnCommandLine(argv: readonly string[]): string | undefined {
+export function timingFileWithoutProject(argv: readonly string[]): TimingFile | undefined {
   const command = argv.indexOf("test");
   if (command === -1) return undefined;
   const projects = projectsOnCommandLine(argv);
   const namesProject = projects.length > 0;
   const namesViewAckProject = viewAckTimingProjectNames.some((name) => projects.includes(name));
-  let file: string | undefined;
+  let found: TimingFile | undefined;
   for (let index = command + 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
     // The separator, read INSIDE the scan for the reason `projectsOnCommandLine` reads it there:
@@ -548,12 +559,12 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
     }
     if (word.startsWith("-")) continue;
     // The first such filter is held rather than answered, so that a `--ui` after it still wins.
-    if (
-      file === undefined &&
-      ((!namesProject && clockSpecNames.some((name) => word.includes(name))) ||
-        (!namesViewAckProject && viewAckTimingStemPattern.test(word)))
-    )
-      file = word;
+    if (found !== undefined) continue;
+    if (!namesProject && clockSpecNames.some((name) => word.includes(name))) {
+      found = { file: word, kind: "wall-clock" };
+    } else if (!namesViewAckProject && viewAckTimingStemPattern.test(word)) {
+      found = { file: word, kind: "view-switch" };
+    }
   }
-  return file;
+  return found;
 }
