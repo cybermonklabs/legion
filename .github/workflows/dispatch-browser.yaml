@@ -471,8 +471,7 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        # chromium-alone, provisional: no run holds both conversation-large and background-read-budget (285 s on run 48281005114 lacks the first,
-        # 176 s on run 47943619221 the second); added, (285 + 176) x 1.15 = 530.15 s -> 9 min. The other legs: 141 x 1.15 = 162 s -> 3 min.
+        # chromium-alone: (285 + 176) x 1.15 = 530.15 s -> 9 min, provisional; the other legs: 141 x 1.15 = 162 s -> 3 min.
         timeout-minutes: ${{ matrix.project == 'chromium-alone' && 9 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
