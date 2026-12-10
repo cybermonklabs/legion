@@ -33,6 +33,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   - `//.github/scripts:shellcheck_check` refuses a ShellCheck error in a shell file the change adds or edits.
 
   - `//.github/scripts:dispatch_envoy_boundary` refuses an import, or a use of the bus client's raw NATS handles, that `packages/envoy/.golangci-boundaries.yml` denies Dispatch's server.
+    Before golangci-lint runs, the target prints its package patterns.
 
   The `lint` configuration requests the first six.
   The `lint-base` configuration requests the last two, which read the base: on a pull request ShellCheck reads only the shell files the change adds or edits, and the boundary chooses its mode from the first parent of the checked-out commit.

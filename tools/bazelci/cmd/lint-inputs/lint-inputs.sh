@@ -1311,6 +1311,7 @@ cmd_payload() {
         status=1
       else
         rc=0
+        printf 'golangci-lint boundaries patterns: %s\n' "${package_patterns[*]}"
         "$golangci" run -c .golangci-boundaries.yml "${package_patterns[@]}" || rc=$?
         printf 'golangci-lint boundaries: exit %d\n' "$rc"
         [ "$rc" -eq 0 ] || status=1
