@@ -20,6 +20,8 @@ work=''
 . "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 # fail names the step and its refusal before the trap writes the final verdict.
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
@@ -83,9 +85,9 @@ fetch_base_commit() {
   local sha=$1
   git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || {
     if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-      git -C "$root" fetch --depth=1 origin "$sha"
+      ci_log_guard git -C "$root" fetch --depth=1 origin "$sha"
     else
-      git -C "$root" fetch origin "$sha"
+      ci_log_guard git -C "$root" fetch origin "$sha"
     fi
   }
 }
@@ -97,7 +99,7 @@ if [ -z "$base_bin" ]; then
   stage='merge base'
   if [ -z "$base_commit" ]; then
     head=$(git -C "$root" rev-parse HEAD) || fail 'could not read HEAD'
-    status=$(curl -sS --max-time 60 -o "$work/compare.json" -w '%{http_code}' \
+    status=$(ci_log_guard_stderr curl -sS --max-time 60 -o "$work/compare.json" -w '%{http_code}' \
       -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
       fail "could not read GitHub's compare of main...$head"
     base_sha=$(merge_base_sha "$status" "$work/compare.json") || fail "GitHub's compare of main...$head gave no usable merge base"
@@ -116,13 +118,13 @@ fi
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  ci_log_guard go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
 fi
 if [ -z "$issuer_bin" ]; then
   issuer_bin=$work/bin/dev-oidc-issuer
-  go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer || fail './cmd/dev-oidc-issuer did not build'
+  ci_log_guard go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer || fail './cmd/dev-oidc-issuer did not build'
 else
   issuer_bin=$(absolute_bin "$issuer_bin")
 fi
@@ -130,7 +132,7 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  ci_log_guard go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")
 fi
