@@ -46,7 +46,13 @@ import {
   executeDispatchTool,
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
-import { DispatchClient, DispatchWriteLandedError, readingTokenExpiry } from "./dispatch-http";
+import {
+  DispatchClient,
+  DispatchWriteLandedError,
+  finishedWriteText,
+  readingTokenExpiry,
+  stillRunningText,
+} from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -780,6 +786,7 @@ export async function runDispatchCli(
         args: parsed.args,
         dryRun: true,
       });
+      for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       print(`${JSON.stringify(parsed.args, null, 2)}\n\n${result.text}`);
       return OK;
     } catch (error) {
@@ -948,6 +955,19 @@ export async function runDispatchCli(
       // in place of those read once the flags were read.
       ...defined("uploadBytes", uploadBytes ?? pathBytes),
       subscriptions,
+      onRunWait: ({ key, withinMs, toldRunning }) => {
+        const seconds = Math.ceil(withinMs / 1_000);
+        const minutes = Math.floor(seconds / 60);
+        const most =
+          minutes === 0
+            ? `${seconds} s`
+            : seconds % 60 === 0
+              ? `${minutes} min`
+              : `${minutes} min ${seconds % 60} s`;
+        io.stderr(
+          `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
+        );
+      },
     });
     text = result.text;
     body = result.body;

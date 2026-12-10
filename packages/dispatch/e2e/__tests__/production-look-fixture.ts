@@ -6,8 +6,8 @@
  *  entry of the fleet's announcement and the message it carries, the `gcloud logging read` a look
  *  runs, the line that ends a probe, the reads of what the stand-ins recorded, and the environment
  *  a look runs in. It starts no process; each test file runs its look itself, through
- *  `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one. Each helper that
- *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
+ *  `runBounded`. Each helper that writes takes a directory of the test file's own
+ *  `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
