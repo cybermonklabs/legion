@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch's results routes compare their CI-derived answers with a Postgres copy of intake's
+  CI evidence without changing the answers they serve from GitHub. The comparison records
+  differences and missing heads asynchronously, counts each outcome on
+  envoy_dispatch_ci_parity_total, and logs new or changed differences and hourly counts for
+  the parity run. New tables hold copied heads, check runs, commit statuses and differences.
+time: 2026-12-10T00:14:55Z
+custom:
+  Issue: ci-evidence-comparison

@@ -444,7 +444,7 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
 Dispatch serves a read-only token on the reads of its read class and on no other route.
-Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
+Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches, search records and CI comparison records that `readWritesNothing` permits, or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
@@ -452,8 +452,20 @@ A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1
 Every other read, each `/api/v2` read but `GET /api/v2/me` among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present: no `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
-It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
+It stores none of the answers its request learns about those heads: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
+
+Both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, compare each CI-derived answer with Dispatch's copy of intake's CI evidence (`results_ci_parity.go`).
+They read the copy for the selected heads and check names in one database statement beside their GitHub reads, under the same deadline, and use the same run selection and answer derivation for both.
+They still serve GitHub's answer; a failed read of the copy changes no answer and fails no request.
+Each comparison counts one outcome on `envoy_dispatch_ci_parity_total{outcome}`: `match`, `mismatch`, `copy_behind`, `head_absent`, `incomplete`, `unresolved`, `copy_unreadable` or `github_unreadable`.
+The compared fields are the CI answer's state, case and result id, the derived result's verdict, observed text, App slug and completion time, and the run's URL.
+A comparison that finds a difference records both values in `ci_parity_mismatches`, and a head with no copied revision is enrolled in `ci_heads`.
+Those writes run together in a detached transaction bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for them, and a read-only credential makes the same comparison and records the same differences.
+Each new or changed difference logs an INFO line `ci_parity_mismatch` with its issue, check, repository, head, field and both values, each logged value cut to 2,000 runes.
+Each process logs the counts by outcome in `ci_parity_hour`; failure to record a comparison logs a warning without changing the served answer.
+A read at a cut derives no CI answer, makes no comparison and writes neither table here.
+
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit that no stored head and no writer's claim or settle covers, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`).
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
@@ -4969,6 +4981,23 @@ A new table: nothing existing is read or rewritten, the previous release neither
 Rolling back past it is an image rollback alone: the table and its version row stay.
 By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table would let a release that carries the migration take a write that copies one of them onto a second event.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again; the drop takes `ACCESS EXCLUSIVE` on `events` for the catalog write that removes the foreign key.
+
+Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's copy of intake's CI evidence and the comparison record:
+
+- `ci_heads`, keyed by lower-cased canonical repository and head SHA, records the newest revision, its settled and complete flags, its time, and the enrollment and last-ask times.
+  A null revision distinguishes a head enrolled by a results read from a head whose evidence intake has supplied, including a head with no check runs.
+- `ci_head_checks`, keyed by repository, head SHA, App id and check-run id, stores each run's name, App slug, check-suite id, workflow event, status, conclusion, start and completion times, URL, output title and summary, unresolved flag and revision.
+  The index on `(repo, head_sha, name)` serves a results read's lookup of its named runs.
+- `ci_head_statuses`, keyed by repository, head SHA and context, stores the status's state, target URL, description, GitHub creation time and status id, creator login and id, and revision.
+- `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times and a count.
+  Repeated reads update that row rather than adding another one; a missing-head or incomplete comparison records its outcome as the field.
+
+Both evidence tables reference `ci_heads` with `on delete cascade`, so deleting a head removes its check and status rows in the same transaction.
+The backfill's pending-head listing uses `ci_heads_unheld`, and retention's age filter uses `ci_heads_revision_at`.
+Retention protects every open or merged pull request head attributed to or linked from an issue, using the same `issue_heads` relation as `HeadsAttributedTo`; it can therefore keep repository-scoped and older named-commit heads at any age.
+Other held heads become eligible for deletion 7 days after their newest revision, while an enrolled head with no revision stays pending.
+These are new tables with no foreign key to an existing table: the migration reads, rewrites and locks no existing relation, the previous release neither reads nor writes them, and the census answers `0`.
+Rolling back the application leaves the new tables and their migration version in place.
 
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
