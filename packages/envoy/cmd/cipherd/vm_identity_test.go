@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // exampleVMAccount is the one VM service account these rows bind, a placeholder: no real account,
@@ -242,7 +243,11 @@ func TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor(t *testing.T) {
 		t.Helper()
 		broker := startBroker(t, brokerOptions{Env: env})
 		broker.Await(t, "token exchange")
-		resp, err := http.Get("http://" + broker.Addr + "/v1/settings")
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+broker.Addr+"/v1/settings", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := brokerHTTP.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
