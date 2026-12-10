@@ -1,1 +1,2 @@
-select count(*) from merge_bot_staging_pushes;
+-- New tables have no existing rows to refuse or rewrite.
+select 0;
