@@ -1,4 +1,13 @@
 -- census: 20261210131835_merge_bot_pending_halves.census.sql
+-- Retain the ordinals of consumed split halves so completed child stagings do not
+-- cause the same half to run again. mergebotstore.Store.NextHalf reads the parent
+-- array through the pending-halves index. Store.ConsumeStagingHalf retires empty
+-- matching halves. Store.StartStaging calls consumeStartedHalfTx to consume a half
+-- in the same transaction that inserts its child.
+-- The half-children index serves the backfill's lookup of existing child rows.
+-- Rollout: add a defaulted column that keeps older inserts valid, then backfill
+-- consumption already proved by children. Apply before consumption readers and
+-- writers run. Production stays off/print until cutover approval.
 alter table merge_bot_stagings add column consumed_halves integer[] not null default '{}';
 
 create index merge_bot_stagings_half_children on merge_bot_stagings(repo,half_of) where half_of is not null;
