@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A person's move of an ancestor to retro on Dispatch's board ends every step that waits on that
+    ancestor's approval request at the move's own event, while the daemon's copy of Dispatch shows
+    retro. Before, the status repair could write the ancestor's phase status back over the person's
+    retro first, and the step then waited with no line logged. A status change the daemon did not
+    make now retires the set-backs of earlier writes, and a set-back that finishes without writing
+    queues the waiting steps' seeds. A person's done still ends these waits through the seed, which
+    names who closed the request.
+time: 2026-12-10T05:12:34Z
+custom:
+    Issue: pr8569
