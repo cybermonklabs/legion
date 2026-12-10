@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // olderBuild is a connection to the test's database opened as the release before this one opens
@@ -21,7 +22,7 @@ func olderBuild(t *testing.T, database *store.Store) *pgx.Conn {
 	if err != nil {
 		t.Fatalf("connect as an older build: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	return conn
 }
 

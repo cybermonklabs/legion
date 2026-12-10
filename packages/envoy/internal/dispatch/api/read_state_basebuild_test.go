@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -105,7 +106,7 @@ func TestReadStateIsTuplesFromThePersonAndSixProjections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the database %s names: %v", readStateDatabaseEnv, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the base build's database forward: %v", err)
 	}

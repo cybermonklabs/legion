@@ -1837,7 +1837,7 @@ func holdNewNode(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWrit
 func (r *storeWriterRig) holdFirstBlockNode(kind refs.ItemKind, insert string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 		t.Helper()
-		t.Cleanup(func() { r.starts.arm(nil) })
+		testcleanup.Add(t, func() { r.starts.arm(nil) })
 		r.starts.arm(func(sql string, args []any) {
 			id, named := "", len(args) > 0
 			if named {

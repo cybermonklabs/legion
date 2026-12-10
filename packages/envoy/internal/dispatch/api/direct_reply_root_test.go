@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ func TestAFreshDirectRootSkipsThreadRowsButAStoredThreadReplyLocksThem(t *testin
 	if err != nil {
 		t.Fatalf("begin the thread-row holder: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, `lock table user_threads in exclusive mode`); err != nil {
 		t.Fatalf("hold thread-row locks: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestADirectReplyReadsWhoTakesPartUnderTheThreadsRoot(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -101,7 +102,7 @@ func TestADirectReplyReadsWhoTakesPartUnderTheThreadsRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the holder: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, `lock table messages in share mode`); err != nil {
 		t.Fatalf("hold the writes of messages: %v", err)
 	}
@@ -161,7 +162,7 @@ func TestADirectReplyWhoseThreadsRootHoldsNoRowIsRefused(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice")
 	if created.Code != http.StatusCreated {

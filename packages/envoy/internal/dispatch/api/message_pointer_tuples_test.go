@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // messagePointerKinds are the relation kinds a message's write states out of its node: what it
@@ -38,7 +39,7 @@ func TestAMessageWritesItsPointersAsTuples(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "PTRS", "Message pointers", "The spec.\n")

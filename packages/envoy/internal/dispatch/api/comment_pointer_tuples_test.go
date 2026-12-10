@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // commentPointerKinds are the relation kinds a comment's write states of what it answers: what it
@@ -51,7 +52,7 @@ func TestACommentWritesItsPointersAsTuples(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "CPTR", "Comment pointers", "The spec.\n")

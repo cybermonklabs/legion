@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestTheAssigneeArmFollowsWhoAnAskWaitsOn holds the assignee arm (the spec's R2 and
@@ -466,7 +467,7 @@ func refuseTupleTrigger(t *testing.T, database *store.Store, when, body string) 
 		execute function `+name+`()`); err != nil {
 		t.Fatalf("create the refusing trigger: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if _, err := database.Pool.Exec(context.Background(), `drop trigger `+name+` on graph_tuples; drop function `+name+`()`); err != nil {
 			t.Errorf("drop the refusing trigger: %v", err)
 		}
@@ -582,7 +583,7 @@ func TestAMoveOfTheDefaultTakesTurnsWithEveryWriteThatDecidesWhoAnAskWaitsOn(t *
 		if err != nil {
 			t.Fatalf("begin the holder: %v", err)
 		}
-		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 		return holder
 	}
 
@@ -861,7 +862,7 @@ func TestASessionsReplyReachesWhoStartedItsDirectConversation(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	// leave takes alice's part in the thread rooted at kind/root out of the live set, so only the
 	// arm under test can reach her.

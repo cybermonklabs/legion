@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestTheOneWriterRecordsParticipationAndDelivery holds the one writer of the threads a person
@@ -36,7 +37,7 @@ func TestTheOneWriterRecordsParticipationAndDelivery(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "ONEW", "The one writer", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
@@ -438,7 +439,7 @@ func TestAStarterOnlyReplyLocksTheThreadRows(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	f := newXidFixture(t, testServerOptions{envoyURL: listener.URL}, "")
 	response := postAgentMessage(t, f.handler, "s1",
 		map[string]any{"body": "Can you check the build?", "delivery": "steer"}, "alice")

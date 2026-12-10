@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -204,7 +205,7 @@ func TestOneInboxP99HoldsTheReadsAndTheWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the database %s names: %v", oneInboxDatabaseEnv, err)
 	}
-	t.Cleanup(baseDatabase.Pool.Close)
+	testcleanup.Add(t, baseDatabase.Pool.Close)
 	base := &oneInboxSide{name: "the base build", server: baseServer, database: baseDatabase}
 	base.corpus = seedOneInboxCorpus(t, base.database, base.server)
 	settleOneInbox(t, base, oneInboxOwedWork)

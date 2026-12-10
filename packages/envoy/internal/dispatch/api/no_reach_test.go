@@ -479,7 +479,7 @@ func threeBadRequests(t *testing.T) {
 	// session was sent, and of a person's conversations with it, answer that delivery.
 	live, delivered := true, []map[string]any{}
 	listener := sessionListener(t, &live, &delivered)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The store of the dashboard builds' files holds one source map, which the traversal probe's
 	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -1159,14 +1159,14 @@ func (node lensOrConstraint) storeAddress() string {
 	return strings.TrimPrefix(node.address, "dispatch://")
 }
 
-// seedTwoProjects writes one project with an issue, a document of the issue (design.md), a
-// comment, an ask a session follows, a message, a run of a step of the issue and a run of its
-// retro, a project document at two versions and a block of each document, a lens of each of two
-// kinds and a constraint, an architecture source, a spec source, and the Legion daemon it names
-// with a read of it; a second project with an issue, which the cross-project probe addresses them
-// under; one priority, which belongs to neither project and is read at its own id; and one deploy
-// of a repository, which belongs to no project and is read by its repository. Under the second
-// project's key the probe sends each route the object of the first its path names
+// seedTwoProjects writes one project with an issue, a child of the issue, a document of the issue
+// (design.md), a comment, an ask a session follows, a message, a run of a step of the issue and a
+// run of its retro, a project document at two versions and a block of each document, a lens of each
+// of two kinds and a constraint, an architecture source, a spec source, and the Legion daemon it
+// names with a read of it; a second project with an issue, which the cross-project probe addresses
+// them under; one priority, which belongs to neither project and is read at its own id; and one
+// deploy of a repository, which belongs to no project and is read by its repository. Under the
+// second project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write, the
 // retro's run to the rating write, the architecture source's repository to the source's removal
@@ -1177,6 +1177,10 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	other := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "OTH", "title": "Another project's issue", "spec": "Other.\n"}, "alice"))
 	issue := createInteractionIssue(t, handler, "TEST", "A project's own issue", "Introduction.\n\nTarget passage.\n")
+	// A child of the issue: the map of an issue tree draws the issue's children and grandchildren
+	// (GET /api/v1/issues/{key}/map and its /api/v2 row), and answers no lane for an issue with
+	// none, so its traversal probe would read no row.
+	createTitledChild(t, handler, "A child of this project's issue", issue.Key)
 	// A document this project alone holds: `spec` is every issue's own, so addressing it under
 	// another issue's key addresses that issue's spec and nothing crosses a project.
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",

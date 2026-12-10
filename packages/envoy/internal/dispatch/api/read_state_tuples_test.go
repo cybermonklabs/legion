@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestEveryReadStateWriteIsATupleFromThePerson holds each writer of the six read-state tables to
@@ -228,7 +229,7 @@ func TestEveryReadStateWriteIsATupleFromThePerson(t *testing.T) {
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		handler, database := newTargetedMessageHandler(t, listener.URL)
 		root, _ := agentThread(t, handler, "steer", "Can you look?", "Looking.")
 		node := graphstore.KindMessage + ":" + root.ID

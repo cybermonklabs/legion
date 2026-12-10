@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -150,7 +151,7 @@ func TestOneInboxWriteBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the database %s names: %v", oneInboxDatabaseEnv, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 
 	base := &oneInboxSide{name: "the base build", server: server, database: database}
 	base.corpus = seedOneInboxCorpus(t, database, server)
@@ -601,7 +602,7 @@ func installOneInboxAudit(t *testing.T, database *store.Store) {
 			return null;
 		end
 		$$`)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		for _, statement := range []string{`drop function one_inbox_written() cascade`, `drop table one_inbox_written`} {
 			if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 				t.Errorf("remove the audit: %s: %v", statement, err)

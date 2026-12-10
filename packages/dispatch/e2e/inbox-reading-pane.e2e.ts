@@ -1,5 +1,8 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import { meInboxAsks } from "@legion/contracts/dispatch-api-constants";
+
+import type { MeInboxResponse } from "../web/src/api/types";
 import {
   createAsk,
   createIssue,
@@ -242,8 +245,9 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
   return { card, page, row };
 }
 
-function omitsAsk(body: unknown, askId: string): boolean {
-  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+/** Whether an answer of the Inbox's one read (`inboxRead`) holds no row of the ask `askId`. */
+function omitsAsk(answer: MeInboxResponse, askId: string): boolean {
+  return !meInboxAsks(answer).some((ask) => ask.id === askId);
 }
 
 function retractQuestion(askId: string, reason = "No longer needed.") {

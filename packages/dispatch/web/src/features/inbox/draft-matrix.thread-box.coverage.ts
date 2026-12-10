@@ -256,7 +256,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[12] }
   ),
   ...answers(
-    "InboxBody | ReadingPane | early return | if ((inboxAsks.failed && (inboxAsks.othersFailed || !threads.refused || inboxAsks.asks === undefined)) || viewer === undefined || place === undefined) return …",
+    "InboxBody | ReadingPane | early return | if ((inboxAsks.failed && (inboxAsks.othersFailed || !(threads.refused || threads.adopting) || inboxAsks.asks === undefined)) || viewer === undefined || place === undefined) return …",
     { reason: REASONS[12] }
   ),
   ...answers(
@@ -297,7 +297,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[12] }
   ),
   ...answers(
-    "InboxBody | ThreadCardRow | early return | if ((inboxAsks.failed && (inboxAsks.othersFailed || !threads.refused || inboxAsks.asks === undefined)) || viewer === undefined || place === undefined) return …",
+    "InboxBody | ThreadCardRow | early return | if ((inboxAsks.failed && (inboxAsks.othersFailed || !(threads.refused || threads.adopting) || inboxAsks.asks === undefined)) || viewer === undefined || place === undefined) return …",
     { reason: REASONS[12] }
   ),
   ...answers(

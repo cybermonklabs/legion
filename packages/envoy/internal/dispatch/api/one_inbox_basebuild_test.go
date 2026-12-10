@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -66,7 +67,7 @@ func buildBaseline(t *testing.T, worktree string) (binary, commit string) {
 	if out, err := exec.Command("git", "-C", root, "worktree", "add", "--detach", worktree, commit).CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add --detach %s %s: %v\n%s", worktree, commit, err, out)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if out, err := exec.Command("git", "-C", root, "worktree", "remove", "--force", worktree).CombinedOutput(); err != nil {
 			t.Errorf("git worktree remove --force %s: %v\n%s", worktree, err, out)
 		}
@@ -248,7 +249,7 @@ func startBuild(t *testing.T, name, binary, databaseURL, identityHeader string) 
 func serveOnLoopback(t *testing.T, handler http.Handler, token string) *baselineServer {
 	t.Helper()
 	served := httptest.NewServer(handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	transport := loopbackTransport(t)
 	return &baselineServer{
 		name:           "this build's handler",
@@ -267,7 +268,7 @@ func loopbackTransport(t *testing.T) *http.Transport {
 	t.Helper()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 16
-	t.Cleanup(transport.CloseIdleConnections)
+	testcleanup.Add(t, transport.CloseIdleConnections)
 	return transport
 }
 
@@ -432,7 +433,7 @@ func standInListener(t *testing.T) string {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 

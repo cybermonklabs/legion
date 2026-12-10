@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestDeliveryToAPersonIsWrittenByTheWriteThatDelivers is c-delivery-written (R2): a delivery to a
@@ -158,7 +159,7 @@ func deliveryDirectReplyArm(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Can you look at the deploy?", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -255,8 +256,9 @@ func deliveryAssigneeRecord(t *testing.T) {
 			"once the old assignee's retraction stands, so a change that succeeds appended the delivery before it, or no retraction",
 			response.Code, response.Body.String())
 	}
-	if refused := log.Lines(secondAppendRefused); refused == "" {
-		t.Errorf("the change of assignee failed, and not at the refusal of its second append; the server logged:\n%s", log.String())
+	if refused := log.Lines("error.sqlstate=" + secondAppendRefused); refused == "" {
+		t.Errorf("the change of assignee failed, and not at the refusal of its second append: no line of the server's log "+
+			"carries error.sqlstate=%s; the server logged:\n%s", secondAppendRefused, log.String())
 	}
 	if assignee := assigneeOf(later.Key); assignee != "dana" {
 		t.Errorf("after the change whose second append failed %s is assigned to %q, want dana still", later.Key, assignee)
@@ -268,16 +270,20 @@ func deliveryAssigneeRecord(t *testing.T) {
 	}
 }
 
-// secondAppendRefused is what refuseSecondAppend's trigger raises, and so what the server logs of
-// the write it ends.
-const secondAppendRefused = "the test refuses the second append"
+// secondAppendRefused is the SQLSTATE refuseSecondAppend's trigger raises its refusal under, and so
+// the error.sqlstate the server's log of the write it ends carries: that log names a fault by its
+// SQLSTATE and its Go types, and never quotes its message (logHandlerError). Postgres raises no
+// code of class T0, and refuseTuplesFrom's trigger raises the default P0001, so the code names this
+// refusal and no other failure.
+const secondAppendRefused = "T0001"
 
 // refuseSecondAppend makes the append of an asserted delivered_to from ask fail where a retraction
 // of a delivered_to from that ask stands under the same event, for the rest of t: a trigger the
-// test installs and its cleanup drops. A row trigger's own read sees the rows its statement
-// appended before the row it fires for, so a move, which appends the old person's retraction and
-// then the new person's delivery in one statement, fails at that second append with its first
-// appended; a delivery appended before any retraction passes.
+// test installs and its cleanup drops, which raises under the SQLSTATE secondAppendRefused. A row
+// trigger's own read sees the rows its statement appended before the row it fires for, so a move,
+// which appends the old person's retraction and then the new person's delivery in one statement,
+// fails at that second append with its first appended; a delivery appended before any retraction
+// passes.
 func refuseSecondAppend(t *testing.T, database *store.Store, ask string) {
 	t.Helper()
 	refuseTupleTrigger(t, database,
@@ -288,7 +294,8 @@ func refuseSecondAppend(t *testing.T, database *store.Store, ask string) {
 				where t.from_kind = new.from_kind and t.from_id = new.from_id and t.kind = new.kind
 				  and not t.asserted and t.source_event = new.source_event
 			) then
-				raise exception '`+secondAppendRefused+`, % to %/% under event %', new.kind, new.to_kind, new.to_id, new.source_event;
+				raise exception 'the test refuses the second append, % to %/% under event %', new.kind, new.to_kind, new.to_id, new.source_event
+					using errcode = '`+secondAppendRefused+`';
 			end if;
 			return new;`)
 }
