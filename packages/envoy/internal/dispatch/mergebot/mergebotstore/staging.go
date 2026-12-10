@@ -81,9 +81,26 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
 		return false, err
 	}
+	// An ending active row may publish a unit hold. Observe that ending before
+	// checking holds, rather than waiting on the unique index after stale reads.
+	var active uuid.UUID
+	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
 	var half any
 	if staging.HalfOf != uuid.Nil {
 		half = staging.HalfOf
+	}
+	holds, err := mergebot.ReadStagingHolds(ctx, holdReader{tx}, staging.Repo, staging.Members)
+	if err != nil {
+		return false, err
+	}
+	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
+		return false, nil
 	}
 	members := make([]memberRow, len(staging.Members))
 	for i, m := range staging.Members {

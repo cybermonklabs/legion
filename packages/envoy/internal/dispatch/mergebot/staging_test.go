@@ -306,16 +306,11 @@ func TestMergeBotStagingSplitsKeepAStackedChainWhole(t *testing.T) {
 			r.step(t)
 			got := r.first(t)
 			if single {
-				if got.Verdict != mergebot.StagingLeaves {
+				if got.Verdict != mergebot.StagingUnknown {
 					t.Fatalf("single chain verdict %+v", got)
 				}
-				left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 10)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_ = left
 				var n int
-				if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left`).Scan(&n); err != nil || n != 2 {
+				if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left`).Scan(&n); err != nil || n != 0 {
 					t.Fatalf("single chain left %d %v", n, err)
 				}
 			} else if !reflect.DeepEqual(got.Halves, [][]int{{1, 2}, {3, 4}}) {
