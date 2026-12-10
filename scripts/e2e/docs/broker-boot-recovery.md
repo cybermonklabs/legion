@@ -112,6 +112,11 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
 
 - `introspection-availability`: from minute 2 to minute 32, no introspection Dispatch offered ended at its 5 s deadline, and Dispatch answered no 503 `BROKER_UNAVAILABLE`.
 
+- `sidecar-cpu`: each sidecar's cgroup v2 `cpu.stat`, read inside its container with `docker exec` at the case's start, once a minute and at the end of the timeline, held `nr_periods`, `nr_throttled` and `throttled_usec` at every read, and each sidecar has a successful read from minute 2 before its end read.
+  The line gives how much the three grew from each sidecar's first successful read from minute 2 to its end read, for each sidecar and in sum, and on how many sidecars `nr_throttled` grew.
+  A read that failed or lacked a figure fails the condition, never counting as zero.
+  How much the sidecars were throttled never fails it: on the candidate those figures are evidence alone.
+
 - `write-bounds`: the broker took every binding write before its `KeepPodSession` call returned, and every other write within 45 s of being asked for.
   A write that a stop or its process's end cancelled is counted apart, and so are A's writes whose failure the fixture makes.
 
@@ -125,7 +130,9 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
 - `authorization`: a token the broker never issued is refused 401 `BROKER_TOKEN_NOT_ACTIVE` at Dispatch, and a registrar the broker does not list is refused 403 `POD_REGISTRAR_NOT_LISTED`.
 
 The candidate's `all` and `upgrade` must pass every condition.
-The base's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load` and `timeline-complete` passed.
+The base's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load`, `timeline-complete` and `sidecar-cpu` passed.
+Its sidecars' `nr_throttled` must also grow on every sidecar from minute 2 to the end, as nginx doing a full TLS handshake for each call under its CPU quota is the cause the base reproduces: a base that fails without that throttling does not match, since it did not reproduce the cause.
+A base whose `sidecar-cpu` failed is a harness failure, since a figure not read is no measured zero.
 A failed build, a test that skipped or matched nothing, a dead component, and a failed setup, load or timeline are harness failures, never a control that bit.
 
 ## The controls
@@ -155,12 +162,16 @@ Each run has a directory of its own, holding:
 
 - `issuer.log`, `cipherd-0.log`, `cipherd-1.log`, `nginx-0.log`, `nginx-1.log`, `dispatch.log` and `roles.log`: every other component's log, the roles' broker clients' among them, and each sidecar's `nginx-<n>.conf`.
 
+- `nginx-<n>-cpu.stat`, each read of that sidecar's cgroup v2 `cpu.stat` as it was taken: a line naming its UTC time and its second since the case's start, then the file as read, or the read's error.
+  The controls and any run that ends early take their final read at the test function's end, before the sidecars are removed.
+
 None of them holds a token.
 The fixture's tokens, keys and the sidecars' certificate stay in scratch that the script removes.
 
 ## Exit status
 
 Exit 0 is K9's pass, or a run by hand that ended as its case expects of a candidate: every condition passed.
-Exit 2 is an input the run refuses: a missing tool (`go`, `psql`, `python3`, `docker`, `git`, `tar`, `curl` or `jq`), a Docker that does not answer, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
+Exit 2 is an input the run refuses: a missing tool (`go`, `psql`, `python3`, `docker`, `git`, `tar`, `curl` or `jq`), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
+Once the nginx image is pulled, `docker info` must give cgroup version `2`, and a probe container of the image at `--cpus 0.1` must read `nr_periods`, `nr_throttled` and `throttled_usec` in its `/sys/fs/cgroup/cpu.stat`; the script prints one line saying what it found.
 Exit 1 is every other failure, each named by its step.
 A run by hand of the base's timeline or of `--case stall` exits 1 too, as K9 expects of it: its line under the run's name says whether it failed as expected (`matches`) or not (`DOES NOT MATCH`).

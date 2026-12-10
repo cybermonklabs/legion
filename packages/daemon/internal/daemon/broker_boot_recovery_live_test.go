@@ -173,6 +173,7 @@ type bootRun struct {
 	t                *testing.T
 	dir, scenario    string
 	infra            *bootInfrastructure
+	cpu              *bootCPUWatch
 	traffic          *bootTraffic
 	dispatch         *scratchDispatch
 	reader           http.RoundTripper
@@ -235,6 +236,10 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	r.condition("setup", true, map[string]any{"pods": pods, "sessions": bootSessions, "load_role_tokens": len(r.loadRoles),
 		"broker_processes": len(r.infra.brokers), "broker_pool_max_conns": 10, "sidecars": len(r.infra.containers)})
 	r.start = time.Now()
+	// The timeline takes the sidecars' end CPU read at its end; every other case, and a run that
+	// ends early, takes it with this deferred stop, before the sidecars' cleanup removes them.
+	r.cpu = r.infra.watchCPU(t, r.dir, r.start)
+	defer r.cpu.stop()
 	r.assignReady()
 	r.roleContext, r.endRoles = context.WithCancel(context.Background())
 	defer r.endRoles()
@@ -787,6 +792,7 @@ func (r *bootRun) timeline() {
 	pendingB.Wait()
 	r.keepRuns.Wait()
 	end := time.Now()
+	r.cpu.stop()
 	r.stopLoad()
 	r.endRoles()
 	r.roleRuns.Wait()

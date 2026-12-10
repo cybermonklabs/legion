@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -735,6 +736,95 @@ func (b *bootInfrastructure) running() error {
 		}
 	}
 	return nil
+}
+
+// Each sidecar has its own reader, so one stalled Docker call cannot delay the other's reads.
+type bootCPUWatch struct {
+	t          *testing.T
+	start      time.Time
+	containers []string
+	stopping   chan struct{}
+	done       sync.WaitGroup
+	once       sync.Once
+
+	mu    sync.Mutex
+	reads [][]bootCPURead
+}
+
+func (b *bootInfrastructure) watchCPU(t *testing.T, dir string, start time.Time) *bootCPUWatch {
+	t.Helper()
+	w := &bootCPUWatch{t: t, start: start, containers: b.containers, stopping: make(chan struct{}),
+		reads: make([][]bootCPURead, len(b.containers))}
+	files := make([]*os.File, len(b.containers))
+	for i := range files {
+		files[i] = bootEvidenceFile(t, dir, fmt.Sprintf("nginx-%d-cpu.stat", i))
+	}
+	for i, evidence := range files {
+		// Starting the ticker before the first read keeps Docker's delay out of its cadence.
+		ticker := time.NewTicker(time.Minute)
+		w.done.Add(1)
+		go func() {
+			defer w.done.Done()
+			defer ticker.Stop()
+			w.read(i, evidence, false)
+			for {
+				select {
+				case <-ticker.C:
+					w.read(i, evidence, false)
+				case <-w.stopping:
+					w.read(i, evidence, true)
+					return
+				}
+			}
+		}()
+	}
+	return w
+}
+
+// Keep the raw output even when parsing fails, so a missing figure can be diagnosed.
+func (w *bootCPUWatch) read(i int, evidence *os.File, end bool) {
+	read := bootCPURead{at: time.Now(), end: end}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "docker", "exec", w.containers[i], "cat", "/sys/fs/cgroup/cpu.stat").CombinedOutput()
+	record := fmt.Sprintf("read %s second %.3f\n", read.at.UTC().Format("2006-01-02T15:04:05.000000000Z07:00"), read.at.Sub(w.start).Seconds())
+	if err != nil {
+		read.err = fmt.Errorf("docker exec %s cat /sys/fs/cgroup/cpu.stat: %v: %s", w.containers[i], err, bytes.TrimSpace(output))
+		record += fmt.Sprintf("failed: %v\n", read.err)
+	} else {
+		if read.stat, read.err = bootCPUStat(string(output)); read.err != nil {
+			record += fmt.Sprintf("failed: %v\n", read.err)
+		}
+		record += string(output)
+		if !strings.HasSuffix(record, "\n") {
+			record += "\n"
+		}
+	}
+	w.mu.Lock()
+	w.reads[i] = append(w.reads[i], read)
+	w.mu.Unlock()
+	if _, err := evidence.WriteString(record); err != nil {
+		w.t.Errorf("write nginx-%d-cpu.stat: %v", i, err)
+	}
+}
+
+// stop takes each sidecar's end read and returns once every read is recorded; a later stop
+// does nothing.
+func (w *bootCPUWatch) stop() {
+	w.once.Do(func() {
+		close(w.stopping)
+		w.done.Wait()
+	})
+}
+
+func (w *bootCPUWatch) snapshot() [][]bootCPURead {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	reads := make([][]bootCPURead, len(w.reads))
+	for i := range w.reads {
+		reads[i] = append([]bootCPURead(nil), w.reads[i]...)
+	}
+	return reads
 }
 
 // mint is a projected ServiceAccount token of subject for audience, bound to pod, from the run's

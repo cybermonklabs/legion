@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -630,11 +631,130 @@ func (r *bootRun) availability(from, to time.Time) (int, int) {
 	return timeouts, unavailable
 }
 
+// The candidate need not throttle; the script requires throttling only from the base.
+func (r *bootRun) sidecarCPU(from, to time.Time) {
+	pass, details := bootSidecarCPU(r.start, from, to, r.cpu.snapshot())
+	r.condition("sidecar-cpu", pass, details)
+}
+
+// CFS counts periods, periods throttled and microseconds throttled separately.
+type bootThrottling struct{ periods, throttled, throttledUsec int64 }
+
+// end distinguishes the final read from a ticker read taken near the same instant.
+type bootCPURead struct {
+	at   time.Time
+	end  bool
+	stat bootThrottling
+	err  error
+}
+
+// Without the CPU controller, a cgroup v2 cpu.stat lacks the throttling figures.
+func bootCPUStat(content string) (bootThrottling, error) {
+	figures := map[string]int64{}
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		switch fields[0] {
+		case "nr_periods", "nr_throttled", "throttled_usec":
+			value, err := strconv.ParseUint(fields[1], 10, 63)
+			if err != nil {
+				return bootThrottling{}, fmt.Errorf("cpu.stat's %s is %q, no count", fields[0], fields[1])
+			}
+			figures[fields[0]] = int64(value)
+		}
+	}
+	for _, name := range []string{"nr_periods", "nr_throttled", "throttled_usec"} {
+		if _, ok := figures[name]; !ok {
+			return bootThrottling{}, fmt.Errorf("cpu.stat holds no %s", name)
+		}
+	}
+	return bootThrottling{periods: figures["nr_periods"], throttled: figures["nr_throttled"], throttledUsec: figures["throttled_usec"]}, nil
+}
+
+// Failed reads are skipped, never subtracted as zeros; bootSidecarCPU still fails on them.
+func bootThrottlingGrowth(reads []bootCPURead, from time.Time) (first, last bootCPURead, growth bootThrottling, err error) {
+	end := -1
+	for i, read := range reads {
+		if read.end {
+			end = i
+		}
+	}
+	if end < 0 {
+		return first, last, growth, errors.New("it has no end read")
+	}
+	last = reads[end]
+	if last.err != nil {
+		return first, last, growth, fmt.Errorf("its end read failed: %w", last.err)
+	}
+	for _, read := range reads[:end] {
+		if read.err == nil && !read.at.Before(from) && read.at.Before(last.at) {
+			if last.stat.periods < read.stat.periods || last.stat.throttled < read.stat.throttled || last.stat.throttledUsec < read.stat.throttledUsec {
+				return read, last, growth, errors.New("cpu.stat counters decreased before the end read")
+			}
+			growth = bootThrottling{periods: last.stat.periods - read.stat.periods, throttled: last.stat.throttled - read.stat.throttled,
+				throttledUsec: last.stat.throttledUsec - read.stat.throttledUsec}
+			return read, last, growth, nil
+		}
+	}
+	return first, last, growth, errors.New("it has no successful read from the window's start before its end read")
+}
+
+// Growth is evidence even when zero; missing growth remains null rather than a measured zero.
+func bootSidecarCPU(start, from, to time.Time, sidecars [][]bootCPURead) (bool, map[string]any) {
+	reads, failed, throttledSidecars := 0, 0, 0
+	var sum bootThrottling
+	readErrors, perSidecar := []string{}, []map[string]any{}
+	pass := len(sidecars) > 0
+	for i, sidecar := range sidecars {
+		for _, read := range sidecar {
+			reads++
+			if read.err == nil {
+				continue
+			}
+			failed++
+			if len(readErrors) < 5 {
+				readErrors = append(readErrors, fmt.Sprintf("sidecar %d at second %.3f: %v", i, read.at.Sub(start).Seconds(), read.err))
+			}
+		}
+		entry := map[string]any{"index": i, "first_read_second": nil, "end_read_second": nil,
+			"nr_periods_growth": nil, "nr_throttled_growth": nil, "throttled_usec_growth": nil}
+		first, last, growth, err := bootThrottlingGrowth(sidecar, from)
+		if err != nil {
+			pass = false
+			entry["no_growth"] = err.Error()
+		} else {
+			entry["first_read_second"], entry["end_read_second"] = first.at.Sub(start).Seconds(), last.at.Sub(start).Seconds()
+			entry["nr_periods_growth"], entry["nr_throttled_growth"], entry["throttled_usec_growth"] = growth.periods, growth.throttled, growth.throttledUsec
+			sum.periods += growth.periods
+			sum.throttled += growth.throttled
+			sum.throttledUsec += growth.throttledUsec
+			if growth.throttled > 0 {
+				throttledSidecars++
+			}
+		}
+		perSidecar = append(perSidecar, entry)
+	}
+	details := map[string]any{
+		"from_second": from.Sub(start).Seconds(), "to_second": to.Sub(start).Seconds(),
+		"reads": reads, "failed_reads": failed, "sidecars": len(sidecars), "sidecars_throttled": throttledSidecars,
+		"nr_periods_growth": nil, "nr_throttled_growth": nil, "throttled_usec_growth": nil,
+		"per_sidecar": perSidecar, "read_errors": readErrors,
+	}
+	if pass {
+		details["nr_periods_growth"], details["nr_throttled_growth"], details["throttled_usec_growth"] = sum.periods, sum.throttled, sum.throttledUsec
+	}
+	return pass && failed == 0, details
+}
+
 // evaluate prints the conditions of a timeline case once it reached minute 32.
 func (r *bootRun) evaluate(end time.Time) {
 	r.alive()
 	r.loadCondition(end, r.start.Add(time.Minute))
-	r.availability(r.start.Add(2*time.Minute), end)
+	from := r.start.Add(2 * time.Minute)
+	r.availability(from, end)
+	r.sidecarCPU(from, end)
 	applied := r.applied()
 	l := r.ledger()
 	taken, registered, unmatched := r.join(l, applied)

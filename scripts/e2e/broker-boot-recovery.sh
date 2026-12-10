@@ -44,21 +44,25 @@
 # script prints them under the run's name and judges each run by them, never by its exit status
 # alone. The candidate's all and upgrade must pass every condition; the base's all must fail
 # introspection-availability, having counted introspection deadlines and Dispatch's 503
-# BROKER_UNAVAILABLE answers, after setup, fixture-load and timeline-complete passed; the stall
-# must fail introspection-availability after setup, fixture-load, timeline-complete and
-# stall-observed passed; the cancel's counts must match. A failed build, a test that skipped or
-# matched nothing, a missing component and a failed setup or load are never a control that bit.
+# BROKER_UNAVAILABLE answers, after setup, fixture-load, timeline-complete and sidecar-cpu passed,
+# with nr_throttled grown on every sidecar from minute 2 to the end; the stall must fail
+# introspection-availability after setup, fixture-load, timeline-complete and stall-observed
+# passed; the cancel's counts must match. A failed build, a test that skipped or matched nothing,
+# a missing component and a failed setup or load are never a control that bit.
 #
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL every database of the run is made on;
 # lib/loopback-dsn.sh's require_loopback_env refuses a host that is not this machine's, reading
 # the DSN by its name so `bash -x` traces no credential. BROKER_BOOT_RECOVERY_EVIDENCE_DIR, or
 # --evidence-dir, names the evidence directory, by default a fresh one under TMPDIR, kept and
 # printed: one directory for each run, with its go test log, one CSV row for each broker call,
-# the fixture's metadata, the registrars' logs and every component's log, none holding a token.
+# the fixture's metadata, the registrars' logs, each sidecar's cgroup v2 cpu.stat reads and every
+# component's log, none holding a token.
 # The fixture's tokens, keys and the sidecars' certificate stay in scratch the run removes.
 #
 # Exit 0 is K9's pass, or a run by hand that ended as its case expects of a candidate. Exit 2 is
-# an input the run refuses: a missing tool, a Docker that does not answer, a missing or
+# an input the run refuses: a missing tool, a Docker that does not answer, a Docker that does not
+# run its containers under cgroup v2 or whose probe container of the nginx image at --cpus 0.1
+# reads no nr_periods, nr_throttled or throttled_usec in /sys/fs/cgroup/cpu.stat, a missing or
 # non-loopback LEGION_TEST_PG_DSN, an argument it does not take, or, with no --case, a compare or
 # a fetch of the base commit that failed. Exit 1 is every other failure, each named by its step; a
 # run by hand of the base's timeline or of --case stall exits 1 as K9 expects, its line under the
@@ -106,8 +110,8 @@ driver_files=(
 adapter_file=broker_boot_recovery_adapter_live_test.go
 base_adapter=scripts/e2e/lib/broker-boot-recovery-base.go.txt
 # The conditions a passing timeline case and a matching cancel control print, each PASS.
-timeline_conditions=(setup fixture-load timeline-complete introspection-availability write-bounds role-trades
-  live-row-freshness write-accounting authorization)
+timeline_conditions=(setup fixture-load timeline-complete introspection-availability sidecar-cpu write-bounds
+  role-trades live-row-freshness write-accounting authorization)
 cancel_conditions=(setup fixture-load timeline-complete cancel-queued cancel-stop-flight cancel-end-flight
   write-accounting authorization)
 
@@ -230,6 +234,20 @@ done
 check=image
 docker pull -q "$nginx_image" >/dev/null || fail "could not pull $nginx_image"
 
+check=cgroup
+# The sidecar-cpu condition reads each sidecar's throttling from its cgroup v2 cpu.stat, so the
+# run refuses a Docker that cannot give it, and says what it found.
+cgroup_version=$(docker info --format '{{.CgroupVersion}}' 2>/dev/null) || cgroup_version=''
+[ "$cgroup_version" = 2 ] ||
+  refuse "docker runs its containers under cgroup version '$cgroup_version', not 2: the sidecars' CPU figures are read from cgroup v2's cpu.stat"
+probe=$(docker run --rm --cpus 0.1 --entrypoint cat "$nginx_image" /sys/fs/cgroup/cpu.stat 2>&1) ||
+  refuse "a probe container of $nginx_image at --cpus 0.1 could not read /sys/fs/cgroup/cpu.stat: $probe"
+for figure in nr_periods nr_throttled throttled_usec; do
+  grep -q "^$figure " <<<"$probe" ||
+    refuse "a probe container of $nginx_image at --cpus 0.1 reads no $figure in /sys/fs/cgroup/cpu.stat: $probe"
+done
+echo "Docker runs cgroup v2: a probe container of the sidecars' image at --cpus 0.1 reads nr_periods, nr_throttled and throttled_usec in /sys/fs/cgroup/cpu.stat"
+
 # install_driver TREE copies this checkout's driver into TREE's package daemon, with the adapter
 # TREE's daemon code takes: the candidate's where TREE's supervise package has BindingWrite, and
 # the base's otherwise. It prints which.
@@ -308,9 +326,13 @@ binaries_of() {
 # judge NAME EXPECTATION SIDE STATUS LOG prints whether run NAME ended as EXPECTATION says
 # (pass, base, stall or cancel), and returns 1 where it did not. A run that did not reach its
 # claim (its binaries, its setup, its load or its timeline) is a harness failure, never a control.
+# A base must also have reproduced the cause, its sidecars' nr_throttled grown on every sidecar
+# from minute 2 to the end, and judge sets throttled_growth and throttled_usec_growth to the two
+# growths its sidecar-cpu line gives.
+throttled_growth='' throttled_usec_growth=''
 judge() {
   local name=$1 expectation=$2 side=$3 status=$4 log=$5 found='' wanted=() condition verdict deadlines unavailable
-  local reasons=''
+  local sidecars throttled_sidecars reasons=''
   if ! found=$(binaries_of "$log" "$side"); then
     echo "$name: HARNESS: $found"
     return 1
@@ -344,6 +366,17 @@ judge() {
         if [ "$deadlines" -eq 0 ] || [ "$unavailable" -eq 0 ]; then
           reasons+="${reasons:+, }it counted $deadlines introspection deadlines and $unavailable 503 BROKER_UNAVAILABLE answers, not some of each"
         fi
+        verdict=$(verdict_of "$log" sidecar-cpu)
+        sidecars=$(details_of "$log" sidecar-cpu | jq -r '.sidecars' 2>/dev/null) || sidecars=''
+        throttled_sidecars=$(details_of "$log" sidecar-cpu | jq -r '.sidecars_throttled' 2>/dev/null) || throttled_sidecars=''
+        throttled_growth=$(details_of "$log" sidecar-cpu | jq -r '.nr_throttled_growth' 2>/dev/null) || throttled_growth=''
+        throttled_usec_growth=$(details_of "$log" sidecar-cpu | jq -r '.throttled_usec_growth' 2>/dev/null) || throttled_usec_growth=''
+        if [ "$verdict" != PASS ] || ! [[ $sidecars =~ ^[0-9]+$ && $throttled_sidecars =~ ^[0-9]+$ &&
+          $throttled_growth =~ ^[0-9]+$ && $throttled_usec_growth =~ ^[0-9]+$ ]]; then
+          reasons+="${reasons:+, }HARNESS: sidecar-cpu $verdict: the sidecars' CPU figures were not all read, and a missing figure is no measured zero"
+        elif [ "$sidecars" -eq 0 ] || [ "$throttled_sidecars" -ne "$sidecars" ]; then
+          reasons+="${reasons:+, }the run did not reproduce the cause: from minute 2 to the end the sidecars' nr_throttled grew by $throttled_growth and their throttled_usec by $throttled_usec_growth, nr_throttled on $throttled_sidecars of the $sidecars sidecars"
+        fi
       fi
       ;;
   esac
@@ -353,7 +386,7 @@ judge() {
   fi
   case $expectation in
     pass) echo "$name: matches: every condition passed; $found" ;;
-    base) echo "$name: matches: it failed on $deadlines introspection deadlines and $unavailable 503 BROKER_UNAVAILABLE answers; $found" ;;
+    base) echo "$name: matches: it failed on $deadlines introspection deadlines and $unavailable 503 BROKER_UNAVAILABLE answers while nginx was throttled on all $sidecars sidecars, nr_throttled growing by $throttled_growth and throttled_usec by $throttled_usec_growth from minute 2 to the end; $found" ;;
     stall) echo "$name: matches: the held introspections failed it; $found" ;;
     cancel) echo "$name: matches: every cancel count matched; $found" ;;
   esac
@@ -396,7 +429,7 @@ if [ -z "$case_name" ]; then
   expect candidate-cancel cancel candidate "$root" "$work/bin/candidate.test" cancel 0.2 1
   check=verdict
   [ "${#mismatched[@]}" -eq 0 ] || fail "${mismatched[*]} did not end as K9 expects"
-  summary="the candidate passed all and upgrade, ${base_sha:+the base failed on introspection deadlines and 503 BROKER_UNAVAILABLE, }the stall failed and every cancel count matched"
+  summary="the candidate passed all and upgrade, ${base_sha:+the base failed on introspection deadlines and 503 BROKER_UNAVAILABLE while nr_throttled grew by $throttled_growth and throttled_usec by $throttled_usec_growth on its sidecars, }the stall failed and every cancel count matched"
 else
   check='driver build'
   tree=$under_test
