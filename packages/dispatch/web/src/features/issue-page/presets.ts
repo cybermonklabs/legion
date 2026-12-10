@@ -143,7 +143,9 @@ export function presetView(
 }
 
 /** The page with no filter on: the whole tree but the memo, or under a words filter each match
- *  with the chain above it as context. */
+ *  with the chain above it as context. A decision that says it shaped a statement whose own
+ *  origin names another is no gap Conversation draws: "Sources disagree" is drawn nowhere
+ *  (R16.15), and each of the two sources stays reachable from the statement. */
 function conversationView(
   root: TreeNode,
   wanted: string,
@@ -161,7 +163,10 @@ function conversationView(
     if (!own && children.length === 0) return undefined;
     if (own) matched.add(node.id);
     else context.add(node.id);
-    return { ...node, children, held: heldBy(children) };
+    const gaps = node.gaps.includes("shaped_disagreement")
+      ? node.gaps.filter((gap) => gap !== "shaped_disagreement")
+      : node.gaps;
+    return { ...node, children, gaps, held: heldBy(children) };
   };
   const filtering = wanted !== "";
   const pruned = prune(root);

@@ -18,6 +18,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { issueAddress } from "./issue-address";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
@@ -28,12 +29,15 @@ import { ViewRowSlot } from "./slots/view-row";
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
- *  so a row can tell from the first frame which page drew a state. */
+ *  so a row can tell from the first frame which page drew a state, and `data-view` names the view
+ *  its address opens (`issueAddress`'s `preset`: `conversation`, a filter, Dashboard or Threads). */
 export function IssueOutlinePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
+  const view =
+    route === undefined ? undefined : issueAddress(route, search, hash, undefined).preset;
   return (
-    <div data-issue-page="">
+    <div data-issue-page="" data-view={view}>
       {route === undefined ? (
         <NotFoundPage />
       ) : (

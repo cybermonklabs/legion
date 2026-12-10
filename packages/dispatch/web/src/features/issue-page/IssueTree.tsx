@@ -128,6 +128,7 @@ export function IssueTree({
   holdsEscape,
   isClosed,
   landingReport,
+  onChildren,
   onEditing,
   point,
   published,
@@ -185,6 +186,10 @@ export function IssueTree({
    *  the address names is in the history in Details, where the outline draws no row for that
    *  turn and `reveal` is the chain to its nearest drawn ancestor (`slots/body.tsx`). */
   landingReport?: string;
+  /** What `t h` does where the page draws the children's section above the outline: it puts
+   *  the focus on that section and opens the children's address (`slots/body.tsx`, R17.26).
+   *  Left out, `t h` puts the focus on the first child's row of the outline, where it holds one. */
+  onChildren?: () => void;
   /** The document the reader is editing a node of here, so the page draws that document's one
    *  editor rather than leaving the row with nothing to put a caret in, and hands that editor to
    *  the row; `undefined` whenever the reader is editing nothing. */
@@ -734,15 +739,18 @@ export function IssueTree({
     // from any zoom (`reach`), and opens their own address too. The address alone moved the
     // focus once per address and only to a row the tree drew, so a second `t h` after the
     // reader moved on, or one pressed from a zoom that holds no child, moved nothing.
-    // Where the tree holds no child the key is not offered.
-    ...(firstChild === undefined
-      ? {}
-      : {
-          onChildren: () => {
-            reach(firstChild);
-            navigate(buildIssuePath({ key: root.id, kind: "children" }));
-          },
-        }),
+    // Where the tree holds no child the key is not offered. Where the page draws the children's
+    // section, the key is the page's and takes the reader there (`onChildren`).
+    ...(onChildren !== undefined
+      ? { onChildren }
+      : firstChild === undefined
+        ? {}
+        : {
+            onChildren: () => {
+              reach(firstChild);
+              navigate(buildIssuePath({ key: root.id, kind: "children" }));
+            },
+          }),
     // The folds made in the last state are the reader's own folds already (`unfold`), which the
     // state the key goes to draws, so the set of them starts empty at each press.
     onCycle: () => {

@@ -10,6 +10,7 @@ import { presetPath } from "./issue-address";
 import { isCheck, type TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, referenceStandIns } from "./one-line";
+import { MemoSurface } from "./outline/MemoSurface";
 import { authorText, pageChrome } from "./page-structure";
 import {
   type CheckState,
@@ -106,10 +107,12 @@ export function briefCounts(
 /**
  * The issue's three sentences under "In short", each after its label - what it is, why it
  * matters, done when (R1) - and under them two rows, each a control that turns a filter on: "How
- * it gets done" the Plan filter, "What you will be shown" the Verification filter. The two rows
- * are drawn under the sentences in the Contents slot, which the page's frame draws at the head of
- * the Contents pane from 1024 px up and in the Outline sheet below that (`look="contents"`,
- * `slots/contents.tsx`), and in the Spec view's first group (`look="spec"`, `spec-filter/`).
+ * it gets done" the Plan filter, "What you will be shown" the Verification filter. They are
+ * drawn at the head of the Contents pane from 1024 px up and above the outline below that, a
+ * phone included, so a reader reads what the issue is without a press (root R8;
+ * `look="contents"`, `slots/contents.tsx`'s `InShortSlot`), and in the Spec view's first group
+ * (`look="spec"`, `spec-filter/`). The sentences stand on the memo's surface, which keeps the
+ * summary block's identity and draws its acts only while it holds the focus (`MemoSurface`).
  *
  * The sentences are the spec's summary as its author wrote them, read from the server's reading
  * of the summary node's whole text (`TreeNode.tree`, the batched reference read's `text_tree`)
@@ -172,33 +175,37 @@ export function IssueThreeThings({
       <h2 className={CAP} {...pageChrome}>
         {CONTROL_LABELS.in_short}
       </h2>
-      {sentences.length > 0 ? (
-        <ul className={`mt-1.5 mb-1 flex min-w-0 flex-col ${spec ? "gap-0.5" : ""}`}>
-          {sentences.map((sentence, index) => (
-            <li
-              className={`relative break-words ${pageInkText} ${
-                spec ? "pl-5 text-[15px] leading-6" : "mb-1 pl-3 text-sm leading-5"
-              }`}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a summary may say one sentence twice, and its place is what tells the two apart.
-              key={`${index}:${sentence}`}
-            >
-              {/* The Spec filter's group is one statement of three lines, one bullet (the
-                  approved Spec picture); the pane's and the sheet's are three bullets. */}
-              {spec && index > 0 ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`absolute rounded-full ${pageInkBg} ${
-                    spec ? "top-2 left-0.5 size-[7px]" : "top-2 left-px size-1"
-                  }`}
-                />
-              )}
-              <span className="font-semibold" {...pageChrome}>
-                {LABELS[index]}
-              </span>{" "}
-              <span {...authorText}>{sentence}</span>
-            </li>
-          ))}
-        </ul>
+      {/* The sentences are the memo block's words, drawn on its own surface, which keeps the
+          block's identity though it is no row (`MemoSurface`). */}
+      {summary !== undefined && sentences.length > 0 ? (
+        <MemoSurface nodeId={summary.id}>
+          <ul className={`mt-1.5 mb-1 flex min-w-0 flex-col ${spec ? "gap-0.5" : ""}`}>
+            {sentences.map((sentence, index) => (
+              <li
+                className={`relative break-words ${pageInkText} ${
+                  spec ? "pl-5 text-[15px] leading-6" : "mb-1 pl-3 text-sm leading-5"
+                }`}
+                // biome-ignore lint/suspicious/noArrayIndexKey: a summary may say one sentence twice, and its place is what tells the two apart.
+                key={`${index}:${sentence}`}
+              >
+                {/* The Spec filter's group is one statement of three lines, one bullet (the
+                    approved Spec picture); the pane's and the body's are three bullets. */}
+                {spec && index > 0 ? null : (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute rounded-full ${pageInkBg} ${
+                      spec ? "top-2 left-0.5 size-[7px]" : "top-2 left-px size-1"
+                    }`}
+                  />
+                )}
+                <span className="font-semibold" {...pageChrome}>
+                  {LABELS[index]}
+                </span>{" "}
+                <span {...authorText}>{sentence}</span>
+              </li>
+            ))}
+          </ul>
+        </MemoSurface>
       ) : null}
       <div className="mt-2.5 grid gap-1.5">
         <BriefRow

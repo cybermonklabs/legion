@@ -18,10 +18,12 @@ import { specSummary } from "../spec-summary";
 /**
  * The contents slot, which the Spec view's work fills: what the page's Contents pane holds from
  * 1024 px up, and its Outline sheet below that (`contents-frame.tsx`), with no view on (R1, R2).
- * From the top: the issue's three sentences under "In short" and the two rows under them
- * (`IssueThreeThings`), then the Contents list of each question and each thread the reader began
- * (`ContentsList`). Under a view it draws nothing: the Spec view draws the three sentences as its
- * own first group, and no other view draws them.
+ * From the top: in the pane, the issue's three sentences under "In short" and the two rows under
+ * them (`InShortSlot`), then the Contents list of each question and each thread the reader began
+ * (`ContentsList`). Below 1024 px the three sentences stand above the outline instead
+ * (`slots/body.tsx`), where a phone's reader reads them without a press (root R8), so the sheet
+ * draws the slot with `inShort` off and holds the list alone. Under a view it draws nothing: the
+ * Spec view draws the three sentences as its own first group, and no other view draws them.
  *
  * The list reads the tree the outline draws (`useIssueTree`), as the Conversation view leaves it
  * with the words filter's `?q=`. An entry chosen sends the outline to its node through the
@@ -29,22 +31,19 @@ import { specSummary } from "../spec-summary";
  * (`useContentsChosen`), which does nothing in the pane. Focus branch is the outline's own
  * (`useFocusBranch`), so the pane and the sheet share it.
  */
-export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
+export function ContentsSlot({
+  inShort = true,
+  issue,
+  route,
+}: SlotProps & {
+  /** Whether the slot draws the three sentences above its list: in the pane, not in the sheet. */
+  readonly inShort?: boolean;
+}): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug ?? "";
   const address = issueAddress(route, search, hash, specSlug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
-  // The sentences are drawn from the summary node's reading (`TreeNode.tree`), which comes with
-  // the batched names read, and that read waits until no read of the tree is still out - the
-  // plan's blocks, the comments, the messages and the reader's login among them
-  // (`useIssueTree.ts`) - so until then "In short" draws its heading and the labels of its two
-  // rows, with nothing under them. The rows count over the same tree and the same words filter
-  // as the view row does, once it may be counted (`briefCounts`).
+  const { root } = useOutlineReads(issue);
   const memo = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
-  const counts = useMemo(
-    () => briefCounts({ namesHeld, readsHeld, root }, address.filter),
-    [address.filter, namesHeld, readsHeld, root]
-  );
   const view = useMemo(
     () => presetView(root, "conversation", address.filter, undefined, memo?.id),
     [address.filter, memo, root]
@@ -52,8 +51,8 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   // Whether a message produced a node is read over the whole tree: the words filter's view drops
   // the node a matching message produced (`isContentsEntry`).
   const producing = useMemo(() => producingMessages(root), [root]);
-  // What a reference the sentences and the entries cite is named by: the names the page
-  // published, as the node's row in the outline names it (`referenceStandIns`).
+  // What a reference the entries cite is named by: the names the page published, as the node's
+  // row in the outline names it (`referenceStandIns`).
   const lineNames = useIssueNames(issue.key);
   const ask = useAskOutline();
   const [focusBranch, setFocusBranch] = useFocusBranch();
@@ -61,13 +60,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   if (isFilter(address.preset)) return null;
   return (
     <NoTooltips>
-      <IssueThreeThings
-        counts={counts}
-        issueKey={issue.key}
-        lineNames={lineNames}
-        look="contents"
-        summary={memo}
-      />
+      {inShort ? <InShortSlot issue={issue} route={route} /> : null}
       <ContentsList
         focusBranch={focusBranch}
         lineNames={lineNames}
@@ -83,5 +76,40 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
         root={view.root}
       />
     </NoTooltips>
+  );
+}
+
+/**
+ * The issue's three sentences under "In short", on the memo's surface, and the two rows under
+ * them (`IssueThreeThings`), as Conversation draws them: at the head of the Contents pane from
+ * 1024 px up (`ContentsSlot`), and above the outline below that (`slots/body.tsx`).
+ *
+ * The sentences are drawn from the summary node's reading (`TreeNode.tree`), which comes with
+ * the batched names read, and that read waits until no read of the tree is still out - the
+ * plan's blocks, the comments, the messages and the reader's login among them
+ * (`useIssueTree.ts`) - so until then "In short" draws its heading and the labels of its two
+ * rows, with nothing under them. The rows count over the same tree and the same words filter as
+ * the view row does, once it may be counted (`briefCounts`). A reference the sentences cite is
+ * named by the names the page published, as the node's row in the outline names it.
+ */
+export function InShortSlot({ issue, route }: SlotProps): ReactNode {
+  const { hash, search } = useLocation();
+  const specSlug = primarySpec(issue)?.slug ?? "";
+  const address = issueAddress(route, search, hash, specSlug);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const memo = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
+  const counts = useMemo(
+    () => briefCounts({ namesHeld, readsHeld, root }, address.filter),
+    [address.filter, namesHeld, readsHeld, root]
+  );
+  const lineNames = useIssueNames(issue.key);
+  return (
+    <IssueThreeThings
+      counts={counts}
+      issueKey={issue.key}
+      lineNames={lineNames}
+      look="contents"
+      summary={memo}
+    />
   );
 }

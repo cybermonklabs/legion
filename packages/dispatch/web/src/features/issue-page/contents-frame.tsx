@@ -61,8 +61,9 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
  * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
  * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
  * head down, `tools` - the controls the view row moves here on a phone, which a later part
- * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
- * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.
+ * hands it - and `slots/contents.tsx`'s list, which closes the sheet once an entry is chosen
+ * (`contents-chosen.ts`'s `useContentsChosen`). The issue's three sentences are not in it: below
+ * 1024 px they stand above the outline (`slots/body.tsx`). Escape and its Close close it.
  */
 export function OutlineSheet({
   slot,
@@ -129,7 +130,7 @@ export function OutlineSheet({
               </div>
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                 <ContentsChosen.Provider value={() => setOpen(false)}>
-                  <ContentsSlot {...slot} />
+                  <ContentsSlot {...slot} inShort={false} />
                 </ContentsChosen.Provider>
               </div>
             </div>,

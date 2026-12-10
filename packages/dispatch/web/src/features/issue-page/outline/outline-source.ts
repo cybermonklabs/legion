@@ -212,6 +212,9 @@ export interface OutlineSource {
   readonly childrenByParent: ReadonlyMap<string | null, readonly OutlinePlacement[]>;
   readonly memo: OutlineNode | undefined;
   readonly noRowNodes: ReadonlyMap<string, OutlineNode>;
+  /** Each decision that restates a person's answer (R19.3), by its id, to the answered ask its
+   *  `from_ask` names: an address of the decision lands on that ask, whose row names it. */
+  readonly restated: ReadonlyMap<string, string>;
   readonly resultsByTarget: ReadonlyMap<string, readonly OutlineNode[]>;
   readonly documents: ReadonlyMap<string, OutlineNode>;
   readonly documentNodes: readonly Readonly<Record<string, unknown>>[];
@@ -256,6 +259,7 @@ export function projectOutline(
   const shaped = new Map<string, string[]>();
   const fromAsk = new Map<string, string>();
   const noRowNodes = new Map<string, OutlineNode>();
+  const restated = new Map<string, string>();
   const resultsByTarget = new Map<string, OutlineNode[]>();
   const documents = new Map<string, OutlineNode>();
   let memo: OutlineNode | undefined;
@@ -278,6 +282,7 @@ export function projectOutline(
     const restates = kind === "decision" && ask !== undefined && ask.ask !== null &&
       typeof ask.ask === "object" && "answer_state" in ask.ask && ask.ask.answer_state === "answered" &&
       (shaped.get(item.id) ?? []).every((id) => (shaped.get(ask.id) ?? []).includes(id));
+    if (restates) restated.set(item.id, ask.id);
     if (Object.hasOwn(NO_ROW_KINDS, kind) || item.memo === true || item.id === issue || restates) {
       noRowNodes.set(item.id, item);
     }
@@ -327,7 +332,8 @@ export function projectOutline(
   }
   const last = pages.at(-1);
   return {
-    pages, nodes, placements, childrenByParent, memo, noRowNodes, resultsByTarget, documents,
+    pages, nodes, placements, childrenByParent, memo, noRowNodes, restated, resultsByTarget,
+    documents,
     documentNodes: [...documentNodes.values()], tuples,
     counts: pages.find((page) => page.counts !== undefined)?.counts,
     nextCursor: last?.next_cursor ?? last?.cursor ?? null,

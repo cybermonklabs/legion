@@ -911,8 +911,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Answers an agent's decision with a change, on the decision's own node (R7). It opens the
    *  composer below, whose comment is anchored to the decision's own words. */
   change_decision: "Change",
-  /** The direct children's count in the header's properties line, before the issue's own
-   *  numbers: "Children 2 of 7 done" (R13). */
+  /** The direct children's count in the header's properties line and in the head of the body's
+   *  children section, before the issue's own numbers: "Children 2 of 7 done" (R13, R17.24);
+   *  and the name of that section and of the control that folds and opens it (R17.22). */
   children: "Children",
   /** The word between the words a shared control draws and the issue's key, in the name the
    *  control answers to inside `NoTooltips`: "Set components of CORE-1", "Saving components of
@@ -1147,6 +1148,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   replying_to: "Replying to:",
   /** Marks a comment's thread done, in the panel's facts of the focused row. */
   resolve: "Resolve",
+  /** The line a question's row draws for a decision block that restates the person's answer to
+   *  it, which has no row of its own, before that decision's first line (R19.5). */
+  restated_as: "Restated as a decision:",
   /** Sends a mention's delivery to its agent again, in the facts of the focused comment, while
    *  that is safe (the old conversation's delivery line). */
   retry: "Retry",

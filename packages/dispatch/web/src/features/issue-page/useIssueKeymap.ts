@@ -14,14 +14,17 @@ import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
  * checks look for the same element and neither has a name of its own for a part of the page.
  */
 const PARTS = {
+  // The body's children section (`outline/ChildrenSection.tsx`), which `t h` reaches.
+  children: "[data-children-section]",
   // The outline, by its name: the Contents pane's list is a tree too, and it stands before the
   // outline in the page.
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
 } as const;
 
-/** What takes the focus inside each part, where the part itself does not: the tree's one tab
- *  stop. */
+/** What takes the focus inside each part, where the part itself does not: the section's control
+ *  that folds and opens it, and the tree's one tab stop. */
 const TAKES_FOCUS: Readonly<Record<keyof typeof PARTS, string | undefined>> = {
+  children: "[data-children-toggle]",
   tree: '[data-node-row][tabindex="0"]',
 };
 
@@ -56,7 +59,7 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
  * element is not drawn yet either, and a hidden control takes no focus. A page that draws no
  * such part leaves the focus where it was.
  */
-function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
+export function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
     if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
