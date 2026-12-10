@@ -24,25 +24,29 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how four shapes are written, and nothing else:
+// How it classifies. The head may change how five shapes are written, and nothing else:
 //   empty-first-paragraph    a list item whose first child is an empty paragraph and that holds
 //                            another block after it;
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
 //                            text ends in a line feed followed only by whitespace;
 //   end-break                a paragraph or a heading whose last inline nodes are one or more hard
 //                            breaks, or a hard break and a text of whitespace alone;
+//   block-after-empty-item   a list item that holds a list whose last item holds only an empty
+//                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block.
-// A document's neutralized copy has the shapes taken out everywhere in it, in three passes: first
+// A document's neutralized copy has the shapes taken out everywhere in it, in four passes: first
 // each end break's hard breaks, with the text of whitespace alone a textblock's last break stands
 // before, and each quote line's whitespace, line feed included (its text dropped where nothing is
 // left); then each empty first paragraph given the word `neutral`, a task's among them; then each
+// empty item that ends a list before another block of its item given that word too; then each
 // item that holds a block after a container made spread, and its list, so that every writer writes
 // a blank line between its blocks at base and head alike. A document holds the shapes the passes
 // find, each in the tree the passes before it left: a first paragraph of hard breaks alone is an
-// empty first paragraph once they are taken off. A block whose writing differs between base and
-// head is, for each writer:
+// empty first paragraph once they are taken off, and a list whose empty last item holds the word
+// ends in a paragraph holding something, so the block after it is a block after a container. A
+// block whose writing differs between base and head is, for each writer:
 //   <shapes>  when it holds one or more shapes and its neutralized copy is written alike at base
 //             and head: the names of the shapes it holds, joined with "+" in the order above;
 //   other     when it holds none, or its neutralized copy differs too, which is what the
@@ -102,6 +106,7 @@ const shapes = [
   "empty-first-paragraph",
   "quote-line",
   "end-break",
+  "block-after-empty-item",
   "block-after-a-container",
 ] as const;
 type Shape = (typeof shapes)[number];
@@ -330,6 +335,13 @@ function holdsBlockAfterContainer(item: DocumentJSON): boolean {
   );
 }
 
+/** Whether `block` is a list whose last item holds only an empty paragraph: endsInEmptyItem in Go's
+ *  render_list_spacing.go. */
+function endsInEmptyItem(block: DocumentJSON): boolean {
+  const last = isList(block) ? block.content?.at(-1)?.content : undefined;
+  return last?.length === 1 && last[0]?.type === "paragraph" && !last[0].content?.length;
+}
+
 const trailingLineFeed = /\n\s*$/u;
 const whitespaceAlone = /^\s+$/u;
 
@@ -386,6 +398,28 @@ function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } 
     held.add("empty-first-paragraph");
     const words = { ...first, content: [{ type: "text", text: "neutral" }] };
     return { ...node, content: [words, ...blocks] };
+  });
+  // Each empty item that ends a list before another block of its item is given the word too, so
+  // that its list ends in a paragraph holding something, which the next pass takes.
+  neutral = rewriteTree(neutral, (node) => {
+    const blocks = node.content ?? [];
+    const endsBeforeBlock = (block: DocumentJSON, index: number) =>
+      index < blocks.length - 1 && endsInEmptyItem(block);
+    if (node.type !== "list_item" || !blocks.some(endsBeforeBlock)) return node;
+    held.add("block-after-empty-item");
+    const content = blocks.map((list, index) => {
+      if (!endsBeforeBlock(list, index)) return list;
+      const items = list.content ?? [];
+      const empty = items.slice(-1).map((item) => ({
+        ...item,
+        content: item.content?.map((paragraph) => ({
+          ...paragraph,
+          content: [{ type: "text", text: "neutral" }],
+        })),
+      }));
+      return { ...list, content: [...items.slice(0, -1), ...empty] };
+    });
+    return { ...node, content };
   });
   // Each item that holds a block after a container is made spread at the list that holds it, so
   // that the list is made spread too.

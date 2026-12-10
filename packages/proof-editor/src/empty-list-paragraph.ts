@@ -343,6 +343,17 @@ function endsInParagraph(block: FlowNode): boolean {
 }
 
 /**
+ * Whether `block` is a list whose last item holds only a paragraph that the writer writes as
+ * nothing (`isEmptyMdastParagraph`), which remark writes as its marker alone, a task's box left off
+ * too. It copies `endsInEmptyItem` in the Go renderer (render_list_spacing.go).
+ */
+function endsInEmptyItem(block: FlowNode): boolean {
+  if (block.type !== "list") return false;
+  const last = block.children.at(-1);
+  return last?.children.length === 1 && isEmptyMdastParagraph(last.children[0]);
+}
+
+/**
  * Whether `block`, written on the line right after a quote or a list, opens there as itself.
  * A list does, whatever its first line holds, since only a paragraph of the same block takes that
  * line as its own text; a table does not, since after a container its header row reads as one
@@ -407,7 +418,7 @@ function continuesTable(block: FlowNode): boolean {
  * remark-stringify `join` rule for the lines between a list item's blocks.
  * remark writes a tight item's blocks on consecutive lines and a spread item's with one blank line
  * between them, and always one between two paragraphs (`joinDefaults` in mdast-util-to-markdown).
- * The rule changes that in four places, where the line remark writes would end the item early or
+ * The rule changes that in five places, where the line remark writes would end the item early or
  * read a block back as part of another.
  *
  * After the item's empty first paragraph it writes no blank line, before any block.
@@ -443,6 +454,25 @@ function continuesTable(block: FlowNode): boolean {
  * It copies that case of `itemBlocks` in the Go renderer (render.go):
  * `!opensAfterBlock(previous, child) && blockEndsInParagraph(previous)`, and
  * `mergesIntoQuote(previous, child)`, from render_list_spacing.go.
+ *
+ * Between a list that ends in an empty item (`endsInEmptyItem`) and the next block of the item
+ * that holds the list, it writes no blank line, before any block.
+ * goldmark, whose block parser Go's reader keeps, ends every list item around an empty item at a
+ * blank line after it, so the next block would read back outside the item, and Go's reader refuses
+ * that Markdown (`emptyItemEndsOuterItem` in list_spacing.go); the browser's reader keeps the block
+ * in the item.
+ * On the line right after the empty item's bare marker, at the item's indent, every block opens as
+ * the item's next block: the list ends in no paragraph that the line could continue, and the line
+ * stands left of the empty item's content. `*\n  *\n  y` reads back in both readers as an item
+ * holding a list of one empty item and then `y`, and `* w\n\n  *\n  y` as one holding `w` first,
+ * so an empty first paragraph or words before the list make no difference.
+ * The item then reads back tight where that blank line was all that spread it.
+ * It copies that case of `blanksAfterList` in the Go renderer (render_list_spacing.go):
+ * `frame.items > 0 && endsInEmptyItem(list)`, where `opensOnNextLine` holds for every block,
+ * since the list ends in no paragraph (`endsInParagraph`).
+ * The two cases Go takes before it have no copy here: a list whose last item ends in a footnote
+ * definition ends in no empty item, and this writer, unlike Go's `spacingAfterList`, writes no
+ * blank lines after any list to spread it in a quote or a footnote definition.
  *
  * Between a paragraph that holds text and the list right after it, it writes one blank line when
  * that list cannot interrupt a paragraph.
@@ -491,6 +521,7 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
     !opensAfterContainer(right)
   )
     return 1;
+  if (endsInEmptyItem(left)) return 0;
   if (left.type !== "paragraph" || right.type !== "list") return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.

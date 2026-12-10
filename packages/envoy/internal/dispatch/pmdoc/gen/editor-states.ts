@@ -226,6 +226,32 @@ for (const [name, seed] of [
   add(`${name}, in a quote`, quote(seed), deleted([], true));
 }
 
+// A sublist that ends in an empty item, then another block of the spread item that holds it: the
+// sublist's only words deleted, and then the item's own where the name says so, which leaves the
+// item spread; a paragraph or a code block after the sublist, under an item's words too, at the
+// top level and in a quote.
+for (const [name, seed, words] of [
+  [
+    "then y, in a spread item whose first paragraph is empty (k, then P, deleted)",
+    "- P\n\n  - k\n\n  y\n",
+    ["k", "P"],
+  ],
+  [
+    "then a code block, in a spread item whose first paragraph is empty (k, then P, deleted)",
+    "- P\n\n  - k\n\n  ```\n  c\n  ```\n",
+    ["k", "P"],
+  ],
+  [
+    "then y, in a spread sub-item whose first paragraph is empty, under P (k, then Q, deleted)",
+    "- P\n\n  - Q\n\n    - k\n\n    y\n",
+    ["k", "Q"],
+  ],
+  ["then y, in a spread item that holds w (k deleted)", "- w\n\n  - k\n\n  y\n", ["k"]],
+] as const) {
+  add(`a sublist ending in an empty item, ${name}`, seed, deleted(words));
+  add(`a sublist ending in an empty item, ${name}, in a quote`, quote(seed), deleted(words));
+}
+
 // An empty heading, or one whose final run of hard breaks is written as nothing, opens on the
 // line right after a table or quote: no blank line spreads the tight item.
 for (const [container, block] of [

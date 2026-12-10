@@ -26,9 +26,11 @@ import (
 // another block of the item, the whole run written as nothing; a heading's final run of hard
 // breaks, by Shift+Enter or as nodes, written as nothing, so that the heading stays one at its
 // level; a block after a quote, a sublist ending in words or a table in a tight item, which must
-// stay a block of the item rather than read as part of the block before it; and the grid of block
-// pairs in an item: a table, a quote, a sublist and a code block, each followed by each kind of
-// block, in a tight and a spread item whose first paragraph holds words or is empty, at the top
+// stay a block of the item rather than read as part of the block before it; a block after a
+// sublist that ends in an empty item, in a spread item, which must stay a block of that item after
+// the sublist, the empty item last in it, rather than read as outside the item; and the grid of
+// block pairs in an item: a table, a quote, a sublist and a code block, each followed by each kind
+// of block, in a tight and a spread item whose first paragraph holds words or is empty, at the top
 // level and in a quote. A few rows also give the exact Markdown each writer writes.
 //
 // The compared tree is each node's type, text and order, each item's checked attribute, each
@@ -583,6 +585,29 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			inQuote = readsTight
 		}
 		add(writerTreeRow{name: after.name + ", in a quote", goSpread: inQuote, proofSpread: inQuote}, quoted(after.seed), tightening)
+	}
+
+	// A sublist that ends in an empty item, then another block of the spread item that holds it:
+	// the sublist's only words deleted, and then the item's own where the name says so, which
+	// leaves the item spread. goldmark ends an item at a blank line after an empty item inside it,
+	// so both writers write the next block on the line right after the empty item's marker; the
+	// item's spread is left unasserted.
+	for _, emptied := range []struct {
+		name, seed string
+		words      []string
+	}{
+		{"then y, in a spread item whose first paragraph is empty (k, then P, deleted)", "- P\n\n  - k\n\n  y\n", []string{"k", "P"}},
+		{"then a code block, in a spread item whose first paragraph is empty (k, then P, deleted)", "- P\n\n  - k\n\n  ```\n  c\n  ```\n", []string{"k", "P"}},
+		{"then y, in a spread sub-item whose first paragraph is empty, under P (k, then Q, deleted)", "- P\n\n  - Q\n\n    - k\n\n    y\n", []string{"k", "Q"}},
+		{"then y, in a spread item that holds w (k deleted)", "- w\n\n  - k\n\n  y\n", []string{"k"}},
+	} {
+		edits := make([]treeEdit, 0, len(emptied.words))
+		for _, word := range emptied.words {
+			edits = append(edits, deleting(word))
+		}
+		name := "a sublist ending in an empty item, " + emptied.name
+		add(writerTreeRow{name: name, goSpread: spreadUnasserted, proofSpread: spreadUnasserted}, emptied.seed, edits...)
+		add(writerTreeRow{name: name + ", in a quote", goSpread: spreadUnasserted, proofSpread: spreadUnasserted}, quoted(emptied.seed), edits...)
 	}
 
 	// The heading handler drops its final run of hard breaks. Empty or left on one ATX line,

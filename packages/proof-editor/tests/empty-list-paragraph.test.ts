@@ -743,6 +743,13 @@ const deleteWord =
     if (tighten) tightenEveryList(view);
   };
 
+/** Each of `words` deleted in turn, each in one transaction, the lists' spread left as it is. */
+const deleteWords =
+  (...words: string[]) =>
+  (editor: MarksEditor) => {
+    for (const word of words) deleteWord(word, false)(editor);
+  };
+
 /** The seed as it reads, with every list made tight where `tighten`. */
 const asSeeded =
   (tighten: boolean) =>
@@ -1011,6 +1018,25 @@ for (const [state, seed, quotedSpread = true] of yRows)
       spread: { holds: holdsY, value: quotedSpread },
     }
   );
+
+// A spread item holding a sublist and then `y` or a code block: the sublist's only word deleted,
+// and then, but in the last row, the word of the item that holds the sublist (`P`, or `Q` a level
+// down). The sublist ends in an empty item, which both writers write as its marker alone, with the
+// item's next block on the line right after it: a blank line there would end the item for
+// goldmark, whose block parser Go's reader keeps, and Go's reader refuses it. On the next line the
+// block reads back after the sublist, in the item.
+for (const [seed, words, written] of [
+  ["- P\n\n  - k\n\n  y\n", ["k", "P"], "*\n  *\n  y\n"],
+  ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "*\n  *\n  ```\n  c\n  ```\n"],
+  ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "* P\n\n  *\n    *\n    y\n"],
+  ["- w\n\n  - k\n\n  y\n", ["k"], "* w\n\n  *\n  y\n"],
+] as const)
+  addWithQuote({
+    state: `${words.join(", then ")} deleted, leaving a sublist that ends in an empty item before the item's next block`,
+    seed,
+    make: deleteWords(...words),
+    written,
+  });
 
 for (const times of [1, 2, 3])
   exactTreeRows.push({
