@@ -9,7 +9,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lateSessionWrite runs late, once, before the first write of key through it (Put, Create or
@@ -94,8 +93,13 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("register %s answered %v, want its caller's end (context.Canceled): the row needs a write its caller abandoned before it reached the bucket", sessionID, err)
 	}
-	if err := testwait.Receive(t, "the abandoned write to reach the bucket after another writer's entry and delete", late.answers); !errors.Is(err, natsgo.ErrKeyExists) {
-		t.Fatalf("the abandoned write planned on no entry answered %v after another writer's entry and delete, want the bucket's refusal (nats.ErrKeyExists): it landed over the delete made after its read", err)
+	select {
+	case err := <-late.answers:
+		if !errors.Is(err, natsgo.ErrKeyExists) {
+			t.Fatalf("the abandoned write planned on no entry answered %v after another writer's entry and delete, want the bucket's refusal (nats.ErrKeyExists): it landed over the delete made after its read", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the abandoned write never reached the bucket, so nothing overtook it")
 	}
 	// A write made again after that refusal would follow two reads of a local bucket, well
 	// inside this wait.
