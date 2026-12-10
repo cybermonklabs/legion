@@ -686,6 +686,7 @@ export function useMarginSheet(): MarginSheetModel {
 
   useMarginListeners({
     composer: shownComposer,
+    drawer: drawer !== undefined,
     focus,
     margin: marginRef,
     onSelectCard,
