@@ -779,6 +779,17 @@ harness_test(
     ],
 )
 
+# Job test: the migration lint's file selection and transaction mode (fixture git repositories;
+# a stand-in Squawk).
+harness_test(
+    name = "squawk_migrations_test",
+    src = "squawk-migrations.test.sh",
+    data = [
+        "squawk-migrations.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no
 # GitHub).
 harness_test(
