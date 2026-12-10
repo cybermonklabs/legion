@@ -145,6 +145,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [owner-steps.sh](docs/owner-steps.md)
 
+## [tasks.sh](docs/tasks.md)
+
+## [task-copies.sh](docs/task-copies.md)
+
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
