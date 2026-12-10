@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -114,7 +115,7 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 			requireNodeState(t, rig.handler, lens.Address, state)
 		}
 	}
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the lens's row is %+v (held %t, %v), want it at gone", node, held, err)
 	}
 	held := stateTupleCount(t, rig.database)
@@ -217,7 +218,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	// stored is the state the store's row holds of the node it keys by kind and id.
 	stored := func(kind, id string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read %s %s: held %t, %v", kind, id, held, err)
 		}
@@ -312,7 +313,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	if targets.Code != http.StatusOK {
 		t.Fatalf("the reference targets of the finding and the risk: status=%d body=%s", targets.Code, targets.Body.String())
 	}
-	for index, target := range decodeBody[model.ReferenceTargets](t, targets).Targets {
+	for index, target := range decodeBody[displaymodel.ReferenceTargets](t, targets).Targets {
 		if !target.Gone || target.Name != "" {
 			t.Fatalf("reference target %d after its lens is gone answers gone=%t name=%q, want gone and naming nothing", index, target.Gone, target.Name)
 		}

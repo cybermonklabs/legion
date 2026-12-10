@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -305,7 +306,7 @@ type handoffV2 struct {
 	Body *string `json:"body,omitempty"`
 	// FieldTrees is handoffRead's FieldTrees of Body: the tree of each string the card draws from
 	// it, keyed by that string's JSON Pointer into it, only with include=body and the header.
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // createHandoffV2Input is POST /api/v2/issues/{key}/handoffs's body: createHandoffInput's
@@ -364,7 +365,8 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
-// /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
+// /api/v1/comments/{id} reads them (readCommentThread), and with include=blocks its blocks, read
+// in the snapshot the comment is read in (readCommentThreadWithBlocks).
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -373,21 +375,20 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	who, trees := s.requestReader(r), wantsDisplayTrees(r)
+	var read commentRead
+	var blocks *model.ItemBlocks
+	var err error
+	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
+		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
+	} else {
+		read, err = s.readCommentThread(r.Context(), who, id, trees)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		answer.Blocks = &blocks
-	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
@@ -401,7 +402,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // deleteCommentV2 answers DELETE /api/v2/comments/{id}: the delete DELETE /api/v1/comments/{id}
@@ -740,7 +741,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, s.requestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

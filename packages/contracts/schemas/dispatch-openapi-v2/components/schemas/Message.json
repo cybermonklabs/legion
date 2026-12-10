@@ -1,0 +1,101 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "body": {
+      "type": "string"
+    },
+    "broadcast_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deleted_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/MessageDelivery"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "in_reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlock"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "target": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "author",
+    "body",
+    "target",
+    "in_reply_to",
+    "broadcast_id",
+    "created_at",
+    "edited_at",
+    "deleted_at",
+    "deleted_by",
+    "deliveries",
+    "reply_block"
+  ],
+  "type": "object"
+}

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
@@ -48,20 +48,23 @@ _COMPILED = [
 ]
 
 # The Go the suite runs with the host go, declared by the
-# go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
+# go_srcs of the packages that own it: rebuild.test.ts's `go build` of the daemon's legion
+# (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
 # rig.sh's builds of the listener, the connections reader and, through
-# packages/dispatch/e2e/run-server.sh, the Dispatch server (//packages/envoy:pi_legion_go_srcs).
+# packages/dispatch/e2e/run-server.sh, the Dispatch server; dispatch-blocks.ts's `go build -overlay`
+# of its parser in packages/envoy (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
+    "//packages/daemon:legion_go_srcs",
     "//packages/daemon/internal/api:test_go_srcs",
     "//packages/daemon/internal/daemon:test_go_srcs",
     "//packages/daemon/internal/workflow:test_go_srcs",
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job pi-legion: the package's test script, two `bun run`s, each a lane
+# Job pi-legion (unit pi-legion/pi-legion): the package's test script, two `bun run`s, each a lane
 # below: `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the
 # script to those two, so a command the script gains fails here rather than running in no target;
 # then it commits its copy (below).
@@ -102,6 +105,10 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
 # test-timings.json; timeouts and preloads from bunfig.toml).
+# scripts/skill-scenarios/controller-p0.test.ts reads both Dispatch OpenAPI documents
+# (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
+# from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
+# both).
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -109,7 +116,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["scripts/skill-scenarios/score.test.ts"],
     ),
-    before = _LANES_BEFORE,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     data = _LANE_DATA,
     git_index = True,
     script = "test:main",
@@ -137,16 +144,18 @@ bun_test(
     ],
 )
 
-# Job pi-legion-build: the typecheck (`bun run typecheck`:
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:
 # contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
+        # replay-writes.test.ts imports this schema during the typecheck.
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
 )
 
-# Job pi-legion-build: the skills' guard (`bun test
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the skills' guard (`bun test
 # src/skills-guard.test.ts`, under Bun's own per-test guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
@@ -154,6 +163,18 @@ bun_test(
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
+)
+
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the release's pack
+# (scripts/pack-check.sh): the tarball goes to the target's undeclared outputs, from which the job
+# uploads pi-legion-pr.
+bun_script_test(
+    name = "pack",
+    command = [
+        "bash",
+        "scripts/pack-check.sh",
+    ],
+    data = _PACK_DATA,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -168,12 +189,13 @@ filegroup(
 )
 
 # The skill-scenario files //scripts/e2e/lib reads: the modules its typecheck compiles
-# (scripts/e2e/plan-pointer-drive.ts imports daemon-pane.ts, which imports rig-world.ts), and the
-# rig whose process functions unread-proc.test.ts reads out of it.
+# (scripts/e2e/plan-pointer-drive.ts imports daemon-pane.ts, which imports rig-world.ts and
+# go-overlay.ts), and the rig whose process functions unread-proc.test.ts reads out of it.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.ts",
+        "scripts/skill-scenarios/go-overlay.ts",
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
@@ -228,7 +250,8 @@ exports_files(
 all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -239,7 +262,8 @@ filegroup(
 )
 
 # The context_files of every package under this directory, for the image targets whose builds copy
-# it whole: bazel/tree-aggregates.sh writes the list.
+# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "context_tree",
@@ -249,14 +273,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test: graphstore's scan
-# of every non-test Go file under packages/ reads this one too.
+# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
+# of //.github/ci/jobs.
 # keep
 exports_files(
     [
-        "scripts/skill-scenarios/daemon-pane.go",
+        "scripts/skill-scenarios/rig.sh",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//.github/ci/jobs:__pkg__",
     ],
 )

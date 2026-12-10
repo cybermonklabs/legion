@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -27,7 +28,6 @@ go_test(
         "inprocess_test.go",
         "loopback_test.go",
         "nats_test.go",
-        "own_server_test.go",
     ],
     embed = [":testnats"],
     # Its tests start NATS containers through the runner's Docker.
@@ -39,12 +39,21 @@ go_test(
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
-        "//packages/daemon/internal/testbinary",
-        "//packages/daemon/internal/testnkeys",
-        "//packages/daemon/internal/testwait",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
+# targets (//.github/ci/jobs).
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )

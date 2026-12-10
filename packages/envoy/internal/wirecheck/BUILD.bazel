@@ -5,6 +5,7 @@ go_library(
     srcs = ["wirecheck.go"],
     importpath = "github.com/sjawhar/envoy/internal/wirecheck",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
 )
 
 go_test(

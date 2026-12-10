@@ -7,6 +7,7 @@ go_library(
         "arms.go",
         "ask.go",
         "attribute_values.go",
+        "attributes.go",
         "author.go",
         "changed_by_run.go",
         "comment.go",
@@ -44,6 +45,8 @@ go_test(
         "append_only_test.go",
         "append_segments_test.go",
         "attribute_values_test.go",
+        "attributes_embedded_null_test.go",
+        "attributes_test.go",
         "author_only_test.go",
         "author_rule_test.go",
         "base_attribute_log_test.go",
@@ -72,7 +75,7 @@ go_test(
         "//packages/envoy:tree",  # keep
         "//packages/envoy/internal/dispatch/api:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",  # keep
+        "//packages/pi-legion:go_files",  # keep
     ],
     embed = [":graphstore"],
     deps = [

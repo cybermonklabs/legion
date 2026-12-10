@@ -43,6 +43,9 @@
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
+        // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh
+        // runs it.
+        "scripts/e2e/lib/nats-stream.ts",
         // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
         // dispatch-thread-pages.test.ts and h2-settings.test.ts.
         "scripts/e2e/lib/dispatch-keyed-comment.ts",
@@ -111,6 +114,12 @@
       "entry": [
         // acceptance/graph-store.sh.
         "acceptance/broker-session.ts",
+        // acceptance/outside-agent-codex.sh.
+        "acceptance/outside-agent-codex-model.ts",
+        "acceptance/outside-agent-codex-provenance.ts",
+        // acceptance/outside-agent-public.sh, acceptance/outside-agent-codex.sh and
+        // acceptance/outside-agent-peer.sh.
+        "acceptance/outside-agent-probe.ts",
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
         "fake-github.ts",
@@ -185,6 +194,8 @@
       "entry": [
         // README.md gives its command.
         "bin/stand-in-gateway.ts",
+        // docs/ci-results.md gives the manual real-Actions proof command.
+        "test/actions-result-proof.ts",
         // .github/workflows/ci-job-envoy-session-stall.yaml runs `bun test ./test/session-stall.ts`.
         "test/session-stall.ts",
         // test/kind-at-cut/capture.sh runs it.

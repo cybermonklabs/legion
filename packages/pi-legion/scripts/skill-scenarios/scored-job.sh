@@ -87,7 +87,7 @@
 # both labels at --count, or the case's count from that list. It captures no plans.
 #
 # In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored); `bun
-# install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
+# install --frozen-lockfile --ignore-scripts`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
 # LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL,
 # both, only where the pod names both and neither of the rig's own is set, so the batch starts no
 # container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP unless that is set; for
@@ -97,8 +97,8 @@
 # feature record (rig.sh source-features), read before any control's tree exists and given to every
 # arm as SKILL_SCENARIOS_SOURCE_FEATURES, in a Job of controls alone too; each label's tree (none
 # for separate-pod's or controller-p0's head, the checkout itself), its `bun install
-# --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and the
-# cells.
+# --frozen-lockfile --ignore-scripts`, and its profile; each case's batch; then the rows, the reach
+# lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
@@ -192,8 +192,8 @@ case_counts() {
 }
 # install_checkout installs the label checkout's packages, when it is not this checkout.
 install_checkout() {
-  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-    refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 }
 # select_cases sets selected to the case --case names, which must be of a group field the label
 # group runs, or without --case to each case of the group's group fields on the family
@@ -536,9 +536,9 @@ say "$scenario, label group $group, cases ${selected[*]}, label checkout $checko
 if [ -n "${RT_STORE:-}" ]; then
   bash "$rig" restore-stored "$scenario"
 fi
-say "bun install --frozen-lockfile"
-(cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+say "bun install --frozen-lockfile --ignore-scripts"
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+  refuse "bun install --frozen-lockfile --ignore-scripts failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 "${job}_prepare"
 
 # Each label that runs a case of the Job, in the group's order: its tree, and its profile. The
@@ -556,8 +556,8 @@ done
 for label in "${used[@]}"; do
   "${job}_tree" "$label"
   if [ "$tree" != "$checkout" ]; then
-    (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-      refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+    (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+      refuse "bun install --frozen-lockfile --ignore-scripts in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
   fi
   bash "$rig" profile "$label" "$tree"
 done

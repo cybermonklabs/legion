@@ -1,10 +1,22 @@
 # A Bun test waits for its fact, and its command sets its one guard
 
-- Wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
+- Under real timers, wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
   Each wait ends at its row's deadline: the newest mark of the row-deadline preload plus the command's `--timeout`, less a margin, so that the wait's own failure prints before Bun's timeout ends the row (`packages/test-fixtures/src/wait.ts`).
   A probe that throws ends the wait at once, so a probe that reads a report which makes its fact impossible throws.
-  A wait under `jest.useFakeTimers()` refuses to start, because those timers hold `performance.now()` and every timer still until the test advances them.
+  `until` and `settled` refuse to start under `jest.useFakeTimers()`, because those timers hold `performance.now()` and every timer still until the test advances them (`packages/test-fixtures/src/wait.ts`).
+  In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
+
+- Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
+  For one fact, use `turnsUntil` (`@legion/test-fixtures/fake-clock`) only after it derives its deadline from the row's one guard; a duration-bound form does not meet this rule.
+  For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
+  Neither path may take a duration of its own.
+  A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
+
+- On either clock path, for a fact a promise carries, observe its fulfilment and its rejection immediately, and track completion separately from its value.
+  A falsy value or a rejection must not leave the wait pending.
+  Keep the assertion on the result, or rethrow the original error.
+  Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
 
 - A command whose rows wait through it loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script does.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
@@ -13,16 +25,17 @@
   So a row's second `afterEach` counts from the mark before its first, and the time the first took is gone from it.
 
 - A command sets one guard, its `--timeout`.
-  A row or a hook sets no timeout of its own, neither a third argument to `test` or `beforeAll` nor a `setDefaultTimeout`, because the shared wait reads the command's guard and not a row's.
+  A row or a hook sets no timeout of its own by default, neither a third argument to `test` or `beforeAll` nor a `setDefaultTimeout`: a native override alone does not declare the shared wait's guard.
   The exceptions are a row of `packages/dispatch/e2e/__tests__` that states its limit through `bounded-subprocess.ts`'s `rowLimit` or through `outside-path-reach-fixtures.ts`'s `row` and `probingRow`;
-  a row that needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
+  a row whose existing guard must be preserved, or whose work needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
   and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
   and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.
   Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's), and the `"//"` note of its package's `package.json`, where the command's guards are written, gives that number with the readings and their runs.
   `@legion/test-fixtures/row-clock`'s `onRowClock(limitMs, run)` gives a row's own guard to `useRowGuard` and to each process that `spawnWithin` or `spawnWithinAsync` starts in `run`'s async chain until `run` settles (`rowWithLimit` in `packages/pi-legion/scripts/skill-scenarios/test-limit.ts` calls it).
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
-  each moves to its command's guard as it is carried to the shared wait.
+  each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
+  A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.
 
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a whole non-parallel run.
   It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout` from a preload holds only for the first file of a non-parallel (shared-process) `bun test`:

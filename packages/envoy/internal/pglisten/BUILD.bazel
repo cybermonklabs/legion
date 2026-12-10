@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = ["TestTheListenerReplacesAHalfOpenConnection"]
 

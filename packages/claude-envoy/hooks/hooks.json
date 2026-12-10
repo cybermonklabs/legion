@@ -1,5 +1,5 @@
 {
-  "description": "Envoy: summarise this session's open Dispatch asks when a session starts, load the dispatch-first skill and what people wrote to the session in the last 72 hours into each session and subagent when Dispatch is configured, and record the session's chosen title for the channel server.",
+  "description": "Envoy: summarise this session's open Dispatch asks when a session starts, load the dispatch-first skill and what people wrote to the session in the last 72 hours into each session and subagent when Dispatch is configured, record the session's chosen title for the channel server, and at a turn's end continue the turn once to check the session's open asks that are a day old or older.",
   "hooks": {
     "SessionStart": [
       {
@@ -52,6 +52,18 @@
             "command": "bun",
             "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-title-hook.js"],
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-hook.js", "stop-open-asks"],
+            "timeout": 20
           }
         ]
       }
