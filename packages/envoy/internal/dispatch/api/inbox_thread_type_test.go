@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // threadTypeSeed is one of alice's Inbox threads of each item a thread starts from, each holding
@@ -70,7 +70,7 @@ func (seed threadTypeSeed) wantTypes() map[string][2]string {
 }
 
 // threadRowsOf reads alice's threads in one state through the /api/v1 or the /api/v2 read.
-func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []model.MyReplyRow {
+func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []displaymodel.MyReplyRow {
 	t.Helper()
 	target := route + "?kind=reply,agent&state=" + state
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -79,10 +79,10 @@ func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []mod
 	}
 	if route == "/api/v2/me/threads" {
 		return decodeBody[struct {
-			Items []model.MyReplyRow `json:"items"`
+			Items []displaymodel.MyReplyRow `json:"items"`
 		}](t, response).Items
 	}
-	return decodeBody[model.MyRepliesResponse](t, response).Rows
+	return decodeBody[displaymodel.MyRepliesResponse](t, response).Rows
 }
 
 // A thread row carries the item its thread starts from - its kind, and on an ask's thread the

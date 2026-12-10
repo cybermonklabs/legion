@@ -54,10 +54,21 @@ const ON_PAGE = {
  *  line, as the prototype's `#ctext` does. */
 const LOOK_LINE_MAX = 150;
 
-/** Fits a box drawn in a host's look to what it holds, up to `LOOK_LINE_MAX`. */
-function fitLookLine(node: HTMLTextAreaElement): void {
+/** Fits a box drawn in a host's look, returning its natural minimum height. Once it is back at
+ *  that minimum, text that still fits needs no height write or second layout. A taller box must
+ *  be reset before reading `scrollHeight`, since that reading is never less than its own height. */
+function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
+  if (
+    minimumHeight > 0 &&
+    Number.parseFloat(node.style.height) <= minimumHeight &&
+    node.scrollHeight <= minimumHeight
+  ) {
+    return minimumHeight;
+  }
   node.style.height = "auto";
+  const minimum = node.clientHeight;
   node.style.height = `${Math.min(LOOK_LINE_MAX, node.scrollHeight)}px`;
+  return minimum;
 }
 
 /** One edit of the field: the text now, and the edit the browser named, which a host following
@@ -232,6 +243,9 @@ export function MentionField({
   /** The reader is in this box. A picker over a box nobody is writing in has nothing to pick
    *  for, and would read the seeded text of every other box on the page as a trigger. */
   const [focused, setFocused] = useState(false);
+  // The inline fit already reads its height on input. Give that fit to the list below it so a
+  // wrap re-places the active row, while typing at the same height does no placement work.
+  const [inlineHeight, setInlineHeight] = useState(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
@@ -349,31 +363,33 @@ export function MentionField({
     };
   }, []);
 
-  // A box in a host's look grows with what is typed and shrinks back once a send or a discard
-  // empties it, so it is measured whenever the draft changes, the host's own writes included,
-  // rather than on the reader's input alone; past `LOOK_LINE_MAX` it scrolls inside itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (look === undefined || node === null) return;
-    fitLookLine(node);
-  }, [body, look]);
   // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
   // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
   // draft fitted while focused takes more lines after. The box is fitted again whenever its width
   // changes; the fit's own change of height leaves the width as it is, so it does not loop.
+  const lookLineMinimum = useRef(0);
   useLayoutEffect(() => {
+    lookLineMinimum.current = 0;
     const node = element.current;
     if (look === undefined || node === null || typeof ResizeObserver === "undefined") return;
     let width = node.clientWidth;
     const widths = new ResizeObserver(() => {
       if (node.clientWidth === width) return;
       width = node.clientWidth;
-      fitLookLine(node);
+      lookLineMinimum.current = fitLookLine(node);
     });
     widths.observe(node);
     return () => widths.disconnect();
   }, [look]);
+
+  // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
+  // the host's own writes. A width or look change discards the previous minimum above.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (look === undefined || node === null) return;
+    lookLineMinimum.current = fitLookLine(node, lookLineMinimum.current);
+  }, [body, look]);
 
   return (
     <>
@@ -406,8 +422,11 @@ export function MentionField({
           onInput={
             inline && look === undefined
               ? (event: SyntheticEvent<HTMLTextAreaElement>) => {
-                  event.currentTarget.style.height = "auto";
-                  event.currentTarget.style.height = `${event.currentTarget.scrollHeight}px`;
+                  const node = event.currentTarget;
+                  node.style.height = "auto";
+                  const height = node.scrollHeight;
+                  node.style.height = `${height}px`;
+                  setInlineHeight(height);
                 }
               : undefined
           }
@@ -458,7 +477,15 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
-        <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+        // The list follows the field and its target chips in the page's flow, so a change of the
+        // fitted height or of the chips moves it. Targets are addresses, which hold no space.
+        <RefPickerList
+          id={listboxId}
+          layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
+          onTake={takePick}
+          picker={picker}
+          words={pickerWords}
+        />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its

@@ -38,6 +38,7 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
+import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
@@ -122,8 +123,8 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
 /** The margin's own thread, expanded beside the document. */
 async function openMarginCard(page: Page, id: string): Promise<Locator> {
   const card = marginCard(page, id);
-  await card.getByRole("button", { expanded: false }).first().click();
-  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
   return card;
 }
 
