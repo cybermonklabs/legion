@@ -71,8 +71,8 @@ func TestASpliceOfABlockWithACodeLineEndingIsTheWholeRender(t *testing.T) {
 	// stands: the code paragraph is deleted and another is inserted after the last block.
 	moved := codeLayoutDocument(plainLayoutParagraph("a"), plainLayoutParagraph("d"), codeLayoutParagraph("g\n> h"))
 	moves := []BlockRun{{BlockKept, 1}, {BlockDeleted, 1}, {BlockKept, 1}, {BlockInserted, 1}}
-	if !assertSpliceIsWhole(t, "a code block deleted and another inserted", markdown, offsets, layout, moved, moves) {
-		t.Fatal("Splice of a deleted and an inserted code block refused")
+	if !assertSpliceIsWhole(t, "a code paragraph deleted and another inserted", markdown, offsets, layout, moved, moves) {
+		t.Fatal("Splice of a deleted and an inserted code paragraph refused")
 	}
 	_, _, spliced, _ = layout.Splice(markdown, offsets, moves, func(index int) (*Node, error) { return moved.Children[index], nil })
 	assertCodeLayoutCounts(t, "after the deletion and insertion", spliced, moved)
