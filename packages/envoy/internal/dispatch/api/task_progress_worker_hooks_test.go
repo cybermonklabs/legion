@@ -67,7 +67,7 @@ func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunTaskProgressReconciliation(ctx, nil)
+		service.RunTaskProgressReconciliation(ctx)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -85,8 +85,8 @@ func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 		state := read(taskProgressWorkerHook)
 		return state, state.BootDone
 	})
-	if booted.Pause != docs.TaskProgressRunning || !booted.Wakes || booted.Maintenance != "1m0s" {
-		t.Fatalf("the booted worker reads %+v, want it running, taking its wakes, every 1m0s", booted)
+	if booted.Pause != docs.TaskProgressRunning || booted.Maintenance != "1m0s" {
+		t.Fatalf("the booted worker reads %+v, want it running, every 1m0s", booted)
 	}
 
 	paused := dispatchRequest(t, handler, http.MethodPut, taskProgressPauseHook, nil, "alice")

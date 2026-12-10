@@ -477,25 +477,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
-	"DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.TaskProgressWakesOff {
-			t.Error("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF unset: TaskProgressWakesOff true")
-		}
-		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "1"})
-		if !boot.TaskProgressWakesOff {
-			t.Error("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1: TaskProgressWakesOff false")
-		}
-		// Its reader: the document service main builds (documentDeps), whose task progress
-		// reconciliation takes no wake under the test hooks (docs' testhooks_task_progress_test.go).
-		if deps := documentDeps(boot, "", docs.Deps{}); !deps.TaskProgressWakesOff || !deps.TestHooks {
-			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1: the document service is built with TaskProgressWakesOff %t and TestHooks %t, want both true",
-				deps.TaskProgressWakesOff, deps.TestHooks)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "true"}); boot.TaskProgressWakesOff {
-			t.Error("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=true: TaskProgressWakesOff true, want only 1 to set it")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "1"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ProcessHeartbeat != 0 {
 			t.Errorf("DISPATCH_TEST_PROCESS_HEARTBEAT unset: ProcessHeartbeat = %v, want 0 (processes.HeartbeatInterval's five seconds)", boot.ProcessHeartbeat)

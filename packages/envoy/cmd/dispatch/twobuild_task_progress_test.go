@@ -70,7 +70,7 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	t.Logf("count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, oldTuple, old.logLines(taskProgressRecountLine))
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
 
-	current := roll.startCurrent(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "1"})
+	current := roll.startCurrent(t, nil)
 	instance := taskProgressActor(t, roll.database, current, head.commit)
 	boot := testwait.Until(t, "the head's boot reconciliation to finish", func() (docs.TaskProgressWorkerState, bool) {
 		state := taskProgressState(t, current)
@@ -87,18 +87,15 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 }
 
 // A real old process writes a late 1/1 during a rollout while the head's worker is paused. A
-// resume runs no reconciliation and manufactures no event hint. With hints suppressed, the real
-// maintenance ticker must correct that count while the old process still serves. Its normal
-// drain and deregistration are followed by another completed maintenance round with no drift.
+// resume runs no reconciliation, and the head takes no event hint at all: its real maintenance
+// ticker must correct that count while the old process still serves. Its normal drain and
+// deregistration are followed by another completed maintenance round with no drift.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
 	// The head and the old process serve at once.
 	dispatchSlots.reserve(t, 2)
 	roll, head := taskProgressRoll(t)
-	current := roll.startCurrent(t, map[string]string{
-		"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "2s",
-		"DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF":   "1",
-	})
+	current := roll.startCurrent(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "2s"})
 	instance := taskProgressActor(t, roll.database, current, head.commit)
 	project := uniqueProjectKey(t, "TPL")
 	current.createProject(t, project, "Late task progress")
@@ -111,8 +108,8 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 		return state, state.BootDone
 	})
 	first := awaitTaskProgressMaintenance(t, current, booted.Rounds)
-	if first.Wakes || first.Maintenance != "2s" {
-		t.Fatalf("the head reports %+v, want event hints suppressed and a 2s maintenance tick", first)
+	if first.Maintenance != "2s" {
+		t.Fatalf("the head reports %+v, want a 2s maintenance tick", first)
 	}
 	requireHeadTaskProgressCount(t, roll.database, key, 0, 1, 1)
 	paused := taskProgressControl(t, current, http.MethodPut)
@@ -154,11 +151,11 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, late, old.logLines(taskProgressRecountLine))
 
 	resumed := taskProgressControl(t, current, http.MethodDelete)
-	if resumed.Pause != docs.TaskProgressRunning || resumed.Wakes {
-		t.Fatalf("resume answered %+v, want an unpaused worker with event hints still suppressed", resumed)
+	if resumed.Pause != docs.TaskProgressRunning {
+		t.Fatalf("resume answered %+v, want an unpaused worker", resumed)
 	}
 	// A buffered tick may run immediately after release. It is still the maintenance branch;
-	// the unit row separately proves that resume itself runs no round and sends no wake.
+	// the unit row separately proves that resume itself runs no round.
 	maintenance := awaitTaskProgressMaintenance(t, current, paused.Rounds)
 	requireHeadTaskProgress(t, roll.database, key, before.Latest)
 	requireTaskProgressVersion(t, roll.database, key, before)

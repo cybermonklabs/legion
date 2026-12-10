@@ -116,8 +116,8 @@ const TaskProgressDrift = `(i.tasks_version is distinct from ` + latestPrimaryVe
 // and its publish writes, each in a transaction of its own.
 const taskProgressBatch = 50
 
-// taskProgressMaintenance is how often the reconciliation runs a round with no wake: the boot
-// pass of an earlier build and the offline seed write counts no notification announces.
+// taskProgressMaintenance is how often the reconciliation runs a round after its boot round
+// (RunTaskProgressReconciliation).
 const taskProgressMaintenance = time.Minute
 
 // The retries of a round: taskProgressRoundRetries is how many more passes a round runs after its
@@ -130,100 +130,79 @@ const (
 	taskProgressRoundRetryCeiling = time.Minute
 )
 
-// taskProgressPace is a reconciliation loop's pace beside its wake and its tick: firstRetry is the
-// wait before a round's first retry (taskProgressRoundRetryFirst in the server), and resting,
-// when set, is told on the loop's goroutine each time the loop is about to wait for its wake or
-// its tick with no pass under way, which holds no transaction and no lock. The server leaves
-// resting nil; a test reads through it when the loop has done what its last wake or tick asked.
-type taskProgressPace struct {
-	firstRetry time.Duration
-	resting    func()
-}
-
 // RunTaskProgressReconciliation counts the primary document of every issue whose stored task count
 // is not this build's count of its latest version (TaskProgressDrift), in batches, for as long as
-// ctx lives: one round at start, one after each signal of wake, and one at each
-// taskProgressMaintenance tick. In the server wake is this loop's own pglisten.Hub wake on
-// api.EventsChannel, which every event commit notifies, whichever build made it, and which the hub
-// also signals after each successful LISTEN, so a version a process of an earlier build wrote
-// with a count it did not stamp is counted again soon after its event commits, and what was
-// written while the listener had no connection is caught up then. A wake says only to look again:
-// the drift predicate is the work list, so no event is read. The tick finds the counts that no
-// event announces: the boot pass of an earlier build, which counts by its own rule and stamps
-// nothing, and the offline seed on an older schema. Every process runs this loop, under no lease:
-// a batch takes each issue's owner lock without waiting (store.TryLockOwners), so two processes
-// never write one issue at once, and a lease another build's process held would run none of it.
+// ctx lives: one round at start and one at each taskProgressMaintenance tick, and none on an
+// event. A round evaluates the drift predicate over every issue, so the loop runs it at that pace
+// alone; the tick still finds within a minute each count that no writer of this build stamps: a
+// count a process of an earlier build writes during a rollout, late or not, the boot pass of an
+// earlier build, which counts by its own rule and stamps nothing, and the offline seed on an
+// older schema. Every process runs this loop, under no lease: a batch takes each issue's owner
+// lock without waiting (store.TryLockOwners), so two processes never write one issue at once, and
+// a lease another build's process held would run none of it.
 //
 // A round is the pass (ReconcileTaskProgress) and, while drift it could not lock or record
 // remains, up to taskProgressRoundRetries more passes, one second after it and doubling to at most
 // a minute, which end as soon as one finds none; drift left after the last is logged and left to
-// the next wake or tick. Each issue's latest version markdown is read for its task items alone
+// the next tick. Each issue's latest version markdown is read for its task items alone
 // (pmdoc.CountTasksMarkdown), so a spec the Proof schema refuses elsewhere - a table row wider
 // than its header - is still counted; an issue whose spec the reader cannot read at all is logged
 // and counted as holding none, so one broken document does not hold the rest back. No wait of the
 // loop holds a transaction or an owner lock, and every wait and retry ends with ctx, which is
 // when the loop returns. Under the test hooks (Deps.TestHooks) the tick runs every
-// Deps.TaskProgressMaintenance where it names a period, and the loop takes no wake under
-// Deps.TaskProgressWakesOff (testhooks_task_progress.go); a deployment runs neither.
-func (s *Service) RunTaskProgressReconciliation(ctx context.Context, wake <-chan struct{}) {
+// Deps.TaskProgressMaintenance where it names a period (testhooks_task_progress.go); a deployment
+// ticks every minute.
+func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 	tick := time.NewTicker(s.hooks.taskProgressWorker().interval())
 	defer tick.Stop()
-	s.runTaskProgressReconciliation(ctx, wake, tick.C, taskProgressPace{firstRetry: taskProgressRoundRetryFirst})
+	s.runTaskProgressReconciliation(ctx, tick.C)
 }
 
 // runTaskProgressReconciliation is the loop: a round, the boot round first, then a rest until the
-// next signal of wake or tick starts the next (awaitTaskProgressCause). Under the test hooks
-// (taskProgressWorker) it records each round it ends with what started it, takes no wake where
-// they turned its wakes off, and rests under a pause a test asks of it; without them each of
-// those seams does nothing.
-func (s *Service) runTaskProgressReconciliation(ctx context.Context, wake <-chan struct{}, tick <-chan time.Time, pace taskProgressPace) {
+// next tick starts the next (awaitTaskProgressTick). Under the test hooks (taskProgressWorker) it
+// records each round it ends with what started it, and rests under a pause a test asks of it;
+// without them each of those seams does nothing.
+func (s *Service) runTaskProgressReconciliation(ctx context.Context, tick <-chan time.Time) {
 	worker := s.hooks.taskProgressWorker()
-	wake = worker.wakeOf(wake)
 	cause := TaskProgressBoot
 	for ctx.Err() == nil {
-		driftLeft := s.reconcileTaskProgressRound(ctx, pace.firstRetry)
+		driftLeft := s.reconcileTaskProgressRound(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		worker.roundEnded(cause, driftLeft)
-		if pace.resting != nil {
-			pace.resting()
-		}
-		var woken bool
-		if cause, woken = awaitTaskProgressCause(ctx, wake, tick, worker); !woken {
+		if !awaitTaskProgressTick(ctx, tick, worker) {
 			return
 		}
+		cause = TaskProgressMaintenance
 	}
 }
 
-// awaitTaskProgressCause is the loop's rest between two rounds, which holds no transaction and no
-// owner lock: it waits for the next signal of wake or of tick and answers which of them starts the
-// next round, or false once ctx ends. Under the test hooks a pause asked of the worker holds the
-// loop here (taskProgressWorker.holdIfPaused), and the resume that ends the pause returns it to
-// this wait, never to a round.
-func awaitTaskProgressCause(ctx context.Context, wake <-chan struct{}, tick <-chan time.Time, worker *taskProgressWorker) (TaskProgressCause, bool) {
+// awaitTaskProgressTick is the loop's rest between two rounds, which holds no transaction and no
+// owner lock: it waits for the next tick, and reports false once ctx ends. Under the test hooks a
+// pause asked of the worker holds the loop here (taskProgressWorker.holdIfPaused), and the resume
+// that ends the pause returns it to this wait, never to a round.
+func awaitTaskProgressTick(ctx context.Context, tick <-chan time.Time, worker *taskProgressWorker) bool {
 	for worker.holdIfPaused(ctx) {
 		select {
 		case <-ctx.Done():
-			return "", false
-		case <-wake:
-			return TaskProgressWake, true
+			return false
 		case <-tick:
-			return TaskProgressMaintenance, true
+			return true
 		case <-worker.askedPause():
 		}
 	}
-	return "", false
+	return false
 }
 
 // reconcileTaskProgressRound runs one round (RunTaskProgressReconciliation): a pass, then its
 // retries while drift remains. It reports whether it gave up with drift left, which it logs; a
 // round ctx ended reports none.
-func (s *Service) reconcileTaskProgressRound(ctx context.Context, firstRetry time.Duration) (driftLeft bool) {
+func (s *Service) reconcileTaskProgressRound(ctx context.Context) (driftLeft bool) {
 	if !s.ReconcileTaskProgress(ctx) {
 		return false
 	}
-	wait := firstRetry
+	wait := s.taskProgressTest.firstRetryInForce()
 	for range taskProgressRoundRetries {
 		if !sleepUnlessDone(ctx, wait) {
 			return false
@@ -233,7 +212,7 @@ func (s *Service) reconcileTaskProgressRound(ctx context.Context, firstRetry tim
 		}
 		wait = min(2*wait, taskProgressRoundRetryCeiling)
 	}
-	s.log().Warn("dispatch: issue task progress reconciliation left drift it could not lock or record to the next wake or maintenance tick")
+	s.log().Warn("dispatch: issue task progress reconciliation left drift it could not lock or record to the next maintenance tick")
 	return true
 }
 
@@ -406,7 +385,7 @@ func (s *Service) snapshotTaskProgress(ctx context.Context, after string, page i
 			return fmt.Errorf("read drifted issue task counts: %w", err)
 		}
 		return nil
-	}, nil)
+	})
 	return snapshot, err
 }
 
@@ -503,10 +482,6 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 			return fmt.Errorf("check remaining task count drift: %w", err)
 		}
 		return nil
-	}, func(record *taskProgressTransaction) {
-		if record.err == nil {
-			record.written = written
-		}
 	})
 	if err != nil {
 		return nil, false, err
@@ -573,24 +548,21 @@ func (b taskProgressBounds) beginQuery() string {
 // ended (taskProgressTest.afterTransaction): its phase ("snapshot" or "publish"), the issues it
 // read or wrote for (the snapshot's limit, the publish's counted issues), its backend (0 where it
 // never began), the moments by this process's clock just before its begin and just after its end,
-// what it answered, and the keys a publish that committed wrote.
+// and what it answered.
 type taskProgressTransaction struct {
 	phase        string
 	page         int
 	pid          uint32
 	began, ended time.Time
 	err          error
-	written      []string
 }
 
 // runTaskProgressTransaction runs fn in a transaction of a batch, opened by the bounds' begin query
 // (taskProgressBounds.beginQuery) under a client deadline of the transaction bound, and commits it
 // when fn answers nil. The rollback of a transaction that did not commit runs on a context ctx's
-// end does not end, within taskProgressRollbackTimeout. note, when set, adds what fn found to the
-// record a test is told of.
+// end does not end, within taskProgressRollbackTimeout.
 func (s *Service) runTaskProgressTransaction(
-	ctx context.Context, phase string, page int,
-	fn func(context.Context, pgx.Tx) error, note func(*taskProgressTransaction),
+	ctx context.Context, phase string, page int, fn func(context.Context, pgx.Tx) error,
 ) (err error) {
 	test := s.taskProgressTest
 	bounds := test.boundsInForce()
@@ -600,9 +572,6 @@ func (s *Service) runTaskProgressTransaction(
 	if test != nil && test.afterTransaction != nil {
 		defer func() {
 			record.ended, record.err = time.Now(), err
-			if note != nil {
-				note(&record)
-			}
 			test.afterTransaction(record)
 		}()
 	}
@@ -625,18 +594,30 @@ func (s *Service) runTaskProgressTransaction(
 	return nil
 }
 
-// taskProgressTest is what a test sets on a service to drive its reconciliation's batches
-// (Service.taskProgressTest); nil, as every server leaves it, runs them under taskProgressLimits
-// with no hook. bounds, when set, replaces taskProgressLimits. inCount runs in a batch's count
-// phase, once its snapshot has committed and before it counts, with no transaction and no owner
-// lock of the batch open, and inPublish in its publish transaction, on that transaction's backend,
-// between the owner locks and the write: a test parks the batch in either. afterTransaction is
-// told of each transaction a batch opened once it has ended.
+// taskProgressTest is what a test sets on a service to drive its reconciliation's rounds and
+// batches (Service.taskProgressTest); nil, as every server leaves it, runs them under
+// taskProgressRoundRetryFirst and taskProgressLimits with no hook. firstRetry, when set, replaces
+// taskProgressRoundRetryFirst as the wait before a round's first retry, and bounds, when set,
+// replaces taskProgressLimits. inCount runs in a batch's count phase, once its snapshot has
+// committed and before it counts, with no transaction and no owner lock of the batch open, and
+// inPublish in its publish transaction, on that transaction's backend, between the owner locks
+// and the write: a test parks the batch in either. afterTransaction is told of each transaction a
+// batch opened once it has ended.
 type taskProgressTest struct {
+	firstRetry       time.Duration
 	bounds           *taskProgressBounds
 	inCount          func(ctx context.Context, keys []string)
 	inPublish        func(ctx context.Context, pid uint32)
 	afterTransaction func(taskProgressTransaction)
+}
+
+// firstRetryInForce is the wait before a round's first retry: taskProgressRoundRetryFirst, unless
+// the test names another.
+func (t *taskProgressTest) firstRetryInForce() time.Duration {
+	if t == nil || t.firstRetry == 0 {
+		return taskProgressRoundRetryFirst
+	}
+	return t.firstRetry
 }
 
 // boundsInForce is the bounds a batch's transactions run under: taskProgressLimits, unless the

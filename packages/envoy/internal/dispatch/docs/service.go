@@ -106,16 +106,13 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
-	// TaskProgressMaintenance is how often the task progress reconciliation runs a round with no
-	// wake (RunTaskProgressReconciliation), in place of taskProgressMaintenance's minute; zero is
-	// that minute. TaskProgressWakesOff turns off the loop's wakes on dispatch_events, so a round
-	// runs at start and at each maintenance tick alone. The service reads both only with
-	// TestHooks, as the task progress worker's test hook state (testhooks_task_progress.go), and
-	// ignores them without it; cmd/dispatch sets them only from
-	// DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE and DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF, which it
-	// refuses without DISPATCH_TEST_HOOKS=1, and a deployment leaves both unset.
+	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
+	// boot round (RunTaskProgressReconciliation), in place of taskProgressMaintenance's minute;
+	// zero is that minute. The service reads it only with TestHooks, as the task progress worker's
+	// test hook state (testhooks_task_progress.go), and ignores it without it; cmd/dispatch sets it
+	// only from DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, which it refuses without
+	// DISPATCH_TEST_HOOKS=1, and a deployment leaves it unset.
 	TaskProgressMaintenance time.Duration
-	TaskProgressWakesOff    bool
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -433,9 +430,9 @@ type Service struct {
 	// version or records the excerpts. Nil outside tests; tests use it to start a concurrent
 	// version write and observe it waiting on the owner lock.
 	afterExcerptLock func(artifactID string)
-	// taskProgressTest drives the task progress reconciliation's batches in a test: bounds other
-	// than the server's, and the hooks that park a batch or watch its transactions
-	// (taskProgressTest). Nil outside tests.
+	// taskProgressTest drives the task progress reconciliation's rounds and batches in a test:
+	// the first retry wait, bounds other than the server's, and hooks that park a batch or watch
+	// its transactions (taskProgressTest). Nil outside tests.
 	taskProgressTest *taskProgressTest
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
 	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
@@ -1199,7 +1196,6 @@ func New(deps Deps) *Service {
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
 		service.hooks.taskProgress.maintenance = deps.TaskProgressMaintenance
-		service.hooks.taskProgress.wakesOff = deps.TaskProgressWakesOff
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker

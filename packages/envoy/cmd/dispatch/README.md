@@ -3159,9 +3159,9 @@ A process that finds it held tries again
 
 - The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts again every issue whose stored task count is not this build's count of its spec's latest version (`docs.TaskProgressDrift`): one that names an older version, or none, and one that no row of `issue_task_progress_rules` (migration `20261209152803`) stamps with its `tasks_version` and the rule this build reads tasks by (`docs.TaskProgressRule`), whatever version it names.
   Every version write of this build records its count and the stamp in one statement of its own transaction, so the counts it drifts on are those an earlier build wrote, which stamp nothing, and those read by an earlier rule.
-  It runs a round at start, on a wake of its own on `dispatch_events` (which every event commit notifies, whichever build made it, and the hub signals after each reconnect), and every minute (`docs.taskProgressMaintenance`), since the boot pass of an earlier build and the offline seed write counts no notification announces; a wake is only a hint, and the drift predicate is the work list.
-  A round is a pass and, while drift it could not lock or record remains, up to six more passes, the first a second later and doubling to at most a minute; drift left after them is logged at WARN and left to the next wake or tick.
-  Under `DISPATCH_TEST_HOOKS=1` a test process can tick it more often (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`), turn its wakes off (`DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1`), so that each round after the boot round is one its maintenance tick starts, and pause it, resume it and read what it has done through `/api/v1/issues/_test/task-progress-worker` (Routes, below); a deployment does none of these, and its loop ticks every minute and takes every wake.
+  It runs a round at start and every minute (`docs.taskProgressMaintenance`), and on no event: each round evaluates the drift predicate over every issue, so an event wake would repeat that read for each commit, and the minute still finds within a minute the counts no writer of this build stamps, an earlier build's late count during a rollout, its boot pass and the offline seed among them.
+  A round is a pass and, while drift it could not lock or record remains, up to six more passes, the first a second later and doubling to at most a minute; drift left after them is logged at WARN and left to the next tick.
+  Under `DISPATCH_TEST_HOOKS=1` a test process can tick it more often (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`), and pause it, resume it and read what it has done through `/api/v1/issues/_test/task-progress-worker` (Routes, below); a deployment does none of these, and its loop ticks every minute.
   It takes no lease, since a process of an earlier build could hold a shared lease without doing this work: each batch of at most 50 issues reads them in a short transaction of its own, counts them with no transaction open, and writes the counts and stamps of the issues whose owner lock it takes without waiting (`store.TryLockOwners`) and whose version has not moved, in a second short transaction.
   Each of those transactions sets, in the one query that begins it, a `transaction_timeout` of 4 s, a `statement_timeout` of 1 s, a `lock_timeout` of 200 ms and an `idle_in_transaction_session_timeout` of 500 ms, under a client deadline of 4 s; a batch one of them ends writes nothing, and the next tries half as many issues, down to one.
   No bound ends a commit whose flush the storage holds, which holds any write transaction of the server.
@@ -8609,20 +8609,20 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/_test/task-progress-worker` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   What this process's task progress worker (`docs.Service.RunTaskProgressReconciliation`) has done since the process started:
-  `{"boot_done": bool, "pause": "running" | "pausing" | "paused", "rounds": n, "last_round": {"number": n, "cause": "boot" | "wake" | "maintenance", "drift_left": bool} | null, "maintenance": "<Go duration>", "wakes": bool}` - whether its boot round has ended, where a pause of it stands (`pausing` while a pause is asked and its round has not ended), how many rounds it has ended, the last of them with what started it and whether it gave up with drift left, the period of its maintenance tick (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`), and whether it takes its wakes (`DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF`).
+  `{"boot_done": bool, "pause": "running" | "pausing" | "paused", "rounds": n, "last_round": {"number": n, "cause": "boot" | "maintenance", "drift_left": bool} | null, "maintenance": "<Go duration>"}` - whether its boot round has ended, where a pause of it stands (`pausing` while a pause is asked and its round has not ended), how many rounds it has ended, the last of them with what started it and whether it gave up with drift left, and the period of its maintenance tick (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`).
   It reads the process the call reached, not every process, and `404 TEST_HOOKS_OFF` where the document service carries no test hooks.
   Not mounted otherwise.
 
 - `/api/v1/issues/_test/task-progress-worker/pause` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   Pause the task progress worker of the process the call reached, and answer its state, as the GET above answers it, once the worker holds at rest under the pause: after the round it ran as the pause was asked has ended, the boot round included, with no transaction and no owner lock of its own open.
-  A held worker runs no round, whatever wakes or ticks arrive, until the pause ends; the call waits for the worker as long as the request lasts, and a request that ends first withdraws the pause.
+  A held worker runs no round, whatever ticks arrive, until the pause ends; the call waits for the worker as long as the request lasts, and a request that ends first withdraws the pause.
   `409 PAUSE_ARMED` when a pause is asked or held already, `404 PAUSE_NOT_ARMED` when a resume withdrew this pause before the worker came to rest under it.
   Not mounted otherwise.
 
 - `/api/v1/issues/_test/task-progress-worker/pause` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
-  End the pause of the task progress worker of the process the call reached, and answer its state: a held worker goes back to its wait for its wake or its tick, and the resume runs no round and signals no wake, so its next round is the one the next wake or tick starts; a pause it had not come to rest under is withdrawn.
+  End the pause of the task progress worker of the process the call reached, and answer its state: a held worker goes back to its wait for its tick, and the resume runs no round, so its next round is the one the next tick starts; a pause it had not come to rest under is withdrawn.
   `404 PAUSE_NOT_ARMED` when no pause is asked or held.
   Not mounted otherwise.
 

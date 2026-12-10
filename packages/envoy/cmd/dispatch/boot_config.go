@@ -149,16 +149,11 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
-	// TaskProgressMaintenance is how often the task progress reconciliation runs a round with no
-	// wake, zero for the document service's own minute (docs.Deps.TaskProgressMaintenance); only
-	// DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, under the test hooks, sets it, so a process-level
-	// test reaches the round of the maintenance tick without a minute's wait.
+	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
+	// boot round, zero for the document service's own minute (docs.Deps.TaskProgressMaintenance);
+	// only DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, under the test hooks, sets it, so a
+	// process-level test reaches the round of the maintenance tick without a minute's wait.
 	TaskProgressMaintenance time.Duration
-	// TaskProgressWakesOff makes the task progress reconciliation take no wake on dispatch_events,
-	// so it runs a round at start and at each maintenance tick alone
-	// (docs.Deps.TaskProgressWakesOff); only DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1, under the
-	// test hooks, sets it.
-	TaskProgressWakesOff bool
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval's five seconds; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow

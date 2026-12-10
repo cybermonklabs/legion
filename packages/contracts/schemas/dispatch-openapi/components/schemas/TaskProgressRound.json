@@ -3,7 +3,6 @@
     "cause": {
       "enum": [
         "boot",
-        "wake",
         "maintenance"
       ],
       "type": "string"

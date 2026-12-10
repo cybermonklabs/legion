@@ -26,9 +26,6 @@
     },
     "rounds": {
       "type": "integer"
-    },
-    "wakes": {
-      "type": "boolean"
     }
   },
   "required": [
@@ -36,8 +33,7 @@
     "pause",
     "rounds",
     "last_round",
-    "maintenance",
-    "wakes"
+    "maintenance"
   ],
   "type": "object"
 }

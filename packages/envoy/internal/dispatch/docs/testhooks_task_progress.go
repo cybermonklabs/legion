@@ -11,13 +11,12 @@ import (
 // (cmd/dispatch's twobuild_task_progress_test.go) hold this process's task progress reconciliation
 // (RunTaskProgressReconciliation) at rest while a process of another build writes beside it, let
 // it go again, and read what its loop has done, so the test waits on the loop's own barriers
-// rather than on time. Each acts on the process the call reaches alone. Beside them stand two
-// options the service takes from Deps, a shorter maintenance period (Deps.TaskProgressMaintenance)
-// and a loop that takes no wake (Deps.TaskProgressWakesOff), so such a test reaches the round of
-// the real maintenance tick without a minute's wait and with no event's wake ahead of it. A
+// rather than on time. Each acts on the process the call reaches alone. Beside them stands one
+// option the service takes from Deps, a shorter maintenance period (Deps.TaskProgressMaintenance),
+// so such a test reaches the rounds of the real maintenance tick without a minute's wait. A
 // service built without Deps.TestHooks holds none of this: its worker is nil, every seam below is
-// a nil check, the loop ticks every taskProgressMaintenance and takes every wake whatever Deps
-// names, and every exported hook answers ErrTestHooksOff.
+// a nil check, the loop ticks every taskProgressMaintenance whatever Deps names, and every
+// exported hook answers ErrTestHooksOff.
 
 var (
 	// ErrTaskProgressPauseArmed refuses a pause of the task progress worker while another is asked
@@ -35,9 +34,6 @@ type TaskProgressCause string
 const (
 	// TaskProgressBoot is the round the loop runs as it starts.
 	TaskProgressBoot TaskProgressCause = "boot"
-	// TaskProgressWake is a round a signal of the loop's wake started: an event commit or a
-	// reconnect of its listener.
-	TaskProgressWake TaskProgressCause = "wake"
 	// TaskProgressMaintenance is a round the loop's maintenance tick started.
 	TaskProgressMaintenance TaskProgressCause = "maintenance"
 )
@@ -52,7 +48,7 @@ const (
 	// a round it runs has not ended.
 	TaskProgressPausing TaskProgressPause = "pausing"
 	// TaskProgressPaused is a worker held at rest: its last round has ended, it holds no
-	// transaction and no owner lock, and it takes no wake and no tick until it is resumed.
+	// transaction and no owner lock, and it takes no tick until it is resumed.
 	TaskProgressPaused TaskProgressPause = "paused"
 )
 
@@ -70,9 +66,6 @@ type TaskProgressWorkerState struct {
 	LastRound *TaskProgressRound `json:"last_round"`
 	// Maintenance is the period of the loop's maintenance tick, a Go duration.
 	Maintenance string `json:"maintenance"`
-	// Wakes is whether the loop takes the signals of its wake (false under
-	// Deps.TaskProgressWakesOff).
-	Wakes bool `json:"wakes"`
 }
 
 // TaskProgressRound is one round the loop ended: its number among the rounds since the service
@@ -80,16 +73,15 @@ type TaskProgressWorkerState struct {
 // or record left (reconcileTaskProgressRound).
 type TaskProgressRound struct {
 	Number    int               `json:"number"`
-	Cause     TaskProgressCause `json:"cause" enum:"boot,wake,maintenance"`
+	Cause     TaskProgressCause `json:"cause" enum:"boot,maintenance"`
 	DriftLeft bool              `json:"drift_left"`
 }
 
 // taskProgressWorker is the test hooks' state of the task progress worker (testHooks.taskProgress).
 type taskProgressWorker struct {
-	// maintenance and wakesOff are Deps.TaskProgressMaintenance and Deps.TaskProgressWakesOff, which
-	// New sets before the loop can start and nothing writes after.
+	// maintenance is Deps.TaskProgressMaintenance, which New sets before the loop can start and
+	// nothing writes after.
 	maintenance time.Duration
-	wakesOff    bool
 	// asked tells a loop waiting at rest that a pause was asked of it. It holds one signal, and a
 	// send that finds it full is dropped: the loop looks for a pause each time it comes to rest and
 	// each time it wakes, so one signal stands for any number.
@@ -132,15 +124,6 @@ func (w *taskProgressWorker) interval() time.Duration {
 		return taskProgressMaintenance
 	}
 	return w.maintenance
-}
-
-// wakeOf is the wake the loop takes: wake itself, or nil, which no select takes, where the test
-// hooks turned the loop's wakes off.
-func (w *taskProgressWorker) wakeOf(wake <-chan struct{}) <-chan struct{} {
-	if w != nil && w.wakesOff {
-		return nil
-	}
-	return wake
 }
 
 // askedPause is the channel that tells the loop at rest a pause was asked of it, nil without the
@@ -200,7 +183,6 @@ func (w *taskProgressWorker) state() TaskProgressWorkerState {
 		Pause:       TaskProgressRunning,
 		Rounds:      w.rounds,
 		Maintenance: w.interval().String(),
-		Wakes:       !w.wakesOff,
 	}
 	if w.last != nil {
 		last := *w.last
@@ -276,9 +258,9 @@ func (s *Service) PauseTaskProgressWorker(ctx context.Context) (TaskProgressWork
 }
 
 // ResumeTaskProgressWorker ends the pause asked of this process's task progress worker or holding
-// it, ErrTaskProgressPauseNotArmed where none is. A held loop goes back to its wait for its wake
-// or its tick: the resume runs no round and signals no wake, so the next round is the one the
-// next wake or tick starts. A pause the loop had not yet come to rest under is withdrawn.
+// it, ErrTaskProgressPauseNotArmed where none is. A held loop goes back to its wait for its tick:
+// the resume runs no round, so the next round is the one the next tick starts. A pause the loop
+// had not yet come to rest under is withdrawn.
 func (s *Service) ResumeTaskProgressWorker() (TaskProgressWorkerState, error) {
 	worker := s.hooks.taskProgressWorker()
 	if worker == nil {

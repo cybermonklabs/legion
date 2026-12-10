@@ -95,11 +95,6 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	// The task progress reconciliation's own wake (docs.Service.RunTaskProgressReconciliation): a
-	// commit that wrote an event, a version of an earlier build's among them, may have left an
-	// issue's task count unstamped, and the hub's signal after each LISTEN catches up what a lost
-	// connection missed. Its own, like the keyword fill's, since one reader takes each signal.
-	taskProgressWake := listenerHub.Wake(api.EventsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -120,6 +115,5 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
-		taskProgress:         taskProgressWake,
 	}
 }

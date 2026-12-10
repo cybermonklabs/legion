@@ -248,7 +248,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MaxDocConnections = boot.MaxDocConnections
 	built.TestHooks = boot.TestHooksEnabled
 	built.TaskProgressMaintenance = boot.TaskProgressMaintenance
-	built.TaskProgressWakesOff = boot.TaskProgressWakesOff
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }

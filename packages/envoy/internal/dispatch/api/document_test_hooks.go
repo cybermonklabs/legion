@@ -218,8 +218,7 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 // readTaskProgressWorker answers what this process's task progress worker has done since the
 // service started (docs.Service.ReadTaskProgressWorker): {"boot_done": bool, "pause":
 // "running"|"pausing"|"paused", "rounds": n, "last_round": {"number": n, "cause":
-// "boot"|"wake"|"maintenance", "drift_left": bool} or null, "maintenance": "<Go duration>",
-// "wakes": bool}.
+// "boot"|"maintenance", "drift_left": bool} or null, "maintenance": "<Go duration>"}.
 func (s *server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -253,9 +252,8 @@ func (s *server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request)
 }
 
 // resumeTaskProgressWorker ends the pause of this process's task progress worker and answers its
-// state (docs.Service.ResumeTaskProgressWorker): a held worker goes back to its wait for its wake
-// or its tick, and runs no round and takes no wake on the resume's account. 404 PAUSE_NOT_ARMED
-// where no pause is asked or held.
+// state (docs.Service.ResumeTaskProgressWorker): a held worker goes back to its wait for its tick,
+// and runs no round on the resume's account. 404 PAUSE_NOT_ARMED where no pause is asked or held.
 func (s *server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
