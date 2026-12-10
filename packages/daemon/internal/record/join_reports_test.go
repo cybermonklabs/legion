@@ -84,7 +84,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		stands(tx, "before any report", []RunningStep{tester, reviewer}, nil, 0)
 		if read, _ := records.Issue(ctx, tx, planIssue); !read.RunsAt(phase.Testing, claim.RoleReviewer) || !read.ReviewOpen() || read.RunsAt(phase.Reviewing, claim.RoleReviewer) {
-			t.Fatalf("%s at the join reads %+v, want its reviewer's step running at testing with its round open", planIssue, read.Running)
+			t.Fatalf("%s at the join reads %+v, want its reviewer's step running at testing", planIssue, read.Running)
 		}
 		report(tx, 2, 0)
 		stands(tx, "after the tester's pass", []RunningStep{reviewer}, []int{2}, 0)

@@ -453,9 +453,10 @@ type Issue struct {
 	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
 	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
 	// whether that step runs, waits for its agent or has reported. Where the task stands is all it
-	// says: whether the round is open there is ReviewRoundOpen's and ReviewRoundStands', and whether
-	// the reviewer's step runs is Running's. It is read only, as Running is: PutIssue writes nothing
-	// of it.
+	// says: whether the round is open there is ReviewRoundOpen's, so a held task is listed while its
+	// round is closed, and ReviewRoundStands still counts the round as standing there; whether the
+	// reviewer's step runs is Running's. It is read only, as Running is: PutIssue writes nothing of
+	// it.
 	JoinedReviewTasks []string
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,

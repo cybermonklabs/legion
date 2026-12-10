@@ -1110,7 +1110,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		}
 		// The reviewer's resume task names its round from row, as the queue would name it from a
 		// read of its own (queuedRow, ReviewerTask): the reviewer's row and the phase the issue
-		// stands in as the record holds it, reviewing where its round is open at a join
+		// stands in as the record holds it, reviewing where the reviewer's step runs at a join
 		// (record.Issue.ReviewOpen). Each caller hands s's issue at the phase its step runs as
 		// (IssueAtStep), so the standing phase is read here.
 		if role == claim.RoleReviewer {
