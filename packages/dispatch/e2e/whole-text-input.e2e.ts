@@ -3,9 +3,9 @@
  * browser inserts, as an input method's commit, autocorrect or dictation does, or an input
  * method's composition. Where an input rule matches the whole text, its delimiters go and its
  * words stay under the mark, as the same keys typed one by one leave them; where none does, the
- * text stays as it came. Keys typed one by one and a paste of the words as plain text save what
- * they saved before. The editor's input rules read such a text whole through the patch of
- * `@milkdown/prose` (packages/proof-editor/docs/upstream.md).
+ * text stays as it came. Keys typed one by one run the input rules at each key, and a paste of the
+ * words as plain text is read as Markdown. The editor's input rules read a text that arrives in
+ * one piece whole through the patch of `@milkdown/prose` (packages/proof-editor/docs/upstream.md).
  *
  * Each row puts the nine word shapes into nine copies of one place in one document, each copy
  * after a paragraph `Case <n>.`, and reads the Markdown the server saves for each copy.
@@ -93,9 +93,9 @@ const WHOLE: Record<Place, readonly string[]> = {
   ],
 };
 
-/** The Markdown the server saves for each copy after its shape goes in as keys typed one by one,
- *  as at `main`: the line break is Enter, and a typed `- ` or `1. ` at the start of a block's
- *  words makes a list. */
+/** The Markdown the server saves for each copy after its shape goes in as keys typed one by one:
+ *  the line break is Enter, and a typed `- ` or `1. ` at the start of a block's words makes a
+ *  list. */
 const KEYS: Record<Place, readonly string[]> = {
   item: [
     "- ZedBravo",
@@ -132,8 +132,8 @@ const KEYS: Record<Place, readonly string[]> = {
   ],
 };
 
-/** The Markdown the server saves for each copy after its shape is pasted as plain text, as at
- *  `main`: the editor reads a paste as Markdown. */
+/** The Markdown the server saves for each copy after its shape is pasted as plain text, which the
+ *  editor reads as Markdown. */
 const PASTED: Record<Place, readonly string[]> = {
   item: [
     "- ZedBravo",
@@ -262,8 +262,8 @@ for (const place of Object.keys(PLACES) as Place[]) {
   const { name } = PLACES[place];
 
   // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
-  // Firefox and WebKit: how the engine puts in a text inserted in one piece, which ProseMirror
-  // reads back as one text input (packages/dispatch/e2e/README.md, `firefox` and `webkit`).
+  // @webkit @firefox: the edit the engine makes for a text inserted in one piece, which ProseMirror
+  // reads back as one text input the editor's input rules see whole.
   test(`words put in as one inserted text ${name} keep every character @firefox @webkit`, async ({
     page,
   }) => {
@@ -288,13 +288,15 @@ for (const place of Object.keys(PLACES) as Place[]) {
     );
   });
 
+  // This row and the next hold what keys typed one by one and a paste of plain text save, which
+  // the patch leaves alone, so a change that alters either fails them.
   // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
-  test(`words typed key by key ${name} save what they saved before`, async ({ page }) => {
+  test(`words typed key by key ${name} run the input rules at each key`, async ({ page }) => {
     await expectSaved(page, place, (words) => page.keyboard.type(words), KEYS[place]);
   });
 
   // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
-  test(`words pasted as plain text ${name} save what they saved before`, async ({ page }) => {
+  test(`words pasted as plain text ${name} are read as Markdown`, async ({ page }) => {
     await expectSaved(page, place, (text) => paste(page, { html: "", text }), PASTED[place]);
   });
 }

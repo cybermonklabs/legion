@@ -12,19 +12,6 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
-/** Puts `text` in over the selection as `typeText` does, with every `handleTextInput` but the input
- *  rules': the text as it came, with the editor's own tracking of who typed it. */
-function typeTextWithoutInputRules(view: EditorView, text: string): void {
-  const rules = customInputRulesKey.get(view.state)?.props.handleTextInput;
-  if (!rules) throw new Error("the editor runs no input rules");
-  const { from, to } = view.state.selection;
-  const deflt = () => view.state.tr.insertText(text);
-  const handled = view.someProp("handleTextInput", (handle) =>
-    handle === rules ? undefined : handle(view, from, to, text, deflt)
-  );
-  if (!handled) view.dispatch(deflt());
-}
-
 /** The position before the first occurrence of `quote` in the document's text. */
 function before(doc: Node, quote: string): number {
   let found: number | undefined;
@@ -69,7 +56,8 @@ const insideAParagraph: Place = {
   seed: "Alpha Bravo",
 };
 
-/** The three places R1 names. */
+/** The three places the words go: the outer item of `- - Bravo`, the start of a list item, and
+ *  inside a paragraph. */
 const PLACES: Place[] = [
   {
     caret: firstEmptyTextblock,
@@ -104,20 +92,14 @@ async function after(
   return { markdown, text };
 }
 
-/** Each mark rule's delimiters around `Zed`, with the Markdown the editor writes for the mark. */
-const MARKED = [
-  ["**Zed**", "**Zed**"],
-  ["*Zed*", "*Zed*"],
-  ["_Zed_", "_Zed_"],
-  ["`Zed`", "`Zed`"],
-  ["~~Zed~~", "~~Zed~~"],
-] as const;
+/** Each mark rule's delimiters around `Zed`, which the editor writes back as they came in. */
+const MARKED = ["**Zed**", "*Zed*", "_Zed_", "`Zed`", "~~Zed~~"] as const;
 
 for (const place of PLACES) {
-  for (const [words, marked] of MARKED) {
+  for (const words of MARKED) {
     test(`${words} put in whole ${place.name} keeps Zed under its mark`, async () => {
       const { markdown } = await after(place, (view) => typeText(view, words));
-      expect(markdown).toBe(place.saved(marked));
+      expect(markdown).toBe(place.saved(words));
     });
   }
 
@@ -125,13 +107,13 @@ for (const place of PLACES) {
     const keys = await after(place, (view) => {
       for (const key of "**Zed**") typeText(view, key);
     });
-    expect(keys.markdown).toBe(place.saved("**Zed**"));
     expect((await after(place, (view) => typeText(view, "**Zed**"))).markdown).toBe(keys.markdown);
   });
 
-  // R1's other shapes, and `**Zed**More`, which no rule matches whole: the text stays as it came,
-  // as the editor puts it in with no input rule. A rule run on each character instead would make
-  // `- Zed` and `1. Zed` lists and `**Zed**More` bold.
+  // The other shapes the browser rows put in whole (`SHAPES` in
+  // packages/dispatch/e2e/whole-text-input.e2e.ts), and `**Zed**More`, which no rule matches
+  // whole: the text stays as it came, as the editor puts it in with no input rule. A rule run on
+  // each character instead would make `- Zed` and `1. Zed` lists and `**Zed**More` bold.
   for (const words of [
     "Zed",
     " Zed",
@@ -144,7 +126,11 @@ for (const place of PLACES) {
     "**Zed**More",
   ]) {
     test(`${JSON.stringify(words)} put in whole ${place.name} stays as it came`, async () => {
-      const plain = await after(place, (view) => typeTextWithoutInputRules(view, words));
+      const plain = await after(place, (view) => {
+        const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
+        if (!inputRules) throw new Error("the editor runs no input rules");
+        typeText(view, words, inputRules);
+      });
       const whole = await after(place, (view) => typeText(view, words));
       expect(whole.text).toContain(words);
       expect(whole.markdown).toBe(plain.markdown);

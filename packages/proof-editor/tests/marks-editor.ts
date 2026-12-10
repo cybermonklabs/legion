@@ -1,5 +1,5 @@
 import { undoDepth } from "@milkdown/kit/prose/history";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorProps, EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import {
@@ -50,14 +50,19 @@ export function pressKey(view: EditorView, chord: keyof typeof KEYS): KeyboardEv
  * Types `text` over the selection as ProseMirror's keypress listener does: every
  * `handleTextInput` first, then its own `insertText` over the selection when none takes it.
  * happy-dom does not deliver a synthetic keypress to that listener, so the harness makes the calls
- * itself.
+ * itself. `skip` is a `handleTextInput` the text is not offered to.
  */
-export function typeText(view: EditorView, text: string): void {
+export function typeText(
+  view: EditorView,
+  text: string,
+  skip?: EditorProps["handleTextInput"]
+): void {
   const { from, to } = view.state.selection;
   const deflt = () => view.state.tr.insertText(text);
-  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, deflt))) {
-    view.dispatch(deflt());
-  }
+  const handled = view.someProp("handleTextInput", (handle) =>
+    handle === skip ? undefined : handle(view, from, to, text, deflt)
+  );
+  if (!handled) view.dispatch(deflt());
 }
 
 export interface MarksEditor {
