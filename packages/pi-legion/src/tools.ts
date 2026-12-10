@@ -922,17 +922,18 @@ export function createLegionTool(deps: {
   readonly onUpdateAnswered: (context: SessionContext) => void;
   /** What a completion by `role` reports beside its summary, read from the daemon's record of the
    * issue for the claim (`findHandoffReport`): for a file-backed phase the record names for the
-   * claim's completion (`completionPhase`; from a daemon before that key, the issue's phase where
-   * the role works it), the newest Dispatch handoff record of that phase and the head its body
-   * names under `head`, which for the implementer's round, while the issue stands in
-   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`
-   * (or the merged head of a branch GitHub deleted, `HandoffReporter`); otherwise, and for a left
-   * phase with no record or an implementer's left record naming no head, the commit the workspace
-   * stands on, alone. Throws naming the remedy when the issue's phase the claim's run stands in has
-   * no record, Dispatch does not answer, a daemon that names no phase leaves the role at a phase
-   * it does not work, or, in implementing, the implementer's record names no head, the commit its
-   * workspace stands on is not pushed (save at that merged head), or its record's head is not that
-   * commit. */
+   * claim's completion (`completionPhase`), the newest Dispatch handoff record of that phase and
+   * the head its body names under `head`, which for the implementer's round, while the issue
+   * stands in implementing, must be the commit its workspace stands on, pushed to
+   * `legion/<issue>@origin` (or the merged head of a branch GitHub deleted, `HandoffReporter`);
+   * otherwise, and for a left phase with no record or an implementer's left record naming no
+   * head, the commit the workspace stands on, alone. A rated completion with no verdict whose
+   * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing.
+   * Throws naming the remedy when the record names no `completionPhase` (a daemon before that
+   * key, or a claim it selects no phase for), the issue's phase the claim's run stands in has no
+   * record, Dispatch does not answer, or, in implementing, the implementer's record names no
+   * head, the commit its workspace stands on is not pushed (save at that merged head), or its
+   * record's head is not that commit. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */

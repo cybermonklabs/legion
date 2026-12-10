@@ -3,36 +3,50 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
-        "completionPhase"
+        "completionPhase",
+        "completionRetroReport"
       ],
       "addValues": {
         "completionPhase": [
           "accepting",
+          "admitted",
+          "awaiting_children",
+          "awaiting_person",
+          "done",
+          "held",
           "implementing",
           "merging",
           "planning",
           "retro",
           "reviewing",
           "step",
-          "testing"
+          "testing",
+          "verifying"
         ]
       }
     },
     {
       "answer": "state",
       "addKeyPaths": [
-        "issues.*.completionPhase"
+        "issues.*.completionPhase",
+        "issues.*.completionRetroReport"
       ],
       "addValues": {
         "issues.*.completionPhase": [
           "accepting",
+          "admitted",
+          "awaiting_children",
+          "awaiting_person",
+          "done",
+          "held",
           "implementing",
           "merging",
           "planning",
           "retro",
           "reviewing",
           "step",
-          "testing"
+          "testing",
+          "verifying"
         ]
       }
     }
@@ -45,13 +59,19 @@
       "keyPath": "issues.*.completionPhase",
       "values": [
         "accepting",
+        "admitted",
+        "awaiting_children",
+        "awaiting_person",
+        "done",
+        "held",
         "implementing",
         "merging",
         "planning",
         "retro",
         "reviewing",
         "step",
-        "testing"
+        "testing",
+        "verifying"
       ]
     },
     {
@@ -59,13 +79,19 @@
       "keyPath": "completionPhase",
       "values": [
         "accepting",
+        "admitted",
+        "awaiting_children",
+        "awaiting_person",
+        "done",
+        "held",
         "implementing",
         "merging",
         "planning",
         "retro",
         "reviewing",
         "step",
-        "testing"
+        "testing",
+        "verifying"
       ]
     }
   ]

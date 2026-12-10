@@ -2279,13 +2279,17 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
 
 test("handoff_complete finds the phase's handoff record and the pushed tip, and posts them with a fresh grant", async () => {
   const reads: string[] = [];
-  // The daemon names the phase each claim's completion is of: the tester's and the merger's runs
-  // are of the phases they left, which the issue in implementing does not stand in.
+  // The daemon names the phase each claim's completion is of: the implementer's run is of the
+  // implementing the issue stands in, the tester's and the merger's runs are of the phases they
+  // left, which the issue in implementing does not stand in, and the sub-architect, which runs no
+  // run at admitted, completes the phase its issue stands in.
   const { calls, daemon } = recordingDaemon({
     state: stateAt("implementing"),
     completionPhases: {
+      [roleToken("omp", "LEGION-208", "implementer")]: "implementing",
       [roleToken("omp", "LEGION-208", "tester")]: "testing",
       [roleToken("omp", "LEGION-208", "merger")]: "merging",
+      [roleToken("omp", "LEGION-209", "architect")]: "admitted",
     },
   });
   const run = (
@@ -2465,7 +2469,11 @@ test("the planner, the tester and the reviewer post their phase's handoff record
     ["reviewing", "reviewer", "review"],
   ] as const) {
     const reads: string[] = [];
-    const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
+    // The daemon names the phase of each role's run, the phase the issue stands in.
+    const { calls, daemon } = recordingDaemon({
+      state: stateAt(phase),
+      completionPhases: { [roleToken("omp", "LEGION-208", role)]: phase },
+    });
     const result = await createLegionTool({
       pi,
       daemon,
@@ -2513,10 +2521,15 @@ test("the planner, the tester and the reviewer post their phase's handoff record
 
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
 // retro. Retro writes no handoff, so the completion reports the commit the workspace stands on,
-// and the rating travels beside it under the daemon's names.
+// and the rating travels beside it under the daemon's names. The daemon names the phase of the
+// implementer's run, retro, and says nothing of a retro of no phase, so the call takes the step
+// path.
 test("the retro's handoff_complete posts its rating of the plan as planRating and planReason, with the commit the workspace stands on", async () => {
   const reads: string[] = [];
-  const { calls, daemon } = recordingDaemon({ state: stateAt("retro") });
+  const { calls, daemon } = recordingDaemon({
+    state: stateAt("retro"),
+    completionPhases: { [roleToken("omp", "LEGION-208", "implementer")]: "retro" },
+  });
   const reason = "The plan's tester step caught the regression the review would have missed.";
   const result = await createLegionTool({
     pi,
@@ -3016,6 +3029,7 @@ test("a refused completion surfaces the daemon's code", async () => {
   const { daemon } = recordingDaemon({
     state: stateAt("implementing"),
     answers: { handoffComplete: refusal },
+    completionPhases: { [roleToken("omp", "LEGION-208", "implementer")]: "implementing" },
   });
   const tool = createLegionTool({
     pi,

@@ -344,8 +344,9 @@ const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
 interface StallRecord {
   /** The phase STALL-2 stands in. */
   phase: LegionPhase;
-  /** The phase of the claim's current or latest run, where the record names one. */
-  completionPhase?: LegionPhase;
+  /** The phase of the claim's current or latest run, the completion phase the daemon names for
+   * the claim: a run keeps its phase when the issue moves on. */
+  completionPhase: LegionPhase;
 }
 
 /**
@@ -549,7 +550,10 @@ async function stallPane(
   options: PaneOptions = {}
 ): Promise<StallPane> {
   const role = options.role ?? "implementer";
-  const record: StallRecord = options.record ?? { phase: ROLE_PHASE[role].phase };
+  const record: StallRecord = options.record ?? {
+    phase: ROLE_PHASE[role].phase,
+    completionPhase: ROLE_PHASE[role].phase,
+  };
   const complete = options.complete ?? takeCompletion;
   let pushedTip = "";
   let origin = "";
@@ -679,9 +683,8 @@ async function stallPane(
           const issue = {
             ...STALL_STATE.issues["STALL-2"],
             phase: record.phase,
-            ...(record.completionPhase === undefined
-              ? {}
-              : { completionPhase: record.completionPhase }),
+            completionPhase: record.completionPhase,
+            completionRetroReport: false,
           };
           // A real clock, deliberately: the reader is a real Oh My Pi process, whose own clock
           // decides whether an answer this late is inside any bound it reads with.
@@ -1661,7 +1664,7 @@ test.skipIf(skip)(
   "a tester the daemon moves out of its phase while in a turn is reminded of nothing at its next turn end, with no handoff_complete call",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const record: StallRecord = { phase: "testing" };
+    const record: StallRecord = { phase: "testing", completionPhase: "testing" };
     const pane = await stallPane(
       setup(),
       [
@@ -1713,7 +1716,7 @@ test.skipIf(skip)(
   "a reviewer whose own request_backward_move moved the issue back is reminded of nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const record: StallRecord = { phase: "reviewing" };
+    const record: StallRecord = { phase: "reviewing", completionPhase: "reviewing" };
     const pane = await stallPane(
       setup(),
       [
@@ -1771,7 +1774,7 @@ test.skipIf(skip)(
   "a finished role relaunched over its transcript is reminded of nothing",
   async () => {
     useRowGuard(TWO_LIFE_GUARD_MS);
-    const record: StallRecord = { phase: "planning" };
+    const record: StallRecord = { phase: "planning", completionPhase: "planning" };
     const pane = await stallPane(
       setup(),
       [COMPLETE, [{ type: "text", text: "Planned STALL-2." }]],
@@ -1968,7 +1971,7 @@ test.skipIf(skip)(
       ],
       {
         role: "planner",
-        record: { phase: "implementing" },
+        record: { phase: "implementing", completionPhase: "planning" },
         env: QUICK_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,
         prompt: [
@@ -2063,7 +2066,7 @@ test.skipIf(skip)(
       setup(),
       [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
       {
-        record: { phase: "testing" },
+        record: { phase: "testing", completionPhase: "implementing" },
         env: FRESH_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,
         answer: boot.answer,
@@ -2103,7 +2106,7 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const boot = bootReminder();
     const owed = { owes: true, work: STALL_WORK };
-    const record: StallRecord = { phase: "implementing" };
+    const record: StallRecord = { phase: "implementing", completionPhase: "implementing" };
     const pane = await stallPane(
       setup(),
       [

@@ -127,9 +127,10 @@ export interface LegionDaemonClient {
    * for an issue the daemon records nothing of, which it answers 404 `RECORD_NOT_FOUND`. Every
    * other refusal throws, so a caller's `undefined` is the absent record and its `catch` is the
    * read that failed. `claim` names a claim by its token (`?claim=`), for which the record adds
-   * `completionPhase`, the phase that claim's completion is of; a daemon before the
-   * completion-phase entry ignores it and adds nothing. `signal` aborts the request, its answer's
-   * body included. */
+   * the daemon's completion metadata for that claim: `completionPhase`, the phase that claim's
+   * completion is of, where the daemon selects one, and `completionRetroReport`, whether it serves
+   * a retro of no phase; a daemon before the completion-phase entry ignores it and adds neither.
+   * `signal` aborts the request, its answer's body included. */
   readonly record: (
     issue: string,
     options?: { readonly claim?: string; readonly signal?: AbortSignal }

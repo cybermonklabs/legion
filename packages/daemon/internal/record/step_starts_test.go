@@ -561,8 +561,10 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 		if run, found, err := store.RunOfEntry(t.Context(), tx, "LEGION-1", 1, implementer, 1); err != nil || !found || run.Ref != ran.Ref {
 			t.Fatalf("the run of the implementer's entry 1 = %+v, %t, %v; want its own run of step 1 %+v", run.Ref, found, err, ran.Ref)
 		}
-		if p, found, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || p != phase.Implementing {
-			t.Fatalf("the phase of the implementer's completion = %q, %t, %v; want implementing, the phase of its own run", p, found, err)
+		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found {
+			t.Fatalf("the run of the implementer's claim = %t, %v; want its own run", found, err)
+		} else if p, known := run.Phase(); !known || p != phase.Implementing {
+			t.Fatalf("the phase of the implementer's completion = %q, %t; want implementing, the phase of its own run", p, known)
 		}
 		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !found || run.Ref != runs.Ref || run.Role != claim.RoleTester {
 			t.Fatalf("the run of the tester's claim = %+v of %q, %t, %v; want the tester's open run of step 2 %+v", run.Ref, run.Role, found, err, runs.Ref)
@@ -576,7 +578,7 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 // reviewer at that place and the tester after it, and version 3 takes the place off the task's
 // line. Through each version the run reads the tester as its role (Run.Role), it is the open run
 // of the tester's role and of no reviewer's (OpenRunOfRole), the tester's completion is of testing
-// (RunPhase), the step stands at testing and not at reviewing (StepStands), and the issue's step
+// (RunOfClaim's Run.Phase), the step stands at testing and not at reviewing (StepStands), and the issue's step
 // role is the tester (pods.StepRoleSQL); and once the run has ended, a late completion of it is
 // still of testing.
 //
@@ -614,8 +616,10 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 			if err != nil || !ran || latest.Ref != run.Ref || latest.Role != claim.RoleTester {
 				t.Fatalf("the run of task a's step 2 %s = %+v of %q, %t, %v; want the tester's run %+v, of the tester", when, latest.Ref, latest.Role, ran, err, run.Ref)
 			}
-			if p, ran, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !ran || p != phase.Testing {
-				t.Fatalf("the phase of the tester's completion %s = %q, %t, %v; want testing, the phase its run ran as", when, p, ran, err)
+			if latest, ran, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !ran {
+				t.Fatalf("the run of the tester's claim %s = %t, %v; want its run", when, ran, err)
+			} else if p, known := latest.Phase(); !known || p != phase.Testing {
+				t.Fatalf("the phase of the tester's completion %s = %q, %t; want testing, the phase its run ran as", when, p, known)
 			}
 			if !open {
 				return

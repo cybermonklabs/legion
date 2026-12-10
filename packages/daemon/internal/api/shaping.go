@@ -2477,17 +2477,6 @@ func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-// withoutCompletionPhase is the issue with no `completionPhase`, the one key
-// completionPhaseContract added to the issue record. It is a phase with `omitempty`, so "" takes
-// the key off, and the band reports a move only for an issue that carries one, which only the
-// record route writes, for a caller that names its claim. Issue is a value, so the state the
-// source answered is left as it was.
-func withoutCompletionPhase(issue Issue) (Issue, bool) {
-	moved := issue.CompletionPhase != ""
-	issue.CompletionPhase = ""
-	return issue, moved
-}
-
 // withoutPullRequests is the issue with no `pullRequests` and no `closeWait.pullRequests`, the two
 // keys pullRequestsContract added to an issue of the state and the record; `pullRequest`, the
 // task's own pull request, else the newest open one of the issue's set, stays, which is the one
