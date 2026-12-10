@@ -84,12 +84,10 @@ jobs:
     # same listener build (.github/workflows/ci-caches.yaml fills it on a push to main). Without
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
-    # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
-    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    timeout-minutes: 15
+    # why: .github/ci-notes/ci-job-envoy-go-build.md#why-the-job-limit-is-23-minutes
+    timeout-minutes: 23 # 15.3 min × 1.5 = 22.95 min -> 23 min.
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 23 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The four targets of the unit before its _steps target port four plain steps below: "Pack
       # envoy binaries", "Check Go formatting" (its scope, packages/envoy, holds the scope of
       # envoy-infra-build's format check), "Check the OpenAPI document is generated from the route
