@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -834,11 +835,13 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	}
 }
 
-// A session's write reports its 5,001 writes as the cap, sessionWritesSinceHumanCap, even with a
-// long issue history. The count's savepoint must carry the 500 ms statement_timeout. Separately,
-// the count must read no more than the cap's writes and the person's last event, not the issue's
-// events or the whole log. Read the setting before disabling it for the count and its EXPLAIN, so
-// the result depends on the work done, not on how fast Postgres ran.
+// A session's write reports its 5,001 writes as the cap, contracts.SessionWritesSinceHumanMax,
+// even with a long issue history. The count's savepoint must carry the 500 ms statement_timeout.
+// Separately, the count's plan must read events through its two indexes alone, and no more of
+// their rows than the cap's writes and the person's last event
+// (requireAdviceCountThroughItsIndexes), not the issue's events or the whole log. Read the setting
+// before disabling it for the count and its EXPLAIN, so the result depends on the work done, not
+// on how fast Postgres ran.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
@@ -901,13 +904,13 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
 	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
-	if advice.SessionWritesSinceHuman != sessionWritesSinceHumanCap {
-		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, seededEvents+1, sessionWritesSinceHumanCap)
+	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, seededEvents+1, contracts.SessionWritesSinceHumanMax)
 	}
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
-	requireCappedAdviceCount(t, plan)
+	requireAdviceCountThroughItsIndexes(t, explaintest.NewIndexKeys(database.Pool), explaintest.OnePlan(t, plan), "the count a session's write sends")
 }
 
 // adviceCountProbe records the first statement the count hook's connection sends after the
@@ -925,29 +928,6 @@ func (p *adviceCountProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 }
 
 func (*adviceCountProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// requireCappedAdviceCount holds plan, the count's analyzed plan, to visiting at most the cap's
-// writes and the one row of the person's last event, each a row of events or an entry of a bitmap
-// index, over every scan and loop and including the rows a filter discarded.
-func requireCappedAdviceCount(t *testing.T, plan []byte) {
-	t.Helper()
-	root := explaintest.OnePlan(t, plan)
-	var eventRows, bitmapEntries float64
-	for _, node := range explaintest.Nodes(t, root) {
-		visited := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
-		switch {
-		case node.Relation == "events":
-			eventRows += visited
-		case node.Type == "Bitmap Index Scan":
-			bitmapEntries += visited
-		}
-	}
-	// Count bitmap index entries separately so fetching their heap rows does not double count.
-	if maxRows := float64(sessionWritesSinceHumanCap + 1); eventRows == 0 || eventRows > maxRows || bitmapEntries > maxRows {
-		t.Fatalf("the count visited %.0f event rows and %.0f bitmap entries, want at most %.0f of each (the cap's writes and the person's last event):\n%s",
-			eventRows, bitmapEntries, maxRows, plan)
-	}
-}
 
 func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor string, count int) {
 	t.Helper()

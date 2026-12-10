@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +46,7 @@ type adviceDeclinedAsk struct {
 
 type writeAdvice struct {
 	IssueStatus             string      `json:"issue_status"`
-	SessionWritesSinceHuman int         `json:"session_writes_since_human" description:"The calling session's messages, comments and asks on this issue since the issue's newest event by a person, this write included, counted up to 100: 100 means 100 or more."`
+	SessionWritesSinceHuman int         `json:"session_writes_since_human" description:"The calling session's messages, comments and asks (message.created, comment.created and ask.opened events) on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. This write is counted when it is one of them; any other write, such as a document write, is not."`
 	YourOpenAsks            []adviceAsk `json:"your_open_asks"`
 	// LegionManagedStatus is whether the Legion daemon owns the issue's status (the issue, or
 	// an issue above it, carries the legion label). A pointer, omitted when nil, because it is
@@ -103,24 +104,21 @@ func (e *adviceQueryError) Unwrap() error {
 // generic plan too: a change of this list needs a new index whose predicate holds the new list.
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
-// sessionWritesSinceHumanCap is the most session_writes_since_human counts, so the cap means that
-// many writes or more. The field's one reader, the cadence line of the `dispatch` command
-// (packages/envoy-client/src/dispatch-commands/advice.ts), prints the count from three writes,
-// says to stop posting from six, and says "or more" at this number, which it holds equal
-// (SESSION_WRITES_COUNTED_UP_TO). The cap is what bounds the read: the count walks the session's
-// writes newest first and stops at it, so a write's advice costs the cap's rows at most, however
-// many events the issue holds and however long the session has written with no person's reply.
-const sessionWritesSinceHumanCap = 100
-
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
-// the issue ($1) since the issue's newest event by a person, up to sessionWritesSinceHumanCap.
-// That event's id is one walk back through events_issue_person_events (migration
+// the issue ($1) since the issue's newest event by a person, up to
+// contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
+// says "or more". That event's id is one walk back through events_issue_person_events (migration
 // 20261210003351), and the writes after it one walk back through events_issue_session_writes
-// (20261210003352), newest first, that stops at the cap. Each half writes its index's predicate as
-// the migration writes it, the type list among them, and its strict = on issue_key proves the
-// predicate's issue_key is not null, so both are read through their indexes under the generic
-// plan a prepared statement settles on as well as under a plan made for the values
-// (TestSessionWritesSinceHumanReadsThroughItsIndexes).
+// (20261210003352), newest first, that stops after the cap's number of live writes. The cap
+// bounds the rows the walk answers, not the entries it visits: on its way it may pass index
+// entries and heap row versions that are dead or that the write's snapshot does not see, such as
+// the version the outbox's publish update leaves until vacuum removes it, and it promises no bound
+// on those. What still bounds the read is the 500 ms statement_timeout of the advice's savepoint
+// (adviseWrite), past which the advice is omitted and the write commits without it. Each half
+// writes its index's predicate as the migration writes it, the type list among them, and its
+// strict = on issue_key proves the predicate's issue_key is not null, so both are read through
+// their indexes under the generic plan a prepared statement settles on as well as under a plan
+// made for the values (TestSessionWritesSinceHumanReadsThroughItsIndexes).
 var sessionWritesSinceHumanQuery = `
 	select count(*) from (
 		select from events
@@ -131,7 +129,7 @@ var sessionWritesSinceHumanQuery = `
 			where issue_key = $1 and actor->>'kind' = 'user'
 		  )
 		order by id desc
-		limit ` + strconv.Itoa(sessionWritesSinceHumanCap) + `
+		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
 	) writes
 `
 
@@ -192,7 +190,7 @@ func (s *server) computeWriteAdvice(
 	// write appends no human event, so the count it would have read after the append is one more,
 	// up to the cap.
 	if slices.Contains(sessionWriteTypes, appending) {
-		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, sessionWritesSinceHumanCap)
+		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, contracts.SessionWritesSinceHumanMax)
 	}
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}

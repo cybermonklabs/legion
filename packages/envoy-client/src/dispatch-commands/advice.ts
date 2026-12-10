@@ -1,4 +1,5 @@
 import type { DocumentWriteAdvice, WriteAdvice } from "@legion/contracts";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
 
@@ -261,7 +262,7 @@ export function renderAdvice(
         ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
     // Only the cap itself can stand for more: a server from before the cap sends exact counts above it.
-    const sent = cadence === SESSION_WRITES_COUNTED_UP_TO ? `${cadence} or more` : `${cadence}`;
+    const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(
       `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`dispatch\` skill, "Structure over stream".`
     );
@@ -269,12 +270,6 @@ export function renderAdvice(
 
   return lines;
 }
-
-/** The most writes Dispatch counts in `session_writes_since_human`: it sends this number for any
- *  count at or above it, so the cadence line says "or more" there. It is held equal to
- *  `sessionWritesSinceHumanCap` in `packages/envoy/internal/dispatch/api/write_advice.go`, whose
- *  read stops at it, and the field's description in the OpenAPI document names it too. */
-export const SESSION_WRITES_COUNTED_UP_TO = 100;
 
 /** The count the cadence line reports for this write, or undefined when the write prints no
  *  cadence line. The line follows a message, a question, or a comment that is not a reply on an

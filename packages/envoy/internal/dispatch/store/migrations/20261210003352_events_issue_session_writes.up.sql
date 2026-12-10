@@ -4,11 +4,11 @@
 -- Serves the second half of a session write's advice, session_writes_since_human
 -- (sessionWritesSinceHumanQuery in internal/dispatch/api/write_advice.go): the session's
 -- messages, comments and asks on the issue after the issue's newest event by a person, which
--- 20261210003351's index finds, counted up to sessionWritesSinceHumanCap. The index holds each
--- session's event of those three types on an issue by (issue_key, session id, id), so the read
--- is one walk back from the session's newest write on the issue under the id bound, which stops
--- at the cap: what it reads does not grow with the events the issue holds. Without it, the read
--- takes every event of the issue and tests its actor and its type.
+-- 20261210003351's index finds, counted up to contracts.SessionWritesSinceHumanMax. The index
+-- holds each session's event of those three types on an issue by (issue_key, session id, id), so
+-- the read is one walk back from the session's newest write on the issue under the id bound,
+-- which stops at the cap: what it reads does not grow with the events the issue holds. Without
+-- it, the read takes every event of the issue and tests its actor and its type.
 --
 -- The predicate is the read's own conditions, written as the read writes them: the actor's kind,
 -- and the type list, which is sessionWriteTypes in its order and which the read writes into its
@@ -17,7 +17,8 @@
 -- longer reads through one. The predicate also holds issue_key is not null, which the read's
 -- strict = on issue_key proves, for the reason 20261210003351 gives. A plan reads the heap row of
 -- each entry it walks, since the planner reads the actor column whole for the key's
--- actor->>'id': the cap is what bounds those reads.
+-- actor->>'id'. The cap bounds the live writes the walk answers; the dead or invisible entries and
+-- row versions it passes on the way are bounded only by the advice's 500 ms statement_timeout.
 --
 -- The size of the index was not measured on production. On a corpus of 1,523,420 events,
 -- 584,623 of them a session's events of the three types on an issue, the concurrent build took

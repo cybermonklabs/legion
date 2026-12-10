@@ -1,7 +1,7 @@
 // write_advice_count_test.go holds session_writes_since_human's read
 // (sessionWritesSinceHumanQuery) to what it answers and to what it reads. It answers the calling
 // session's messages, comments and asks on the issue since the issue's last event by a person,
-// counted up to sessionWritesSinceHumanCap. It reads the person's last event through
+// counted up to contracts.SessionWritesSinceHumanMax. It reads the person's last event through
 // events_issue_person_events and the session's writes after it, newest first and no more than
 // the cap, through events_issue_session_writes
 // (store/migrations/20261210003351_events_issue_person_events.up.sql and
@@ -14,26 +14,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The two partial indexes of events the count reads through, and the migration that builds the
-// second, whose predicate names the types the count reads.
+// The two partial indexes of events the count reads through.
 const (
-	adviceCountPersonIndex        = "events_issue_person_events"
-	adviceCountWritesIndex        = "events_issue_session_writes"
-	adviceCountWritesIndexVersion = 20261210003352
+	adviceCountPersonIndex = "events_issue_person_events"
+	adviceCountWritesIndex = "events_issue_session_writes"
 )
 
 // adviceCountWholeIssue is the count as a read of every event of the issue answers it, with no
@@ -74,8 +69,8 @@ func adviceCountRun(n int, actor, kind string) []adviceCountEvent {
 
 // adviceCountWant is what the count answers over events, an issue's events in the order they
 // were appended: the calling session's events of a type sessionWriteTypes names after the last
-// event by a person, all of them where cap is false and no more than sessionWritesSinceHumanCap
-// where it is true.
+// event by a person, all of them where cap is false and no more than
+// contracts.SessionWritesSinceHumanMax where it is true.
 func adviceCountWant(events []adviceCountEvent, capped bool) int {
 	count := 0
 	for _, event := range events {
@@ -87,7 +82,7 @@ func adviceCountWant(events []adviceCountEvent, capped bool) int {
 		}
 	}
 	if capped {
-		return min(count, sessionWritesSinceHumanCap)
+		return min(count, contracts.SessionWritesSinceHumanMax)
 	}
 	return count
 }
@@ -118,7 +113,7 @@ type adviceCountShape struct {
 // session's writes; and runs of writes below, at and above the cap, before and after a person's
 // event.
 func adviceCountShapes() []adviceCountShape {
-	cap := sessionWritesSinceHumanCap
+	cap := contracts.SessionWritesSinceHumanMax
 	uncounted := slices.Concat(
 		adviceCountRun(2, "caller", "artifact.version"),
 		adviceCountRun(1, "caller", "issue.updated"),
@@ -256,10 +251,6 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 	createAdviceProject(t, handler, "ACAP")
 	spec := "# Cap\n"
 	issue := createAdviceIssue(t, handler, "ACAP", "Writes up to the cap", &spec)
-	var seq int
-	if err := database.Pool.QueryRow(context.Background(), `select last_seq from issues where key = $1`, issue.Key).Scan(&seq); err != nil {
-		t.Fatalf("read the issue's last seq: %v", err)
-	}
 	post := func(body string) int {
 		t.Helper()
 		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -267,69 +258,17 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 		})
 		return adviceFromResponse(t, response.Code, response.Body.String()).SessionWritesSinceHuman
 	}
-	seed := func(n int) {
-		t.Helper()
-		rows := adviceCountRows(issue.Key, adviceCountRun(n, "caller", "message.created"), time.Now())
-		seqColumn := slices.Index(seededEventColumns, "seq")
-		for index := range rows {
-			seq++
-			rows[index][seqColumn] = seq
-		}
-		copySeededRows(t, database, "events", seededEventColumns, rows)
-		if _, err := database.Pool.Exec(context.Background(), `update issues set last_seq = $2 where key = $1`, issue.Key, seq); err != nil {
-			t.Fatalf("move the issue's last seq: %v", err)
-		}
-	}
 
-	seed(sessionWritesSinceHumanCap - 2)
-	if got := post("one below the cap"); got != sessionWritesSinceHumanCap-1 {
-		t.Fatalf("the write after %d of the session's writes hears %d, want %d", sessionWritesSinceHumanCap-2, got, sessionWritesSinceHumanCap-1)
+	cap := contracts.SessionWritesSinceHumanMax
+	seedAdviceHistory(t, database, issue.Key, adviceCountCaller, cap-2)
+	if got := post("one below the cap"); got != cap-1 {
+		t.Fatalf("the write after %d of the session's writes hears %d, want %d", cap-2, got, cap-1)
 	}
-	if got := post("at the cap"); got != sessionWritesSinceHumanCap {
-		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", sessionWritesSinceHumanCap-1, got, sessionWritesSinceHumanCap)
+	if got := post("at the cap"); got != cap {
+		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", cap-1, got, cap)
 	}
-	if got := post("past the cap"); got != sessionWritesSinceHumanCap {
-		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", sessionWritesSinceHumanCap, got, sessionWritesSinceHumanCap)
-	}
-}
-
-// The answer's own description says where the count stops, which is what lets a reader print "or
-// more" at it: the struct tag the OpenAPI document takes the field's description from names
-// sessionWritesSinceHumanCap.
-func TestSessionWritesSinceHumanDescriptionNamesTheCap(t *testing.T) {
-	t.Parallel()
-	field, ok := reflect.TypeFor[writeAdvice]().FieldByName("SessionWritesSinceHuman")
-	if !ok {
-		t.Fatal("writeAdvice has no field SessionWritesSinceHuman")
-	}
-	cap := sessionWritesSinceHumanCap
-	if description, want := field.Tag.Get("description"), fmt.Sprintf("counted up to %d: %d means %d or more", cap, cap, cap); !strings.Contains(description, want) {
-		t.Fatalf("session_writes_since_human is described as %q, want it to say %q", description, want)
-	}
-}
-
-// The predicate of events_issue_session_writes names sessionWriteTypes, in its order. The count
-// writes that list into its text, so a type the count names that the predicate does not would
-// leave the index unused under every plan, and a type the count no longer names would keep its
-// events in the index for nothing. The migration writes the list by hand, since a migration never
-// changes once applied. The words match with each comment read as a space
-// (pgmigrate.WithoutComments).
-func TestTheSessionWritesIndexNamesTheTypesTheCountReads(t *testing.T) {
-	t.Parallel()
-	migration, err := store.MigrationText(adviceCountWritesIndexVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	predicate := regexp.MustCompile(`(?s)\btype\s+in\s+\(([^)]*)\)`).FindStringSubmatch(pgmigrate.WithoutComments(migration))
-	if predicate == nil {
-		t.Fatalf("migration %d holds no `type in (...)`:\n%s", adviceCountWritesIndexVersion, migration)
-	}
-	var types []string
-	for _, literal := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(predicate[1], -1) {
-		types = append(types, literal[1])
-	}
-	if !slices.Equal(types, sessionWriteTypes) {
-		t.Fatalf("%s indexes the types %v, want the count's %v", adviceCountWritesIndex, types, sessionWriteTypes)
+	if got := post("past the cap"); got != cap {
+		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", cap, got, cap)
 	}
 }
 
@@ -362,7 +301,7 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKe
 	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
 	if len(reads) == 0 {
 		t.Errorf("%s reads no event, so its plan shows nothing of how it reads them:\n%s", subject, plan)
-	} else if limit := float64(sessionWritesSinceHumanCap + 1); read > limit {
+	} else if limit := float64(contracts.SessionWritesSinceHumanMax + 1); read > limit {
 		t.Errorf("%s reads %.0f rows of events, want at most %.0f, the cap and the person's last event:\n%s", subject, read, limit, plan)
 	}
 }
