@@ -531,8 +531,10 @@ func (c *observedRoleCache) completions() []kvwatch.Read {
 
 // checkLoopRig is a repairRig whose registry runs the role copy's check loop as the listener does
 // (StartRoleCopyCheck), on a fake clock the test moves (clocktest), which is the registry's clock,
-// its timers' clock and the role claim watcher's clock. Each attempt the loop makes reports what
-// it found on outcomes.
+// the loop's timers' clock and the role claim watcher's Now (kvwatch.WithNow, newRoleWatcher). The
+// watcher's waits stay the repairRig's (kvwatchtest.Waits), so no move of the fake fires one,
+// unless the test arms them on the fake itself through an option it hands newCheckLoopRigOn. Each
+// attempt the loop makes reports what it found on outcomes.
 type checkLoopRig struct {
 	*repairRig
 	fake     *clocktest.Fake
@@ -547,12 +549,19 @@ type checkAttempt struct {
 	report  RoleClaimRepairReport
 }
 
-// newCheckLoopRig opens a repairRig whose registry and role claim watcher run on one fake clock
-// starting at repairBase, with seams and options after the rig's own, and starts its check loop on
-// that fake.
+// newCheckLoopRig opens a repairRig whose registry runs on a fake clock starting at repairBase,
+// which is the role claim watcher's Now as well, with seams and options after the rig's own, and
+// starts its check loop on that fake.
 func newCheckLoopRig(t *testing.T, seed func(roles natsgo.KeyValue), seams roleCheckSeams, options ...OpenOption) *checkLoopRig {
 	t.Helper()
-	fake := clocktest.New(repairBase)
+	return newCheckLoopRigOn(t, clocktest.New(repairBase), seed, seams, options...)
+}
+
+// newCheckLoopRigOn is newCheckLoopRig on fake, which the test made before the registry opens, so
+// an option it passes can arm the role claim watcher's waits on the loop's own fake from the
+// start's read on.
+func newCheckLoopRigOn(t *testing.T, fake *clocktest.Fake, seed func(roles natsgo.KeyValue), seams roleCheckSeams, options ...OpenOption) *checkLoopRig {
+	t.Helper()
 	rig := &checkLoopRig{fake: fake, outcomes: make(chan checkAttempt, 64)}
 	attempted := seams.attempted
 	seams.attempted = func(outcome roleCheckOutcome, err error) {
@@ -1321,11 +1330,19 @@ func TestAResumedRoleReadIsNoRepair(t *testing.T) {
 // complete at its own stream read's send and keeps the repair inside its bound, the role claim
 // watcher begins no read of its own and completes no whole read, and the bucket's consumers are the
 // checks' own scans, one per interval, and the reaper's scan, whose pass runs on a consumer of its
-// own and is no read of the copy.
+// own and is no read of the copy. The watcher arms every wait but a scan's idle wait on the loop's
+// own fake (kvwatch.WithAfterFunc), so the ten fake minutes run each wait the watcher arms in them
+// as their minutes pass: its stream probes, and a scheduled read, a missed change or a stop's
+// unrepaired wait wherever one is armed. Its scan idle waits stay on the wall clock
+// (kvwatch.WithScanIdleAfterFunc), where a scan's stall happens.
 func TestNoWholeReadOfTheRoleBucketRunsWhileTheWatchFollows(t *testing.T) {
-	rig := newCheckLoopRig(t, func(roles natsgo.KeyValue) {
+	fake := clocktest.New(repairBase)
+	rig := newCheckLoopRigOn(t, fake, func(roles natsgo.KeyValue) {
 		putRoleClaim(t, roles, "planner", "ses_follows")
-	}, roleCheckSeams{})
+	}, roleCheckSeams{}, WithRoleClaimWatch(
+		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return fake.AfterFunc(d, f) }),
+		kvwatch.WithScanIdleAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return time.AfterFunc(d, f) }),
+	))
 	rig.caughtUp()
 	started := rig.reg.RoleClaimRepair()
 	reads := rig.reg.roleWatcher.StreamReads()
@@ -1344,6 +1361,10 @@ func TestNoWholeReadOfTheRoleBucketRunsWhileTheWatchFollows(t *testing.T) {
 			}
 		}
 	}
+	// The loop's last check falls at the last interval inside the ten minutes; the fake goes on to
+	// the tenth minute itself, firing each wait the watcher armed for that last span, before the
+	// report, the reads and the consumers are read.
+	rig.fake.Advance(repairBase.Add(10 * time.Minute).Sub(rig.fake.Now()))
 	after := rig.reg.RoleClaimRepair()
 	if after.Completed != started.Completed || after.PutBack != started.PutBack || after.TookOut != started.TookOut {
 		t.Fatalf("after ten fake minutes the report = %+v, want %d whole reads as at the start (%+v)", after, started.Completed, started)
