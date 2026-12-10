@@ -171,8 +171,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // consumer's info, create, update and delete, the consumer list, the stream read and each
 // stored-message read. So a call made while nats.go reconnects the connection waits for the
 // connection within its ctx, and fails as ErrReconnecting, `bus: NATS is reconnecting`, when ctx
-// ends first or when a request fails while the connection is still not connected. The listener
-// answers that error as a bus that did not answer (cmd/listener sessionDelivery.refused), not as a
+// ends first or when a request fails while the connection is still not connected, or
+// ErrRequestLostWithConnection when a drop cuts off the reply. The listener answers either
+// unanswered error as a bus that did not answer (cmd/listener sessionDelivery.refused), not as a
 // consumer it could not make.
 type SessionConsumers struct {
 	client *Client
