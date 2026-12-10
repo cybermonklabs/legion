@@ -314,7 +314,7 @@ func TestTheAgentSecretsBinaryLinksNoDatabaseDriver(t *testing.T) {
 func linkedUnder(t *testing.T, dir string, paths []string, env ...string) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}", ".")
-	list.Dir = dir
+	list.Dir = testcheckout.In(t, dir)
 	list.Env = append(os.Environ(), env...)
 	out, err := list.Output()
 	if err != nil {
