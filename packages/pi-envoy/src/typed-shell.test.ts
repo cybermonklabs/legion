@@ -19,6 +19,7 @@ import {
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
+import { moduleScratch, shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -213,7 +214,7 @@ describe("running a person's command", () => {
   test("starts no login shell, so a profile answers nothing in the command's place", async () => {
     const directory = scratch();
     const home = scratch();
-    const profile = `printf 'banner\\n'\ncd ${home}\nTYPED_SHELL_TEST_PROFILE=read\n`;
+    const profile = `printf 'banner\\n'\ncd ${shellQuote(home)}\nTYPED_SHELL_TEST_PROFILE=read\n`;
     await Bun.write(join(home, ".profile"), profile);
     await Bun.write(join(home, ".zprofile"), profile);
     const before = process.env.HOME;
@@ -249,7 +250,7 @@ describe("running a person's command", () => {
     const directory = scratch();
     const home = scratch();
     const startup = join(home, "startup.sh");
-    await Bun.write(startup, `printf 'banner\\n'\ncd ${home}\n`);
+    await Bun.write(startup, `printf 'banner\\n'\ncd ${shellQuote(home)}\n`);
     const beforeBashEnv = process.env.BASH_ENV;
     const beforeEnv = process.env.ENV;
     process.env.BASH_ENV = startup;
@@ -284,7 +285,8 @@ describe("running a person's command", () => {
   // the command with the host's shell prefix before it, so the row reads the first two
   // arguments rather than the whole list.
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
-    const directory = scratch();
+    // The runner below is a module Bun loads, so its directory's path holds no '?' (test-paths.ts).
+    const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
     const shell = join(directory, "zsh");
     await Bun.write(
       shell,
@@ -660,7 +662,8 @@ describe("running a person's command", () => {
     { how: "is killed by SIGKILL", end: 'process.kill(process.pid, "SIGKILL");', code: null },
   ]) {
     test(`leaves nothing running when the process that started the command ${how} first`, async () => {
-      const directory = scratch();
+      // The runner below is a module Bun loads, so its directory's path holds no '?' (test-paths.ts).
+      const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
       const pidFile = join(directory, "pid");
       const runner = join(directory, "runner.ts");
       await Bun.write(
