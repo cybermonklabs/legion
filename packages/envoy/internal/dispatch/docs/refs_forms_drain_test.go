@@ -8,17 +8,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// formsOwedRows is every row of the forms queue as "kind id", with the enqueued_at each holds.
+// formsOwedRows is every row of the forms queue as "kind id", with the enqueued_at each holds
+// (owedRowsOf).
 func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from refs_forms_owed`)
+	return owedRowsOf(t, database, "refs_forms_owed")
+}
+
+// owedRowsOf is every row of queue, a refs_*_owed table, as "kind id", with the enqueued_at each
+// holds.
+func owedRowsOf(t *testing.T, database *store.Store, queue string) map[string]time.Time {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from `+queue)
 	if err != nil {
-		t.Fatalf("read refs_forms_owed: %v", err)
+		t.Fatalf("read %s: %v", queue, err)
 	}
 	defer rows.Close()
 	owed := map[string]time.Time{}
@@ -26,12 +37,12 @@ func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 		var row string
 		var at time.Time
 		if err := rows.Scan(&row, &at); err != nil {
-			t.Fatalf("scan refs_forms_owed: %v", err)
+			t.Fatalf("scan %s: %v", queue, err)
 		}
 		owed[row] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs_forms_owed: %v", err)
+		t.Fatalf("iterate %s: %v", queue, err)
 	}
 	return owed
 }
@@ -40,7 +51,7 @@ func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 // has found no document live ahead before runs its first.
 func reconcileRefsForms(t *testing.T, service *Service) RefsFormsTick {
 	t.Helper()
-	tick, err := service.ReconcileRefsForms(context.Background(), refs.Owed{}, newFormsLiveAhead())
+	tick, err := service.ReconcileRefsForms(context.Background(), refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
 	if err != nil {
 		t.Fatalf("forms drain pass: %v", err)
 	}
@@ -244,7 +255,7 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	}
 	passed := make(chan passResult, 1)
 	go func() {
-		tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, newFormsLiveAhead())
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
 		passed <- passResult{tick: tick, err: err}
 	}()
 	type progress struct {
@@ -410,7 +421,7 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 	liveAhead := newFormsLiveAhead()
 	pass := func(after refs.Owed) RefsFormsTick {
 		t.Helper()
-		tick, err := service.ReconcileRefsForms(ctx, after, liveAhead)
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, after, liveAhead)
 		if err != nil {
 			t.Fatalf("forms drain pass: %v", err)
 		}
@@ -452,7 +463,7 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	liveAhead := newFormsLiveAhead()
 	pass := func() RefsFormsTick {
 		t.Helper()
-		tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, liveAhead)
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, liveAhead)
 		if err != nil {
 			t.Fatalf("forms drain pass: %v", err)
 		}
@@ -541,7 +552,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}
@@ -567,5 +578,78 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 	}
 	if _, owed := formsOwedRows(t, database)[row]; owed {
 		t.Errorf("the control pass at version %d won the fence and left the forms row owed, so the losing pass proves nothing", second)
+	}
+}
+
+// The duty runs under a lease of its own. An earlier build's forms duty holds its own lease for the
+// length of its pass, which takes nothing from this duty. Each row holds one earlier lease, and
+// leaves a comment owed where a settle of that build leaves it. An older build drains
+// refs_forms_owed alone under `refs-forms` and deletes the comment's row there. The relays owe
+// that row to the decisions queue and the store forms queue. The release before drains
+// refs_forms_owed and the Decisions page's queues under `refs-forms-decisions`. It clears the
+// decisions queue's row as well. Only the store forms queue then owes the comment, and that
+// release never drains it. The comment is re-indexed while the earlier lease is held. A duty under
+// the same name would find the lease held and skip until the earlier pass ended, in a period of
+// its own.
+func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		lease  string
+		settle []string
+		owedIn []string
+	}{
+		{
+			"refs-forms",
+			[]string{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`},
+			// kept for one release: decisions-ref-repair
+			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed"},
+		},
+		{
+			"refs-forms-decisions",
+			[]string{
+				`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+				// kept for one release: decisions-ref-repair
+				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
+			},
+			[]string{"refs_store_forms_owed"},
+		},
+	} {
+		t.Run(row.lease, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			holder, mine := storetest.Leases(t, database.Pool), storetest.Leases(t, database.Pool)
+			comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
+			for _, statement := range row.settle {
+				if _, err := database.Pool.Exec(context.Background(), statement, comment); err != nil {
+					t.Fatalf("settle the comment as the build under %s does (%s): %v", row.lease, statement, err)
+				}
+			}
+			// kept for one release: decisions-ref-repair
+			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed"} {
+				want := slices.Contains(row.owedIn, queue)
+				if _, owed := owedRowsOf(t, database, queue)["comment "+comment]; owed != want {
+					t.Fatalf("%s owes the comment = %t after the settle of the build under %s, want %t", queue, owed, row.lease, want)
+				}
+			}
+			held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				duty.Exclusive(context.Background(), nil, holder, row.lease, time.Now(), BlockIndexReconcileInterval, func(context.Context) {
+					close(held)
+					<-release
+				})
+			}()
+			testcleanup.Add(t, func() {
+				close(release)
+				<-done
+			})
+			testwait.Receive[struct{}](t, "the stand-in for the "+row.lease+" pass to take its lease", held)
+
+			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
+
+			testwait.Eventually(t, "the duty to re-index the comment while "+row.lease+" is held", func() bool {
+				return citesIssue(t, database, "comment", comment, "CORE-2")
+			})
+		})
 	}
 }

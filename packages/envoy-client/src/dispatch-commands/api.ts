@@ -124,6 +124,20 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
+  // The reasoning nodes: a lens, its findings and risks, a constraint, a node's pointers, its
+  // state and its settle, and a pre-mortem document's conversion into a lens.
+  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    commands: ["premortem-convert"],
+  },
   // The first two also carry the pictures of a comment, an ask or a message (`postWithPictures`,
   // command-context.ts).
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
@@ -156,6 +170,17 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
+  },
+  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
+  {
+    method: "PUT",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    commands: ["architecture-source"],
+  },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    commands: ["architecture-source"],
   },
   // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
   {

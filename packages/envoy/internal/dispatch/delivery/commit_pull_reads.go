@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // commit_pull_reads.go holds how long an answer about the pull requests of a commit stands
@@ -44,7 +44,7 @@ const CommitPullSettledFor = time.Hour
 // not_before, CommitPullReadStaleAfter or CommitPullSettledFor past the read, is after now; stale
 // once it has passed; and missing where no answered read of the commit is stored. The repository
 // is compared in lower case, as the row keeps it.
-func ReadStoredCommitPulls(ctx context.Context, q refs.Queryer, repoFull, sha string, now time.Time) (Freshness, error) {
+func ReadStoredCommitPulls(ctx context.Context, q store.Queryer, repoFull, sha string, now time.Time) (Freshness, error) {
 	var answered, stands bool
 	if err := q.QueryRow(ctx, `
 		select coalesce(bool_or(answered), false), coalesce(bool_or(answered and not_before > $3), false)

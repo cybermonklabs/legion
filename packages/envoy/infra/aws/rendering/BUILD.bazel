@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rendering",
+    srcs = [
+        "containers.go",
+        "listener.go",
+        "metricfilters.go",
+        "nats.go",
+        "rendering.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/aws/rendering",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+    ],
+)
+
+go_test(
+    name = "rendering_test",
+    srcs = ["listener_test.go"],
+    deps = [
+        ":rendering",
+        "//packages/envoy/infra/core",
+        "@com_github_stretchr_testify//require",
+    ],
+)

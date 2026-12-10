@@ -3,11 +3,11 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, DisplayTree } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   decisionUnsureText,
   focusBorder,
@@ -36,7 +36,9 @@ import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import { DISCARD_LABEL } from "../writes/write-words";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -44,6 +46,12 @@ import {
   DECISION_LINK_WORDS,
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
+import {
+  type ChangeSend,
+  fieldAfterChangeError,
+  useChangeField,
+  writeKeptWords,
+} from "./useChangeSend";
 
 /**
  * The colours of the card's own elements by the palette its caller hands (`CardPalette`), as
@@ -96,8 +104,9 @@ export type CardPalette = keyof typeof TONES;
 export interface CardLink {
   /** The statement's block, which the caller's `paths.statement` opens. */
   readonly block_id: string;
-  /** When the statement last changed, where the read says. */
-  readonly changed_at?: string | null;
+  /** Whether the statement's text changed after the tie, as the decisions read answers it
+   *  (`changed_since_tie`), ordering the two writes by their events before their times. */
+  readonly changed_since_tie: boolean;
   /** When the decision was tied to the statement. */
   readonly created_at: string;
   /** Whether the decision changed after the tie. */
@@ -170,8 +179,9 @@ export interface CardPaths {
   readonly ask: (id: string) => string;
   /** The decision's own place, which its heading links where the caller names one. */
   readonly decision?: string;
-  /** The address that opens the statement block `blockId`. */
-  readonly statement: (blockId: string) => string;
+  /** The address that opens the statement block a link names: its block, and its own address,
+   *  which names the document the block stands in. */
+  readonly statement: (link: Pick<CardLink, "block_id" | "ref">) => string;
 }
 
 /** Keep, as the caller makes it. */
@@ -181,11 +191,20 @@ export interface CardKeepAct {
   readonly pending: boolean;
 }
 
+/** A Change of the decision a reload ended without Dispatch's verdict, which the card takes up
+ *  from Pending changes while it is drawn (`KeyedWriteResult.kept`), with the reader's words it
+ *  carried (`body`), which its Send posts again as a new comment (`ChangeSend.replacing`). `body`
+ *  is `undefined` where its request holds none. */
+export type CardKeptChange = KeptSurfaceWrite & { readonly body: string | undefined };
+
 /** Change, as the caller makes it. */
 export interface CardChangeAct {
-  /** Sends the change `body`. `sent` runs once the write lands. */
-  readonly change: (body: string, sent: () => void) => void;
+  /** Sends the change `body`. `sent` runs once the write lands; `press` says what else the Send
+   *  stands for and what the card is told (`ChangeSend`, `useChangeSend`). */
+  readonly change: (body: string, sent: () => void, press?: ChangeSend) => void;
   readonly error: Error | null;
+  /** A Change of this decision a reload kept (`CardKeptChange`); none while nothing is kept. */
+  readonly kept?: CardKeptChange;
   readonly pending: boolean;
   /** The decision's words the change is anchored on, which the form quotes. */
   readonly quote: string;
@@ -286,7 +305,7 @@ function StatementLink({
       >
         {line === "" ? DECISION_LINK_WORDS.statement : line}
       </Link>
-      {link.changed_at != null && compareTimestamps(link.changed_at, link.created_at) > 0 ? (
+      {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
           {DECISION_LINK_WORDS.changed_since}
         </span>
@@ -449,12 +468,12 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
-                // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice
+                // One statement can be tied twice, so the key holds the index.
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
                 palette={palette}
-                to={paths.statement(link.block_id)}
+                to={paths.statement(link)}
               />
             ))}
           </ul>
@@ -521,8 +540,21 @@ function DecisionActs({
   palette: CardPalette;
 }): ReactNode {
   const [changing, setChanging] = useState(false);
+  // The form's words, which the card's Sends write as well as the reader (`ChangeField`).
+  const field = useChangeField("");
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
+  // Closes the form, and its words go with it, as a form drawn anew holds none.
+  const close = () => {
+    field.write("");
+    setChanging(false);
+  };
+  // A Change that ends without landing opens the form, which says how it ended, with its words
+  // in the field (`fieldAfterChangeError`), as well where the reader closed it while it was out.
+  const refused = (body: string) => {
+    field.write(fieldAfterChangeError(field.now(), body));
+    setChanging(true);
+  };
   return (
     <div className="space-y-2">
       <div className="flex gap-2">
@@ -541,7 +573,7 @@ function DecisionActs({
           <button
             aria-expanded={changing}
             className={tones.secondary}
-            onClick={() => setChanging(!changing)}
+            onClick={() => (changing ? close() : setChanging(true))}
             type="button"
             {...marks?.pageChrome}
           >
@@ -562,13 +594,84 @@ function DecisionActs({
             : keep.error.message}
         </p>
       )}
+      {/* A Change a reload kept is the decision's, whether or not its form is open. One that
+          was not sent offers Retry under its own key, since nothing of it went out, held while
+          any write of the decision is out; where Dispatch refused that Retry, the line says
+          Dispatch's words of why (`keptNote`), and its Retry goes under a new key. One Dispatch
+          has not confirmed may have been posted, so its Send is a new comment, as the form's is
+          (`useChangeSend`), and the form opens to show how that send goes. Its Discard holds as
+          its Send does. */}
+      {change?.kept === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-3">
+          {change.kept.refusal instanceof SendInterruptedError ? (
+            <QueryError
+              alert={change.kept.alert}
+              message={keptNote(change.kept, stopped.change, stopped.change_done)}
+              onRetry={change.kept.retry}
+              retrying={change.pending}
+            />
+          ) : (
+            <>
+              <QueryError
+                alert={change.kept.alert}
+                message={stoppedWriteNote(stopped.change, stopped.change_done, {
+                  anew: stopped.change_anew,
+                  stopped: change.kept.refusal,
+                })}
+              />
+              {change.kept.body === undefined ? null : (
+                <button
+                  className={tones.filled}
+                  disabled={change.pending}
+                  onClick={() => {
+                    const kept = change.kept;
+                    if (kept?.body === undefined) return;
+                    const opened = !changing;
+                    setChanging(true);
+                    const takeBack = writeKeptWords(field, kept.body);
+                    change.change(
+                      kept.body,
+                      () => {
+                        if (takeBack?.()) setChanging(false);
+                      },
+                      {
+                        dropped: () => {
+                          if (takeBack?.() && opened) setChanging(false);
+                        },
+                        refused,
+                        replacing: kept,
+                      }
+                    );
+                  }}
+                  type="button"
+                  {...marks?.pageChrome}
+                >
+                  {DECISION_ACT_WORDS.send_change}
+                </button>
+              )}
+            </>
+          )}
+          <button
+            className={tones.secondary}
+            disabled={change.pending}
+            onClick={change.kept.discard}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {DISCARD_LABEL}
+          </button>
+        </div>
+      )}
       {changing && change !== undefined ? (
         <ChangeForm
+          body={field.words}
           change={change}
           issueKey={issueKey}
           marks={marks}
           name={name}
-          onDone={() => setChanging(false)}
+          onBody={field.write}
+          onDone={close}
+          onSend={() => change.change(field.words, close, { refused })}
           palette={palette}
         />
       ) : null}
@@ -580,31 +683,35 @@ function DecisionActs({
  *  quoted words and the shared box are not the card's, so with `marks` the form wears the mark
  *  of a value and its actions the card's own. */
 function ChangeForm({
+  body,
   change,
   issueKey,
   marks,
   name,
+  onBody,
   onDone,
+  onSend,
   palette,
 }: {
+  /** The words in the field, which the card holds (`ChangeField`). */
+  body: string;
   change: CardChangeAct;
   issueKey: string | undefined;
   marks: DecisionCardProps["marks"];
   /** The decision's heading as plain words, which names the form. */
   name: string;
+  onBody: (body: string) => void;
   onDone: () => void;
+  /** Sends the field's words as the decision's Change. */
+  onSend: () => void;
   palette: CardPalette;
 }): ReactNode {
-  const [body, setBody] = useState("");
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (body.trim() === "" || change.pending) return;
-    change.change(body, () => {
-      setBody("");
-      onDone();
-    });
+    onSend();
   };
   return (
     <form
@@ -624,7 +731,7 @@ function ChangeForm({
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
-        onChange={(next) => setBody(next.body)}
+        onChange={(next) => onBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
@@ -634,7 +741,10 @@ function ChangeForm({
           {/* A change the reader stopped may have been posted, and Send change is a press of
               its own, under a key of its own. */}
           {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, { anew: stopped.change_anew })
+            ? stoppedWriteNote(stopped.change, stopped.change_done, {
+                anew: stopped.change_anew,
+                stopped: change.error,
+              })
             : change.error.message}
         </p>
       )}

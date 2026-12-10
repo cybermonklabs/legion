@@ -84,7 +84,8 @@ var (
 // commentWriteRefusals are the refusals of the comment a document's or an issue's comment list
 // takes (writeComment), with more, the route's own, after them: its body and thread members, its
 // mentions, its anchor and what the document service answers it (anchorRefusals), the post it
-// replies to deleted, and a delivery route that moved under it.
+// replies to deleted, a delivery route that moved under it, and a visibility the comment does
+// not take or a credential that proves no author for it (comment_create.go, VisibilityFor).
 func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
@@ -93,6 +94,8 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
+		{Condition: apicode.VisibilityNotAdmittedForKind, Code: apicode.VisibilityNotAdmitted},
+		{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
 	}...), more...)
 }
 
@@ -261,8 +264,9 @@ type agentMessagesV2Query struct {
 // whether it holds a reply the caller has not read, the verdict the Agents page's count reads
 // (unreadDirectRepliesCTE).
 type agentMessageV2 struct {
-	messageThreadV2
-	Unread bool `json:"unread"`
+	agentConversationMessage
+	Replies []agentConversationMessage `json:"replies"`
+	Unread  bool                       `json:"unread"`
 }
 
 // broadcastsV2Query is GET /api/v2/broadcasts's query: one page.
@@ -360,7 +364,8 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
-// /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
+// /api/v1/comments/{id} reads them (readCommentThread), and with include=blocks its blocks, read
+// in the snapshot the comment is read in (readCommentThreadWithBlocks).
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -369,21 +374,20 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	who, trees := s.requestReader(r), wantsDisplayTrees(r)
+	var read commentRead
+	var blocks *model.ItemBlocks
+	var err error
+	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
+		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
+	} else {
+		read, err = s.readCommentThread(r.Context(), who, id, trees)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		answer.Blocks = &blocks
-	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
@@ -397,7 +401,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // deleteCommentV2 answers DELETE /api/v2/comments/{id}: the delete DELETE /api/v1/comments/{id}
@@ -736,7 +740,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, s.requestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -848,7 +852,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
 }
 
 // deliveryAttemptV2 is the attempt number names of message messageID, and where the message has no
@@ -970,8 +974,13 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]agentMessageV2, len(reads))
-	for index, read := range reads {
-		items[index] = agentMessageV2{messageThreadV2: messageThreadOf(read), Unread: read.Unread}
+	for index := range reads {
+		read := &reads[index]
+		items[index] = agentMessageV2{
+			agentConversationMessage: read.Message,
+			Replies:                  read.Replies,
+			Unread:                   read.Unread,
+		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }

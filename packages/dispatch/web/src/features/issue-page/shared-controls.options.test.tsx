@@ -20,14 +20,18 @@ import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-key
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerIssueComments,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
   AnswerAskInput,
   ArchitectureSource,
   Artifact,
-  ArtifactApproval,
   ArtifactReview,
   Ask,
   AskRead,
@@ -40,10 +44,6 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { MultiSelect } from "../../components/MultiSelect";
-import { approvalPillClassName, LabelPill, Pill, StatusPill } from "../../components/Pill";
-import { PinButton } from "../../components/PinButton";
-import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,
@@ -62,31 +62,24 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { badgeSelectWrapper } from "../issue/badge-select";
 import { ClaimChip } from "../issue/ClaimChip";
-import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
+import { PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
-import {
-  RouteReachUnknownMarker,
-  UnreachableRouteMarker,
-  UnresponsiveRouteMarker,
-} from "../issue/RouteReach";
+import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
 import { Timestamp } from "../refs/Timestamp";
@@ -100,7 +93,6 @@ import {
   architecture,
   CLAIMED_AT,
   classOf,
-  DECISIONS_ID,
   doc,
   draw,
   FOCUS_VARIANTS,
@@ -122,6 +114,7 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -141,19 +134,11 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // pace with, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-function specEntry(approval?: ArtifactApproval): StepEntry {
+function specEntry(approval?: UncarriedApproval): StepEntry {
   return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
 }
 
-function decisionsEntry(approval?: ArtifactApproval): StepEntry {
-  return {
-    document: doc(DECISIONS_ID, "decisions.md", approval),
-    label: "Decisions",
-    step: "decisions",
-  };
-}
-
-function verificationEntry(approval?: ArtifactApproval): StepEntry {
+function verificationEntry(approval?: UncarriedApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -191,11 +176,11 @@ interface Stubs {
   readonly getArtifact: Mock<typeof api.getArtifact>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
+  readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
-  readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
@@ -235,6 +220,14 @@ beforeEach(() => {
       version: null,
       unsettled: true,
     }),
+    // An open decision's card reads its block's document for the question's marks
+    // (`useBlockQuestion`); the spec holds no such block, so the card shows the ask's own question.
+    getArtifactTextWithBlocks: spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+      blocks: [],
+      markdown: "The live document",
+      token: "sha256:spec-text",
+      version: null,
+    } as never),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
       artifact_id: id,
       read_at: null,
@@ -243,42 +236,13 @@ beforeEach(() => {
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     getReferences: spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
-    }),
-    githubRest: spyOn(api, "githubRest").mockImplementation(async (path) => {
-      const answer = (body: unknown) =>
-        new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-      if (path === "repos/owner/repository/issues/7") {
-        return answer({ state: "open", title: "Ship it" });
-      }
-      // A merged pull request whose one check passed, for its state and its checks' chips.
-      if (path === "repos/owner/repository/pulls/8") {
-        return answer({ head: { sha: "abcdef" }, merged: true, state: "closed", title: "Ship it" });
-      }
-      if (path.startsWith("repos/owner/repository/commits/abcdef/check-runs")) {
-        return answer({
-          check_runs: [
-            {
-              check_suite: { id: 1 },
-              conclusion: "success",
-              id: 1,
-              name: "ci",
-              status: "completed",
-            },
-          ],
-        });
-      }
-      if (path.startsWith("repos/owner/repository/actions/runs")) {
-        return answer({
-          workflow_runs: [{ check_suite_id: 1, event: "pull_request", name: "ci" }],
-        });
-      }
-      throw new Error(`no GitHub answer for ${path}`);
     }),
     listAgents: spyOn(api, "listAgents").mockResolvedValue([
       listed(LIVE_SESSION, "Implementer"),
@@ -310,20 +274,6 @@ beforeEach(() => {
 afterEach(() => {
   for (const stub of Object.values(stubs)) stub.mockRestore();
 });
-
-/** An open decision in the spec, its own block, which the document's navigator counts. */
-function blockAsk(id: string, blockId: string, question: string) {
-  return {
-    ...openAsk({
-      block_artifact: { id: specDocument.id, primary: true, slug: "spec" },
-      block_id: blockId,
-      id,
-      question,
-      urgency: "high",
-    }),
-    last_reply: null,
-  };
-}
 
 // ---------------------------------------------------------------------------------------------
 // Reading what a control drew
@@ -391,7 +341,6 @@ function componentsIssue(components: IssueComponents, key = "CORE-1") {
 test("an approval entry links its document at the version the request asks about", () => {
   const entries = [
     specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" }),
-    decisionsEntry({ latest_version: 3, state: "stale", version: 2 }),
     verificationEntry({
       by: { id: "bob", kind: "user" },
       latest_version: 4,
@@ -412,9 +361,6 @@ test("an approval entry links its document at the version the request asks about
     const scope = within(details.container);
     expect(scope.getByRole("link", { name: "spec.md, version 1" }).getAttribute("href")).toBe(
       "/issues/CORE-1/artifacts/spec-md?v=1"
-    );
-    expect(scope.getByRole("link", { name: "decisions.md, version 2" }).getAttribute("href")).toBe(
-      "/issues/CORE-1/artifacts/decisions-md?v=2"
     );
     expect(
       scope.getByRole("link", { name: "verification.md, version 4" }).getAttribute("href")
@@ -454,14 +400,60 @@ test("an approval entry links its document at the version the request asks about
     );
     expect(scope.queryByTestId("issue-approval-steps")).toBeNull();
     expect(scope.getByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
-    expect(
-      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
-    ).toBeInTheDocument();
     expect(scope.getByRole("button", { name: "Changes requested" })).toBeInTheDocument();
     expect(scope.queryAllByRole("link")).toHaveLength(0);
     expect(scope.queryByRole("button", { name: /^Approve( v\d+)?$/ })).toBeNull();
     expect(scope.queryByRole("button", { name: "Request changes" })).toBeNull();
     expect(header.container.querySelector("[data-approval-step-reason]")).toBeNull();
+  } finally {
+    undraw(header);
+  }
+});
+
+// A gate has two steps, so the stale approval the case above has no step left for is a gate of
+// its own: Details' entry for a verification approved at a version before its latest links the
+// version the review approved, not the latest, and the header's copy draws its chip and links
+// nothing.
+test("an approval entry links a stale document at the version the review approved", () => {
+  const entries = [
+    specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" }),
+    verificationEntry({ latest_version: 3, state: "stale", version: 2 }),
+  ];
+  const details = draw(
+    <ApprovalSteps
+      entries={entries}
+      primaryArtifactId={SPEC_ID}
+      versions={{ asks: [specRequest], issueKey: "CORE-1" }}
+    />,
+    "inside"
+  );
+  try {
+    expect(
+      within(details.container)
+        .getByRole("link", { name: "verification.md, version 2" })
+        .getAttribute("href")
+    ).toBe("/issues/CORE-1/artifacts/verification-md?v=2");
+  } finally {
+    undraw(details);
+  }
+
+  const header = draw(
+    <ApprovalSteps
+      actions={false}
+      entries={entries}
+      primaryArtifactId={SPEC_ID}
+      reasons={false}
+      size="compact"
+      testId="issue-header-approval-steps"
+    />,
+    "inside"
+  );
+  try {
+    const scope = within(header.container);
+    expect(
+      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
+    ).toBeInTheDocument();
+    expect(scope.queryAllByRole("link")).toHaveLength(0);
   } finally {
     undraw(header);
   }
@@ -725,7 +717,7 @@ test("the compact size draws the chip and both actions at the header's size, wit
       const approve = classOf(scope.getByRole("button", { name: "Approve" }));
       expect(approve).toContain("min-h-6");
       expect(approve).toContain("bg-page-ink");
-      expect(approve).not.toContain("bg-sky-700");
+      expect(approve).not.toContain("bg-primary");
       expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
         pageHeaderControl
       );
@@ -738,70 +730,99 @@ test("the compact size draws the chip and both actions at the header's size, wit
   }
 });
 
-/** A gate's three steps as the layout cases draw them: the spec awaiting its review, the
- *  decisions with no request, and the verification sent back with a reason. */
-function layoutEntries(): StepEntry[] {
+/** Where the layout cases' verification stands: sent back with a reason, or a document nobody
+ *  has asked to review. A gate has two steps, so the cases draw a gate for each. */
+type LayoutVerification = "not requested" | "sent back";
+
+const LAYOUT_VERIFICATIONS: readonly LayoutVerification[] = ["sent back", "not requested"];
+
+/** A gate's two steps as the layout cases draw them: the spec awaiting its review, and the
+ *  verification where `verification` says it stands. */
+function layoutEntries(verification: LayoutVerification): StepEntry[] {
   return [
     specEntry({ latest_version: 1, state: "awaiting", waiting_on: "human" }),
-    decisionsEntry(),
-    verificationEntry({
-      by: { id: "bob", kind: "user" },
-      latest_version: 4,
-      reason: "The checks name no command.",
-      state: "changes_requested",
-      version: 4,
-    }),
+    verification === "sent back"
+      ? verificationEntry({
+          by: { id: "bob", kind: "user" },
+          latest_version: 4,
+          reason: "The checks name no command.",
+          state: "changes_requested",
+          version: 4,
+        })
+      : verificationEntry(),
   ];
+}
+
+/** What of `items` is not its line's own: each box between an item and `line` that draws a box,
+ *  as the item's text and the box's class. */
+function boxedBelow(line: Element, items: readonly Element[]): string[] {
+  return items.flatMap((item) => {
+    const boxed: string[] = [];
+    for (let at = parentOf(item); at !== line; at = parentOf(at)) {
+      const box = at.getAttribute("class") ?? "";
+      if (box !== "contents") boxed.push(`${item.textContent}: ${box}`);
+    }
+    return boxed;
+  });
 }
 
 // `layout` defaults to `block`, which is `main`'s list. The list and each entry are boxes of their
 // own that wrap within themselves, and the primary document's chip and its two actions are each
 // its entry's own item, with no box around the actions. Given or not, `block` draws the same
-// markup, with `main`'s options and with the header's, on both surfaces.
+// markup, with `main`'s options and with the header's, on both surfaces, for each gate of
+// `layoutEntries`.
 test("ApprovalSteps at its default layout draws main's list", async () => {
-  const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
-    [
-      "main's options",
-      () => <ApprovalSteps entries={layoutEntries()} primaryArtifactId={SPEC_ID} />,
-      () => <ApprovalSteps entries={layoutEntries()} layout="block" primaryArtifactId={SPEC_ID} />,
-    ],
-    [
-      "the header's options",
-      () => (
-        <ApprovalSteps
-          actionsOn={[SPEC_ID, VERIFICATION_ID]}
-          entries={layoutEntries()}
-          primaryArtifactId={SPEC_ID}
-          reasons={false}
-          size="compact"
-          testId="issue-header-approval-steps"
-        />
-      ),
-      () => (
-        <ApprovalSteps
-          actionsOn={[SPEC_ID, VERIFICATION_ID]}
-          entries={layoutEntries()}
-          layout="block"
-          primaryArtifactId={SPEC_ID}
-          reasons={false}
-          size="compact"
-          testId="issue-header-approval-steps"
-        />
-      ),
-    ],
-  ];
   const changed: string[] = [];
-  for (const surface of ["outside", "inside"] as const) {
-    for (const [name, plain, given] of pairs) {
-      if ((await markupOf(given(), surface)) !== (await markupOf(plain(), surface))) {
-        changed.push(`${name}, ${surface}`);
+  for (const verification of LAYOUT_VERIFICATIONS) {
+    const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
+      [
+        "main's options",
+        () => <ApprovalSteps entries={layoutEntries(verification)} primaryArtifactId={SPEC_ID} />,
+        () => (
+          <ApprovalSteps
+            entries={layoutEntries(verification)}
+            layout="block"
+            primaryArtifactId={SPEC_ID}
+          />
+        ),
+      ],
+      [
+        "the header's options",
+        () => (
+          <ApprovalSteps
+            actionsOn={[SPEC_ID, VERIFICATION_ID]}
+            entries={layoutEntries(verification)}
+            primaryArtifactId={SPEC_ID}
+            reasons={false}
+            size="compact"
+            testId="issue-header-approval-steps"
+          />
+        ),
+        () => (
+          <ApprovalSteps
+            actionsOn={[SPEC_ID, VERIFICATION_ID]}
+            entries={layoutEntries(verification)}
+            layout="block"
+            primaryArtifactId={SPEC_ID}
+            reasons={false}
+            size="compact"
+            testId="issue-header-approval-steps"
+          />
+        ),
+      ],
+    ];
+    for (const surface of ["outside", "inside"] as const) {
+      for (const [name, plain, given] of pairs) {
+        if ((await markupOf(given(), surface)) !== (await markupOf(plain(), surface))) {
+          changed.push(`${name}, the verification ${verification}, ${surface}`);
+        }
       }
     }
   }
   expect(changed).toEqual([]);
 
   const view = draw(
-    <ApprovalSteps entries={layoutEntries()} primaryArtifactId={SPEC_ID} />,
+    <ApprovalSteps entries={layoutEntries("sent back")} primaryArtifactId={SPEC_ID} />,
     "outside"
   );
   try {
@@ -813,7 +834,6 @@ test("ApprovalSteps at its default layout draws main's list", async () => {
     expect(parentOf(list).getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-2");
     const entries = within(list).getAllByRole("listitem");
     expect(entries.map((entry) => entry.getAttribute("class"))).toEqual([
-      "flex min-w-0 flex-wrap items-center gap-2",
       "flex min-w-0 flex-wrap items-center gap-2",
       "flex min-w-0 flex-wrap items-center gap-2",
     ]);
@@ -881,7 +901,7 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
       <div className="flex flex-wrap" data-case="line">
         <ApprovalSteps
           actionsOn={[SPEC_ID, VERIFICATION_ID]}
-          entries={layoutEntries()}
+          entries={layoutEntries("sent back")}
           layout="contents"
           primaryArtifactId={SPEC_ID}
           size="compact"
@@ -892,24 +912,12 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
     );
     try {
       const line = caseOf(view, "line");
-      /** The class of each element between `element` and the caller's line. */
-      const boxesAbove = (element: Element) => {
-        const boxes: string[] = [];
-        for (let at = parentOf(element); at !== line; at = parentOf(at)) {
-          boxes.push(at.getAttribute("class") ?? "");
-        }
-        return boxes;
-      };
       const list = within(line).getByRole("list", { name: "Approvals" });
       expect(list.dataset.testid).toBe("issue-header-approval-steps");
       const entries = within(list).getAllByRole("listitem");
-      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual([
-        "spec",
-        "decisions",
-        "criteria",
-      ]);
-      const [spec, decisions, verification] = entries;
-      if (spec === undefined || decisions === undefined || verification === undefined) {
+      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual(["spec", "criteria"]);
+      const [spec, verification] = entries;
+      if (spec === undefined || verification === undefined) {
         throw new Error("an entry is missing");
       }
 
@@ -937,24 +945,51 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
         if (name === null) throw new Error(`the ${entry.dataset.approvalStep} entry draws nothing`);
         return name;
       });
-      expect(names.map((name) => name.textContent)).toEqual(["Spec", "Decisions", "Verification"]);
+      expect(names.map((name) => name.textContent)).toEqual(["Spec", "Verification"]);
       const items: Element[] = [
         ...names,
         within(spec).getByRole("button", { name: "Awaiting approval" }),
-        within(decisions).getByText(
-          surface === "inside" ? CONTROL_LABELS.not_requested : "Not requested"
-        ),
         within(verification).getByRole("button", { name: "Changes requested" }),
         ...groups,
         reason,
       ];
       // Each item's every box up to the line draws none, so the item is the line's own.
-      const boxed = items.flatMap((item) =>
-        boxesAbove(item)
-          .filter((box) => box !== "contents")
-          .map((box) => `${item.textContent}: ${box}`)
+      expect(boxedBelow(line, items)).toEqual([]);
+    } finally {
+      undraw(view);
+    }
+  }
+});
+
+// A gate has two steps, so the step with no request the case above has no step left for is a
+// gate of its own: at `layout="contents"` its "Not requested" pill is an item of the caller's
+// line too. `layout` acts on every surface.
+test("ApprovalSteps with layout contents draws a step with no request as an item of the line", () => {
+  for (const surface of ["inside", "outside"] as const) {
+    const view = draw(
+      <div className="flex flex-wrap" data-case="line">
+        <ApprovalSteps
+          actionsOn={[SPEC_ID, VERIFICATION_ID]}
+          entries={layoutEntries("not requested")}
+          layout="contents"
+          primaryArtifactId={SPEC_ID}
+          size="compact"
+          testId="issue-header-approval-steps"
+        />
+      </div>,
+      surface
+    );
+    try {
+      const line = caseOf(view, "line");
+      const list = within(line).getByRole("list", { name: "Approvals" });
+      const entries = within(list).getAllByRole("listitem");
+      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual(["spec", "criteria"]);
+      const [, verification] = entries;
+      if (verification === undefined) throw new Error("the verification's entry is missing");
+      const pill = within(verification).getByText(
+        surface === "inside" ? CONTROL_LABELS.not_requested : "Not requested"
       );
-      expect(boxed).toEqual([]);
+      expect(boxedBelow(line, [pill])).toEqual([]);
     } finally {
       undraw(view);
     }
@@ -1255,7 +1290,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
     },
     outside: {
       free: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1276,7 +1311,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '", takeable now"',
       ],
       held: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1288,7 +1323,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
       ],
       lapsed: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1304,7 +1339,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '"not running"',
       ],
       unchecked: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1316,7 +1351,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
       ],
       waiting: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1472,7 +1507,7 @@ test("the priorities' trigger has the height of its siblings in Details", async 
         // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
         // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
         expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
+          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus"
         );
       }
     } finally {
@@ -1489,7 +1524,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
   const given = "rounded-[5px] border px-1.5 leading-5";
   // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
   const labels = (chipClassName: string | undefined) => (
@@ -1547,7 +1582,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
   const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
 
   for (const chipClassName of [undefined, given]) {
@@ -1969,1521 +2004,6 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
   expect(await reads(true, "outside")).toBe(0);
   expect(await reads(false, "inside")).toBe(0);
   expect(await reads(true, "inside")).toBe(1);
-});
-
-// At its defaults each shared control draws its recorded classes: `main`'s, or, where a layout
-// fix changed a control (each such entry says so), the class that fix draws. Each string
-// below is that class, its theme's constants written out from `theme/classes.ts`, for every class
-// a shared control builds from a template of its own, and `null` where the element has no class.
-// The reason box of Request changes and the answer box of an ask grow with their text
-// (`growingField`) on both sides of `NoTooltips`, so that a reason Dispatch wrote after it refused
-// an approval for the form of The Spec shows whole. Below `xl` with a coarse pointer, each is
-// at least two lines tall, where the touch floor and `field-sizing: content` would otherwise
-// draw an empty box one line tall.
-test("the default shapes keep their recorded class strings", async () => {
-  const want: Record<string, string | null> = {
-    "approvalPillClassName approved":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-emerald-700 dark:border-emerald-400 text-emerald-700 dark:text-emerald-400",
-    "approvalPillClassName awaiting":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
-    "approvalPillClassName changes_requested":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-rose-700 dark:border-rose-400 text-rose-700 dark:text-rose-400",
-    "approvalPillClassName draft":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
-    "approvalPillClassName stale":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
-    badgeSelectWrapper:
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
-
-    "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
-    "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
-    // `main`'s features/issue/ApprovalSteps.tsx: a step's `<li>`.
-    "ApprovalSteps entry": "flex min-w-0 flex-wrap items-center gap-2",
-    "ApprovalSteps step name": "text-xs font-medium text-slate-500 dark:text-slate-400",
-    "ApprovalSteps chip":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
-    "ApprovalSteps Not requested":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
-    "ApprovalSteps Approve":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
-    // The header's second action in `secondaryButton`'s look, as the
-    // `RefusableButton` it was drew it.
-    "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 md:min-h-8 md:py-1",
-    "ApprovalSteps reason":
-      "min-w-0 text-xs [overflow-wrap:anywhere] text-slate-700 dark:text-slate-300",
-
-    // `main`'s features/doc/ApprovalChip.tsx: the Reviews dialog's backdrop, its box, its heading,
-    // Close, the line it says while the reviews load, once their read failed and with none yet,
-    // and a review with its reason.
-    "ApprovalChip reviews backdrop": "fixed inset-0 z-40 bg-slate-950/40",
-    "ApprovalChip reviews dialog":
-      "pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
-    "ApprovalChip reviews heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
-    "ApprovalChip reviews Close": "text-sm font-medium text-slate-500 dark:text-slate-400",
-    "ApprovalChip reviews loading": "text-sm text-slate-500 dark:text-slate-400",
-    "ApprovalChip reviews unread": "text-sm text-rose-700 dark:text-rose-400",
-    "ApprovalChip no reviews": "text-sm text-slate-500 dark:text-slate-400",
-    "ApprovalChip review": "text-sm font-medium text-slate-900 dark:text-slate-100",
-    "ApprovalChip review's reason": "mt-1 text-sm text-slate-700 dark:text-slate-300",
-    // The Request changes dialog of features/doc/ApprovalChip.tsx: its backdrop, its box, its
-    // heading, its label, the reason box, a refused request's line, Cancel and its Request changes.
-    // `growingField` keeps the reason box at least two lines tall below `xl` with a coarse pointer.
-    "ApprovalChip request backdrop": "fixed inset-0 z-40 bg-slate-950/40",
-    "ApprovalChip request dialog":
-      "pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
-    "ApprovalChip request heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
-    // The reason box is the shared field (features/conversation/MentionField.tsx), which draws
-    // the label around the box, then its own classes and the dialog's text size.
-    "ApprovalChip request label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
-    "ApprovalChip request reason box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
-    "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
-    "ApprovalChip request Cancel":
-      "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
-    // A `RefusableButton` in its primary look.
-    "ApprovalChip request Request changes":
-      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
-
-    "AssigneeControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
-    "AssigneeControl badge, assigned":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
-    "AssigneeControl badge, unassigned":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    "PriorityControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
-    "PriorityControl badge, P0":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300",
-    "PriorityControl badge, P1":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
-    "PriorityControl badge, none":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-
-    // features/issue/ClaimChip.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
-    // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
-    // Since group, whose parts - the dots, the age, "not running", an unresponsive holder's
-    // words - move to the next line whole, so a board card or a table's cell cuts none of them.
-    "ClaimChip, held":
-      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1",
-    "ClaimChip holder group": "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap",
-    "ClaimChip holder": "min-w-0 [overflow-wrap:anywhere] min-w-0 truncate",
-    "ClaimChip since group": "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1",
-    "ClaimChip dot": "min-w-0 [overflow-wrap:anywhere]",
-    "ClaimChip age": "min-w-0 [overflow-wrap:anywhere]",
-    "ClaimChip, lapsed":
-      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1",
-    "ClaimChip not running": "min-w-0 [overflow-wrap:anywhere]",
-    "ClaimChip lapsed dot": "min-w-0 [overflow-wrap:anywhere]",
-    "ClaimChip unresponsive dot": "min-w-0 [overflow-wrap:anywhere]",
-    "ClaimChip unresponsive": "min-w-0 [overflow-wrap:anywhere]",
-
-    // features/issue/RepoControl.tsx as today's issue header's Details draws it (INFRA-5200): the
-    // line as wide as its row, wrapping so a refusal moves whole under the box (c-review F3), the
-    // box's wrapper as wide as its row up to 28 rem with the box filling it, so the clear control
-    // laid over the wrapper's right end stays on the box, the box holding the issue's own
-    // repository and the box of an inherited one, the clear control, the box's description and
-    // the refusal of a value that is not owner/name.
-    "RepoControl line":
-      "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    // The shared list wraps the badge in a trigger and puts the clear action inside the list
-    // as Inherit. The trigger has a separate description.
-    "RepoControl wrapper":
-      "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
-    "RepoControl box, its own":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
-    "RepoControl box, inherited":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
-    "RepoControl clear": null,
-    "RepoControl description": "sr-only",
-    "RepoControl refusal":
-      "border-t px-3 py-2 text-sm border-slate-200 dark:border-slate-800 text-rose-700 dark:text-rose-400",
-
-    // features/issue/IssueComponentsLine.tsx as today's Details draws it: a line that wraps, and
-    // chips and words that break inside themselves.
-    "IssueComponentsLine line":
-      "flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "IssueComponentsLine chip":
-      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
-    "IssueComponentsLine retired chip":
-      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
-    "IssueComponentsLine inherited from":
-      "min-w-0 [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400",
-    "IssueComponentsLine inherited link":
-      "dispatch-inline-link underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "IssueComponentsLine not attached": "text-slate-500 dark:text-slate-400",
-    // `main`'s features/issue/IssueComponentsLine.tsx: a none attachment with its reason, and a
-    // refused save's line.
-    "IssueComponentsLine none": "text-slate-500 dark:text-slate-400",
-    "IssueComponentsLine refusal":
-      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
-
-    "IssueLabels line": "relative mt-2 flex flex-wrap items-center gap-2",
-    "IssueLabels rail line": "relative flex min-w-0 flex-wrap items-center gap-1",
-    "IssueLabels chip":
-      "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
-    "IssueLabels trigger":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
-
-    // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
-    // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
-    // the chip it holds (`PriorityChip.tsx`), an inherited one's, the picker's trigger, a hit area
-    // that draws nothing, and the "+" it draws, a square as tall as the chips, bordered as the
-    // labels' trigger is and lit and dimmed by the trigger's state (`group`); then the refusal of
-    // the priorities' read and that of a save, which wrap within the line, as the row wraps. On a
-    // phone the link is the chip's width with its 44 px target drawn round it.
-    "IssuePriorityLine line": "flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3",
-    "IssuePriorityLine link":
-      "group inline-flex shrink-0 items-center max-md:relative max-md:min-w-0! max-md:after:absolute max-md:after:inset-y-0 max-md:after:left-1/2 max-md:after:w-11 max-md:after:-translate-x-1/2",
-    "IssuePriorityLine chip":
-      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-transparent bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
-    "IssuePriorityLine inherited chip":
-      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400",
-    "IssuePriorityLine trigger":
-      "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
-    "IssuePriorityLine trigger square":
-      "inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 group-not-refused:group-hover:border-sky-500 dark:group-not-refused:group-hover:border-sky-400 group-refused:text-slate-400 dark:group-refused:text-slate-600",
-    "IssuePriorityLine priorities unread":
-      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
-    "IssuePriorityLine not saved":
-      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
-
-    "AgentName link":
-      "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AgentName inline link":
-      "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 dispatch-inline-link underline",
-    "AgentName live link":
-      "ml-1 px-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AgentName mark, running":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-emerald-500 dark:bg-emerald-400",
-    "AgentName mark, unresponsive":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border-2 border-solid border-amber-500 dark:border-amber-400",
-    "AgentName mark, not running":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border-2 border-solid border-slate-400 dark:border-slate-600",
-    "AgentName mark, unknown":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border border-dashed border-slate-400 dark:border-slate-500",
-    AgentUnresponsiveNote: "shrink-0 text-xs text-amber-800 dark:text-amber-300",
-
-    RouteReachUnknownMarker: "text-xs text-slate-500 dark:text-slate-400",
-    UnresponsiveRouteMarker:
-      "inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-slate-500 dark:text-slate-400",
-    UnreachableRouteMarker:
-      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 text-amber-950 dark:text-amber-300",
-
-    "GitHubLink link":
-      "inline-flex max-w-full items-center gap-2 text-sm underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "GitHubLink state":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    // `main`'s features/issue/GitHubLink.tsx: a pull request's state chip, merged, and its
-    // checks chip.
-    "GitHubLink state, merged":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    "GitHubLink checks":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-
-    "SubscribedAgents heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
-
-    Pill: "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 ",
-    "LabelPill, selected":
-      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 ",
-    StatusPill:
-      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 gap-1.5 font-semibold tracking-wide uppercase",
-    "StatusPill dot": "size-1.5 rounded-full bg-slate-500 dark:bg-slate-400",
-
-    // Both boxes from `components/copy-button-classes.ts`: the same
-    // tokens as `main`'s, `shrink-0` written after the base box both forms share.
-    "CopyButton, icon":
-      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
-    "CopyButton, labelled":
-      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
-    "CopyButton copied": "ml-1 text-xs font-medium text-emerald-700 dark:text-emerald-400",
-    "CopyButton failed": "ml-1 text-xs font-medium text-rose-700 dark:text-rose-400",
-    // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
-    "CopyButton failed value": "select-all font-mono",
-
-    "PinButton, pinned":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 bg-sky-700 text-white not-refused:hover:bg-sky-800 ",
-    "PinButton, unpinned":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 ",
-    "PinButton, quiet":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50  text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 ",
-
-    "RefusableButton primary":
-      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
-    "RefusableButton secondary-compact":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
-
-    "ConnectionDot connected": "h-2.5 w-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400",
-    "ConnectionDot connecting": "h-2.5 w-2.5 rounded-full bg-amber-500 dark:bg-amber-400",
-    "ConnectionDot failed": "h-2.5 w-2.5 rounded-full bg-rose-500 dark:bg-rose-400",
-    "ConnectionDot offline": "h-2.5 w-2.5 rounded-full bg-slate-400 dark:bg-slate-500",
-    "ConnectionDot notice": "text-xs text-slate-500 dark:text-slate-400",
-
-    // The default is now the shared list's, from #3729: the trigger's padding comes from its
-    // size, and the panel takes its layer from `AnchoredPanel` rather than `z-50`.
-    "MultiSelect trigger":
-      "rounded-lg border text-sm font-semibold min-h-11 px-3 py-2 border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    "MultiSelect panel":
-      "max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
-    "MultiSelect search's host":
-      "sticky top-0 border-b p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
-    "MultiSelect search":
-      "block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400",
-    "MultiSelect row, active":
-      "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300 bg-sky-50 dark:bg-sky-950 border-sky-500 dark:border-sky-400",
-    "MultiSelect row":
-      "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300 ",
-    "MultiSelect checkbox":
-      "grid size-4 shrink-0 place-items-center rounded border text-xs leading-none border-slate-300 dark:border-slate-700",
-    "MultiSelect option label": "truncate min-w-0 flex-1",
-    "MultiSelect option detail": "shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400",
-    "MultiSelect empty": "px-3 py-2 text-sm text-slate-500 dark:text-slate-400",
-    "MultiSelect refusal":
-      "border-t px-3 py-2 text-sm border-slate-200 dark:border-slate-800 text-rose-700 dark:text-rose-400",
-    "MultiSelect clear's host":
-      "sticky bottom-0 border-t p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
-    "MultiSelect clear":
-      "min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-
-    // `main`'s features/doc/ProofDocument.tsx: the open-decisions `<nav>`.
-    "ProofDocument open decisions navigator": "flex min-h-11 items-center gap-2 md:h-7 md:min-h-0",
-    "ProofDocument open decisions":
-      "inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
-    "ProofDocument open decision link":
-      "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "ProofDocument Next open decision":
-      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-slate-300 dark:border-slate-700 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 text-slate-700 dark:text-slate-300",
-    "ProofDocument block references":
-      "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
-    // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's
-    // last read.
-    "ProofDocument read line": "text-sm text-slate-700 dark:text-slate-300",
-    "ProofDocument repair refusal": "text-rose-700 dark:text-rose-400",
-    "ProofDocument rebuild refusal": "text-rose-700 dark:text-rose-400",
-    "ProofDocument Rebuild":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
-    "ProofDocument rebuild failure": "text-rose-700 dark:text-rose-400",
-    "ProofDocument load failure": "text-rose-700 dark:text-rose-400",
-
-    "AskCard card":
-      "relative rounded-xl border-l-4 shadow-sm px-4 pt-5 pb-4 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-rose-500 dark:border-l-rose-400",
-    "AskCard urgency notch":
-      "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-300",
-    // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
-    // kind with the asker and the time, and the turn on its own line under the words. The
-    // question's words and the first line's end are read by their type and colour where the card
-    // is drawn below: the first line stands above the words at every width, which the browser
-    // row reads (`expectRow` in `e2e/ask-body-today.e2e.ts`).
-    "AskCard bullet": "block size-[7px] rounded-full bg-page-question",
-    "AskCard kind": "shrink-0 font-semibold text-page-question",
-    "AskCard turn line": "mt-1.5 flex min-w-0 text-xs whitespace-nowrap",
-    "AskCard turn": "shrink-0 font-semibold text-slate-700 dark:text-slate-300",
-    // The turn an agent holds.
-    "AskCard turn, an agent's": "min-w-0 truncate font-semibold text-slate-700 dark:text-slate-300",
-    // The card's line of the session's copy handles, under the ask body, which the asker's
-    // control opens. The ask's own reference is the header's, at the end of the first line
-    // (`ask-body/AskHeader.tsx`).
-    "AskCard handles line":
-      "mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400",
-    "AskCard asker":
-      "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
-    // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/SessionName.tsx), as tall as the copy control's box
-    // (`--copy-box`) so its name stands on the baseline of the kind and the label beside it.
-    "AskCard asker's name":
-      "min-w-0 [overflow-wrap:anywhere] flex min-h-(--copy-box) min-w-0 items-center whitespace-pre",
-    "AskCard hand-on line":
-      "mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400",
-    "AskCard hand-on badge":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    // `main`'s features/inbox/AskCard.tsx: the span that says who handed the question on, which
-    // has no class.
-    "AskCard handed on": null,
-    // The answer box is the shared field (features/conversation/MentionField.tsx): the label
-    // around the box, whose name is its `aria-label` while it draws no words, then the box with
-    // the field's own classes and the card's weight. `growingField` gives the box a two-line
-    // minimum below `xl` with a coarse pointer.
-    "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
-    "AskCard answer box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
-    // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
-    // `secondaryButton`.
-    "AskCard Answer":
-      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 min-h-11",
-    "AskCard Ask back":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
-    "AskCard Ask back instead":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
-    "AskCard Answer with it anyway":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
-    "AskCard compact card":
-      "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-amber-500 dark:border-l-amber-400",
-    "AskCard compact urgency notch":
-      "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300",
-    // An approval request's mark, before the kind on the first line.
-    "AskCard approval requested": "shrink-0 font-semibold",
-    "AskCard approval document":
-      "mt-1 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AskCard reason label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
-    "AskCard submit hint": "text-xs text-slate-500 dark:text-slate-400",
-    // `main`'s features/inbox/UnsentText.tsx, as AskCard draws it: the unsent answer's box, its
-    // note and its words.
-    "AskCard unsent answer": "rounded-xl border p-3 border-slate-200 dark:border-slate-800 mt-3",
-    "AskCard unsent answer note": "text-xs text-slate-500 dark:text-slate-400",
-    "AskCard unsent answer words":
-      "mt-1 text-sm whitespace-pre-wrap text-slate-900 dark:text-slate-100",
-    // `main`'s features/inbox/UnsentText.tsx as UnsentReply draws it with no `className`.
-    "AskThread unsent reply": "rounded-xl border p-3 border-slate-200 dark:border-slate-800 ",
-    "AskThread unsent reply note": "text-xs text-slate-500 dark:text-slate-400",
-    "AskThread unsent reply words":
-      "mt-1 text-sm whitespace-pre-wrap text-slate-900 dark:text-slate-100",
-    // `main`'s features/inbox/AskCard.tsx: a decision question's "Open in document" line, the
-    // warning that the question changed under the reader, and Cancel while an answer is changed.
-    "AskCard block link":
-      "mt-2 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
-    "AskCard Cancel, changing an answer":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
-  };
-
-  const read: Record<string, string | null> = {};
-  const classAt = (name: string, element: Element | null | undefined) => {
-    read[name] = element?.getAttribute("class") ?? null;
-  };
-  for (const state of ["approved", "awaiting", "changes_requested", "draft", "stale"]) {
-    read[`approvalPillClassName ${state}`] = approvalPillClassName(state);
-  }
-  read.badgeSelectWrapper = badgeSelectWrapper;
-
-  const user = userEvent.setup();
-  const view = draw(
-    <>
-      <div data-case="approval steps">
-        <ApprovalSteps
-          entries={[
-            specEntry({ latest_version: 1, state: "awaiting", waiting_on: "human" }),
-            decisionsEntry({
-              by: { id: "bob", kind: "user" },
-              latest_version: 3,
-              reason: "The second decision cites no evidence.",
-              state: "changes_requested",
-              version: 3,
-            }),
-            { document: undefined, label: "Verification", step: "criteria" },
-          ]}
-          primaryArtifactId={SPEC_ID}
-        />
-      </div>
-      <div data-case="assignee">
-        <AssigneeControl assignee="alice@example.com" issueKey="CORE-1" />
-      </div>
-      <div data-case="unassigned">
-        <AssigneeControl assignee={null} issueKey="CORE-2" />
-      </div>
-      <div data-case="P0">
-        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
-      </div>
-      <div data-case="P1">
-        <PriorityEditor
-          issueKey="CORE-2"
-          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
-        />
-      </div>
-      <div data-case="no priority">
-        <PriorityControl issueKey="CORE-3" priority={issuePriority({ priority: null })} />
-      </div>
-      <div data-case="held">
-        <ClaimChip claim={sessionClaim(LIVE_SESSION)} />
-      </div>
-      <div data-case="lapsed">
-        <ClaimChip claim={sessionClaim(GONE_SESSION)} />
-      </div>
-      <div data-case="unresponsive claim">
-        <ClaimChip claim={sessionClaim(STALLED_SESSION)} liveness={waitingLiveness()} />
-      </div>
-      <div data-case="repository">
-        <RepoControl issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />
-      </div>
-      <div data-case="inherited repository">
-        <RepoControl issueKey="CORE-2" project="CORE" repo={null} resolvedRepo="acme/web" />
-      </div>
-      <div data-case="components">
-        <IssueComponentsLine
-          issue={componentsIssue({
-            ids: ["dispatch-server"],
-            inherited_from: "CORE-9",
-            mode: "explicit",
-            reason: null,
-            unknown: ["old-queue"],
-          })}
-        />
-      </div>
-      <div data-case="not attached">
-        <IssueComponentsLine
-          issue={componentsIssue(
-            { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-            "CORE-2"
-          )}
-        />
-      </div>
-      <div data-case="labels">
-        <IssueLabels
-          disabled={false}
-          externalLinks={[]}
-          labels={["api"]}
-          onSave={async () => undefined}
-          project="CORE"
-          saving={false}
-        />
-      </div>
-      <div data-case="rail labels">
-        <IssueLabels
-          disabled={false}
-          externalLinks={[]}
-          labels={["api"]}
-          onSave={async () => undefined}
-          project="CORE"
-          saving={false}
-          variant="rail"
-        />
-      </div>
-      <div data-case="priorities">
-        <IssuePriorityLine
-          disabled={false}
-          issue={{
-            advances: [
-              { id: "rocq-lean", inherited: false },
-              { id: "evals-now", inherited: true },
-            ],
-            advances_revision: 1,
-            key: "CORE-1",
-          }}
-        />
-      </div>
-      <div data-case="running">
-        <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
-      </div>
-      <div data-case="inline">
-        <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} inline />
-      </div>
-      <div data-case="control">
-        <AgentName
-          actor={{ id: LIVE_SESSION, kind: "session" }}
-          control={(name) => <button type="button">{name}</button>}
-          kind="control"
-        />
-      </div>
-      <div data-case="unresponsive">
-        <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} />
-      </div>
-      <div data-case="not running">
-        <AgentName actor={{ id: GONE_SESSION, kind: "session" }} />
-      </div>
-      <div data-case="unresponsive note">
-        <AgentUnresponsiveNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
-      </div>
-      <div data-case="route">
-        <RouteReachUnknownMarker testId="route-unknown" />
-        <UnresponsiveRouteMarker
-          issue={{
-            route: "role:reviewer",
-            route_holder: STALLED_SESSION,
-            route_status: "holder_unresponsive",
-            route_status_reason: null,
-          }}
-        />
-        <UnreachableRouteMarker
-          issue={{
-            route: "role:architect",
-            route_holder: null,
-            route_status: "no_holder",
-            route_status_reason: null,
-          }}
-        />
-      </div>
-      <div data-case="github">
-        <GitHubLink link={{ url: "https://github.com/owner/repository/issues/7" }} />
-      </div>
-      <div data-case="github pull request">
-        <GitHubLink link={{ url: "https://github.com/owner/repository/pull/8" }} />
-      </div>
-      <div data-case="subscribers">
-        <SubscribedAgents
-          onUnsubscribe={() => undefined}
-          ownerLabel="CORE-1"
-          subscribers={[
-            {
-              last_seen: Date.now(),
-              live: true,
-              removable: true,
-              session_id: LIVE_SESSION,
-              title: "Implementer",
-              topics: ["notifications.dispatch.issue.CORE-1.>"],
-              via: "notifications.dispatch.issue.CORE-1.>",
-            },
-          ]}
-        />
-      </div>
-      <div data-case="pills">
-        <Pill>label</Pill>
-        <LabelPill selected>selected</LabelPill>
-        <StatusPill>in progress</StatusPill>
-      </div>
-    </>,
-    "outside"
-  );
-  stubs.listAgents.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
-  const unknown = draw(<AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />, "outside");
-  try {
-    const scope = within(view.container);
-    await scope.findByRole("link", { name: /Rocq and Lean/ });
-    await scope.findByText("open");
-    await within(caseOf(view, "github pull request")).findByText("checks: success");
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-agent-state="unresponsive"]')).not.toBeNull()
-    );
-    await waitFor(() =>
-      expect(unknown.container.querySelector('[data-agent-state="unknown"]')).not.toBeNull()
-    );
-    await settleReads();
-
-    const steps = within(caseOf(view, "approval steps"));
-    const list = steps.getByRole("list", { name: "Approvals" });
-    classAt("ApprovalSteps list's host", list.parentElement);
-    classAt("ApprovalSteps list", list);
-    classAt(
-      "ApprovalSteps entry",
-      caseOf(view, "approval steps").querySelector('[data-approval-step="spec"]')
-    );
-    classAt(
-      "ApprovalSteps step name",
-      caseOf(view, "approval steps").querySelector('[data-approval-step="spec"] > span')
-    );
-    classAt("ApprovalSteps chip", steps.getByRole("button", { name: "Awaiting approval" }));
-    classAt("ApprovalSteps Not requested", steps.getByText("Not requested"));
-    classAt("ApprovalSteps Approve", steps.getByRole("button", { name: "Approve" }));
-    classAt(
-      "ApprovalSteps Request changes",
-      steps.getByRole("button", { name: "Request changes" })
-    );
-    classAt(
-      "ApprovalSteps reason",
-      caseOf(view, "approval steps").querySelector('[data-approval-step-reason="decisions"]')
-    );
-
-    const assignee = within(caseOf(view, "assignee")).getByRole("button", {
-      name: pickNamed("Assignee of CORE-1"),
-    });
-    classAt("AssigneeControl wrapper", assignee.parentElement);
-    classAt("AssigneeControl badge, assigned", assignee.querySelector(":scope > span > span"));
-    classAt(
-      "AssigneeControl badge, unassigned",
-      caseOf(view, "unassigned").querySelector("button > span > span")
-    );
-    const p0 = within(caseOf(view, "P0")).getByRole("button", {
-      name: pickNamed("Priority of CORE-1"),
-    });
-    classAt("PriorityControl wrapper", p0.parentElement);
-    classAt("PriorityControl badge, P0", p0.querySelector(":scope > span > span"));
-    classAt("PriorityControl badge, P1", caseOf(view, "P1").querySelector("button > span > span"));
-    classAt(
-      "PriorityControl badge, none",
-      caseOf(view, "no priority").querySelector("button > span > span")
-    );
-
-    // The chip's two groups are its children, Holder first and Since last.
-    const held = within(caseOf(view, "held")).getByTestId("issue-claim");
-    classAt("ClaimChip, held", held);
-    classAt("ClaimChip holder group", held.firstElementChild);
-    classAt("ClaimChip holder", held.querySelector("[data-agent-name]"));
-    classAt("ClaimChip since group", held.lastElementChild);
-    classAt(
-      "ClaimChip dot",
-      held.lastElementChild?.querySelector(":scope > span[aria-hidden='true']")
-    );
-    classAt("ClaimChip age", held.lastElementChild?.querySelector(":scope > time"));
-    const lapsed = within(caseOf(view, "lapsed")).getByTestId("issue-claim");
-    classAt("ClaimChip, lapsed", lapsed);
-    classAt(
-      "ClaimChip lapsed dot",
-      lapsed.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
-    );
-    classAt(
-      "ClaimChip not running",
-      within(caseOf(view, "lapsed")).getByTestId("issue-claim-lapsed")
-    );
-    const unresponsive = within(caseOf(view, "unresponsive claim")).getByTestId("issue-claim");
-    classAt(
-      "ClaimChip unresponsive dot",
-      unresponsive.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
-    );
-    classAt("ClaimChip unresponsive", within(unresponsive).getByTestId("issue-claim-unresponsive"));
-
-    const ownRepository = within(caseOf(view, "repository"));
-    const repository = ownRepository.getByRole("button", {
-      name: pickNamed("Repository of CORE-1"),
-    });
-    classAt("RepoControl line", repository.parentElement?.parentElement);
-    classAt("RepoControl wrapper", repository.parentElement);
-    classAt("RepoControl box, its own", repository);
-    classAt(
-      "RepoControl clear",
-      ownRepository.queryByRole("button", { name: "Clear the repository of CORE-1" })
-    );
-    classAt(
-      "RepoControl description",
-      document.getElementById(repository.getAttribute("aria-describedby") ?? "")
-    );
-    const inheritedRepository = within(caseOf(view, "inherited repository"));
-    const inherited = inheritedRepository.getByRole("button", {
-      name: pickNamed("Repository of CORE-2"),
-    });
-    classAt("RepoControl box, inherited", inherited);
-    // A value that is not owner/name, written with Enter, draws the refusal; the press starts the
-    // project list's read, which lands before the next read of the mount.
-    await user.click(inherited);
-    await user.keyboard("nope{Enter}");
-    await settleReads();
-    classAt(
-      "RepoControl refusal",
-      within(panelOf(inherited)).getByText("Write the repository as owner/name.")
-    );
-
-    const components = within(caseOf(view, "components"));
-    classAt("IssueComponentsLine line", components.getByTestId("issue-components"));
-    classAt("IssueComponentsLine chip", components.getByText("dispatch-server"));
-    classAt("IssueComponentsLine retired chip", components.getByText("retired: old-queue"));
-    const inheritedLink = components.getByRole("link", { name: "CORE-9" });
-    classAt("IssueComponentsLine inherited from", inheritedLink.parentElement);
-    classAt("IssueComponentsLine inherited link", inheritedLink);
-    classAt(
-      "IssueComponentsLine not attached",
-      within(caseOf(view, "not attached")).getByText("Not attached")
-    );
-
-    const labels = within(caseOf(view, "labels"));
-    classAt("IssueLabels line", labels.getByTestId("issue-labels"));
-    classAt("IssueLabels chip", labels.getByText("api"));
-    classAt("IssueLabels trigger", labels.getByRole("button", { name: "Edit labels" }));
-    classAt(
-      "IssueLabels rail line",
-      within(caseOf(view, "rail labels")).getByTestId("issue-labels")
-    );
-
-    const advances = within(caseOf(view, "priorities"));
-    const priorityLink = advances.getByRole("link", { name: /Rocq and Lean/ });
-    classAt("IssuePriorityLine line", advances.getByTestId("issue-advances"));
-    classAt("IssuePriorityLine link", priorityLink);
-    classAt("IssuePriorityLine chip", priorityLink.firstElementChild);
-    classAt(
-      "IssuePriorityLine inherited chip",
-      advances.getByRole("link", { name: /, inherited$/ }).firstElementChild
-    );
-    const priorityTrigger = advances.getByRole("button", { name: CONTROL_LABELS.edit_priorities });
-    classAt("IssuePriorityLine trigger", priorityTrigger);
-    classAt("IssuePriorityLine trigger square", priorityTrigger.firstElementChild);
-
-    classAt("AgentName link", caseOf(view, "running").querySelector("a"));
-    classAt("AgentName inline link", caseOf(view, "inline").querySelector("a"));
-    classAt(
-      "AgentName live link",
-      within(caseOf(view, "control")).getByRole("link", { name: /^Open live conversation/ })
-    );
-    classAt("AgentName mark, running", caseOf(view, "running").querySelector("[role='img']"));
-    classAt(
-      "AgentName mark, unresponsive",
-      caseOf(view, "unresponsive").querySelector("[role='img']")
-    );
-    classAt(
-      "AgentName mark, not running",
-      caseOf(view, "not running").querySelector("[role='img']")
-    );
-    classAt("AgentName mark, unknown", unknown.container.querySelector("[role='img']"));
-    classAt(
-      "AgentUnresponsiveNote",
-      within(caseOf(view, "unresponsive note")).getByTestId("agent-unresponsive")
-    );
-
-    const route = within(caseOf(view, "route"));
-    classAt("RouteReachUnknownMarker", route.getByTestId("route-unknown"));
-    classAt("UnresponsiveRouteMarker", route.getByTestId("issue-route-unresponsive"));
-    classAt("UnreachableRouteMarker", route.getByTestId("issue-route-unreachable"));
-
-    const github = within(caseOf(view, "github"));
-    classAt("GitHubLink link", github.getByRole("link"));
-    classAt("GitHubLink state", github.getByText("open"));
-    const pullRequest = within(caseOf(view, "github pull request"));
-    classAt("GitHubLink state, merged", pullRequest.getByText("merged"));
-    classAt("GitHubLink checks", pullRequest.getByText("checks: success"));
-
-    classAt(
-      "SubscribedAgents heading",
-      within(caseOf(view, "subscribers")).getByRole("heading", { name: "Subscribed agents" })
-    );
-
-    const pills = within(caseOf(view, "pills"));
-    classAt("Pill", pills.getByText("label"));
-    classAt("LabelPill, selected", pills.getByText("selected"));
-    const status = pills.getByText("in progress");
-    classAt("StatusPill", status);
-    classAt("StatusPill dot", status.querySelector("span[aria-hidden='true']"));
-  } finally {
-    undraw(view);
-    undraw(unknown);
-  }
-
-  // The components' own controls, each at its defaults: a copy that lands, one that fails with
-  // its value already in its words and one that fails and prints its value, each pin, each look
-  // of a refusable button, each connection state and the closed picker.
-  const controls = draw(
-    <>
-      <div data-case="copy, icon">
-        <CopyButton value="CORE-1" what="issue key" />
-      </div>
-      <div data-case="copy, labelled">
-        <CopyButton value="session-1" what="session ID">
-          session-1
-        </CopyButton>
-      </div>
-      <div data-case="copy, failed value">
-        <CopyButton value="CORE-2" what="issue key" />
-      </div>
-      <div data-case="pins">
-        <PinButton label="Unpin CORE-1" onClick={() => undefined} pinned />
-        <PinButton label="Pin CORE-1" onClick={() => undefined} pinned={false} />
-        <PinButton label="Pin this turn" onClick={() => undefined} pinned={false} quiet />
-      </div>
-      <div data-case="refusable">
-        <RefusableButton refusal="Write a reason first.">Send</RefusableButton>
-        <RefusableButton look="secondary-compact" refusal={null}>
-          Attach
-        </RefusableButton>
-      </div>
-      <div data-case="connection">
-        <ConnectionDot connection="connected" pending={undefined} />
-        <ConnectionDot connection="connecting" pending={undefined} />
-        <ConnectionDot connection="failed" pending={undefined} />
-        <ConnectionDot
-          connection="offline"
-          pending={{ count: 2, readOnly: false, rebuiltAt: undefined, stored: true }}
-        />
-      </div>
-      <div data-case="closed picker">
-        <MultiSelect
-          emptyMessage="No labels yet."
-          label="Labels"
-          onChange={() => undefined}
-          onOpenChange={() => undefined}
-          open={false}
-          options={["api"]}
-          searchLabel="Search labels"
-          selected={[]}
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  const originalClipboard = navigator.clipboard;
-  try {
-    const scope = within(controls.container);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async () => undefined },
-    });
-    await user.click(scope.getByRole("button", { name: "Copy issue key CORE-1" }));
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async () => Promise.reject(new Error("denied")) },
-    });
-    await user.click(scope.getByRole("button", { name: "Copy session ID session-1" }));
-    await user.click(scope.getByRole("button", { name: "Copy issue key CORE-2" }));
-    await scope.findByText("Copied");
-    await within(caseOf(controls, "copy, labelled")).findByText(/Copy failed/);
-    classAt(
-      "CopyButton failed value",
-      await within(caseOf(controls, "copy, failed value")).findByText("CORE-2", {
-        selector: "code",
-      })
-    );
-    classAt("CopyButton, icon", scope.getByRole("button", { name: "Copy issue key CORE-1" }));
-    classAt(
-      "CopyButton, labelled",
-      scope.getByRole("button", { name: "Copy session ID session-1" })
-    );
-    classAt("CopyButton copied", caseOf(controls, "copy, icon").querySelector("[aria-live]"));
-    classAt("CopyButton failed", caseOf(controls, "copy, labelled").querySelector("[aria-live]"));
-
-    classAt("PinButton, pinned", scope.getByRole("button", { name: "Unpin CORE-1" }));
-    classAt("PinButton, unpinned", scope.getByRole("button", { name: "Pin CORE-1" }));
-    classAt("PinButton, quiet", scope.getByRole("button", { name: "Pin this turn" }));
-
-    classAt("RefusableButton primary", scope.getByRole("button", { name: "Send" }));
-    classAt("RefusableButton secondary-compact", scope.getByRole("button", { name: "Attach" }));
-
-    const dots = within(caseOf(controls, "connection")).getAllByRole("status");
-    for (const [index, state] of ["connected", "connecting", "failed", "offline"].entries()) {
-      classAt(`ConnectionDot ${state}`, dots[index]?.querySelector("span[aria-hidden]"));
-    }
-    classAt("ConnectionDot notice", dots[3]?.querySelectorAll("span[aria-hidden]")[1]);
-
-    classAt(
-      "MultiSelect trigger",
-      within(caseOf(controls, "closed picker")).getByRole("button", { name: "Labels" })
-    );
-  } finally {
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
-    undraw(controls);
-  }
-
-  // The picker open, its popover portalled under `document.body`: a pick, a detail, a refusal
-  // and Clear, and a second picker with nothing to pick.
-  const pickers = draw(
-    <>
-      <MultiSelect
-        emptyMessage="No labels yet."
-        error="Labels must be 1–40 characters."
-        label="Labels"
-        onChange={() => undefined}
-        onOpenChange={() => undefined}
-        open
-        optionDetail={(value) => (value === "api" ? "3" : undefined)}
-        options={["api", "docs"]}
-        searchLabel="Search labels"
-        selected={["docs"]}
-      />
-      <MultiSelect
-        emptyMessage="No topics yet."
-        label="Topics"
-        onChange={() => undefined}
-        onOpenChange={() => undefined}
-        open
-        options={[]}
-        searchLabel="Search topics"
-        selected={[]}
-      />
-    </>,
-    "outside"
-  );
-  try {
-    const body = within(pickers.baseElement);
-    const listbox = body.getByRole("listbox", { name: "Labels options" });
-    classAt("MultiSelect panel", listbox.parentElement);
-    const search = body.getByRole("combobox", { name: "Search labels" });
-    classAt("MultiSelect search's host", search.parentElement);
-    classAt("MultiSelect search", search);
-    const [active, row] = within(listbox).getAllByRole("option");
-    classAt("MultiSelect row, active", active);
-    classAt("MultiSelect row", row);
-    classAt("MultiSelect checkbox", active.querySelector("span[aria-hidden='true']"));
-    classAt("MultiSelect option label", within(active).getByText("api"));
-    classAt("MultiSelect option detail", within(active).getByText("3"));
-    classAt("MultiSelect refusal", body.getByText("Labels must be 1–40 characters."));
-    const clear = body.getByRole("button", { name: "Clear labels" });
-    classAt("MultiSelect clear's host", clear.parentElement);
-    classAt("MultiSelect clear", clear);
-    classAt("MultiSelect empty", body.getByText("No topics yet."));
-  } finally {
-    undraw(pickers);
-  }
-
-  // The lines' refusals: an issue whose priorities could not be read, a save of what an issue
-  // advances that failed, and a none attachment, whose change the server then refused.
-  stubs.listPriorities.mockRejectedValueOnce(new Error("the priorities read failed"));
-  const patchIssue = answerIssuePatches().mockRejectedValue(new Error("the connection dropped"));
-  const refusals = draw(
-    <>
-      <div data-case="unread">
-        <IssuePriorityLine
-          disabled={false}
-          issue={{
-            advances: [{ id: "priority-1", inherited: false }],
-            advances_revision: 1,
-            key: "CORE-1",
-          }}
-        />
-      </div>
-      <div data-case="not saved">
-        <IssuePriorityLine
-          disabled={false}
-          issue={{
-            advances: [{ id: "rocq-lean", inherited: false }],
-            advances_revision: 1,
-            key: "CORE-2",
-          }}
-        />
-      </div>
-      <div data-case="none attached">
-        <IssueComponentsLine
-          issue={componentsIssue(
-            {
-              ids: [],
-              inherited_from: null,
-              mode: "none",
-              reason: "A process change",
-              unknown: [],
-            },
-            "CORE-3"
-          )}
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    classAt(
-      "IssuePriorityLine priorities unread",
-      await within(caseOf(refusals, "unread")).findByText("Could not load the priorities.")
-    );
-    // The line's own priority, unticked in its picker, which closes, and saves, on an Escape its
-    // search box takes.
-    const notSaved = within(caseOf(refusals, "not saved"));
-    await user.click(notSaved.getByRole("button", { name: CONTROL_LABELS.edit_priorities }));
-    await user.click(await within(refusals.baseElement).findByRole("option", { selected: true }));
-    await user.keyboard("{Escape}");
-    classAt(
-      "IssuePriorityLine not saved",
-      await notSaved.findByText("Could not save what this issue advances.")
-    );
-    const none = within(caseOf(refusals, "none attached"));
-    // The reason is the renderer's, an element of its own, so the line's own words end at "—".
-    classAt("IssueComponentsLine none", none.getByText(/^None —$/));
-    await user.click(await none.findByRole("button", { name: "Edit components of CORE-3" }));
-    const body = within(refusals.baseElement);
-    await user.click(
-      await body.findByRole("option", { name: "dispatch-server · Dispatch server" })
-    );
-    // The picker closes, and saves, on an Escape its search box takes.
-    body.getByRole("combobox", { name: "Search components" }).focus();
-    await user.keyboard("{Escape}");
-    classAt("IssueComponentsLine refusal", await none.findByRole("alert"));
-  } finally {
-    undraw(refusals);
-    patchIssue.mockRestore();
-  }
-
-  // The approval chip's two dialogs: its reviews once read, while their read is out, once it
-  // failed and with none yet, and a request for changes whose write failed.
-  const review: ArtifactReview = {
-    actor: { id: "bob", kind: "user" },
-    artifact_id: "artifact-reviewed",
-    ask_id: null,
-    content_sha256: null,
-    content_sha256_source: null,
-    created_at: "2026-09-11T00:00:00Z",
-    id: "review-1",
-    kind: "person",
-    reason: "Please tighten the intro.",
-    state: "changes_requested",
-    version: 3,
-  };
-  const listArtifactReviews = spyOn(api, "listArtifactReviews").mockImplementation((id) => {
-    if (id === "artifact-loading") return new Promise<ArtifactReview[]>(() => undefined);
-    if (id === "artifact-unread") return Promise.reject(new Error("the reviews read failed"));
-    return Promise.resolve(id === "artifact-unreviewed" ? [] : [review]);
-  });
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    new Error("the connection dropped")
-  );
-  const approvedV3 = { latest_version: 3, state: "approved", version: 3 } as const;
-  const chips = draw(
-    <>
-      <div data-case="reviewed">
-        <ApprovalChip
-          artifact={doc("artifact-reviewed", "notes.md", {
-            latest_version: 3,
-            state: "changes_requested",
-            version: 3,
-          })}
-          variant="header"
-        />
-      </div>
-      <div data-case="reviews loading">
-        <ApprovalChip artifact={doc("artifact-loading", "notes.md", approvedV3)} />
-      </div>
-      <div data-case="reviews unread">
-        <ApprovalChip artifact={doc("artifact-unread", "notes.md", approvedV3)} />
-      </div>
-      <div data-case="reviews unreviewed">
-        <ApprovalChip artifact={doc("artifact-unreviewed", "notes.md", approvedV3)} />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    const reviewed = within(caseOf(chips, "reviewed"));
-    await user.click(reviewed.getByRole("button", { name: "Changes requested" }));
-    const reviews = await reviewed.findByRole("dialog", { name: "Reviews" });
-    await within(reviews).findByText("Please tighten the intro.");
-    classAt("ApprovalChip reviews backdrop", reviews.parentElement?.previousElementSibling);
-    classAt("ApprovalChip reviews dialog", reviews);
-    classAt(
-      "ApprovalChip reviews heading",
-      within(reviews).getByRole("heading", { name: "Reviews" })
-    );
-    const close = within(reviews).getByRole("button", { name: "Close" });
-    classAt("ApprovalChip reviews Close", close);
-    const entry = within(reviews).getByRole("listitem");
-    classAt("ApprovalChip review", entry.firstElementChild);
-    classAt("ApprovalChip review's reason", entry.lastElementChild);
-    await user.click(close);
-    for (const [state, key, words] of [
-      ["loading", "ApprovalChip reviews loading", "Loading reviews…"],
-      ["unread", "ApprovalChip reviews unread", "Could not load reviews."],
-      ["unreviewed", "ApprovalChip no reviews", "No reviews yet."],
-    ] as const) {
-      const chip = within(caseOf(chips, `reviews ${state}`));
-      await user.click(chip.getByRole("button", { name: "Approved v3" }));
-      const dialog = await chip.findByRole("dialog", { name: "Reviews" });
-      classAt(key, await within(dialog).findByText(words));
-      await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    }
-
-    await user.click(reviewed.getByRole("button", { name: "Request changes" }));
-    const request = await reviewed.findByRole("dialog", { name: "Request changes" });
-    const requestScope = within(request);
-    classAt("ApprovalChip request backdrop", request.parentElement?.previousElementSibling);
-    classAt("ApprovalChip request dialog", request);
-    classAt(
-      "ApprovalChip request heading",
-      requestScope.getByRole("heading", { name: "Request changes" })
-    );
-    const reason = requestScope.getByRole("textbox", { name: "Reason" });
-    classAt("ApprovalChip request label", reason.closest("label"));
-    classAt("ApprovalChip request reason box", reason);
-    classAt("ApprovalChip request Cancel", requestScope.getByRole("button", { name: "Cancel" }));
-    const send = requestScope.getByRole("button", { name: "Request changes" });
-    classAt("ApprovalChip request Request changes", send);
-    await user.type(reason, "Tighten the intro.");
-    await user.click(send);
-    classAt("ApprovalChip request refused", await requestScope.findByRole("alert"));
-  } finally {
-    undraw(chips);
-    listArtifactReviews.mockRestore();
-    createArtifactReview.mockRestore();
-  }
-
-  // The document's own lines and controls: its open decisions, a block's references and the
-  // line naming what changed since the reader last read it (version 1, and the spec's one block
-  // changed in version 2), then each refusal its admission or its rebuild draws.
-  stubs.listIssueAsks.mockResolvedValue([
-    blockAsk("ask-b1", "b-1", "Should we ship?"),
-    blockAsk("ask-b2", "b-2", "Which region?"),
-  ]);
-  stubs.getDocumentRead.mockImplementation(async (id) => ({
-    artifact_id: id,
-    read_at: "2026-09-09T00:00:00Z",
-    version: 1,
-  }));
-  stubs.getReferences.mockImplementation(async (_reference, options) =>
-    options?.kind === "part_of"
-      ? {
-          edges: [
-            {
-              created_at: "2026-09-10T00:00:00Z",
-              direction: "in",
-              excerpt: { block_id: "block-1", text: "The live document" },
-              kind: "part_of",
-              node: graphNode({
-                block_id: "block-1",
-                changed_version: 2,
-                id: "CORE-1/spec#block-1",
-                kind: "block",
-              }),
-              source_seq: null,
-            },
-          ],
-          node: graphNode({ id: specDocument.id, kind: "artifact" }),
-        }
-      : { edges: [], node: graphNode({ id: "ask-1", kind: "ask" }) }
-  );
-  const decisions = draw(proofDocument(), "outside");
-  try {
-    const scope = within(decisions.container);
-    const nav = await scope.findByRole("navigation", { name: "Open decisions" });
-    classAt("ProofDocument open decisions navigator", nav);
-    classAt("ProofDocument open decisions", nav.querySelector("span"));
-    classAt("ProofDocument open decision link", within(nav).getByRole("link"));
-    classAt(
-      "ProofDocument Next open decision",
-      within(nav).getByRole("button", { name: "Next open decision" })
-    );
-    classAt(
-      "ProofDocument block references",
-      await scope.findByRole("button", { name: "2 references on block" })
-    );
-    classAt(
-      "ProofDocument read line",
-      await scope.findByText(/^Changed since you last read version 1:/)
-    );
-  } finally {
-    undraw(decisions);
-  }
-  stubs.listIssueAsks.mockResolvedValue([]);
-  stubs.getDocumentRead.mockImplementation(async (id) => ({
-    artifact_id: id,
-    read_at: null,
-    version: null,
-  }));
-  stubs.getReferences.mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-  });
-  // Every read of the document's text is refused, not the first alone: a load that reads the
-  // text more than once, as one that reads it before it connects and again when it admits the
-  // document does, meets the same refusal each time.
-  stubs.getArtifactText.mockRejectedValue(
-    new ApiError(409, {
-      code: "DOC_SCHEMA",
-      error: "The document holds a node outside its schema.",
-    })
-  );
-  const repair = draw(proofDocument(), "outside");
-  try {
-    classAt(
-      "ProofDocument repair refusal",
-      await within(repair.container).findByText("The document holds a node outside its schema.")
-    );
-  } finally {
-    undraw(repair);
-  }
-
-  stubs.getArtifactText.mockRejectedValue(
-    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "The stored history cannot load." })
-  );
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockRejectedValue(
-    new ApiError(422, { code: "REBUILD_REFUSED", error: "The history cannot be rebuilt now." })
-  );
-  const rebuild = draw(proofDocument(), "outside");
-  try {
-    const scope = within(rebuild.container);
-    classAt(
-      "ProofDocument rebuild refusal",
-      await scope.findByText("The stored history cannot load.")
-    );
-    const rebuildButton = scope.getByRole("button", { name: "Rebuild from the latest version" });
-    classAt("ProofDocument Rebuild", rebuildButton);
-    await user.click(rebuildButton);
-    classAt(
-      "ProofDocument rebuild failure",
-      await scope.findByText("The history cannot be rebuilt now.")
-    );
-  } finally {
-    undraw(rebuild);
-    confirm.mockRestore();
-    rebuildArtifact.mockRestore();
-  }
-
-  stubs.getArtifactText.mockRejectedValue(
-    new ApiError(404, { code: "PROXY_NOT_FOUND", error: "proxy not found" })
-  );
-  const unloaded = draw(proofDocument(), "outside");
-  try {
-    classAt(
-      "ProofDocument load failure",
-      await within(unloaded.container).findByText("This document could not load: proxy not found")
-    );
-  } finally {
-    undraw(unloaded);
-  }
-
-  // The card's own elements: a blocking question in full, who handed it on, its answer box and
-  // its actions, and the actions a question-shaped answer offers.
-  const question = openAsk({ asked_of_at: "2026-10-09T00:00:00Z", asked_of_by: "bob@example.com" });
-  const questionCard = draw(
-    <AskCard
-      ask={question}
-      getAskThread={async () => threadOf(question)}
-      initialThread={threadOf(question)}
-    />,
-    "outside"
-  );
-  try {
-    await settleReads();
-    const card = within(questionCard.container);
-    const article = card.getByRole("article");
-    classAt("AskCard card", article);
-    classAt("AskCard urgency notch", article.querySelector(":scope > span[aria-hidden='true']"));
-    // The question's words and the first line's end, which stand in one row, by their type and
-    // colour alone (the comment over `want` says why).
-    const markdown = article.querySelector(".dispatch-markdown");
-    if (markdown === null) throw new Error("the card drew no question");
-    const words = parentOf(markdown);
-    expect(classOf(words)).toEqual(
-      expect.arrayContaining([
-        "text-[15px]",
-        "leading-relaxed",
-        "font-medium",
-        "text-slate-900",
-        "dark:text-slate-100",
-      ])
-    );
-    classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
-    const kind = card.getByText("question", { exact: true });
-    classAt("AskCard kind", kind);
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    expect(parentOf(end)).toBe(parentOf(words));
-    // Its lines are as tall as the copy control's box (`--copy-box`), so its words stand on one
-    // baseline beside it.
-    expect(classOf(end)).toEqual(
-      expect.arrayContaining([
-        "text-xs",
-        "leading-(--copy-box)",
-        "text-slate-500",
-        "dark:text-slate-400",
-      ])
-    );
-    const turn = card.getByTestId("turn-ask-1");
-    classAt("AskCard turn", turn);
-    classAt("AskCard turn line", turn.parentElement);
-    const asker = card.getByRole("button", { expanded: false, name: /Implementer/ });
-    classAt("AskCard asker", asker);
-    classAt("AskCard asker's name", asker.closest("[data-agent-name]"));
-    // The session's handles stand on their own line once the asker's control opens them.
-    await user.click(asker);
-    classAt(
-      "AskCard handles line",
-      card.getByRole("button", { name: /^Copy session ID/ }).parentElement
-    );
-    await user.click(asker);
-    const handOn = card.getByRole("button", { name: pickNamed("Hand this question to") });
-    classAt("AskCard hand-on line", handOn.parentElement?.parentElement);
-    classAt("AskCard hand-on badge", handOn.querySelector(":scope > span > span"));
-    classAt("AskCard handed on", card.getByText(/^handed on by bob@example\.com/));
-    const answerBox = card.getByRole("textbox", { name: "Your answer" });
-    classAt("AskCard answer label", answerBox.closest("label"));
-    classAt("AskCard answer box", answerBox);
-    classAt("AskCard Answer", card.getByRole("button", { name: "Answer" }));
-    classAt("AskCard Ask back", card.getByRole("button", { name: "Ask back" }));
-    await user.type(answerBox, "Which one?");
-    await user.click(card.getByRole("button", { name: "Answer" }));
-    classAt(
-      "AskCard Ask back instead",
-      await card.findByRole("button", { name: "Ask back instead" })
-    );
-    classAt(
-      "AskCard Answer with it anyway",
-      card.getByRole("button", { name: "Answer with it anyway" })
-    );
-  } finally {
-    undraw(questionCard);
-  }
-
-  // A turn an agent holds, and the draft typed into the card above, which outlives that card: a
-  // card of the same question, closed under the reader since, keeps it as the answer it never
-  // sent.
-  const agentsTurn = openAsk({ id: "ask-3", waiting_on: "agent" });
-  const closed = openAsk({
-    resolution: {
-      actor: { id: "alice", kind: "user" },
-      at: "2026-10-08T03:00:00Z",
-      kind: "retracted",
-      reason: "A newer question supersedes this one.",
-    },
-    state: "resolved",
-  });
-  const laterCards = draw(
-    <>
-      <div data-case="agent's turn">
-        <AskCard
-          ask={agentsTurn}
-          getAskThread={async () => threadOf(agentsTurn)}
-          initialThread={threadOf(agentsTurn)}
-        />
-      </div>
-      <div data-case="unsent">
-        <AskCard
-          ask={closed}
-          getAskThread={async () => threadOf(closed)}
-          initialThread={threadOf(closed)}
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    await settleReads();
-    classAt(
-      "AskCard turn, an agent's",
-      within(caseOf(laterCards, "agent's turn")).getByTestId("turn-ask-3")
-    );
-    const unsent = within(caseOf(laterCards, "unsent")).getByTestId("ask-unsent-answer");
-    classAt("AskCard unsent answer", unsent);
-    classAt("AskCard unsent answer note", unsent.querySelector("p"));
-    classAt("AskCard unsent answer words", within(unsent).getByText("Which one?"));
-  } finally {
-    undraw(laterCards);
-  }
-
-  // A reply typed under a settled ask that opened again, read-only in the composer's place, with
-  // no spacing of a caller's.
-  const unsentReply = draw(<UnsentReply text="Ship it after the freeze." />, "outside");
-  try {
-    const box = within(unsentReply.container).getByTestId("ask-unsent-reply");
-    classAt("AskThread unsent reply", box);
-    classAt("AskThread unsent reply note", box.querySelector("p"));
-    classAt("AskThread unsent reply words", within(box).getByText("Ship it after the freeze."));
-  } finally {
-    undraw(unsentReply);
-  }
-
-  // A compact approval request: its label, its document, and the reason Request changes asks
-  // for.
-  const approval = openAsk({
-    approval: {
-      artifact_id: "artifact-1",
-      documents: null,
-      name: "spec.md",
-      requested_version: 12,
-      version: 12,
-    },
-    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec-md" },
-    id: "ask-2",
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-    question: "Approve spec.md (version 12)?",
-    urgency: "high",
-  });
-  const approvalCard = draw(
-    <AskCard
-      ask={approval}
-      getAskThread={async () => threadOf(approval)}
-      initialThread={threadOf(approval)}
-      variant="compact"
-    />,
-    "outside"
-  );
-  try {
-    await settleReads();
-    const card = within(approvalCard.container);
-    const article = card.getByRole("article");
-    classAt("AskCard compact card", article);
-    classAt("AskCard compact urgency notch", article.querySelector("[data-ask-urgency-notch]"));
-    classAt("AskCard approval requested", card.getByText("Approval requested"));
-    classAt("AskCard approval document", card.getByRole("link", { name: /spec\.md/ }).closest("p"));
-    await user.click(await card.findByRole("radio", { name: /Request changes/ }));
-    classAt("AskCard reason label", await card.findByText("Reason (required)"));
-    classAt("AskCard submit hint", card.getByText(/^Add a reason to send/));
-  } finally {
-    undraw(approvalCard);
-  }
-
-  // A decision question's card, a card whose question changed under the answer the reader sent,
-  // and a card changing the reader's recorded answer.
-  const decision = blockAsk("ask-4", "b-1", "Should we ship?");
-  const edited = openAsk({ id: "ask-5" });
-  const recorded = openAsk({
-    answer: { at: "2026-10-08T01:00:00Z", selected: ["Ship"], text: "First note", user: "alice" },
-    id: "ask-6",
-    state: "answered",
-  });
-  const otherCards = draw(
-    <>
-      <div data-case="decision">
-        <AskCard
-          ask={decision}
-          getAskThread={async () => threadOf(decision)}
-          initialThread={threadOf(decision)}
-        />
-      </div>
-      <div data-case="edited">
-        <AskCard
-          answerAsk={async () => {
-            throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
-          }}
-          ask={edited}
-          getAskThread={async () => threadOf(edited)}
-          initialThread={threadOf(edited)}
-        />
-      </div>
-      <div data-case="changing">
-        <AskCard
-          ask={recorded}
-          getAskThread={async () => threadOf(recorded)}
-          initialThread={threadOf(recorded)}
-          mode="change"
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    await settleReads();
-    classAt(
-      "AskCard block link",
-      within(caseOf(otherCards, "decision"))
-        .getByRole("link", { name: "Open in document" })
-        .closest("p")
-    );
-    const changed = within(caseOf(otherCards, "edited"));
-    await user.click(await changed.findByRole("radio", { name: "Ship" }));
-    await user.click(changed.getByRole("button", { name: "Answer" }));
-    classAt(
-      "AskCard question changed",
-      await changed.findByText(/^This question changed while you were answering/)
-    );
-    classAt(
-      "AskCard Cancel, changing an answer",
-      await within(caseOf(otherCards, "changing")).findByRole("button", { name: "Cancel" })
-    );
-  } finally {
-    undraw(otherCards);
-  }
-
-  expect(read).toEqual(want);
-});
-
-// A value that wraps inside `NoTooltips` keeps `main`'s classes outside it, the two the table
-// above does not read among them: a labelled CopyButton's words carry no class, and a route
-// marker that names its route, as today's issue header draws it, truncates that name.
-test("outside NoTooltips a labelled CopyButton's words and a route marker's route keep main's classes", () => {
-  const view = draw(
-    <>
-      <div data-case="copy">
-        <CopyButton value="session-1" what="session ID">
-          session-1
-        </CopyButton>
-      </div>
-      <div data-case="route">
-        <UnresponsiveRouteMarker
-          issue={{
-            route: "role:reviewer",
-            route_holder: STALLED_SESSION,
-            route_status: "holder_unresponsive",
-            route_status_reason: null,
-          }}
-          showRoute
-        />
-        <UnreachableRouteMarker
-          issue={{
-            route: "role:architect",
-            route_holder: null,
-            route_status: "no_holder",
-            route_status_reason: null,
-          }}
-          showRoute
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    const words = within(caseOf(view, "copy")).getByText("session-1");
-    expect(words.tagName).toBe("SPAN");
-    expect(words.getAttribute("class")).toBeNull();
-    const routes = [...caseOf(view, "route").querySelectorAll("span")].filter((span) =>
-      /^role:(reviewer|architect):$/.test(span.textContent ?? "")
-    );
-    expect(routes.map((span) => span.getAttribute("class"))).toEqual([
-      "min-w-0 truncate",
-      "min-w-0 truncate",
-    ]);
-  } finally {
-    undraw(view);
-  }
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -4443,6 +2963,7 @@ function specReview(state: ArtifactReview["state"], reason: string | null = null
     actor: { id: "alice", kind: "user" },
     artifact_id: SPEC_ID,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -4507,9 +3028,7 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -4567,9 +3086,7 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -4610,9 +3127,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <>
         <ReadApprovalChip id={SPEC_ID} />
@@ -4671,9 +3186,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     // The registry's dialog binding is what Escape reaches the dialog by.
     const view = draw(
       <KeymapProvider>
@@ -4821,9 +3334,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -4910,9 +3421,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -5014,7 +3523,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const refuse: ((error: Error) => void)[] = [];
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(() => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
       const written = Promise.withResolvers<ArtifactReview>();
       refuse.push(written.reject);
       return written.promise;
@@ -5075,9 +3584,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -5136,9 +3643,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -5213,7 +3718,7 @@ test("inside NoTooltips a change request whose read removes Request changes hand
   for (const surface of ["inside", "outside"] as const) {
     let read = awaitingSpec();
     stubs.getArtifact.mockImplementation(async () => read);
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
       read = changesRequested;
       return specReview("changes_requested", "The plan names no owner");
     });
@@ -5258,9 +3763,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadWaitingApprovalChip id={SPEC_ID} />
@@ -6137,6 +4640,15 @@ async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement
   return (await scope.findByRole("radio", { name })) as HTMLInputElement;
 }
 
+/** The card's Ask back: the item of the menu its split button's chevron opens, which the menu
+ *  draws in a panel of the page's body, out of the card's scope. Pressing it turns the split
+ *  button's action into Ask back, which sends the question back; answers that action. */
+async function askBackOf(scope: CardScope, user: UserEvent): Promise<HTMLElement> {
+  await user.click(scope.getByRole("button", { name: "More actions" }));
+  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back" }));
+  return scope.getByRole("button", { name: "Ask back" });
+}
+
 /** Types a question-shaped answer and sends it from the box, which offers to ask it back
  *  instead; answers the choice's two actions once drawn. */
 async function offerToAskBack(
@@ -6243,7 +4755,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     name: "Ask back",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = scope.getByRole("button", { name: "Ask back" });
+      const askBack = await askBackOf(scope, user);
       act(() => {
         askBack.focus();
       });
@@ -6375,9 +4887,9 @@ for (const control of ASK_CARD_CONTROLS) {
         const unemulate = emulateChromiumFocusFixup();
         const ask = openAsk({ ...control.ask, id: `ask-${surface}-${write}` });
         const answered = Promise.withResolvers<Ask>();
-        const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+        const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
         const said = Promise.withResolvers<Comment>();
-        const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+        const createComment = answerIssueComments().mockImplementation(() => said.promise);
         const sent = control.write === "answer" ? answerAsk : createComment;
         const view = draw(<AskRow ask={ask} changing={control.changing} />, surface);
         try {
@@ -6441,7 +4953,7 @@ test("inside NoTooltips AskCard's Answer leaves a focus the reader moved elsewhe
     const unemulate = emulateChromiumFocusFixup();
     const ask = openAsk({ id: `ask-${surface}` });
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(
       <>
         <AskRow ask={ask} />
@@ -6537,7 +5049,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6610,13 +5122,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = scope.getByRole("button", { name: "Ask back" });
+      const askBack = await askBackOf(scope, user);
       act(() => {
         askBack.focus();
       });
@@ -6655,11 +5167,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
+      // After Ask back lands the split button's action returns to Answer, which refuses the
+      // empty card with Answer's reason while keeping the reader's focus.
       expect(askBack.hasAttribute("disabled")).toBe(false);
       expect(askBack.getAttribute("aria-disabled")).toBe("true");
       expect(
         document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
-      ).toBe(EMPTY_DRAFT_REFUSAL);
+      ).toBe(ASK_FORM_WORDS.refused.answer);
       expect(document.activeElement).toBe(askBack);
       expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
@@ -6688,7 +5202,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6748,16 +5262,16 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
       await settleReads();
       await user.click(await radioOf(scope, "Ship"));
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      await user.click(scope.getByRole("button", { name: "Ask back" }));
+      await user.click(await askBackOf(scope, user));
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
 

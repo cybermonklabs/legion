@@ -3,6 +3,7 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"runtime"
 	"slices"
@@ -78,6 +79,9 @@ type NewerContentError struct {
 	// whatever the chain that answered the request wrapped it in, the caller's own identity
 	// among it. newerContent fills it wherever this error is made.
 	Elements []string
+	// Version is the stored version holding Elements, or 0 for the document's own tree
+	// (skipUnreadableVersion).
+	Version int
 }
 
 // newerContent is cause, a refusal of an element this build does not know, as the error every
@@ -123,6 +127,31 @@ func producedSchemaError(err error) error {
 		return fmt.Errorf("%w: the write left it outside: %v", ErrDocSchema, outside.Cause)
 	}
 	return err
+}
+
+// refusalClasses name document refusals by fixed words rather than the text their messages quote.
+// Ask and check types precede schema wrappers because their refusals can wrap a schema error.
+var refusalClasses = []pmdoc.Refusal{
+	pmdoc.TypeRefusal[*ErrInvalidAskBlock]("the write would leave an ask block unreadable"),
+	pmdoc.TypeRefusal[*ErrAskBlockUnrepresentable]("the ask block cannot carry the text unchanged"),
+	pmdoc.TypeRefusal[*ErrInvalidCICheck]("the write leaves a check block whose ci_check breaks a rule"),
+	pmdoc.SentinelRefusal(ErrDocSchema),
+	pmdoc.SentinelRefusal(ErrInvalidMarkdown),
+	pmdoc.SentinelRefusal(ErrDocNewerContent),
+}
+
+// LoggedError logs a document refusal by its fixed class and other errors unchanged.
+// The error returned to the writer keeps its full message.
+func LoggedError(err error) slog.Value {
+	if class := RefusalClass(err); class != "" {
+		return slog.StringValue(class)
+	}
+	return slog.AnyValue(err)
+}
+
+// RefusalClass returns the fixed class of a document refusal, or an empty string for other errors.
+func RefusalClass(err error) string {
+	return pmdoc.RefusalClass(err, refusalClasses...)
 }
 
 // ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server
@@ -272,8 +301,8 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 // already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
 // its marks map under their keys, in the order of the keys. A rebuild from the latest saved
 // version puts back what that version holds, an element this build may not create yet among it,
-// and an upload's rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held
-// and margin nil are encodeDocumentTree.
+// and the shared automatic rebuild (rebuildUpload) puts back the tree and the margin its fork
+// holds. held and margin nil are encodeDocumentTree.
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -424,16 +453,14 @@ func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-// replicaRenderingOf is tree's rendering as a room's replica keeps one (replicaRendering): the
-// markdown and the layout recorded with it, rendered once (documentRenderingWithLayout). A tree
-// that does not render has none, and the rendering's error, a document outside the schema among
-// them.
+// replicaRenderingOf is tree's markdown, block offsets and layout from the same whole render.
+// A tree that does not render has no rendering and returns the document's rendering error.
 func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
-	markdown, _, layout, err := documentRenderingWithLayout(tree)
+	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return nil, err
 	}
-	return &replicaRendering{markdown: markdown, layout: layout}, nil
+	return wholeReplicaRendering(markdown, offsets, layout), nil
 }
 
 // documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
@@ -482,20 +509,19 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderDocumentForUpdate is renderDocument of the document whose fragment is fragment, read
-// without pmdoc.Read's deep copy (readFragmentForRendering), recording the rendering's layout from
-// the same render: for the update observer's render, which runs the render and discards the tree
-// before releasing the replica's lock (renderedReplica.updateChangesMarkdown), so nothing retains
-// the tree past this call to alias a later reader - a caller that reads tree past the call (the
-// ask blocks updateChangesMarkdown hands classify, walked before the lock is released) aliases
-// none of it by doing so, since tree itself, not a copy of it, is what the caller walks.
-func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (string, *pmdoc.Node, *pmdoc.Layout, error) {
+// renderDocumentForUpdate reads and renders the replica's fragment without copying its values.
+// The result carries the markdown, block offsets and layout of one render. The caller holds the
+// replica lock until it is done with the tree, including any walk to find the update's asks.
+func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replicaRendering, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
-	markdown, _, layout, err := documentRenderingWithLayout(tree)
-	return markdown, tree, layout, err
+	rendered, err := replicaRenderingOf(tree)
+	if err != nil {
+		return tree, nil, err
+	}
+	return tree, rendered, nil
 }
 
 // renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and

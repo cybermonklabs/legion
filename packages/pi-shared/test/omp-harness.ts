@@ -524,6 +524,49 @@ export const DEFAULT_STANDIN_PROVIDERS: readonly StandinProvider[] = [
   { provider: "standin", models: ["standin-model"] },
 ];
 
+/** The model roles a stand-in profile maps to its first model. A pane that asks for another role,
+ * such as `deep`, adds it. */
+export const STANDIN_MODEL_ROLES: readonly string[] = [
+  "default",
+  "smol",
+  "slow",
+  "plan",
+  "task",
+  "commit",
+  "tiny",
+  "vision",
+  "advisor",
+];
+
+/** The models.yml of a stand-in profile: each provider at `base`, keyed by a literal like a plain
+ * API-key caller, with its models. */
+export function standinModelsYml(
+  base: string,
+  providers: readonly StandinProvider[] = DEFAULT_STANDIN_PROVIDERS
+): string {
+  return [
+    "providers:",
+    ...providers.flatMap(({ provider, models, images, api }) => [
+      `  ${provider}:`,
+      `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
+      "    auth: apiKey",
+      `    api: ${api ?? "anthropic-messages"}`,
+      "    apiKey: standin-key",
+      "    models:",
+      ...models.flatMap((id) => [
+        `      - id: ${id}`,
+        `        name: Stand-in ${id}`,
+        "        reasoning: false",
+        `        input: ${images === true ? "[text, image]" : "[text]"}`,
+        "        contextWindow: 200000",
+        "        maxTokens: 8000",
+        "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
+      ]),
+    ]),
+    "",
+  ].join("\n");
+}
+
 /**
  * Writes the profile under `home`: the stand-in at `base` as its providers, each keyed by a
  * literal like a plain API-key caller, every model role on the first model of the first provider,
@@ -552,30 +595,7 @@ export async function writeStandinProfile(
   }
   // What every model role names: the first model of the first provider.
   const role = `${first.provider}/${firstModel}`;
-  await writeFile(
-    path.join(agent, "models.yml"),
-    [
-      "providers:",
-      ...providers.flatMap(({ provider, models, images, api }) => [
-        `  ${provider}:`,
-        `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
-        "    auth: apiKey",
-        `    api: ${api ?? "anthropic-messages"}`,
-        "    apiKey: standin-key",
-        "    models:",
-        ...models.flatMap((id) => [
-          `      - id: ${id}`,
-          `        name: Stand-in ${id}`,
-          "        reasoning: false",
-          `        input: ${images === true ? "[text, image]" : "[text]"}`,
-          "        contextWindow: 200000",
-          "        maxTokens: 8000",
-          "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
-        ]),
-      ]),
-      "",
-    ].join("\n")
-  );
+  await writeFile(path.join(agent, "models.yml"), standinModelsYml(base, providers));
   await writeFile(
     path.join(agent, "config.yml"),
     [
@@ -584,9 +604,7 @@ export async function writeStandinProfile(
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
       "modelRoles:",
-      ...["default", "smol", "slow", "plan", "task", "commit", "tiny", "vision", "advisor"].map(
-        (name) => `  ${name}: ${role}`
-      ),
+      ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
       "",
     ].join("\n")
@@ -917,7 +935,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2173-2207` and `:3535-3545` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2390-2424` and `:3783-3793` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -926,7 +944,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3303-3311` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3342-3350` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
@@ -1105,7 +1123,7 @@ export function isSummarization(request: Request): boolean {
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
-function systemText(request: Request): string {
+export function systemText(request: Request): string {
   const system = request.body.system;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";
@@ -1246,9 +1264,11 @@ export interface LegionPaneOptions {
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
   /** Words on omp's command line in the pane's first life, after the harness's own flags: a
-   * `--model <selector>` that names a selection no model role can, such as an aggregator's
-   * `@upstream` pin (a configured role resolves within `enabledModels` to the model of its
-   * provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag). */
+   * `--model <selector>` that names a selection the profile's model roles do not, such as an
+   * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
+   * that scope by its provider and id, and starts the session on the role's own model, its
+   * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
+   * `18.18.6-sami.20261204-164134` started such a role on the scoped model, without the pin. */
   readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer

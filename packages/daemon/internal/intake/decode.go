@@ -120,17 +120,23 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-// decodeMessage decodes the Envoy envelope first, then the subject's source-specific payload.
-// project is the daemon's Dispatch project: another project's issue event is a nil Fact. An issue
-// event's project is decided from the issue key its subject names before the envelope is read, so
-// a message of another project's that does not decode is no give-up of this daemon's, and no
-// record of it (every daemon hears every project's issue events). A name in neither form goes on to
-// the decode, which refuses it (errIssueNameInNeitherForm). repositories are its configured
-// repositories: a GitHub event whose payload names another repository is a nil Fact, whatever
-// subject carried it.
-func decodeMessage(subject, project string, repositories []ghrepo.Repository, data []byte) (decodedMessage, error) {
-	if key, legacy, ok := subjectforms.IssueEventKey(subject); ok && !projectIssueKey(key, project) {
-		return decodedMessage{LegacyName: legacy}, nil
+// decodeMessage checks the envelope, then decodes the subject's payload. An issue event of
+// another project is decided from the issue key its subject names before the envelope is read: it
+// is a ForeignIssue only where rankWatch, admission's watch of its rank read (nil for none), takes
+// it, and no fact otherwise, and one that does not decode is no fact either, so another project's
+// message is never a give-up of this daemon's (decodeWatchedForeignIssue). For GitHub, an event
+// outside the configured repositories is no fact. links is the decoder's index of the pull
+// requests the issues link (linkIndex), nil for none. On a branch no issue's name gives, a pull
+// request event is a fact only of a pull request an issue links (decodePullRequest), and a push is
+// a Push only where it moves the head branch of such a pull request to a commit, else a BasePush
+// (decodePush).
+func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
+	if issueSubject && !projectIssueKey(key, project) {
+		if rankWatch == nil {
+			return decodedMessage{LegacyName: legacy}, nil
+		}
+		return decodeWatchedForeignIssue(key, project, legacy, data, rankWatch), nil
 	}
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -143,7 +149,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	var fact Fact
 	var unread []string
 	var err error
-	var legacy bool
 	var refused *checksRefusal
 	var foreign *foreignHead
 	switch {
@@ -156,13 +161,21 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
 		}
-		fact, unread, legacy, err = decodeDispatchFact(subject, project, envelope.Payload)
+		if !issueSubject {
+			return decodedMessage{}, fmt.Errorf("%w: %s", errIssueNameInNeitherForm, subject)
+		}
+		fact, unread, err = decodeDispatchIssueEvent(key, project, envelope.Payload)
+	case strings.HasPrefix(subject, projectTopicPrefix):
+		if envelope.Source != "dispatch" {
+			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
+		}
+		fact, err = decodeProjectUpdate(subject, envelope.Payload)
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
 		}
 		var github githubDecoded
-		github, err = decodeGitHubFact(subject, repositories, envelope.Payload)
+		github, err = decodeGitHubFact(subject, repositories, links, envelope.Payload)
 		fact, unread, refused, foreign = github.fact, github.unread, github.refused, github.foreign
 	default:
 		return decodedMessage{}, fmt.Errorf("unsupported durable subject %q", subject)
@@ -170,8 +183,24 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	if err != nil {
 		return decodedMessage{}, err
 	}
-	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+	eventID := envelope.factID()
+	if _, rank := fact.(ProjectUpdated); rank {
+		eventID = rankEventID(project, eventID)
+	}
+	return decodedMessage{Source: envelope.Source, EventID: eventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
 		ForeignHead: foreign}, nil
+}
+
+// rankEventID is the processed-event id of a rank input that more than one project's daemon
+// applies: a project's `project.updated`, which its own daemon and each daemon whose decision read
+// its setting hear, and another project's issue event a rank watch takes (ForeignIssue). The
+// processed events of every daemon of one database share one table keyed by source and event id
+// (record.Store.MarkProcessed), so the id names the daemon's own project: without it the first
+// daemon to apply the event would make it a duplicate for the others, and their decisions would
+// stand on an input that moved. An issue event of the daemon's own project keeps Dispatch's id,
+// since one daemon alone applies it.
+func rankEventID(project, eventID string) string {
+	return "rank:" + project + ":" + eventID
 }
 
 func (e envoyEnvelope) valid() error {
@@ -332,6 +361,62 @@ func roleOfProject(role, project string) (string, bool) {
 	return name, (legacy || named == project) && strings.HasPrefix(name, "legion-"+token+"-")
 }
 
+const projectTopicPrefix = "notifications.dispatch.project."
+
+func projectUpdatedSubject(project string) string {
+	return projectTopicPrefix + project + ".project.updated"
+}
+
+// decodeProjectUpdate reads the project and sequence from the event, not its subject.
+func decodeProjectUpdate(subject, payload string) (Fact, error) {
+	var event struct {
+		Type    string          `json:"type"`
+		Project string          `json:"project"`
+		Seq     int64           `json:"seq"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		return nil, fmt.Errorf("decode Dispatch project event: %w", err)
+	}
+	if event.Type != "project.updated" {
+		return nil, nil
+	}
+	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectUpdatedSubject(event.Project) || !isJSONObject(event.Payload) {
+		return nil, fmt.Errorf("invalid Dispatch project.updated event")
+	}
+	return ProjectUpdated{Project: event.Project, Seq: event.Seq}, nil
+}
+
+// decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it
+// (decodeMessage): a ForeignIssue of the fields that read needs, its key, sequence, status and
+// blockers, where watch takes the key or one of its blockers, and no fact otherwise. Another
+// project's message is never a give-up of this daemon's, so a message that does not decode, or
+// whose event names no issue row, is no fact too; an event type other than an issue's own
+// changes no rank. daemon is the daemon's own project, which the fact's processed-event id names
+// (rankEventID).
+func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
+	none := decodedMessage{LegacyName: legacy}
+	var envelope envoyEnvelope
+	if json.Unmarshal(data, &envelope) != nil || envelope.valid() != nil || envelope.Source != "dispatch" {
+		return none
+	}
+	var event struct {
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Seq      int64  `json:"seq"`
+		Payload  struct {
+			Status   string   `json:"status"`
+			Blockers []string `json:"blocked_by"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(envelope.Payload), &event) != nil || !isIssueEvent(event.Type) ||
+		event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" || !watch(key, event.Payload.Blockers) {
+		return none
+	}
+	fact := ForeignIssue{Key: key, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
+	return decodedMessage{Source: envelope.Source, EventID: rankEventID(daemon, envelope.factID()), Fact: fact, LegacyName: legacy}
+}
+
 type dispatchEvent struct {
 	ID       int64  `json:"id"`
 	IssueKey string `json:"issue_key"`
@@ -363,18 +448,6 @@ func (e dispatchEvent) mark() record.EventMark {
 // broker token proves with it on (dispatch.WritesAs).
 func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
-}
-
-// decodeDispatchFact decodes one Dispatch issue event of project from its name in either form
-// (subjectforms.IssueEventKey), reporting whether the name was the old one. A name that carries
-// its key in neither form is poison (errIssueNameInNeitherForm).
-func decodeDispatchFact(subject, project, payload string) (Fact, []string, bool, error) {
-	key, legacy, ok := subjectforms.IssueEventKey(subject)
-	if !ok {
-		return nil, nil, false, fmt.Errorf("%w: %s", errIssueNameInNeitherForm, subject)
-	}
-	fact, unread, err := decodeDispatchIssueEvent(key, project, payload)
-	return fact, unread, legacy, err
 }
 
 // decodeDispatchIssueEvent decodes one Dispatch event of issue key, for project. The stream carries
@@ -460,6 +533,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			// Claim is present on every issue event of a Dispatch that has claims (null for none),
 			// and absent from an event retained from before it did, which says nothing of the claim.
 			Claim json.RawMessage `json:"claim"`
+			// ExternalLinks is the issue's links (issueEventLinks).
+			ExternalLinks json.RawMessage `json:"external_links"`
+			// WriteID is on the issue of the event of a marked status write alone
+			// (DispatchIssue.WriteID), and absent from every other event.
+			WriteID string `json:"write_id"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -496,11 +574,19 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			personActor = event.Actor.ID
 		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
+		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
+		// The event that carries a write id is that write's status event, so its own sequence is
+		// the write's (DispatchIssue.WriteSeq).
+		var writeSeq int64
+		if issue.WriteID != "" {
+			writeSeq = event.Seq
+		}
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
-			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown}, nil
+			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
+			WriteID: issue.WriteID, WriteSeq: writeSeq}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
@@ -582,7 +668,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Settlement restoring a decision block it retracted appends ask.opened with the block's
+		// Settlement restoring an ask block it retracted appends ask.opened with the block's
 		// original author: nobody asked anything, so it is the ask's state alone.
 		if ask.Restored {
 			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Open: true, Mark: event.mark()}, nil
@@ -602,7 +688,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Settlement restoring a decision block it retracted appends ask.answered with the answer
+		// Settlement restoring an ask block it retracted appends ask.answered with the answer
 		// given before the retraction, credited to the editor who restored the block: nobody
 		// answered anything, so it is the ask's state alone.
 		if ask.Restored {
@@ -710,6 +796,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`
 			Verdict  string `json:"verdict"`
+			Commit   string `json:"commit_sha"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -720,7 +807,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if result.Check == "" {
 			*unread = append(*unread, event.Type+" has no check_block_id")
 		}
-		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check}
+		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit}
 		if event.Type == "result.recorded" {
 			if result.Verdict == "" {
 				*unread = append(*unread, "result.recorded has no verdict")
@@ -770,6 +857,71 @@ func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 		return "", false
 	}
 	return claimed.Actor.Kind + ":" + claimed.Actor.ID, true
+}
+
+// issueEventLinks reads an issue event's links (external_links) as the pull requests they name,
+// each once, in Dispatch's order (pullRequestLink), and whether the event named the links at all.
+// An absent field (an event of a Dispatch before it sent them) says nothing of them, and so does a
+// null, which Dispatch writes for an issue whose links it did not read (model.Issue's
+// ExternalLinks left nil); a value that is no list of links does too, and is named in unread
+// rather than making the event poison, for the reason a bad priority is. A link whose URL names
+// no pull request is no pull request of the issue, with no note: Dispatch takes any absolute
+// HTTP(S) URL as a link.
+func issueEventLinks(raw json.RawMessage, unread *[]string) ([]PullRequestLink, bool) {
+	if raw == nil {
+		return nil, false
+	}
+	var listed *[]struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		*unread = append(*unread, fmt.Sprintf("external_links %s is no list of links: %v", raw, err))
+		return nil, false
+	}
+	if listed == nil {
+		return nil, false
+	}
+	var links []PullRequestLink
+	for _, link := range *listed {
+		links = appendPullRequestLink(links, link.URL)
+	}
+	return links, true
+}
+
+// pullRequestURL is the form of a link that names a pull request, the rule of Dispatch's
+// linkedPullRequestTerms (packages/envoy/internal/dispatch/delivery/linked_pull_requests.go):
+// https://github.com/<owner>/<name>/pull/<number>, the owner and the name held to the patterns of
+// GitHub's names that rule reads them with (refs.GitHubOwnerPattern and refs.GitHubNamePattern,
+// written out here, since packages/envoy's internal packages are its own), and the number to nine
+// digits with no leading zero, so that it reads as an int on every platform. A name of `.` or `..`
+// alone is no repository (pullRequestLink).
+var pullRequestURL = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$`)
+
+// pullRequestLink is the pull request url names, and whether it names one (pullRequestURL): its
+// repository lowercased, owner/name, as linkedPullRequestTerms reads it, and its number. A name of
+// `.` or `..` is no repository: a read builds `/repos/{owner}/{name}/...` from the two, and a dot
+// segment would send it up the path. Unlike that rule, which keeps the pull requests of another
+// repository than the issue's alone, a link into the issue's own repository counts too: a pull
+// request the issue links is one of its pull requests wherever it is (D2 of dispatch://INFRA-5910).
+func pullRequestLink(url string) (PullRequestLink, bool) {
+	part := pullRequestURL.FindStringSubmatch(url)
+	if part == nil || part[2] == "." || part[2] == ".." {
+		return PullRequestLink{}, false
+	}
+	// pullRequestURL takes nine digits at most, which every int holds, so Atoi cannot fail.
+	number, _ := strconv.Atoi(part[3])
+	return PullRequestLink{Repo: strings.ToLower(part[1] + "/" + part[2]), Number: number}, true
+}
+
+// appendPullRequestLink is links with the pull request url names (pullRequestLink) after them,
+// where url names one that links does not hold yet, and links as they are otherwise: the one rule
+// by which the links of an event (issueEventLinks) and of Dispatch's row of the issue (DetailLinks)
+// take each pull request once, in Dispatch's order.
+func appendPullRequestLink(links []PullRequestLink, url string) []PullRequestLink {
+	if pull, ok := pullRequestLink(url); ok && !slices.Contains(links, pull) {
+		return append(links, pull)
+	}
+	return links
 }
 
 // issueEventPriority reads one of an issue event's priorities, field, `priority` for the issue's
@@ -917,7 +1069,12 @@ type githubDecoded struct {
 // or is of another kind is no checks settlement of this daemon, and is no fact in silence. foreign
 // is set only for a pull-request event on an issue's branch whose head_repo names another
 // repository, which the consumer logs at INFO, or none, which it logs at WARN (decodePullRequest).
-func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload string) (decoded githubDecoded, err error) {
+// links is the decoder's index of the pull requests the issues link (linkIndex). A review, a checks
+// settlement and a push of a pull request the index holds under another name than the event's
+// repository, a link's name of a repository GitHub renamed with no configured rename
+// (Consumers.SetLinkRepository), name it by that name, the one the record keeps its row under, as
+// its pull request events do (decodePullRequest).
+func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *linkIndex, payload string) (decoded githubDecoded, err error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
 		return githubDecoded{}, nil
@@ -940,14 +1097,14 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 	}
 	switch kind {
 	case "pr":
-		decoded.fact, decoded.foreign, err = decodePullRequest(repository, raw)
+		decoded.fact, decoded.foreign, err = decodePullRequest(repository, links, raw)
 	case "review":
-		decoded.fact, decoded.unread, err = decodeReview(repository, raw)
+		decoded.fact, decoded.unread, err = decodeReview(repository, links, raw)
 	case "push":
-		decoded.fact, err = decodePush(repository, raw)
+		decoded.fact, err = decodePush(repository, links, raw)
 	case "checks":
 		var reason string
-		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, raw); reason != "" {
+		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, links, raw); reason != "" {
 			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
 		}
 	}
@@ -956,13 +1113,17 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 	return decoded, err
 }
 
-// decodePullRequest decodes a pull request's lifecycle event on an issue's branch
-// (claim.BranchIssue). One on any other branch is no fact, read before anything else of the
-// event, so it is acknowledged without a transaction: the workflow records a pull request only on
-// an issue's branch (PullRequestOpened), and every later event applies only to a recorded one. A
-// repository the daemon hears whose other pull requests open and move many times a minute would
-// otherwise cost the daemon one transaction under the fact lock (ApplyFact) for every one, all of
-// them changing nothing. Every action carries head_ref.
+// decodePullRequest decodes a pull request's lifecycle event whose head is a branch of the event's
+// repository itself, on an issue's branch (claim.BranchIssue), or of a pull request an issue links
+// (links), on whatever branch. One of any other pull request on any other branch is no fact, read
+// before anything but its branch and number, from the payload and the index in memory, so it is
+// acknowledged without a transaction: the workflow records a pull request only on an issue's
+// branch (PullRequestOpened), or one an issue links, and every later event applies only to a
+// recorded one. A repository the daemon hears whose other pull requests open and move many times
+// a minute would otherwise cost the daemon one transaction under the fact lock (ApplyFact) for
+// every one, all of them changing nothing. Every action carries head_ref and the number. A pull
+// request that only names an issue, in its body, its title or its branch, is none of the issue's
+// (D2 of dispatch://INFRA-5910), and decodes to nothing here.
 //
 // A pull request's branch is a branch of its head repository, and a fork's branch can carry an
 // issue's branch name, so one on an issue's branch is the event's repository's own only when
@@ -971,28 +1132,46 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 // and with no configured rename: after a transfer, a repository at the name it moved from is
 // another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
 // deleted) names no repository and so not this one either. Such an event is no fact, and its
-// branch and head_repo are returned (foreignHead) for the consumer to log.
-func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
+// branch and head_repo are returned (foreignHead) for the consumer to log. An event of a pull
+// request an issue links is held to the same test, so a fork's head is no fact whether or not an
+// issue links it; on a branch no issue's name gives it is dropped with no line, as every other
+// event of such a branch is, and the read of the link refuses the fork and tells the issue's
+// architect (record.LinkRefusedFork). An event of a pull request the index holds under another name
+// than the event's repository, a link's name of a repository GitHub renamed with no configured
+// rename (Consumers.SetLinkRepository), names it by that name, the one the record keeps its row
+// under.
+func decodePullRequest(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
-	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
-		return nil, nil, nil
+	_, isIssueBranch := claim.BranchIssue(branch)
+	named := repository.String()
+	if !isIssueBranch {
+		number, numbered := rawNumber(raw, "number")
+		if !numbered {
+			return nil, nil, nil
+		}
+		var linked bool
+		if named, linked = links.linked(named, number); !linked {
+			return nil, nil, nil
+		}
 	}
 	if headRepo, _ := rawString(raw, "head_repo"); !strings.EqualFold(headRepo, repository.String()) {
+		if !isIssueBranch {
+			return nil, nil, nil
+		}
 		return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
 	}
-	fact, err := pullRequestFact(repository, branch, raw)
+	fact, err := pullRequestFact(named, branch, raw)
 	return fact, nil, err
 }
 
-// pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's, whose
-// head is in repository (decodePullRequest), by its action; an action the workflow reads none of,
-// or one it reads at a head the event does not name, is no fact.
-func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string]json.RawMessage) (Fact, error) {
+// pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's or the head
+// branch of a pull request an issue links, named repo (decodePullRequest), by its action; an action
+// the workflow reads none of, or one it reads at a head the event does not name, is no fact.
+func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact, error) {
 	number, action, ok := githubIdentity(raw)
 	if !ok {
 		return nil, nil
 	}
-	repo := repository.String()
 	sha, _ := rawString(raw, "head_sha")
 	// The listener normalizes GitHub's base.ref to base_ref; one that predates the field carries
 	// none, and the base is then left as the record has it, for the next read to fill.
@@ -1044,7 +1223,17 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 	}
 }
 
-func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, []string, error) {
+// linkName is the name a fact of pull request number of repository carries: the name the index
+// holds it under where an issue links it under another name that a read answered as repository
+// (linkIndex.linked), and repository's own otherwise.
+func linkName(links *linkIndex, repository ghrepo.Repository, number int) string {
+	if named, linked := links.linked(repository.String(), number); linked {
+		return named
+	}
+	return repository.String()
+}
+
+func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
 	if !ok || action != "submitted" {
 		return nil, nil, nil
@@ -1073,15 +1262,23 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 	if !ok {
 		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
 	}
-	return PullRequestReview{Repo: repository.String(), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
+	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
 		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
 }
 
-// decodePush decodes a push to a branch: to an issue's branch (claim.BranchIssue) it is the Push
-// the workflow applies to the pull request it records there, and to any other branch it is a
-// BasePush, the only notice the daemon gets that a pull request's base moved. GitHub recomputes
-// whether each head on a base still merges into it when the base moves and sends no event for the
-// pull request itself, so a head the record holds as clean goes behind or dirty unheard.
+// decodePush decodes a push to a branch: to an issue's branch (claim.BranchIssue), or to the head
+// branch of a pull request an issue links (links), it is the Push the workflow applies to the pull
+// requests it records there, and to any other branch it is a BasePush, the only notice the daemon
+// gets that a pull request's base moved. GitHub recomputes whether each head on a base still merges
+// into it when the base moves and sends no event for the pull request itself, so a head the record
+// holds as clean goes behind or dirty unheard. A push names its branch and no pull request, so the
+// head branch of a linked pull request is one the index holds once a read of it told it
+// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link. That
+// branch can be the base of other pull requests too, so the workflow applies the Push of it as the
+// base push of that branch as well (workflow's push). A push of the head branch of a pull request
+// the index holds under another name, which a read answered as the event's repository
+// (Consumers.SetLinkRepository), names it by that name, and carries the event's repository as its
+// BaseRepo, under which the other pull requests on that branch are recorded.
 //
 // A base push costs the daemon one transaction under the fact lock (ApplyFact), which a heard
 // repository that other automation pushes to many times a minute pays per push; the cost is paid
@@ -1099,8 +1296,9 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 // Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
 // base with that after is still a BasePush: the commit it records (record.PullRequest.BaseMoved) is
 // only a mark that the merge state on record may be stale. It is compared for equality and cleared
-// by the next read, and nothing reads it as a commit.
-func decodePush(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, error) {
+// by the next read, and nothing reads it as a commit. So is the deletion of a linked pull request's
+// head branch, which names no head either and may be another pull request's base.
+func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
 	ref, _ := rawString(raw, "ref")
 	branch, isHead := strings.CutPrefix(ref, "refs/heads/")
 	if !isHead || branch == "" {
@@ -1110,8 +1308,15 @@ func decodePush(repository ghrepo.Repository, raw map[string]json.RawMessage) (F
 	if !ok || after == "" {
 		return nil, nil
 	}
+	named := repository.String()
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
-		return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+		linked := false
+		if after != record.NoCommit {
+			named, linked = links.headLinked(named, branch)
+		}
+		if !linked {
+			return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+		}
 	}
 	if after == record.NoCommit {
 		return nil, nil
@@ -1119,7 +1324,11 @@ func decodePush(repository ghrepo.Repository, raw map[string]json.RawMessage) (F
 	pusher, _ := rawString(raw, "pusher")
 	before, _ := rawString(raw, "before")
 	sender, _ := rawString(raw, "sender")
-	return Push{Repo: repository.String(), Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}, nil
+	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
+	if named != repository.String() {
+		push.BaseRepo = repository.String()
+	}
+	return push, nil
 }
 
 // decodeChecks decodes a checks settlement of the pull request its subject names. A settlement
@@ -1133,7 +1342,8 @@ func decodePush(repository ghrepo.Repository, raw map[string]json.RawMessage) (F
 // no word (rawCheckRuns) is dropped from that run alone, which is then named by its conclusion. A
 // skipped group that cannot be read names no run skipped. Its commit statuses are read last
 // (rawStatuses): a list that cannot be read marks the fact so (PullRequestChecks.StatusesUnread),
-// rather than the settlement's check runs being lost with it.
+// rather than the settlement's check runs being lost with it. The fact names the pull request as
+// linkName names it.
 //
 // Each run the skipped group names is skipped (record.RunSkipped), the one conclusion the decoder
 // puts on a run: the failed and cancelled groups are read into the lists, from which classify
@@ -1141,7 +1351,7 @@ func decodePush(repository ghrepo.Repository, raw map[string]json.RawMessage) (F
 // listener put in both (which it never does) is still failed or cancelled. A name the group gives
 // with no run in check_runs changes nothing, and a settlement without the group names no run
 // skipped.
-func decodeChecks(subject string, repository ghrepo.Repository, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
+func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
 	number, ok := rawNumber(raw, "number")
 	if !ok {
 		return nil, nil, "number is absent or not a pull request number"
@@ -1195,7 +1405,8 @@ func decodeChecks(subject string, repository ghrepo.Repository, raw map[string]j
 			}
 		}
 	}
-	checks := PullRequestChecks{Repo: repository.String(), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation, Snapshot: snapshot, Failing: failed, Cancelled: cancelled}
+	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
+		Snapshot: snapshot, Failing: failed, Cancelled: cancelled}
 	statuses, defect := rawStatuses(raw["statuses"])
 	if defect != "" {
 		checks.StatusesUnread = true

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -611,21 +612,26 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 
 // Attributor attributes pull requests to issues by the rename pairs this process read at boot
 // (refs.Renames), keys every pull_request_heads row it writes by the canonical name of the row's
-// repository (canonical), and reads the heads an issue's results are compared with, its linked
-// pull requests' included (linked_pull_requests.go), by the same pairs. NewAttributor builds its
-// statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
-// the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
-// from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own. mergeWindow is the repositories the merge window runs for
-// (WithMergeWindow), none by default.
+// repository (canonical), reads the heads an issue's results are compared with, its linked
+// pull requests' included (linked_pull_requests.go), by the same pairs, and loads the merge
+// window's snapshot, whose linking issues it reads by them too (LoadWindowSnapshot).
+// NewAttributor builds its statements once from those pairs. cmd/dispatch's main builds one
+// Attributor and gives it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and
+// the merge window (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API
+// builds its own from the same pairs (api.NewDeps). No package variable holds the pairs, so a test
+// builds an Attributor from pairs of its own. mergeWindow is the repositories the merge window
+// runs for (WithMergeWindow), none by default, and approvalCheck the window's approval check
+// (WithApprovalCheck), none by default.
 type Attributor struct {
 	renames         refs.Renames
 	mergeWindow     []string
+	approvalCheck   mergewindow.ApprovalCheck
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
 	linkedQuery     string
 	headQuery       string
+	windowQuery     string
 	headsRead       string
 	mergeInRead     string
 }
@@ -639,6 +645,7 @@ func NewAttributor(renames refs.Renames) *Attributor {
 		resolvedQuery:   resolvedCandidatesQuery(renames),
 		linkedQuery:     linkedPullRequestsQuery(renames),
 		headQuery:       headAttributedQuery(renames),
+		windowQuery:     windowPullRequestsQuery(windowLinkedFrom(renames)),
 		headsRead:       headsAttributedRead(renames),
 		mergeInRead:     mergeInRead(renames),
 	}
@@ -651,6 +658,17 @@ func NewAttributor(renames refs.Renames) *Attributor {
 // same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
+// WithApprovalCheck gives a the merge window's approval check: the boot's
+// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
+// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
+// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
+// reconcile for a read of it where a settlement names a run of it (Intake.route,
+// recordWindowChecks). It answers a.
+func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
+	a.approvalCheck = check
 	return a
 }
 
@@ -673,7 +691,7 @@ type attributionCandidate struct {
 // stored inputs of the pull request at url, in repo, best first, each marked held or not: the
 // whole ranked list of that source, so a caller that must skip a candidate can take the next
 // rather than make a second read.
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querier, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
@@ -787,7 +805,7 @@ type ResolvedCandidate struct {
 // caller's for the candidates of every other source. One statement, whatever the
 // number of pull requests: one walk resolves every candidate's issue together, as the batch's
 // does.
-func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
+func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {
 		return resolved, nil

@@ -62,6 +62,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c := cmp.Or[Clock](req.Clock, clock.Real())
 	end := c.Now().Add(req.Bounds.Time)
 	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
+	if req.base != nil {
+		transport.base = req.base
+	}
 	model, options, err := languageModel(req, transport.client())
 	if err != nil {
 		return Result{}, err
@@ -285,7 +288,8 @@ func languageModel(req Request, client *http.Client) (provider.LanguageModel, pr
 		// endpoint's query parameters, so the client is given neither headers nor query
 		// parameters of its own: on this protocol the transport is the only thing that
 		// authorizes a call. (On azure-anthropic the provider's own credential
-		// middleware does it instead, and the transport reads no token.)
+		// middleware sets the first attempt's header, and the transport reads the token
+		// and sets the bearer only for the resend after a 401.)
 		// WithIncludeUsage asks the stream for its token counts, and
 		// WithStructuredOutputs lets a Final reply's schema ride as
 		// response_format.json_schema rather than being downgraded to a bare json_object.
@@ -562,6 +566,7 @@ func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 		Blocks: blocksOf(state.Content, r.kind),
 		Usage:  priced(state.Usage, r.req.Model.Price),
 		Finish: string(state.FinishReason.Unified),
+		Model:  state.Response.ModelID,
 	}
 	r.mu.Lock()
 	r.steps = append(r.steps, step)

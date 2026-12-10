@@ -1,4 +1,5 @@
-/** The citation names the cited comment's author as the server's read of the comment the row
+/** @stack real
+ *  The citation names the cited comment's author as the server's read of the comment the row
  *  wrote answers it, by the title the live session list gives that session, and the peek over it
  *  draws the comment's words from that read: a read of the row's own write. */
 import { setLiveSessions } from "./agents";

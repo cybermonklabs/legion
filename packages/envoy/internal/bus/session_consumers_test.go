@@ -1213,6 +1213,60 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	}
 }
 
+// A pull times its stall on the clock its connection's WithPullClock gave it: on a fake that
+// nothing moves, a pull whose server stops answering never calls itself stalled, however long the
+// machine waits. The control, a pull on the real clock behind the same frozen server, calls itself
+// stalled once two of its heartbeats are missed, which is the marker that the held pull's
+// heartbeats were missed on the machine's clock too. The held pull's stall is seen armed on the
+// fake first, so the row shows where the pull times it, and its Next answers only the cancel.
+func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	held := clocktest.New(time.Now())
+	connect := func(options ...ConnectOption) *SessionConsumers {
+		t.Helper()
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		if err != nil {
+			t.Fatalf("connect session consumers: %v", err)
+		}
+		t.Cleanup(consumers.Close)
+		consumers.pullHeartbeat = 200 * time.Millisecond
+		return consumers
+	}
+	onHeld, onReal := connect(WithPullClock(held)), connect()
+	ctx := context.Background()
+	const heldSession, realSession = "ses_pull_on_held_clock", "ses_pull_on_real_clock"
+	if _, err := onHeld.Ensure(ctx, heldSession, []string{contracts.LegacyAgentSubject(heldSession)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", heldSession, err)
+	}
+	if _, err := onReal.Ensure(ctx, realSession, []string{contracts.LegacyAgentSubject(realSession)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", realSession, err)
+	}
+	heldPull, realPull := pullSession(t, onHeld, heldSession), pullSession(t, onReal, realSession)
+	_, handed := nextUntilCancelled(t, heldPull, func(answered <-chan nextAnswer) {
+		t.Helper()
+		held.AwaitArmedAt(t, "the held pull's stall, twice its heartbeat on its pull clock", held.Now().Add(2*onHeld.pullHeartbeat))
+		thaw := server.Freeze(t)
+		defer thaw()
+		if _, err := realPull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullStalled) {
+			t.Fatalf("control: the pull on the real clock behind the frozen server answered %v, want ErrSessionPullStalled", err)
+		}
+		select {
+		case got := <-answered:
+			t.Fatalf("the pull on the held clock answered %+v once the control called itself stalled, want nothing", got)
+		default:
+		}
+	})
+	if handed {
+		t.Fatalf("the pull on the held clock was handed a message, want nothing until its Next was cancelled")
+	}
+}
+
 // A pull whose connection reconnected ends at once: the server drops a pull request with the
 // connection it was sent on and delivers nothing for it, so a pull that waited for it would hand
 // its caller nothing until twice the idle heartbeat of silence ended it (ErrSessionPullStalled),
@@ -1248,9 +1302,15 @@ func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
 		t.Fatalf("Next after a reconnect = %v, want %v", err, ErrSessionPullReconnected)
 	}
 	pull.Stop()
+	// The old request can still take a message while its inbox has interest (nextWaiting,
+	// nats-server v2.15.1 server/consumer.go:4520). Stop removes the new connection's interest,
+	// but the old socket's stays until the server reads its close. No client reads that delivery,
+	// and the helpers' ack wait keeps it from the next pull past the test binary's deadline.
+	// Wait for the server to hold no subscription on the old inbox before publishing.
+	testnats.AwaitNoSubscription(t, pull.watch.conn, pull.inbox)
 
 	// The caller pulls again, on the connection that came back, and takes what was published
-	// while no pull request stood.
+	// once the old request had no subscriber left.
 	after := publishStored(t, owner, agent, "after the reconnect")
 	if msg := next(t, pullSession(t, consumers, session)); msg.StreamSeq != after {
 		t.Fatalf("after the reconnect got %d, want %d", msg.StreamSeq, after)
@@ -1633,7 +1693,7 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	waitForQueued(t, pull, 2)
 	held := waitForAckPending(t, consumers, session, 2)
 	t.Logf("before Release the consumer has NumWaiting %d and NumAckPending %d", held.NumWaiting, held.NumAckPending)
-	if returned, err := pull.Release(); returned != 2 || err != nil {
+	if returned, err := pull.Release(ctx); returned != 2 || err != nil {
 		t.Fatalf("Release returned %d messages, %v; want the two the pull held unread and no error", returned, err)
 	}
 	again := pullSession(t, consumers, session)
@@ -1702,14 +1762,14 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	waitForQueued(t, pull, 2)
 	mine.Close()
 
-	detachErr := pull.Detach()
+	detachErr := pull.Detach(ctx)
 	if detachErr == nil {
 		t.Fatal("Detach on a closed connection reported nothing, while nats.go threw away every message the pull's inbox held unread")
 	}
 	if !strings.Contains(detachErr.Error(), "could not be drained") {
 		t.Fatalf("Detach reported %q, want it naming the drain that failed", detachErr)
 	}
-	returned, err := pull.Release()
+	returned, err := pull.Release(ctx)
 	if returned != 0 {
 		t.Fatalf("Release returned %d messages on a closed connection, want none: no nak of it reached the server", returned)
 	}
@@ -1721,6 +1781,275 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	}
 	t.Logf("Detach reported: %v", detachErr)
 	t.Logf("Release reported: %v", err)
+}
+
+// A Release on a link that has stopped answering still ends, and says the server never confirmed
+// the drain. Detach's confirmation flush ends by the drain's start plus sessionPullFlushBound
+// (10 s in nats.go v1.55.0), even with a later caller deadline or none.
+// That boundary applies to the initial flush, not the pending-callback wait. nats.go's checkDrained
+// ignores its initial Flush error, then waits for pending callbacks with no deadline of its own.
+// This row gives Release no caller deadline and does not deliberately hold callbacks.
+// It expects nats.go to end the drain after the unanswered initial flush times out.
+// The row asserts no duration, and logs when Release ended. The naks of the two messages the pull
+// held go into the connection's buffer, so Release counts them. The row runs on a server of its
+// own, whose relay it freezes, so neither flush is answered while the connection stays CONNECTED.
+// It waits for Release with testwait.Receive, so a Release that never ended would fail the row by
+// name before the test binary's deadline.
+func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
+	t.Parallel()
+	srv, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	const session = "ses_stuck"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	for i := range 2 {
+		publishStored(t, owner, agent, strconv.Itoa(i))
+	}
+	pull := pullSession(t, consumers, session)
+	waitForQueued(t, pull, 2)
+	t.Cleanup(srv.Freeze(t))
+
+	type answer struct {
+		returned int
+		err      error
+	}
+	answered := make(chan answer, 1)
+	started := time.Now()
+	go func() {
+		returned, err := pull.Release(t.Context())
+		answered <- answer{returned, err}
+	}()
+	got := testwait.Receive(t, "Release on a link that stopped answering to end", answered)
+	t.Logf("Release on the frozen link ended after %s", time.Since(started).Round(time.Millisecond))
+	if got.returned != 2 || got.err == nil || !strings.Contains(got.err.Error(), "did not confirm the end of the inbox subscription") {
+		t.Fatalf("Release on a link that stopped answering returned %d messages, %v; want the two the pull held, and an error saying the server did not confirm the drain", got.returned, got.err)
+	}
+}
+
+// errTestCallerStopped is the cause a row ends the context of a pull's first Detach with, so the
+// row tells that call's own answer from any other.
+var errTestCallerStopped = errors.New("the row's first caller stopped waiting")
+
+// detachFlushes records how each flush the Detach calls of a row's pulls sent ended, as their flush
+// observer (SetFlushObserver) is told.
+type detachFlushes struct {
+	mu   sync.Mutex
+	ends []SessionPullFlushEnd
+}
+
+func (f *detachFlushes) add(end SessionPullFlushEnd) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ends = append(f.ends, end)
+}
+
+// seen is every end recorded so far, in the order the flushes ended.
+func (f *detachFlushes) seen() []SessionPullFlushEnd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.ends)
+}
+
+// A Detach whose caller stops waiting before the server has confirmed the drain's UNSUB answers
+// that caller's own cause and leaves the drain to the next caller: a Release with a live context
+// then sends a flush of its own, has it answered, and returns both messages the pull held, with no
+// error. The row runs on a server of its own and freezes its relay before the first Detach, so that
+// Detach's flush gets no answer, and ends the first Detach's context once the pull's drain observer
+// (SetDrainObserver) says the drain has begun. The call that began the drain sends its flush
+// whatever its context, so that flush ends by its caller (SessionPullFlushEndedByCaller) however
+// soon the row's cancel comes, and the server takes the drain's UNSUB only once the row thaws the
+// link. The first Detach's context carries the shared wait's deadline (forgedWait), but its
+// confirmation flush still ends by the drain's start plus sessionPullFlushBound (10 s), even
+// with a later caller deadline or none. The row cancels the caller before that fixed boundary.
+// That initial-flush boundary does not bound nats.go's subsequent wait for pending callbacks.
+// The row thaws the link once that Detach has returned. The next pull is then delivered both
+// messages, each as a second delivery, by Release's naks. The consumers' ack wait ends after the
+// test binary's deadline (pastTheDeadline, checked by requireAckWait), so no ack wait delivers them
+// again while the row runs.
+func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *testing.T) {
+	t.Parallel()
+	srv, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
+	flushes := &detachFlushes{}
+	consumers.SetFlushObserver(flushes.add)
+	drainBegun := make(chan struct{}, 1)
+	consumers.SetDrainObserver(func() { drainBegun <- struct{}{} })
+	ctx := context.Background()
+	const session = "ses_drain_cancelled_unconfirmed"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	var stored []uint64
+	for i := range 2 {
+		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
+	}
+	pull := pullSession(t, consumers, session)
+	waitForQueued(t, pull, 2)
+	waitForAckPending(t, consumers, session, 2)
+	thaw := srv.Freeze(t)
+	t.Cleanup(thaw)
+
+	first, cancelFirst := context.WithCancelCause(forgedWait(t))
+	t.Cleanup(func() { cancelFirst(nil) })
+	detached := make(chan error, 1)
+	go func() { detached <- pull.Detach(first) }()
+	testwait.Receive(t, "the first Detach to begin the drain the frozen link holds", drainBegun)
+	cancelFirst(errTestCallerStopped)
+	err = testwait.Receive(t, "the first Detach to return once its caller stopped waiting", detached)
+	if !errors.Is(err, errTestCallerStopped) {
+		t.Fatalf("the first Detach returned %v, want its own caller's cause (%v)", err, errTestCallerStopped)
+	}
+	if ends := flushes.seen(); len(ends) != 1 || ends[0] != SessionPullFlushEndedByCaller {
+		t.Fatalf("the first Detach's flushes ended %v, want one, %s", ends, SessionPullFlushEndedByCaller)
+	}
+	thaw()
+
+	returned, err := pull.Release(forgedWait(t))
+	if err != nil {
+		t.Fatalf("a Release after a Detach cancelled before the server confirmed returned: %v; want the drain confirmed by the Release's own flush, and no error", err)
+	}
+	if returned != len(stored) {
+		t.Fatalf("Release returned %d messages, want the %d the pull held", returned, len(stored))
+	}
+	again := pullSession(t, consumers, session)
+	back := map[uint64]uint64{}
+	for range stored {
+		msg := next(t, again)
+		back[msg.StreamSeq] = msg.Delivered
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("ack %d: %v", msg.StreamSeq, err)
+		}
+	}
+	if len(back) != 2 || back[stored[0]] != 2 || back[stored[1]] != 2 {
+		t.Fatalf("after Release the next pull got %v, want %d and %d back, each as a second delivery", back, stored[0], stored[1])
+	}
+	want := []SessionPullFlushEnd{SessionPullFlushEndedByCaller, SessionPullFlushAnswered}
+	if ends := flushes.seen(); !slices.Equal(ends, want) {
+		t.Fatalf("the Detach calls' flushes ended %v, want %v: the cancelled caller's, then the Release's own", ends, want)
+	}
+}
+
+// A Detach whose caller stops waiting once the server has confirmed the drain's UNSUB, while
+// nats.go still holds deliveries for the pull's inbox, answers that caller's own cause and keeps the
+// confirmation: the next caller, a Release with a live context, sends no flush of its own, waits for
+// nats.go to end the drain, and then returns every message the pull held, with no error. The row
+// holds the pull's receive at its queue's mutex (mu) before it publishes the messages, so none
+// reaches the queue: receive is held inside the first, and nats.go holds the second behind it,
+// counting both pending (Subscription.Pending counts a message until its handler returns), and its
+// drain cannot end while the row holds receive. The first Detach's context has no deadline, so its
+// flush runs under Detach's own bound (sessionPullFlushBound). The pull's flush observer
+// (SetFlushObserver) records how each flush ended and ends that context at every end, so the first
+// Detach ends whatever its flush did. That flush must have been answered, and the Detach must then
+// return its caller's cause while receive is still held: one that answered nil there did not wait
+// for the drain. The row starts the Release, lets receive go, and the Release must return both
+// messages, its Detach having sent no flush. The next pull is then delivered both, each as a second
+// delivery, by Release's naks: the consumers' ack wait ends after the test binary's deadline
+// (pastTheDeadline, checked by requireAckWait), so no ack wait delivers them again while the row
+// runs.
+func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	first, cancelFirst := context.WithCancelCause(context.Background())
+	t.Cleanup(func() { cancelFirst(nil) })
+	flushes := &detachFlushes{}
+	flushed := make(chan SessionPullFlushEnd, 1)
+	consumers.SetFlushObserver(func(end SessionPullFlushEnd) {
+		flushes.add(end)
+		select {
+		case flushed <- end:
+		default:
+		}
+		cancelFirst(errTestCallerStopped)
+	})
+	ctx := context.Background()
+	const session = "ses_drain_cancelled_confirmed"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	pull := pullSession(t, consumers, session)
+	pull.mu.Lock()
+	letReceiveGo := sync.OnceFunc(pull.mu.Unlock)
+	t.Cleanup(letReceiveGo)
+	var stored []uint64
+	for i := range 2 {
+		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
+	}
+	testwait.Until(t, "nats.go to hold both messages for the held receive, none of them queued", func() (string, bool) {
+		pending, _, err := pull.sub.Pending()
+		return fmt.Sprintf("pending %d, error %v, queued %d", pending, err, len(pull.queue)), err == nil && pending >= 2 && len(pull.queue) == 0
+	})
+
+	detached := make(chan error, 1)
+	go func() { detached <- pull.Detach(first) }()
+	if end := testwait.Receive(t, "the first Detach's flush to end", flushed); end != SessionPullFlushAnswered {
+		t.Fatalf("flush confirmation did not answer: the first Detach's flush, under a context with no deadline, ended %s", end)
+	}
+	err := testwait.Receive(t, "the first Detach to return once the flush observer ended its context", detached)
+	if err == nil {
+		t.Fatal("Detach returned before held deliveries drained: it answered nil while nats.go still held both messages for the held receive")
+	}
+	if !errors.Is(err, errTestCallerStopped) {
+		t.Fatalf("the first Detach returned %v, want its own caller's cause (%v)", err, errTestCallerStopped)
+	}
+
+	type answer struct {
+		returned int
+		err      error
+	}
+	live := forgedWait(t)
+	released := make(chan answer, 1)
+	go func() {
+		returned, err := pull.Release(live)
+		released <- answer{returned, err}
+	}()
+	letReceiveGo()
+	got := testwait.Receive(t, "the Release to end once receive has taken what nats.go held", released)
+	if got.err != nil {
+		t.Fatalf("a Release after a Detach cancelled once the server had confirmed returned: %v; want the drain finished with no error", got.err)
+	}
+	if got.returned != len(stored) {
+		t.Fatalf("Release returned %d messages, want the %d the pull held", got.returned, len(stored))
+	}
+	again := pullSession(t, consumers, session)
+	back := map[uint64]uint64{}
+	for range stored {
+		msg := next(t, again)
+		back[msg.StreamSeq] = msg.Delivered
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("ack %d: %v", msg.StreamSeq, err)
+		}
+	}
+	if len(back) != 2 || back[stored[0]] != 2 || back[stored[1]] != 2 {
+		t.Fatalf("after Release the next pull got %v, want %d and %d back, each as a second delivery", back, stored[0], stored[1])
+	}
+	if ends := flushes.seen(); len(ends) != 1 || ends[0] != SessionPullFlushAnswered {
+		t.Fatalf("the Detach calls' flushes ended %v, want one, answered: the Release resumes the confirmed drain without a flush of its own", ends)
+	}
 }
 
 // A session the stream holds no consumer for: its info, a restart of it and a pull of it all

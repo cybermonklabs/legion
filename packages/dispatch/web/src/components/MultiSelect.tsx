@@ -740,11 +740,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   };
 
-  const rowBaseClassName = `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? borderDefault : pageLineBorder}`;
+  // A row's shape, and its border colour at rest. An active row of the dashboard's list takes
+  // the selected card's border in place of the resting one, never both on one element.
+  const rowShapeClassName =
+    "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0";
+  const rowBaseClassName = `${rowShapeClassName} ${tooltips ? borderDefault : pageLineBorder}`;
   const rowClassName = (active: boolean) =>
     tooltips
-      ? `${rowBaseClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
-          active ? `${selectedCardBg} ${selectedCardBorder}` : ""
+      ? `${rowShapeClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
+          active ? `${selectedCardBg} ${selectedCardBorder}` : borderDefault
         }`
       : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
   // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,

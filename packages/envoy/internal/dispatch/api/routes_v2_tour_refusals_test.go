@@ -46,6 +46,9 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
 	},
+	"GET /api/v2/source-maps/{file}": {
+		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
+	},
 	"GET /api/v2/nodes": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
@@ -54,6 +57,11 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
+	"GET /api/v2/agents/{session_id}/stream/history": {
+		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
+		{Name: "an empty cursor", Change: refusalQueryReplaced("before", ""), Code: apicode.InvalidQuery},
+		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
@@ -141,6 +149,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
 	},
 	"POST /api/v2/artifacts/{id}/asks": {
+		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
 		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
 		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
@@ -151,6 +160,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
 	},
 	"POST /api/v2/issues/{key}/asks": {
+		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
 		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
 		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
@@ -227,6 +237,12 @@ var tourRefusals = map[string][]tourRefusal{
 	"DELETE /api/v2/me/signins/{id}": {
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
+	},
+	"PUT /api/v2/comments/{id}/body": {
+		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
+		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
+		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
+		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
 	},
 }
 
@@ -330,10 +346,25 @@ func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) t
 	}
 }
 
-// refusalQuery sets the query key name to value.
+// refusalQuery adds value to the query key name, after any value the step's request holds.
 func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Query = withQueryValue(request.Query, name, value)
+		return request
+	}
+}
+
+// refusalQueryReplaced sets the query key name to value alone, in place of any value the step's
+// request holds: a key the route takes once is refused when given twice, whatever the value.
+func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		query := url.Values{name: {value}}
+		for key, values := range request.Query {
+			if key != name {
+				query[key] = slices.Clone(values)
+			}
+		}
+		request.Query = query
 		return request
 	}
 }
@@ -343,6 +374,42 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 // the search it was opened from).
 func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("bob")
+	return request
+}
+
+// refusalHeader is a tourRefusal's change that sends its step's request with the header name set
+// to value, its other headers left as they were.
+func refusalHeader(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Header = request.Header.Clone()
+		if request.Header == nil {
+			request.Header = http.Header{}
+		}
+		request.Header.Set(name, value)
+		return request
+	}
+}
+
+// refusalWithoutHeader is a tourRefusal's change that sends its step's request without the header
+// name, its other headers left as they were.
+func refusalWithoutHeader(name string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Header = request.Header.Clone()
+		request.Header.Del(name)
+		return request
+	}
+}
+
+// refusalCommentSavedSince is a tourRefusal's change that saves its step's comment once more,
+// through PATCH /api/v1/comments/{id}, after the step read the ETag its If-Match names: that ETag
+// is then of a body the save replaced.
+func refusalCommentSavedSince(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	saved := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/comments/"+request.Path["id"],
+		map[string]any{"body": "Another tab's save of the toured comment."}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("the other save: %d %s", saved.Code, saved.Body.String())
+	}
 	return request
 }
 

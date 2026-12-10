@@ -1,3 +1,4 @@
+/** @stack real document landings need the live room and server-settled anchored marks */
 import {
   createArtifactComment,
   createAsk,
@@ -24,6 +25,7 @@ import {
   pickVersion,
   selectEditorText,
 } from "./editor";
+import { withAnimationFramesHeld } from "./frames";
 import { issueReferenceName } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
@@ -234,54 +236,6 @@ async function expectSettledInside(inner: Locator, outer: Locator): Promise<void
     .toBe(true);
 }
 
-interface HeldAnimationFrames {
-  cancelAnimationFrame: typeof cancelAnimationFrame;
-  frames: Map<number, FrameRequestCallback>;
-  requestAnimationFrame: typeof requestAnimationFrame;
-}
-
-const heldAnimationFramesKey = "__dispatchHeldAnimationFrames";
-
-/** Runs `during` with the page's animation frames held, then runs every frame it requested, however
- *  `during` ends: a frame-scheduled step, such as the editor's layout report, waits until it is over. */
-async function withAnimationFramesHeld(page: Page, during: () => Promise<void>): Promise<void> {
-  await page.evaluate((key) => {
-    const target = window as typeof window & { [key: string]: HeldAnimationFrames | undefined };
-    const frames = new Map<number, FrameRequestCallback>();
-    let nextID = 0;
-    target[key] = {
-      cancelAnimationFrame: window.cancelAnimationFrame,
-      frames,
-      requestAnimationFrame: window.requestAnimationFrame,
-    };
-    window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      nextID += 1;
-      frames.set(nextID, callback);
-      return nextID;
-    }) as typeof requestAnimationFrame;
-    window.cancelAnimationFrame = ((frame: number) => {
-      frames.delete(frame);
-    }) as typeof cancelAnimationFrame;
-  }, heldAnimationFramesKey);
-  try {
-    await during();
-  } finally {
-    await page.evaluate((key) => {
-      const target = window as typeof window & { [key: string]: HeldAnimationFrames | undefined };
-      const held = target[key];
-      if (held === undefined) {
-        return;
-      }
-      window.requestAnimationFrame = held.requestAnimationFrame;
-      window.cancelAnimationFrame = held.cancelAnimationFrame;
-      for (const callback of held.frames.values()) {
-        held.requestAnimationFrame.call(window, callback);
-      }
-      delete target[key];
-    }, heldAnimationFramesKey);
-  }
-}
-
 /** Searches the issue tracker for `query` from the shell's search dialog and returns its one
  *  comment hit. */
 async function searchHit(page: Page, query: string): Promise<Locator> {
@@ -386,7 +340,7 @@ test("a document link followed while the page before it is still downloading its
     // link. WebKit and Firefox cancel that download as the navigation starts, and the page must
     // not answer the failed chunk by reloading itself over the navigation. The first page's
     // download stays held until the link is followed, and the next page downloads its own.
-    const transportCode = await holdFirstRequest(page, /\/assets\/yjs-[^/]+\.js$/u);
+    const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
     await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
     const held = await transportCode.held;
 

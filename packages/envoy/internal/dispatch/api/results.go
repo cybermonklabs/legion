@@ -37,10 +37,9 @@ import (
 // child's pull request answers for nothing against its parent's check. The comparison itself
 // is answered in results_comparison.go.
 
-// checkResultRole bounds the role a request may still name: a word of a-z and -. The role is never
-// stored (resultRoleOf), and the answer echoes it (answerRole), so a role outside this bound is
-// refused as before.
-var checkResultRole = regexp.MustCompile(`^[a-z-]{1,32}$`)
+// checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
+// never stored (resultRoleOf); the response reports when it differs from the held role.
+var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
 var resultCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -268,8 +267,9 @@ type resultRole struct {
 }
 
 // resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
-// holds on issueKey, as the Legion daemon published it (issue_role_holders), and "" for a session
-// that holds none and for a person, whose actor names no session. While the issue's project
+// holds on issueKey, as the Legion daemon published it (issue_role_session_holders), and "" for a
+// session that holds none and for a person, whose actor names no session. It reads the by-session
+// table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
 // session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
 // architect's, so a credential that proves no session, such as the shared token, records with no
@@ -287,7 +287,7 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 		select p.key, p.proven_sessions, coalesce(h.role, '')
 		from issues i
 		join projects p on p.key = i.project_key
-		left join issue_role_holders h on h.issue_key = i.key and h.session = $2
+		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
 	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -866,7 +866,7 @@ func (input checkResultInput) refusal() error {
 	}
 	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return errorf(apicode.ResultInput,
-			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z and -")
+			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
@@ -1332,8 +1332,7 @@ func blockContent(node *pmdoc.Node) string {
 	}
 	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", id, "error", err)
+		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
 		return ""
 	}
 	return markdown

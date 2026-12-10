@@ -46,9 +46,10 @@ type heldFixture struct {
 // The walk is read off a projected state, never from the renderer alone, so the row the pass
 // publishes and the sentence it serves are proved of one state. An entry no fixture walks fails
 // the test: an entry added to the table is given a fixture here. at_work is the one exception.
-// The issues that read at_work stand in accepting, retro or merging, which keep no slot, and are
-// not held (record.HeldAtWork), one whose tree runs is served no answer (atWorkInSlotlessPhase),
-// and no fixture here builds the member of a tree that runs nothing that the entry is served to.
+// Under the daemon's rule, these issues stand in accepting, retro or merging without a live
+// binding (record.SlotRule.KeepsSlotAt) and are not held (record.HeldAtWork). An issue whose
+// tree runs gets no answer (atWorkInSlotlessPhase). No fixture here builds a member of a
+// tree that does not run and to which `why` serves that entry.
 func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
 	// The Dispatch link a blocked fixture adds: LEGION-101 waits on LEGION-900, which is open.
@@ -105,9 +106,9 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": shutGate("LEGION-100")},
 	}
 	// An issue beneath an ancestor the daemon has accepted, in a running tree under an open
-	// gate, with the rows the admission pass leaves such a tree. The ancestor, LEGION-101, stands
-	// in merging, which holds no slot (record.KeepsSlot), so it holds no row. Dispatch names it a
-	// child of the root, and it is open, so the root's own first phase at admitted waits for it
+	// gate, with the rows the admission pass leaves such a tree. The ancestor, LEGION-101,
+	// stands in merging without a live binding, so it needs no slot (record.KeepsSlot).
+	// Dispatch shows it as an open child of the root, so the root's first phase waits for it
 	// (the children-first wait): the root gave its row back for that wait and carries the mark of
 	// the release (ReleasedForWaitAt), as LEGION-170 does in held_test.go. No issue of the tree
 	// holds a row.
@@ -151,7 +152,8 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	childrenFinished.mirror = []record.DispatchIssueRow{{Key: "LEGION-102", Project: "LEGION", Status: "done", Parent: "LEGION-101"}}
 	// A root held before its retro for the issue beneath it, a parent whose plan has no acceptance
 	// step (record.HoldForChildren), in a running tree under an open gate, and that child at work
-	// holding the row its phase keeps. The held root keeps no row, since retro keeps none.
+	// holding the row its phase keeps. The parent keeps no slot while held before its retro,
+	// even with a live binding (record.SlotRule.KeepsSlotAt).
 	heldParent := treeRoot("LEGION-100", "needs_review", phase.Held)
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	childrenBeforeRetro := projectionStore{
@@ -160,8 +162,8 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
-	// A root whose task was stopped in its merge (record.HoldTaskStopped), where it keeps no row,
-	// in a tree under an open gate.
+	// A root whose task was stopped in its merge (record.HoldTaskStopped), in a tree under
+	// an open gate. The root has no live binding, so it keeps no slot where it stands.
 	stoppedRoot := treeRoot("LEGION-100", "needs_review", phase.Held)
 	stoppedRoot.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 	taskStopped := projectionStore{

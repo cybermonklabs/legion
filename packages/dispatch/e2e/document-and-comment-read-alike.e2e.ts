@@ -1,3 +1,4 @@
+/** @stack real each row asserts inside the live spec editor */
 import { createComment, createIssue, createProject, getIssueArtifactText } from "./api";
 import { documentEditor, openSpec } from "./editor";
 import { type Browser, expect, type Locator, type Page, test } from "./test";

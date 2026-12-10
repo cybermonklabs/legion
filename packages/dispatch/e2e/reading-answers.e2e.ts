@@ -14,6 +14,11 @@
  * other record the surface needs: the question the reading session asks and the options it
  * offers, the answer and the reply alice writes on it, and the root of a comment thread alice
  * starts and the session answers.
+ *
+ * @stack real every row writes a record through the API and reads it back on a page the server
+ * builds from that write - the Answers rows are its `/me/answers` over the asks alice answered and
+ * replied on, the Reply thread is its `/me/replies` - and each key, address and party draws with
+ * the title and name the server's issue summaries and agent registry answer
  */
 import { answerAsk, createAsk, createComment } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";

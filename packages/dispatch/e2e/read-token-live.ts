@@ -54,6 +54,11 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type DpopKey, importDpopKey, newDpopKey } from "@legion/cipher-client/dpop";
+import type { ReadTrade } from "@legion/cipher-client/environment";
+import type { TokenSource } from "@legion/cipher-client/source";
+import { type BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token-client";
+import { SCOPE_READ } from "@legion/cipher-client/wire";
 import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_READ_ONLY_TOKEN,
@@ -61,13 +66,6 @@ import {
 } from "@legion/contracts";
 import { credentialDeadline } from "@legion/envoy-client/bearer";
 import { brokerCredential } from "@legion/envoy-client/broker-credential";
-// packages/dispatch does not depend on @legion/cipher-client, so the client the `dispatch` command
-// trades with is read from its source.
-import { type DpopKey, importDpopKey, newDpopKey } from "../../cipher-client/src/dpop";
-import type { ReadTrade } from "../../cipher-client/src/environment";
-import type { TokenSource } from "../../cipher-client/src/source";
-import { type BrokerToken, BrokerTokenClient } from "../../cipher-client/src/token-client";
-import { SCOPE_READ } from "../../cipher-client/src/wire";
 import { baseUrl, createIssue, createProject, listComments } from "./api";
 import { harnessPorts } from "./harness-ports";
 

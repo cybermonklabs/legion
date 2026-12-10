@@ -1,3 +1,4 @@
+/** @stack real a document room that fails and recovers */
 // The failed-room probe: a document's live room fails while a writer is already queued behind
 // it, and that writer must be told (503 DOC_SERVICE_UNAVAILABLE) instead of waiting for a
 // recovery that cannot finish while the failing request holds what the recovery needs. The

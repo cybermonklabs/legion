@@ -1296,8 +1296,9 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // record holds accepted already. Such an event is no cue for the pending-basis seed
 // (dispatchIssue's readBasisOnCue): the write reaches Dispatch before the sign-off's fact and is
 // written back when the fact is refused. The fact the workflow takes moves the issue into retro,
-// and that transition ends the waits on it (transition's endPendingOn); a seed read in the window
-// before a refused sign-off's write back would end them on an ancestor nobody accepted. A
+// or into merging on the line of the retro beside the merge, and that move ends the waits on it
+// (startMove's endPendingOn); a seed read in the window before a refused sign-off's write back
+// would end them on an ancestor nobody accepted. A
 // registration on the issue is refused all the same from the write on, since register_gate reads
 // the retro Dispatch shows (record.BasisAcceptance).
 func signOffWriteAhead(recorded *record.Issue, fact intake.DispatchIssue) bool {

@@ -74,11 +74,14 @@ type WaveReleaseRequest struct {
 // the mirror (blockers.UnfinishedOf) — the same list the child's own todo event carries — not from
 // the child's record.
 //
-// started names the children whose first phase this request started, and held each child the
-// request did not start because it waits on an unfinished issue, with the issues it waits on. A
-// child the tree's closed design gate withholds is in released alone: the gate, not a blocker,
-// holds it, its phase starts when the gate opens, and calling it started would be a lie. Both
-// lists follow the request's own order.
+// started names children whose first phase began since the request's first read. held names
+// children that did not start because they wait on unfinished issues, and names those issues.
+// A child withheld by a closed design gate is in released alone until the gate opens.
+// If a child joins a line the last rank decision does not cover, the daemon reads the next
+// decision outside the request's transaction. The pass that applies it can start the child
+// when a slot is free. The response lists the child in started only if that start commits
+// before the request reads the child again. Otherwise the child is in released alone.
+// The lists follow the request's order.
 type WaveReleaseResponse struct {
 	Released []string    `json:"released"`
 	Started  []string    `json:"started"`
@@ -175,12 +178,18 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
+// architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
+// take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
+// today those are one set of grants, since each owner is an architect and each architect owns the
+// plans of its tree's issues. A release that makes an owner of another role splits them here: the
+// plan routes keep this check, and a tree architect's operations take a check of the architect
+// role, which claim.OwnsPlan then no longer names.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
 		return credential.Grant{}, false
 	}
-	if grant.Controller || grant.Role != claim.RoleArchitect {
+	if grant.Controller || !claim.OwnsPlan(grant.Role) {
 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
 		return credential.Grant{}, false
 	}
@@ -593,25 +602,20 @@ func stepNames(steps []record.DesignStep) string {
 
 // stepDocument says whether document is the one the step records of its issue (stepRecords).
 func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
-	return stepRecords(step, document.Primary, document.Role, document.Slug)
+	return stepRecords(step, document.Primary, document.Role)
 }
 
-// stepRecords says whether a document that is its issue's primary document or not (primary),
-// plays role beside it and is filed under slug is the one step records of its issue: the issue's
-// primary document for spec, its Verification document for criteria, and its decisions document
-// for decisions. It is the one statement of that binding, which a registration's document
-// (stepDocument) and the parts a view is read by (documentPart) both read.
-//
-// A decisions document stored before Dispatch knew the role carries none, so its slug answers for
-// it: that is what lets Dispatch and the daemon of this release deploy in either order.
-func stepRecords(step record.DesignStep, primary bool, role, slug string) bool {
+// stepRecords says whether a document that is its issue's primary document or not (primary) and
+// plays role beside it is the one step records of its issue: the issue's primary document for
+// spec, and its Verification document for criteria. It is the one statement of that binding,
+// which a registration's document (stepDocument) and the parts a view is read by (documentPart)
+// both read.
+func stepRecords(step record.DesignStep, primary bool, role string) bool {
 	switch step {
 	case record.DesignStepSpec:
 		return primary
 	case record.DesignStepCriteria:
 		return role == dispatch.ArtifactRoleVerification
-	case record.DesignStepDecisions:
-		return role == dispatch.ArtifactRoleDecisions || slug == dispatch.DecisionsSlug
 	}
 	return false
 }
@@ -1442,10 +1446,9 @@ func underTodoChild(children []releasedChild) map[string]bool {
 // (a parent outside the wave that the daemon does not record), whose write's event, when the
 // consumer delivers it, enters it on that same wait.
 //
-// A child in neither list is one this request started nothing for and that waits on nothing — its
-// tree's closed design gate holds it until the gate's opening starts it, or the workflow could not
-// record it yet and its write's event is still to start it — or one already running a phase before
-// the request, which holds nothing back.
+// A child in neither started nor held can be waiting for its design gate, its written event,
+// a decision that covers its line, or a free slot. A child already running before this request
+// is also in neither list.
 func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) ([]string, []HeldChild, error) {
 	if s.pool == nil {
 		return nil, nil, errors.New("record dependencies are unavailable")
@@ -1627,14 +1630,14 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task of the plan of issue key whose step the agent of token runs
-// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks, and
-// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
-// the record does not hold, whose move is the issue's as before, and "" and true for an agent that
-// runs no step, whose move the workflow refuses.
+// taskOfAgent is the task of the plan of issue key whose step the claim token runs (by the name of
+// each step's claim, record.Issue.StepOfClaimAgent), read in a snapshot of its own, for a plan of
+// any count of tasks, and whether the issue's run has plan rows: "" and false for an issue with no
+// plan rows and an issue the record does not hold, whose move is the issue's as before, and "" and
+// true for a claim that runs no step, whose move the workflow refuses.
 func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
 	var task string
 	var planned bool
@@ -1649,7 +1652,7 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 		}
 		planned = true
 		_, agent, _ := token.Cut()
-		if step, ok := issue.StepOfAgent(agent); ok {
+		if step, ok := issue.StepOfClaimAgent(agent); ok {
 			task = step.Task
 		}
 		return nil
@@ -1683,7 +1686,8 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the
-// issue, moving it into retro, writes retro in Dispatch before the daemon records it
+// issue, moving it into retro, or into merging on the line of the retro beside the merge, writes
+// retro, the status of both, in Dispatch before the daemon records it
 // (acceptStatus): so the acceptance this sign-off makes is in Dispatch before the daemon records
 // it, another project's daemon refuses a registration on the issue (register_gate's
 // BASIS_ACCEPTED) from that moment, and Dispatch refuses the write while a child of another
@@ -1740,17 +1744,17 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// reason would be on no issue while Dispatch and the daemon's record both read done. The text
 	// measured is the post the outbox makes, not the reason alone (record.LongestPost), and the
 	// reader is the server's own, so the daemon refuses exactly what Dispatch refuses
-	// (dispatchbody.Check). That one read answers the decision block too: the post's marker is an
+	// (dispatchbody.Check). That one read answers the ask block too: the post's marker is an
 	// HTML comment, which the document parser refuses, and the server reads a refused body for the
 	// card its reader would draw all the same (pmdoc.FindDecisionCard).
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
-		// What the reason is refused for decides what the architect does about it. A decision
-		// block is refused however short the reason is, since a question in a message is one
-		// nobody can answer, so the refusal names the block as the cause and where the question
-		// belongs rather than asking for a shorter reason.
+		// What the reason is refused for decides what the architect does about it. An ask block
+		// is refused however short the reason is, since a question in a message is one nobody can
+		// answer, so the refusal names the block as the cause and where the question belongs
+		// rather than asking for a shorter reason.
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
-				fmt.Sprintf("the reason holds a decision block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
+				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_TOO_LONG",
@@ -2236,7 +2240,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 // once the act's fact did not take, and applies that write to the record as the daemon's own
 // (recordOwnStatusWrite): the record then stands at the write back's sequence, so the event of the
 // act's own write, which is older, changes nothing when the consumer delivers it, where it would
-// otherwise take the issue to retro, or out of the workflow at done. It answers a sentence the
+// otherwise take the issue on to the status retro, which the retro and merging both show, or out of
+// the workflow at done. It answers a sentence the
 // refusal carries where the write back could not be made or recorded, and "" otherwise.
 //
 // It writes back over the act's own write alone, and over nothing that came after it:
@@ -2244,7 +2249,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 //   - Nothing, where the record no longer holds the issue in the workflow (record.InWorkflow): the
 //     issue was closed since, by that event or by someone, and the done Dispatch shows is right.
 //   - Nothing, where the record holds the issue accepted (record.Accepted): another acceptance of
-//     the issue recorded since took it to retro, whose status Dispatch shows already. Any other
+//     the issue recorded since took it to retro, or to merging on the line of the retro beside the
+//     merge, whose status, retro, Dispatch shows already. Any other
 //     phase the record moved the issue to holds no acceptance, so the act's write is written
 //     back: the start of a root a close was judged at admitted on, which the event of the close's
 //     own done leaves in the workflow (workflow's closeRootWriteAhead), among them. A move that

@@ -572,7 +572,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 
 // driveListener is the Envoy listener the seeded store is read through: it lists the sessions of
 // sessionsJSON, answers each one's registry record (writeSessionRecord), lists interests, takes
-// every message sent to a session it lists, and holds no Legion agent and no role.
+// every message sent to a session it lists, and holds no role.
 func driveListener(t *testing.T, sessionsJSON string, interests map[string][]string) string {
 	t.Helper()
 	var sent sync.Mutex
@@ -597,8 +597,6 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 				return
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
-		case r.Method == http.MethodGet && (r.URL.Path == "/v1/legion/agents" || strings.HasPrefix(r.URL.Path, "/v1/legion/agents/roles/")):
-			_, _ = w.Write([]byte(`{"entries":[]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				TargetSession string `json:"target_session"`

@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -82,8 +84,9 @@ func (r *registeredInstance) get() string {
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
 // for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
-// next, so the loop's lease is never held past the pass that is due next. The pass leaves
-// cireconcile.RequestPace between two of its requests.
+// next, so the loop's lease is never held past the pass that is due next, unless a test process
+// sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
+// pass leaves cireconcile.RequestPace between two of its requests.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
@@ -93,8 +96,13 @@ func (r *registeredInstance) get() string {
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
+//
+// renames is the rename pairs the boot read. After its heads, each pass reads the CI-results runs
+// an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
+// pass's own App client, which reads each project's default repository under those pairs; the
+// pass lists the runs under the same pairs, which it reads from that reader.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -131,6 +139,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
+		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
 	}, nil
 }
 

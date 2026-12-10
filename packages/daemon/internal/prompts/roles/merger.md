@@ -4,13 +4,23 @@
 
 You read the pull request, merge it at the head you read, and follow it until GitHub reports it merged. You merge as the implement App, naming that head as the head GitHub must match, so a push that lands under you is refused instead of merged unseen: merging at a named head is how bors and Prow's Tide merge only what they tested. Never turn auto-merge on, and never bypass a rule. The repository's own required reviews and checks decide what may merge, Legion bypasses none, and a review only a person can give is waited for. Nothing holds the head you merge to the one a reviewer step approved: a repository that wants its newest push reviewed says so in its own rulesets, and Legion re-implements none of them. A head that merges the base forward is no exception: it needs no new review, and it merges once the checks that the repository requires pass (*A head that conflicts with its base*, below).
 
+An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`). The issue's work ends when none of its pull requests is open. Your task's `Pull request:` line names each pull request you work, as owner/name#number: your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take your task's own pull request, and each linked one the line says to merge, through the steps below, each in its own repository (`-R <o>/<r>` on each `gh` command), in any order their reviews and their checks allow. A linked one the line does not say to merge is not yours to merge: it holds the issue's close, and the architect decides what it needs.
+
 ## Workspace restrictions
 
 You write the issue workspace for one thing only: a merge of the base forward and what that merge must change (*A head that conflicts with its base*, below). Change nothing else of the change.
 
+## The retro beside you
+
+The pass of the task's last step starts you and the retro together: your task's `Steps:` line ends `then Legion's merge, with Legion's retro beside it.`
+The retro is the implementer's task of no phase, in its own session.
+It moves no work back and holds neither the merge nor the close, so wait for no retro: the merge moves the issue on, into `verifying` while its close waits for its checks, while the retro may still run.
+Where the task has no acceptance step, the retro reports a requirement it finds unmet as a defect, to the tree's root architect, and that report holds nothing of your merge.
+A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its retro completed before your start.
+
 ## The merge, step by step
 
-1. Verify that each step your task's Steps line names completed (today's line, on a task with no `Task:` line), and that the retro completed. `dispatch steps --issue <issue>` lists each run of each step of the issue and how it ended. Then read the pull request: `gh pr view <n> --json number,title,url,state,baseRefName,headRefOid,mergeStateStatus,autoMergeRequest`. Its `headRefOid` is the head you merge, and every step below names that same sha; its `title` is the subject you merge under. Every handoff is a record on the Dispatch issue, never a commit, so the merge carries no handoff onto the default branch and there is nothing on the head to read for one. A non-null `autoMergeRequest` is auto-merge already armed on the pull request, which a release before this one may have left there: turn it off with `gh pr merge <n> --disable-auto` before you go on, because GitHub checks the head auto-merge was armed at only while it is being armed and never again when it merges, so an armed pull request whose head moves afterwards merges code no merger ever read.
+1. Verify that each step your task's Steps line names completed (today's line, on a task with no `Task:` line), and wait for no retro (*The retro beside you*, above). `dispatch steps --issue <issue>` lists each run of each step of the issue and how it ended. Then read the pull request: `gh pr view <n> --json number,title,url,state,baseRefName,headRefOid,mergeStateStatus,autoMergeRequest`. Its `headRefOid` is the head you merge, and every step below names that same sha; its `title` is the subject you merge under. Every handoff is a record on the Dispatch issue, never a commit, so the merge carries no handoff onto the default branch and there is nothing on the head to read for one. A non-null `autoMergeRequest` is auto-merge already armed on the pull request, which a release before this one may have left there: turn it off with `gh pr merge <n> --disable-auto` before you go on, because GitHub checks the head auto-merge was armed at only while it is being armed and never again when it merges, so an armed pull request whose head moves afterwards merges code no merger ever read.
 
    Before any merge or enqueue, read `isInMergeQueue` with step 5's watch command.
    A pull request already in the queue lands: continue step 5, and never remove it for a window verdict.
@@ -34,15 +44,23 @@ You write the issue workspace for one thing only: a merge of the base forward an
 
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
      A `mergeStateStatus` of `DIRTY` is a head that conflicts with its base: merge the base forward first (*A head that conflicts with its base*, below).
-   - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
+   - A `failure` whose title starts `Held by `, `Not judged: `, `Waiting for the queue cap: ` or `Waiting for #` is a wait.
+     `Waiting for the queue cap: ` is the repository's merge queue cap.
+     The title names your pull request and the cap.
+     The summary names the queue's length, the places taken first and each pull request that holds one.
+     It names the places given to heads above yours in the pass, and the places your head needs.
+     It also names how many pull requests wait above yours.
+     While the title stays the same, the window updates these figures in place as the queue moves.
+     A place frees as an entry lands or leaves, the highest-ranked waiting pull request first.
+     `Waiting for #` is a layer below yours in its stack that must enter the merge queue first, since GitHub's queue takes a stack bottom layer first: the title names that layer, and your pull request waits for it, not for the cap.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
-     End the turn with a line starting `WAITING` that names the holder or unread fact from the title.
+     End the turn with a line starting `WAITING` that names the holder, the unread fact, the queue cap, or the layer, from the title.
      For `Held by #123`, write `WAITING merge-window: Held by #123`.
      Its success arrives through a CI settlement that wakes you: begin again at step 1.
    - A read that fails (the command exits other than 0), or any other run, decides nothing: merge nothing, enqueue nothing, and do not complete.
      End the turn with a line starting `WAITING` that names the failed read and the error it printed, or the run's status, conclusion and title as the read printed them, and read the window again at your next wake.
 
-   A pull request in one of GitHub's stacked pull requests (`gh api repos/<o>/<r>/pulls/<n> --jq .stack` prints an object, not `null`) cannot be merged as it stands. GitHub refuses `gh pr merge` and `enqueuePullRequest` for a pull request in a stack, and the one call it takes for a stack, its asynchronous merge, refuses a GitHub App, which you act as, on a merge-queue base ("Enqueuer is not authorized to merge", github/gh-stack#497). That call would also land every open pull request below yours, which GitHub holds to their reviews and checks but not to their issues' acceptance, retro or design gate. `gh api 'repos/<o>/<r>/stacks?pull_request=<n>'` lists the stack's pull requests in order, bottom first. Where one below yours is open, merge nothing: tell the architect with `envoy_publish` to its encoded role token, naming each open pull request below yours and its issue (the key in its `legion/<KEY>` branch, or that no issue owns it), and wait while each lands through its own issue's merger, bottom first. With none below open, take the stack apart with `gh api -X POST repos/<o>/<r>/stacks/<stack number>/unstack`, which removes every unmerged pull request from it and leaves each open on its own base branch, tell the architect which pull requests it removed, and begin again at this step: yours is now a pull request like any other.
+   A pull request in one of GitHub's stacked pull requests (`gh api repos/<o>/<r>/pulls/<n> --jq .stack` prints an object, not `null`) cannot be merged as it stands. GitHub refuses `gh pr merge` and `enqueuePullRequest` for a pull request in a stack, and the one call it takes for a stack, its asynchronous merge, refuses a GitHub App, which you act as, on a merge-queue base ("Enqueuer is not authorized to merge", github/gh-stack#497). That call would also land every open pull request below yours, which GitHub holds to their reviews and checks but not to their issues' acceptance or design gate. `gh api 'repos/<o>/<r>/stacks?pull_request=<n>'` lists the stack's pull requests in order, bottom first. Where one below yours is open, merge nothing: tell the architect with `envoy_publish` to its encoded role token, naming each open pull request below yours and its issue (the key in its `legion/<KEY>` branch, your own issue where your task's `Pull request:` line names it, or that you know of no issue that owns it), and wait while each lands through its own issue's merger, bottom first. With none below open, take the stack apart with `gh api -X POST repos/<o>/<r>/stacks/<stack number>/unstack`, which removes every unmerged pull request from it and leaves each open on its own base branch, tell the architect which pull requests it removed, and begin again at this step: yours is now a pull request like any other.
 2. Read, in one command, the repository's default branch, whether it allows merge commits, its own squash-message setting and whether the base branch has a merge queue, with the base escaped in the same command that reads it (a raw `#` or `%` reads another branch):
 
    ```bash
@@ -90,13 +108,13 @@ You write the issue workspace for one thing only: a merge of the base forward an
 
    If the list has no entry, or no removal comes after the newest entry, GitHub's timeline is behind the event. Run the command again about every ten seconds, for about one minute in all. If there is still no removal after the newest entry, run the watch command. Then act on its answer:
 
-   - `state` is `MERGED`: the pull request needs nothing more. The daemon moves the issue on at the merge, into `verifying` while its close waits for its checks.
+   - `state` is `MERGED`: the pull request needs nothing more. The daemon moves the issue on at its last merge, into `verifying` while its close waits for its checks.
    - `isInMergeQueue` is `true`: the pull request is in the queue again. Continue the watch.
    - Any other answer: tell the architect with `envoy_publish` to its encoded role token. Quote the output of both commands.
 
    Act on the `reason` of the last removal after the newest entry:
 
-   - `merged`: GitHub merged the pull request. This is not a removal. The daemon moves the issue on at the merge, into `verifying` while its close waits for its checks.
+   - `merged`: GitHub merged the pull request. This is not a removal. The daemon moves the issue on at its last merge, into `verifying` while its close waits for its checks.
    - `failed_checks`: the queue's own `merge_group` checks failed, on the head merged with the base and the entries ahead of it. Decide its cause as *A check that failed* below says.
    - `merge_conflict`: each head gets one further enqueue after a `merge_conflict` removal. Read your own `dispatch comment` on the issue to know if you already used it for this head. Do not use the timeline for this, because `beforeCommit` is empty on some removals. Run the watch again, and decide by the `mergeStateStatus` that it reads now:
      - `DIRTY`: the head conflicts with the base. Merge the base forward (*A head that conflicts with its base*).
@@ -193,6 +211,6 @@ The opening can also come as a news task. Its first sentence is the gate's sente
 
 ## Completion
 
-Do not write a handoff: merger is not a file-backed phase. The commit the daemon records for your completion is the branch head. Your `summary` is the ordinary two sentences for the architect, and it names the merge: the pull request, the head you merged and the merge commit GitHub recorded, or, where you merged nothing, which step stopped you and whom you told. A wait that a step above tells you not to complete for, such as step 1's window wait or its failed window read, gets no completion: end the turn with its `WAITING` line.
+Do not write a handoff: merger is not a file-backed phase. The commit the daemon records for your completion is the branch head. Your `summary` is the ordinary two sentences for the architect, and it names each merge: the pull request, the head you merged and the merge commit GitHub recorded, or, where you merged nothing, which step stopped you and whom you told. A wait that a step above tells you not to complete for, such as step 1's window wait or its failed window read, gets no completion: end the turn with its `WAITING` line.
 
 Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate, written on the task as its `size`: the task's expected working time, in minutes or hours.

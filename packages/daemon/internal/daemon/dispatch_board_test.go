@@ -221,6 +221,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if b.approvals.serve(w, req) {
 		return
 	}
+	if serveFixtureRank(b.t, w, req, b.project, b.rankIssue) {
+		return
+	}
 	if servedBootCall(b.t, w, req, b.project) {
 		return
 	}
@@ -301,6 +304,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// record whose id is <id>/experiment.
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/experiment"):
 		b.putExperiment(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/experiment"), req, w)
+	// Before the step route's arm too: that arm would make a record whose id is <id>/commit-set,
+	// which counts as one more run of its step, so every later attempt of that step would read one
+	// too high.
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/commit-set"):
+		b.putCommits(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/commit-set"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/"):
 		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
@@ -447,6 +455,19 @@ func (b *liveDispatch) putRating(key, id string, req *http.Request, w http.Respo
 // refuses one without the other where its row is queued (record's NewOutboxRow), and its settings
 // refuse a name off the rule at load, so no write of the daemon's carries one.
 func (b *liveDispatch) putExperiment(key, id string, req *http.Request, w http.ResponseWriter) {
+	write, ok := b.daemonWrite(key, "a step record", req, w)
+	if !ok {
+		return
+	}
+	b.writeStep(key, id, write, false, req, w)
+}
+
+// putCommits takes the commits of a run onto the step record id of key, as Dispatch's PUT
+// /api/v1/issues/{key}/steps/{id}/commit-set does: the step write's body and writer, which makes
+// the record where the run's start and end have not landed, on a record of key's (409
+// STEP_OTHER_ISSUE otherwise), each field written once. It does not refuse a commit for its form,
+// as Dispatch does (40 lowercase hexadecimal digits): the daemon names only the heads it records.
+func (b *liveDispatch) putCommits(key, id string, req *http.Request, w http.ResponseWriter) {
 	write, ok := b.daemonWrite(key, "a step record", req, w)
 	if !ok {
 		return

@@ -7,6 +7,7 @@ import {
   expect,
   jest,
   mock,
+  onTestFinished,
   setSystemTime,
   spyOn,
   test,
@@ -72,6 +73,7 @@ import {
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
+import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -436,9 +438,8 @@ const temporaryPaths: string[] = [];
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
 const controllerStateDirectory = temporaryDirectories("legion-controller");
 /** The working directory of every pane and context a test makes, and its `LEGION_WORKSPACE`: one
- * of the test's own, removed after it, since the capability report's disk row reads a pane's
- * repository and the jj overlay resolves its workspace, and a fixed path is one another row or
- * another run can write. */
+ * of the test's own, removed after it, since the jj overlay resolves its workspace, and a fixed
+ * path is one another row or another run can write. */
 const paneWorkspaceDirectory = temporaryDirectories("legion-pane-workspace");
 
 /** The home the suite's one `jj git init` runs under, so no configuration of the developer's
@@ -805,7 +806,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:553-573 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:557-577 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -867,8 +868,9 @@ interface DaemonRequest {
 }
 
 /** A capability host where every check passes: `oracle` and `deep-worker` resolve, the search
- * provider answers, no MCP server is configured, nothing is on disk to discover, and both commands
- * exit 0. `overrides` replace members. */
+ * provider answers, no MCP server is configured, the workspace holds nothing to discover, and both
+ * commands exit 0. Every member answers from memory, so no row of a measurement waits on the
+ * machine's disk. `overrides` replace members. */
 function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost {
   return {
     discoverAgents: async () => ({ agents: [{ name: "oracle" }, { name: "deep-worker" }] }),
@@ -883,6 +885,8 @@ function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): Capability
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async (command) =>
       command === "gh"
         ? { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" }
@@ -1097,8 +1101,9 @@ async function claimPane(options: {
     exits.push(code);
     throw new Error("process would exit");
   });
-  // The pane measures its six capability rows through this host, never the production one, which
-  // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`.
+  // The pane measures its six capability rows through this host, never the production one
+  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
+  // and runs the pane's commands.
   setLegionCapabilityHostForTests(options.capabilityHost ?? (() => fakeCapabilityHost()));
   const intervals: (() => void)[] = [];
   const timers: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
@@ -2393,13 +2398,21 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      * names: one call's worth, taken by the call that finds it. The boot's own publish before it
      * registers (legion.ts's `persistedTranscript`, the one other caller) goes through. A
      * `session_stop` pass asks that check before anything else, so a held publish is the pass the
-     * runner stops waiting for. */
+     * runner stops waiting for. `taken` settles once a call has taken the hold: a row awaits it
+     * before the host ends the run, because the handlers that run before legion.ts's in the pass
+     * (pi-envoy's turn-end stale-ask read among them) can answer later than the row's next step,
+     * and the run's end would then take the hold itself. */
     const losingPublish = () => {
-      const publish: { hold: Promise<void> | undefined } = { hold: undefined };
+      const taken = Promise.withResolvers<void>();
+      const publish: { hold: Promise<void> | undefined; readonly taken: Promise<void> } = {
+        hold: undefined,
+        taken: taken.promise,
+      };
       const ensureOnDisk = async () => {
         if (new Error().stack?.includes("persistedTranscript") === true) return;
         const held = publish.hold;
         publish.hold = undefined;
+        if (held !== undefined) taken.resolve();
         await held;
         throw Object.assign(
           new Error(
@@ -2432,6 +2445,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const interrupted = new AbortController();
       const stop = settlingOn("Spec posted.", interrupted.signal);
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+      await publish.taken;
 
       // The runner stopped waiting for it: the host ends the run, and the next run starts.
       await architect.ends({ messages: [stop.last_assistant_message] });
@@ -2470,6 +2484,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       publish.hold = published.promise;
       const stop = settlingOn("Spec posted.");
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+      await publish.taken;
 
       // The runner stopped waiting for it at its timeout: the host ends the run with no
       // `willContinue`.
@@ -2820,8 +2835,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The host starts a run before that run's messages (`agent_start`,
-    // `packages/agent/src/agent-loop.ts:693-695, 760-771`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:6721-6724`), so the hidden
+    // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
+    // the run it continues (`AgentSession`, `agent-session.ts:7096-7102`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -2948,29 +2963,42 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    // The first run of a restored session stops before calling the model. The plugin has
-    // not seen the restored refusal before, so only the stop pass says the run has no reply.
-    test("a stop pass with no reply reports a clean outcome despite a restored refusal", async () => {
+    // The first run of a restored session stops before calling the model, as Oh My Pi's router
+    // stops a run that no route may serve. The plugin has not seen the restored refusal before, so
+    // only the stop pass says the run has no reply. The run sent no provider request, so it
+    // reports refused in the plugin's own words, with none of the restored refusal's code or
+    // status (`src/turn-outcome.ts`). The next run's request (`before_provider_request`) makes its
+    // end, with no reply either, clean.
+    test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
       const worker = await bootStalling({});
       const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+      const noReply = { ...settlingOn(""), last_assistant_message: undefined };
       await worker.starts();
-      await hook(worker.handlers, "session_stop")(
-        { ...settlingOn(""), last_assistant_message: undefined },
-        worker.context
-      );
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
       await worker.ends({ messages: [reply] });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(turnOutcomes(worker)[0]).toMatchObject({
+        sequence: 1,
+        outcome: "refused",
+        message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+        unprompted: true,
+      });
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("httpStatus");
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("code");
 
+      await worker.starts();
+      await hook(worker.handlers, "before_provider_request")({ payload: {} }, worker.context);
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
+      await worker.ends({ messages: [reply] });
       const outcomes = turnOutcomes(worker);
-      expect(outcomes).toHaveLength(1);
-      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean", unprompted: true });
-      expect(outcomes[0]).not.toHaveProperty("message");
-      expect(outcomes[0]).not.toHaveProperty("httpStatus");
-      expect(outcomes[0]).not.toHaveProperty("code");
+      expect(outcomes).toHaveLength(2);
+      expect(outcomes[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
+      expect(outcomes[1]).not.toHaveProperty("message");
     });
 
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —
     // is still the run the prompt's result reports: the pinned host gives a prompt the outcome of
-    // its first settled end whatever is queued (`rpc-prompt-results.ts:164-169`). So the run the
+    // its first settled end whatever is queued (`rpc-prompt-results.ts:234-239`). So the run the
     // waiting message starts is no prompt's, and its report says so, for the daemon to judge: a
     // 400 there fails the claim. The entry reads nothing of `ctx.hasPendingMessages()` for this.
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {
@@ -3535,11 +3563,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // INFRA-484: the update message reaches the worker as an inbound message, and
     // `ready_for_update` finishes nothing the daemon records. The turn the worker answers in must
     // still end: a continuation would do work the pod's replacement throws away, and before the
-    // round's bound the daemon waits for every turn to end before it replaces the pod.
+    // round's bound the daemon waits for every turn to end before it replaces the pod. The answer
+    // also marks the session (`@legion/pi-shared/update-answered`), which is what keeps pi-envoy's
+    // turn-end stale-ask check from continuing that turn; the record is process-wide, so the row
+    // clears the mark whatever its assertions did.
     test("a ready_for_update answer earns no continuation: the answering turn ends, and no timer is armed in the wait", async () => {
+      onTestFinished(() => clearUpdateAnswered("ses_stall"));
       const worker = await bootStalling({});
       await worker.arrives(assignment);
 
+      expect(hasUpdateAnswered("ses_stall")).toBe(false);
       const before = worker.requests.length;
       const result = await worker.legionTool.execute(
         "call-update",
@@ -3550,6 +3583,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
 
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+      expect(hasUpdateAnswered("ses_stall")).toBe(true);
       expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
         "/legion/v1/claims/ready-for-update",
       ]);
@@ -3581,6 +3615,72 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("Still waiting for the pod.")).toBeUndefined();
       expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
       expect(steered(worker)).toEqual([]);
+    });
+
+    // Oh My Pi's runner reads the extensions' `session_stop` answers in load order
+    // (`extensibility/extensions/runner.ts:2154-2170` at v18.18.6-sami.20261201-121057): it
+    // returns at the first `decision: "block"`, which skips every later extension's handler, and
+    // joins the text of every `{ continue: true, additionalContext }` with a blank line. pi-envoy's
+    // turn-end stale-ask check continues a turn too, so pi-legion answers a stop only in the form
+    // the runner joins, and one stop can carry both the phase reminder and the stale-ask
+    // continuation. A turn that ends with no `ready_for_update` leaves no update mark, so that
+    // check is free to continue it. `joinedStopAnswers` mirrors those runner lines, and the second
+    // extension's answer is a stand-in.
+    test("a turn that ends with no ready_for_update leaves no update mark, and pi-legion's stop answer is one the runner joins with another extension's continuation", async () => {
+      type StopAnswer = {
+        readonly decision?: string;
+        readonly continue?: boolean;
+        readonly additionalContext?: string;
+        readonly reason?: string;
+      };
+      const joinedStopAnswers = (answers: readonly unknown[]): StopAnswer | undefined => {
+        let joined: StopAnswer | undefined;
+        for (const answer of answers as readonly (StopAnswer | undefined)[]) {
+          if (!answer) continue;
+          if (answer.decision === "block") return answer;
+          const text = answer.additionalContext || answer.reason;
+          if (answer.continue === true && text) {
+            joined =
+              joined === undefined
+                ? answer
+                : {
+                    continue: true,
+                    additionalContext: `${joined.additionalContext || joined.reason}\n\n${text}`,
+                  };
+          }
+        }
+        return joined;
+      };
+      const staleAsks = { continue: true, additionalContext: "STALE-ASKS" };
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+
+      // A stop that earns the reminder: the claim still owes its phase.
+      const reminded = await worker.settles("Pushed.");
+      expect(reminded).toEqual(followUp("handoff_complete"));
+      expect(reminded).not.toHaveProperty("decision");
+      expect(hasUpdateAnswered("ses_stall")).toBe(false);
+      const reminder = (reminded as StopAnswer).additionalContext;
+      expect(joinedStopAnswers([reminded, staleAsks])).toEqual({
+        continue: true,
+        additionalContext: `${reminder}\n\nSTALE-ASKS`,
+      });
+      expect(joinedStopAnswers([staleAsks, reminded])).toEqual({
+        continue: true,
+        additionalContext: `STALE-ASKS\n\n${reminder}`,
+      });
+      // What a `decision: "block"` answer ahead of it would cost: the runner returns at it, and
+      // the reminder never reaches the stop.
+      const blocked = { decision: "block", reason: "BLOCKED" };
+      expect(joinedStopAnswers([blocked, reminded])).toBe(blocked);
+
+      // A stop that earns none: the daemon's record says this role owes nothing now, and the
+      // stand-in's continuation stands alone.
+      worker.answersOwed(owesNothing);
+      const quiet = await worker.settles("Answered the reviewer.");
+      expect(quiet).toBeUndefined();
+      expect(hasUpdateAnswered("ses_stall")).toBe(false);
+      expect(joinedStopAnswers([quiet, staleAsks])).toBe(staleAsks);
     });
 
     test("a successful handoff_complete posts the completion with a fresh grant and the commit found in the pane; once the daemon answers nothing is owed, no inbound message reminds, the daemon's update message included", async () => {
@@ -4457,7 +4557,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      * resolve. `capabilityHost` replaces the recording host the pane measures through, called
      * once per measurement and handed the session's own `calls`: a host that throws on its first
      * call is how a measurement that fails outright is made. `workspace` is the session's working
-     * directory, the repository its disk row reads.
+     * directory.
      */
     const capabilitySession = async (
       options: {
@@ -4637,18 +4737,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // the row holds the clock they run on (Bun's fake timers), and which row fails its budget is
     // the row's own choice, not the machine's speed: the first measurement's clock moves past the
     // check budget once every row but the search has answered, and the second's never moves.
-    // Every row but the disk row answers from memory. The session's repository carries one
-    // skill, so the disk row reads the disk and then asks the host for the skills it loaded:
-    // that call is the moment its reading is done. The waits for what happens on the real
+    // Every row answers from memory. The host's reads of the session's repository hold one skill,
+    // so the repository-extensions row walks them and then asks the host for the skills it
+    // loaded: that call is the moment its reading is done. The waits for what happens on the real
     // clock begin before the fake one starts, on the real clock, whose deadlines they keep.
     test("a row that failed on its budget is measured again, and the second report is a measurement of its own", async () => {
       const budgets = { checkMs: 250, reportMs: 2000 };
       setLegionCapabilityBudgetsForTests(budgets);
       const measuredFrom = Date.UTC(2026, 10, 14, 9, 30);
       const workspace = paneWorkspaceDirectory();
-      const skill = path.join(workspace, ".omp", "skills", "probe", "SKILL.md");
-      await mkdir(path.dirname(skill), { recursive: true });
-      await writeFile(skill, "---\nname: probe\ndescription: a skill the disk row finds\n---\n");
+      const skills = path.join(workspace, ".omp", "skills");
+      const skill = path.join(skills, "probe", "SKILL.md");
       const skillsAsked = Promise.withResolvers<void>();
       let searches = 0;
       const session = await capabilitySession({
@@ -4656,13 +4755,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         host: {
           // The first measurement's search never answers, so that row fails on its budget; the
-          // second's answers.
+          // second's answers. Every other row settles in microtasks, the host answering from
+          // memory, and they run before any timer can fire: on any machine, only this row meets
+          // the check budget.
           runSearchQuery: () => {
             searches += 1;
             return searches === 1
               ? Promise.withResolvers<SearchQueryResult>().promise
               : Promise.resolve(searchAnswer);
           },
+          namesIn: async (directory) => (directory === skills ? ["probe"] : []),
+          kindOf: async (file) => (file === skill ? "file" : undefined),
           loadSkills: async () => {
             skillsAsked.resolve();
             return { skills: [{ filePath: skill }] };
@@ -4671,14 +4774,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK - 1);
-      const diskRead = settled(
-        "the first measurement's disk row to ask for the skills",
+      const skillsRead = settled(
+        "the first measurement's repository-extensions row to ask for the skills",
         skillsAsked.promise
       );
       jest.useFakeTimers({ now: measuredFrom });
       try {
         await ticks(session.pane, 1);
-        await diskRead;
+        await skillsRead;
         // The host answers from memory, so every row but the search has answered once the
         // microtasks queued so far have run; then the check budget runs out, and the measurement
         // ends and its report is sent on the clock it started on.
@@ -9079,6 +9182,39 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
       messages: [copy(id), task],
     });
     expect(await requestOf({ messages: [copy(id), task] }, context)).toBeUndefined();
+  });
+
+  test("a second request with another copy of the notice keeps the first request as its prefix", async () => {
+    let branch: readonly unknown[] = [];
+    const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
+    branch = [entry(id)];
+    const ctx = {
+      ...context,
+      model: {
+        id: "gpt-6.2",
+        api: "openai-responses",
+        reasoning: true,
+        thinking: { prefixBinding: true },
+        compat: { supportsDeveloperRole: true },
+      },
+    };
+    expect(await beforeAgentStart({ prompt: "task" }, ctx)).toBeUndefined();
+    const notice = copy(id);
+    const first = [notice, task];
+    const firstResult = await requestOf({ messages: first }, ctx);
+    expect(firstResult ?? { messages: first }).toEqual({ messages: [notice, task] });
+
+    // Recovery took the saved copy off the branch, but the live messages still hold it.
+    branch = [];
+    expect(await beforeAgentStart({ prompt: "retry task" }, ctx)).toEqual({
+      message: expect.objectContaining({ details: { id } }),
+    });
+    const duplicate = { ...notice, content: "The same notice sent again." };
+    const nextTask = turn("user", "TURN-3").message;
+    const second = [...first, duplicate, nextTask];
+    expect(await requestOf({ messages: second }, ctx)).toEqual({
+      messages: [...first, nextTask],
+    });
   });
 
   // A session recreated twice carries the earlier recreation's notice in its history. When the

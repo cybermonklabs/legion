@@ -14,27 +14,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// decisionAtBlock is the decision of the view at block, or a failure naming the blocks the view
+// holds.
+func decisionAtBlock(t *testing.T, view issueDecisions, block string) model.Decision {
+	t.Helper()
+	blocks := make([]string, 0, len(view.Decisions))
+	for _, decision := range view.Decisions {
+		if decision.BlockID == block {
+			return decision
+		}
+		blocks = append(blocks, decision.BlockID)
+	}
+	t.Fatalf("no decision at block %q; the view holds %v", block, blocks)
+	return model.Decision{}
+}
+
 // TestAnApproveOnlyTokenKeepsADecisionOnBothVersions: the token's keep of a decision's block is
 // recorded as its person's on POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and on PUT
 // /api/v2/issues/{key}/decisions/{block_id}/state, and the decision stops waiting for review. The
 // /api/v2 route takes a keep alone, which the list names, so the token needs no
-// other state of it.
+// other state of it. Each decision is a `decision` block an agent wrote in a document of the
+// issue, which waits for a person's review until one keeps it.
 func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
 	createReferenceAPIProject(t, rig.handler, "KEP")
 	issue := createSpecIssue(t, rig.handler, "KEP", "A spec to decide about.\n")
-	decisions := uploadIssueDocument(t, rig.handler, issue.Key, "decisions.md",
-		"## Keep the v1 decision\n\nChosen for the first reason.\n\n## Keep the v2 decision\n\nChosen for the second reason.\n")
+	uploaded := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "choices.md", "actor": sessionActor(),
+		"content": ":::decision{#keep-v1}\nKeep the v1 decision, for the first reason.\n:::\n\n" +
+			":::decision{#keep-v2}\nKeep the v2 decision, for the second reason.\n:::\n",
+	})
+	requireAgentWrite(t, "the agent's decisions", uploaded, http.StatusCreated)
+	decisions := decodeBody[artifactUploadResponse](t, uploaded).Artifact
 	for _, version := range []struct {
 		approveOnlyVersion
-		heading string
+		block string
 	}{
-		{approveV1, "Keep the v1 decision"},
-		{approveV2, "Keep the v2 decision"},
+		{approveV1, "keep-v1"},
+		{approveV2, "keep-v2"},
 	} {
 		t.Run(version.prefix, func(t *testing.T) {
-			decision := decisionNamed(t, readIssueDecisions(t, rig.handler, issue.Key), version.heading)
+			decision := decisionAtBlock(t, readIssueDecisions(t, rig.handler, issue.Key), version.block)
 			if decision.Kept != nil || !decision.WaitingReview {
 				t.Fatalf("the decision before the keep = %#v; want it waiting for review and kept by nobody", decision)
 			}
@@ -53,7 +74,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 			if keep := decodeBody[model.DecisionKeep](t, response); keep.BlockID != decision.BlockID || keep.KeptBy != brokerTestPerson {
 				t.Fatalf("the keep = %#v; want %s kept by %s", keep, decision.BlockID, brokerTestPerson)
 			}
-			after := decisionNamed(t, readIssueDecisions(t, rig.handler, issue.Key), version.heading)
+			after := decisionAtBlock(t, readIssueDecisions(t, rig.handler, issue.Key), version.block)
 			if after.Kept == nil || after.WaitingReview {
 				t.Fatalf("the decision after the keep = %#v; want it kept and waiting for no review", after)
 			}

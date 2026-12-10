@@ -235,7 +235,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
-// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
 func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
@@ -268,13 +268,15 @@ func StepRoleSQL(key, generation string) string {
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
 // StoppedColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
-// stands at (record.TaskPlace's Kind and Position), and the plan step whose agent works that place:
-// the step at the place for a step, and for a retro the task's last step of the type
-// implementation, which runs it. Role, Key, Agent and At are that step's role, agent key, agent
-// name and place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where
-// no step works the place: a merge, and the retro of a task with no step of the type
-// implementation. It holds the rows as the store keeps them and decides nothing: record.RunningOf
-// reads the steps from them.
+// stands at (record.TaskPlace's Kind and Position), and one plan step of the task: the step at the
+// place for a step, and for a retro and a merge the task's last step of the type implementation,
+// which runs its retro. That step's agent works a step and a retro. A merge is the merger's own,
+// which no plan step names, and its row carries the step for the one read of a merge as the retro:
+// a parent held for its children before both, which stands at its retro on every line
+// (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and place
+// (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task has no
+// such step: a retro or a merge of a task with no step of the type implementation. It holds the
+// rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
 type RunningRow struct {
 	Task     string `json:"task"`
 	Held     bool   `json:"held"`
@@ -324,7 +326,7 @@ func stepsColumn(key, generation, which, order string) string {
 		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
+		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation') ` +
 		`order by s.position desc limit 1) a on true ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
@@ -344,10 +346,11 @@ func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 
 // StepStanding is where an issue stands for its steps as a read of its pod gives it (IdleView,
 // store.PodKeepOf): its phase, the phase its hold is from ("" where it is not held), and the read
-// of its running steps (RunningColumn), as the issue's own record reads them with the issue:
-// Planned says the issue's run has plan rows, and Running holds one row for each task of them
-// whose step runs. record.IssueStanding reads the issue from it, and record.RunningOf the steps,
-// the issue's open steps among them, whose roles at step no phase names.
+// of its running steps (RunningColumn): Planned says the issue's run has plan rows, and Running
+// holds one row for each task of them whose step runs. record.IssueStanding reads the issue from
+// it, and record.RunningOf the steps, the issue's open steps among them, whose roles at step no
+// phase names. The read carries no hold reason, so the steps of a held parent read its merge row
+// as the merger's, where the issue's own read gives a parent held for its children its retro.
 type StepStanding struct {
 	Phase    phase.Phase
 	HeldFrom phase.Phase
@@ -382,20 +385,22 @@ type IdleView struct {
 	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
 	// has none. The worker of a role's step is read from it as every reader of a role's worker
 	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
-	// version of the plan), and only one of them works the role's step. This package sits below
+	// (record.WorkerClaim), and only one of them works the role's step. This package sits below
 	// record, so the view carries the row's fields rather than the rule.
 	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
-	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod answers:
-	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
-	// brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built before
-	// its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads
-	// only whether there is one, so the store reads only that.
+	// wakes the claim a release suspends when it runs. Nor is a kept role message (a row the daemon
+	// publishes with keep and no source session) whose claim is no claim this pod answers (store's
+	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
+	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
+	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
+	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
+	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
+	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
+	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
+	// reads only whether there is one, so the store reads only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
 	// start waits for the issue's pod, built before the deployment defined them or, for a start on

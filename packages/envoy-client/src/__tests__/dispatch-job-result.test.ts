@@ -5,16 +5,18 @@ import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  IDEMPOTENCY_KEY_IN_FLIGHT,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Socket } from "bun";
-import { keyedLayer } from "../../test/keyed-layer";
+import { keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
@@ -23,6 +25,9 @@ import { DISPATCH_TOKEN_CHECK_WAIT_MS, type ResultBound } from "../dispatch-comm
 import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 
 const makeDirectory = temporaryDirectories("dispatch-job-result");
+
+/** The variables that make Bun's fetch skip a proxy for the hosts they name. */
+const NO_PROXY_NAMES = ["NO_PROXY", "no_proxy"] as const;
 
 /** The row's folder: the job's HOME and the command's state directory. */
 let stateDir = "";
@@ -260,6 +265,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
    * request (`arrived`), or the call has set the timer of a wait (`timerSet`). After `drive`, the
    * call has the event loop's turns to end in, and no time. `proxy`, where a row gives one, is the
    * proxy every request of the call goes through, as HTTPS_PROXY sends it in a process of its own.
+   * Bun's fetch skips a `proxy` for a host that this process's NO_PROXY or no_proxy names, and a
+   * pod or a runner may set either to `*`, so the call runs with both unset and puts them back
+   * after.
    */
   async function onFakeClock(
     argv: readonly string[],
@@ -268,6 +276,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
     drive: (clock: FakeClock) => Promise<void> = (clock) => clock.ended,
     proxy?: string
   ): Promise<{ code: number; stdout: string; stderr: string; ms: number | undefined }> {
+    const restoreNoProxy = proxy === undefined ? () => {} : captureEnvironment(NO_PROXY_NAMES);
+    if (proxy !== undefined) for (const name of NO_PROXY_NAMES) delete process.env[name];
     jest.useFakeTimers();
     const faked = globalThis.setTimeout;
     const delays: number[] = [];
@@ -315,6 +325,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     } finally {
       globalThis.setTimeout = faked;
       jest.useRealTimers();
+      restoreNoProxy();
     }
   }
 
@@ -1171,6 +1182,37 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   }, 90_000);
 
+  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
+    const bound = shortBound(10_000, 3_000);
+    const lastAsk = bound.totalMs - bound.reserveMs;
+    const askedAt: number[] = [];
+    let elapsed = (): number => Number.NaN;
+    dispatchAnswer = () => {
+      askedAt.push(elapsed());
+      return keyInFlight();
+    };
+    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
+      elapsed = clock.elapsed;
+      return eachWait(clock);
+    });
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      askedAgain: askedAt.length > 1,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      endedBeforeReserve: ran.ms !== undefined && ran.ms <= lastAsk,
+    }).toEqual({
+      code: 1,
+      stdout: `${JSON.stringify({ write_outcome_unknown: IDEMPOTENCY_KEY_IN_FLIGHT })}\n`,
+      stderr: "",
+      askedAgain: true,
+      askedInReserve: [],
+      endedBeforeReserve: true,
+    });
+  });
+
   /** Dispatch's public host as the job's write names it behind the airlock. No resolver here
    *  answers it, so the write reaches nothing but the proxy. */
   const airlocked = "https://dispatch.ci-results.test";
@@ -1594,6 +1636,28 @@ describe("dispatch result --project, as a CI job writes it", () => {
       (written.at(-1)?.body ?? {}) as Record<string, string>;
     const refused = (code: string, error: string) =>
       Response.json({ code, error }, { status: code === "COMMIT_NOT_THE_RUNS" ? 403 : 409 });
+    /** `dispatch results --project` as a session runs it, once as its lines and once with
+     *  --json, with Dispatch answering `answer`: its two outputs as one. */
+    const listing = async (answer: () => Response, extra: readonly string[] = []) => {
+      dispatchAnswer = answer;
+      const session = {
+        PATH: process.env.PATH,
+        HOME: stateDir,
+        DISPATCH_STATE_DIR: stateDir,
+        DISPATCH_URL: dispatchUrl,
+        DISPATCH_HOST: "omp",
+        DISPATCH_SESSION_ID: "ses-results-listing",
+        DISPATCH_TOKEN: fixtureSecret("session"),
+      };
+      const argv = ["results", "--project", "ACME", "--commit", SPEC_COMMIT, ...extra];
+      const text = await runJob(argv, session);
+      const json = await runJob([...argv, "--json"], session);
+      return {
+        code: text.code || json.code,
+        stdout: `${text.stdout}${json.stdout}`,
+        stderr: `${text.stderr}${json.stderr}`,
+      };
+    };
     /** Each place a value reaches a print: whether the output shows the value, and in which
      *  form, and how one call puts `value` there. */
     const places: readonly (readonly [
@@ -1717,27 +1781,35 @@ describe("dispatch result --project, as a CI job writes it", () => {
         // log too: a listed result's leg, in its line and as --json.
         "a listed result's leg, in the listing and as --json",
         "text",
-        async (value) => {
-          dispatchAnswer = () =>
-            Response.json({ results: [storedSpecResult(44, "fail", value, 1)] });
-          const session = {
-            PATH: process.env.PATH,
-            HOME: stateDir,
-            DISPATCH_STATE_DIR: stateDir,
-            DISPATCH_URL: dispatchUrl,
-            DISPATCH_HOST: "omp",
-            DISPATCH_SESSION_ID: "ses-results-listing",
-            DISPATCH_TOKEN: fixtureSecret("session"),
-          };
-          const listing = ["results", "--project", "ACME", "--commit", SPEC_COMMIT];
-          const text = await runJob(listing, session);
-          const json = await runJob([...listing, "--json"], session);
-          return {
-            code: text.code || json.code,
-            stdout: `${text.stdout}${json.stdout}`,
-            stderr: `${text.stderr}${json.stderr}`,
-          };
-        },
+        (value) =>
+          listing(() => Response.json({ results: [storedSpecResult(44, "fail", value, 1)] })),
+      ],
+      [
+        // Each field of a read of a run it lists through --reads, a refusal's code and words among them.
+        "a listed read of a run, in the --reads listing and as --json",
+        "text",
+        (value) =>
+          listing(
+            () =>
+              Response.json({
+                results: [],
+                run_reads: [
+                  {
+                    repository: "example-org/example-repo",
+                    run_id: value,
+                    attempt: 1,
+                    workflow_path: value,
+                    event: value,
+                    outcome: "refused",
+                    reason_code: value,
+                    reason: value,
+                    results: 0,
+                    read_at: value,
+                  },
+                ],
+              }),
+            ["--reads"]
+          ),
       ],
     ];
     const defaults = { dispatchAnswer };
@@ -1833,7 +1905,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
     // first SPEC_CHECK_OBSERVED_START of them, the note that says the middle was cut, and the last
     // SPEC_CHECK_OBSERVED_END. A text of the bound goes whole, and a character outside the basic
     // plane, two UTF-16 units, is one character of the count. A NUL, which Dispatch cannot store,
-    // and each byte that is not UTF-8 are sent as U+FFFD, so the result is still written.
+    // is sent as U+FFFD, so the result is still written. The last row's 0xFF reaches the command
+    // as U+FFFD only because this file's `runJob` hands it a lenient reader
+    // (`readFileSync(path, "utf-8")`). The `dispatch` entry hands it a strict one (`readFileText`),
+    // and with that reader the command refuses this file before it sends anything.
     const start = SPEC_CHECK_OBSERVED_START;
     const end = SPEC_CHECK_OBSERVED_END;
     const note = SPEC_CHECK_OBSERVED_CUT_NOTE;

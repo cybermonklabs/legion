@@ -11,12 +11,15 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -625,7 +628,7 @@ func TestSummarizeRequestsCodesAndTolerated(t *testing.T) {
 		{route: edit, status: 404, code: "TARGET_NOT_FOUND"},
 		{route: edit, status: 502},
 		{route: edit, transport: true},
-	}, 0, 0, 1)
+	}, 0, nil, 0, 1)
 	r, e := s.Routes[read], s.Routes[edit]
 	if r.Failures != 0 || r.Tolerated != 1 || r.Codes["404 NOT_FOUND"] != 1 {
 		t.Fatalf("tolerated read: %+v", r)
@@ -1118,7 +1121,7 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 		t.Fatalf("the step sent %d writes and %d requests, %d dropped: want both populations' together", len(ws), len(reqs), dropped)
 	}
 	both := joinDelivery(ws, commits, receipts, watchers, durS)
-	bothReqs := summarizeRequests(reqs, dropped, st.cfg.requests, durS)
+	bothReqs := summarizeRequests(reqs, dropped, nil, st.cfg.requests, durS)
 	pops := st.populationSummaries(commits, receipts, watchers, nil, durS)
 	if len(pops) != 2 || pops[0].Name != populationBaseline || pops[1].Name != populationLoop {
 		t.Fatalf("the step recorded %d populations", len(pops))
@@ -1170,4 +1173,159 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	if !strings.Contains(string(b), `"populations":[{"name":"baseline"`) || !strings.Contains(string(b), `"name":"loop"`) {
 		t.Fatalf("summary.json does not carry each population:\n%s", b)
 	}
+}
+
+// TestAnArrivalTheCapDropsStaysInItsRoutesSchedule: with the in-flight count held at the cap for
+// the first half of a short window and let go for the second, each route's scheduled count in the
+// summary equals every arrival drawn for it in the window, its dropped_inflight_cap equals the
+// drops of the first half, and its sent plus its dropped equals its scheduled. A route whose every
+// arrival was dropped still appears in summary.Requests.Routes with its scheduled and dropped
+// counts.
+func TestAnArrivalTheCapDropsStaysInItsRoutesSchedule(t *testing.T) {
+	routes, err := parseRouteMix("cap-test", strings.Join([]string{
+		"1 browser person GET /api/v1/issues/{key}",
+		"3 pod agent GET /api/v1/artifacts/{artifact_id}/text",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type routeJSON struct {
+		Count              int `json:"count"`
+		Scheduled          int `json:"scheduled"`
+		DroppedInflightCap int `json:"dropped_inflight_cap"`
+	}
+	type requestsJSON struct {
+		Sent               int                  `json:"sent"`
+		DroppedInflightCap int                  `json:"dropped_inflight_cap"`
+		Routes             map[string]routeJSON `json:"routes"`
+	}
+
+	runCase := func(t *testing.T, holdWholeWindow bool, dur time.Duration) (planned []string, hits int64, got requestsJSON) {
+		t.Helper()
+		var srvHits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srvHits.Add(1)
+			_, _ = fmt.Fprint(w, `{}`)
+		}))
+		defer srv.Close()
+
+		cfg := runConfig{
+			sessions: 8,
+			requests: 200,
+			duration: dur,
+			routes:   routes,
+			rngSeed:  7,
+		}
+		lg := log.New(io.Discard, "", 0)
+		st := newStep(cfg, planFixtureSeed(8), lg, 1)
+		p := st.pops[0]
+		p.writes = newCollector[writeRec](1)
+		a := newAPI(srv.URL, "token", 64)
+
+		st.inflight.Store(maxRequestsInFlight)
+		st.openWindow(time.Now())
+
+		// Recompute the exact ordered in-window route draws from the same RNG stream.
+		openLoopPlan(cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) bool {
+			rt, _ := st.requestPath(p, r)
+			if rt.Person {
+				_ = r.IntN(7)
+			}
+			if in {
+				planned = append(planned, rt.Name)
+			}
+			return true
+		})
+
+		ctx := context.Background()
+		var done <-chan struct{}
+		p.reqs, done = st.runRequests(ctx, a, p)
+		if !holdWholeWindow {
+			go func() {
+				if sleepUntil(ctx, st.winStart.Add(dur/2)) {
+					st.inflight.Add(-maxRequestsInFlight)
+				}
+			}()
+		}
+		<-done
+
+		st.sent()
+		popReq := st.populationSummaries(nil, nil, nil, nil, dur.Seconds())[0].Requests
+		raw, err := json.Marshal(popReq)
+		if err != nil {
+			t.Fatalf("marshal requests summary: %v", err)
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal requests summary: %v", err)
+		}
+		return planned, srvHits.Load(), got
+	}
+
+	t.Run("held for first half then released", func(t *testing.T) {
+		planned, hits, got := runCase(t, false, 600*time.Millisecond)
+		if len(planned) < 40 {
+			t.Fatalf("planned only %d arrivals, want enough to exercise both halves", len(planned))
+		}
+		if got.DroppedInflightCap == 0 || got.Sent == 0 {
+			t.Fatalf("expected both drops in the first half and sends in the second: sent=%d dropped=%d hits=%d", got.Sent, got.DroppedInflightCap, hits)
+		}
+		if int64(got.Sent) != hits {
+			t.Fatalf("summary sent=%d, test server received %d", got.Sent, hits)
+		}
+		if got.Sent+got.DroppedInflightCap != len(planned) {
+			t.Fatalf("sent (%d) + dropped (%d) != planned (%d)", got.Sent, got.DroppedInflightCap, len(planned))
+		}
+
+		wantScheduled := map[string]int{}
+		wantDropped := map[string]int{}
+		wantSent := map[string]int{}
+		for i, name := range planned {
+			wantScheduled[name]++
+			if i < got.DroppedInflightCap {
+				wantDropped[name]++
+			} else {
+				wantSent[name]++
+			}
+		}
+
+		for _, rt := range routes.Routes {
+			rs, ok := got.Routes[rt.Name]
+			if !ok {
+				t.Fatalf("route %q missing from summary.requests.routes", rt.Name)
+			}
+			if rs.Scheduled != wantScheduled[rt.Name] {
+				t.Errorf("%s: scheduled = %d, want %d", rt.Name, rs.Scheduled, wantScheduled[rt.Name])
+			}
+			if rs.DroppedInflightCap != wantDropped[rt.Name] {
+				t.Errorf("%s: dropped_inflight_cap = %d, want %d", rt.Name, rs.DroppedInflightCap, wantDropped[rt.Name])
+			}
+			if rs.Count != wantSent[rt.Name] {
+				t.Errorf("%s: count = %d, want %d", rt.Name, rs.Count, wantSent[rt.Name])
+			}
+			if rs.Count+rs.DroppedInflightCap != rs.Scheduled {
+				t.Errorf("%s: sent (%d) + dropped (%d) != scheduled (%d)", rt.Name, rs.Count, rs.DroppedInflightCap, rs.Scheduled)
+			}
+		}
+	})
+
+	t.Run("all arrivals dropped still recorded per route", func(t *testing.T) {
+		planned, hits, got := runCase(t, true, 250*time.Millisecond)
+		if len(planned) == 0 || hits != 0 || got.Sent != 0 || got.DroppedInflightCap != len(planned) {
+			t.Fatalf("unexpected all-dropped run: planned=%d hits=%d sent=%d dropped=%d", len(planned), hits, got.Sent, got.DroppedInflightCap)
+		}
+		wantScheduled := map[string]int{}
+		for _, name := range planned {
+			wantScheduled[name]++
+		}
+		for name, want := range wantScheduled {
+			rs, ok := got.Routes[name]
+			if !ok {
+				t.Fatalf("route %q with %d dropped arrivals missing from summary.requests.routes", name, want)
+			}
+			if rs.Count != 0 || rs.Scheduled != want || rs.DroppedInflightCap != want {
+				t.Errorf("%s: got %+v, want count=0 scheduled=%d dropped_inflight_cap=%d", name, rs, want, want)
+			}
+		}
+	})
 }

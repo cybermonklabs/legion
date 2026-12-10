@@ -640,7 +640,11 @@ type stateNarrowing struct {
 // caller below both is served no `assignments` whichever runs first. The second reads what the
 // first left only to know whether it took anything: run after it, as this table runs them, it
 // finds no row and writes no line, so a caller below assignmentsContract is told of the
-// assignments and not of their `plan` (narrowingsExpected holds that line back).
+// assignments and not of their `plan` (narrowingsExpected holds that line back). So is
+// verifyingContract's band, which drops each issue's `closeWait` whole, with
+// pullRequestsContract's, which takes `pullRequests` from inside it: a caller below both is served
+// no `closeWait` whichever runs first, and the second, run after the first, finds no `closeWait`
+// to take it from.
 //
 // A third pair touches one block, and one band of it writes that block in an older shape
 // rather than taking a key out: repositoriesLiveContract's band writes `repositories` as
@@ -661,6 +665,13 @@ type stateNarrowing struct {
 // (leftDeploymentRoles) are read after the earlier bands' halves of the body's own keys ran, and
 // before any band's half of an issue, none of which takes a worker off an issue, so they are the
 // claims the body would have carried.
+//
+// A fourth pair touches `startWaitsForPod`, both keeping the list: startWaitsForPodContract's band
+// leaves the key off the wire by a flag on the issue (Issue.startWaitsHidden, withoutStartWaitsForPod),
+// and startWaitTokenContract's writes each start as its role alone, each role once, in place of its
+// `{role, token}` object (withoutStartWaitTokens). Each finds the list the source answered whichever
+// runs first, so each reports its move and writes its line, and a caller below both is served no
+// `startWaitsForPod` (MarshalJSON reads the flag).
 //
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
@@ -2385,6 +2396,36 @@ func withoutP0Start(state State) (State, bool) {
 	return state, moved
 }
 
+// withoutDeliveryRank leaves off `admission.rank` for a reader below the delivery rank entry.
+func withoutDeliveryRank(state State) (State, bool) {
+	moved := state.Admission.Rank != nil
+	state.Admission.Rank = nil
+	return state, moved
+}
+
+// withLegacyRootRank restores the older wire key without changing the source view.
+func withLegacyRootRank(issue Issue) Issue {
+	if line := issue.WaitingLine; line != nil && line.LegacyRootRank != "" {
+		view := *line
+		view.showRootRank = true
+		issue.WaitingLine = &view
+	}
+	return issue
+}
+
+// withBelowFirstWaitingCount serves a reader below the delivery rank entry the
+// `admission.slots.belowFirstWaiting` it requires, `{"count": 0}`, where no current decision
+// orders the line and the key is absent: the shape the slots-reading entry defined for a line
+// with no first waiting issue. The reading is the source's, so it is copied before it is written.
+func withBelowFirstWaitingCount(state State) State {
+	if slots := state.Admission.Slots; slots != nil && slots.BelowFirstWaiting == nil {
+		reading := *slots
+		reading.BelowFirstWaiting = &record.BelowFirstWaiting{}
+		state.Admission.Slots = &reading
+	}
+	return state
+}
+
 // withoutResolvedPriority is the issue with no `resolvedPriority` or `priorityFrom`, the two keys
 // p0BoundContract added to each issue; `priority` stays, the issue's own as it always was. The
 // first is a pointer with `omitempty` and the second an `omitempty` string, so the zero value takes
@@ -2405,13 +2446,33 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-// withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
-// startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
-// key off, and the band reports a move only for an issue whose list holds a role. Issue is a
-// value, so the state the source answered is left as it was.
+// withoutStartWaitsForPod is the issue the state route serves a caller below startWaitsForPodContract,
+// which knows no `startWaitsForPod`: it leaves the key off the wire by a flag on the issue
+// (Issue.startWaitsHidden), which MarshalJSON reads, and keeps the list for the band of
+// startWaitTokenContract to find, so each band writes its own line whichever runs first. The band
+// reports a move only for an issue whose list holds a start. Issue is a value, so the state the source
+// answered is left as it was.
 func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	moved := len(issue.StartWaitsForPod) > 0
-	issue.StartWaitsForPod = nil
+	issue.startWaitsHidden = true
+	return issue, moved
+}
+
+// withoutPullRequests is the issue with no `pullRequests` and no `closeWait.pullRequests`, the two
+// keys pullRequestsContract added to an issue of the state and the record; `pullRequest`, the
+// task's own pull request, else the newest open one of the issue's set, stays, which is the one
+// pull request a reader before it reads, and so does the rest of `closeWait`. Both fields are
+// `omitempty`, so the band reports a move only for an issue whose set holds a pull request or whose
+// close a pull request of it holds. Issue is a value and its `closeWait` is copied before it is
+// written, so the state the source answered is left as it was.
+func withoutPullRequests(issue Issue) (Issue, bool) {
+	moved := len(issue.PullRequests) > 0
+	issue.PullRequests = nil
+	if issue.CloseWait != nil && len(issue.CloseWait.PullRequests) > 0 {
+		wait := *issue.CloseWait
+		wait.PullRequests = nil
+		issue.CloseWait, moved = &wait, true
+	}
 	return issue, moved
 }
 

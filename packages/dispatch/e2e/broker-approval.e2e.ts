@@ -1,3 +1,4 @@
+/** @stack real decisions made on the real broker, with sign-in and cross-origin refusals */
 import { createServer, type Server } from "node:http";
 
 import { setPendingCredentialRequests } from "./fake-broker-helpers";

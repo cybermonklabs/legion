@@ -326,9 +326,9 @@ lead_done='lead|completed|success|1'
 echo "case: the verdict passes after the run's jobs end"
 reset
 reads "$self;$lead_done;approval / changes|in_progress|-|1" \
-  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|in_progress|-|1" \
-  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|completed|success|1;approval / ci-ok|queued|-|1" \
-  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|completed|success|1;approval / ci-ok|completed|success|1"
+  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|in_progress|-|1" \
+  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|queued|-|1" \
+  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|completed|success|1"
 run_hold
 check "exits 0" "$(is "$status" 0)"
 check "waited through the absent and the queued verdict" "$(is "$(reads_made)" 4)"
@@ -353,7 +353,7 @@ echo "case: the verdict waits for a runner after every other job has ended"
 # and this attempt's verdict queued, then running, more of them in a row than the hold's ended
 # reads (3), are a run reaching its verdict.
 reset
-others_done="$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|completed|success|1"
+others_done="$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|completed|success|1"
 reads "$others_done;approval / ci-ok|queued|-|1" "$others_done;approval / ci-ok|queued|-|1" \
   "$others_done;approval / ci-ok|queued|-|1" "$others_done;approval / ci-ok|in_progress|-|1" \
   "$others_done;approval / ci-ok|in_progress|-|1" "$others_done;approval / ci-ok|in_progress|-|1" \
@@ -365,7 +365,7 @@ check "concludes as the verdict did" "$(contains "$out" '^approval / ci-ok concl
 
 echo "case: the verdict fails"
 reset
-reads "$self;approval / pi-legion / pi-legion|completed|failure|1;approval / ci-ok|completed|failure|1"
+reads "$self;approval / pi-legion / pi-legion-share|completed|failure|1;approval / ci-ok|completed|failure|1"
 run_hold
 check "fails, so the head's ci-ok is red" "$(is "$status" 1)"
 check "says why" "$(contains "$out" '::error::approval / ci-ok concluded failure, so this ci-ok fails')"
@@ -378,7 +378,7 @@ reset
 head_runs 38 39
 reads_of 38 "ci-ok|completed|failure|1"
 reads_of 39 "ci-ok|completed|cancelled|1"
-reads "$self;approval / pi-legion / pi-legion|completed|failure|1;approval / ci-ok|completed|failure|1"
+reads "$self;approval / pi-legion / pi-legion-share|completed|failure|1;approval / ci-ok|completed|failure|1"
 run_hold
 check "fails" "$(is "$status" 1)"
 check "with the re-runs, one run to each command, oldest first, this one among them" \
@@ -400,15 +400,15 @@ check "after waiting for it" "$(is "$(reads_made)" 2)"
 
 echo "case: attempt 2 that re-ran failed jobs, while attempt 1's verdict is still the newest listed"
 reset
-reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion|in_progress|-|2;approval / ci-ok|completed|failure|1" \
-  "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion|completed|success|2;approval / ci-ok|completed|success|2"
+reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|in_progress|-|2;approval / ci-ok|completed|failure|1" \
+  "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|completed|success|2;approval / ci-ok|completed|success|2"
 run_hold 2
 check "waits for attempt 2's verdict" "$(is "$(reads_made)" 2)"
 check "and concludes as it did" "$(is "$status" 0)"
 
 echo "case: attempt 2 that re-ran this job alone"
 reset
-reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion|completed|success|1;approval / ci-ok|completed|success|1"
+reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|completed|success|1"
 run_hold 2
 check "reads attempt 1's verdict, which nothing re-ran" "$(is "$status" 0)"
 check "at once" "$(is "$(reads_made)" 1)"

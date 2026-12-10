@@ -132,7 +132,8 @@ func (s *editorStats) recordSend(err error, marked bool) {
 }
 
 // editorConn is one editor's connection to its document's room: a browser's provider as the
-// dashboard runs it (packages/dispatch/web/src/features/doc/connection.ts), on Hocuspocus framing.
+// dashboard runs it (packages/proof-editor/src/transport.ts, createDocumentConnection), on
+// Hocuspocus framing.
 type editorConn struct {
 	doc    *editorDoc
 	stats  *editorStats

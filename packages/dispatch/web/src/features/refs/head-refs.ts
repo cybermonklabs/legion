@@ -1,4 +1,5 @@
 import { referenceSpans } from "@legion/contracts/reference-spans";
+import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { type CodeRange, codeRanges } from "./code-ranges";
@@ -220,10 +221,7 @@ function closeLink(
     Array.from(windowed.slice(0, words)).length -
     Array.from(rest).length;
   if (room <= 0) return undefined;
-  let wordsCut = words;
-  for (let left = room; left > 0; left -= 1) {
-    wordsCut += (windowed.codePointAt(wordsCut) ?? 0) > 0xffff ? 2 : 1;
-  }
+  const wordsCut = stepCharacters(windowed, words, room);
   const head = `${headOf(windowed.slice(0, link.wordsEnd), false, wordsCut, words, "", origins)}${rest}`;
   return inlineLinks(head).some((one) => linkStart(one) === start && one.close === head.length)
     ? head
@@ -241,12 +239,7 @@ function closeSpan(windowed: string, span: CodeRange, cut: number): string {
   let content = span.start;
   while (windowed[content] === "`") content += 1;
   const opener = windowed.slice(span.start, content);
-  let end = cut;
-  for (let left = opener.length; left > 0 && end > 0; left -= 1) {
-    // A character UTF-16 writes as two ends in a low surrogate, and is one character to step over.
-    const unit = windowed.charCodeAt(end - 1);
-    end -= end > 1 && unit >= 0xdc00 && unit <= 0xdfff ? 2 : 1;
-  }
+  const end = stepCharacters(windowed, cut, -opener.length);
   const held = end > content ? windowed.slice(content, end).replace(CLOSING_TRIM, "") : "";
   return held === ""
     ? windowed.slice(0, Math.min(cut, content))

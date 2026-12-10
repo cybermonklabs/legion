@@ -358,11 +358,10 @@ func TestLegionAgentReadsAnswerTheirProjectsAnsweringFlag(t *testing.T) {
 
 // The role read answers, beside its entries, the flag its role token's project last stated in its
 // answering record (`answering`), an empty list's included, so a reader learns whether a daemon
-// answers for a role the registry holds no entry for (Dispatch keeps a message for such a role only
-// while one does, unheldRoleTarget): false while the project has stated none, then the flag it last
-// stated, written out either way. Its control is a role token of another project, which reads that
-// project's flag rather than infra's: the flag is the token's own project's, whichever entries the
-// read holds.
+// answers for a role the registry holds no entry for: false while the project has stated none,
+// then the flag it last stated, written out either way. Its control is a role token of another
+// project, which reads that project's flag rather than infra's: the flag is the token's own
+// project's, whichever entries the read holds.
 func TestTheRoleReadAnswersItsProjectsAnsweringFlagWithOrWithoutAnEntry(t *testing.T) {
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))

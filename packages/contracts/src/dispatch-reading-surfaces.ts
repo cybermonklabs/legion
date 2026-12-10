@@ -60,6 +60,7 @@ export type DispatchReadingSurface =
   | "resolved-ask"
   | "ask-option-text"
   | "ask-thread-reply"
+  | "define-agent-answer"
   | "inbox-ask-row"
   | "inbox-control-name"
   | "approval-ask-question"
@@ -72,7 +73,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -442,21 +442,21 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
     record: true,
     rendered: true,
     surface: "conversation-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a message turn's body",
     record: true,
     rendered: true,
     surface: "conversation-message",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a targeted message turn's body",
     record: true,
     rendered: true,
@@ -464,7 +464,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card opened on its body",
     reason:
       "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
@@ -473,7 +473,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "conversation-handoff-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card's field of JSON",
     reason:
       "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
@@ -789,6 +789,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "ask-thread-reply",
   },
+  // Define's popover, beside the words a reader selected on an ask card: what the asking session
+  // answered to Dispatch's side question about them.
+  {
+    files: ["packages/dispatch/web/src/features/inbox/DefinePopover.tsx"],
+    reach: '/, an ask card\'s question, Define on words of it, `[data-define-agent="answered"]`',
+    reason:
+      "The asking session's answer to Define's side question is no record of the reference graph: a definition is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), it is its reader's alone, and Dispatch keeps the answer on the definition's own row and indexes nothing from it - so a `#id` in it declares nothing and names nothing. The popover draws the meaning the model gave and this answer as plain paragraphs of its one muted text, so the answer goes in as the characters the session gave.",
+    record: false,
+    rendered: false,
+    surface: "define-agent-answer",
+  },
   {
     files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
     reach: "/, an ask row's one-line question",
@@ -849,10 +860,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "inbox-thread-title",
   },
-  // The issue's Decisions panel, which names the decisions document by its artifact id: a
-  // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
-  // shaped is the decision card's statement line (`decision-statement-line`), which reads the
-  // block's own text and no stored text of the decisions read.
+  // The issue's Decisions panel reads each decision's heading and paragraphs in that decision's
+  // document, and the open questions. A link to a spec block a decision shaped is the decision
+  // card's statement line (`decision-statement-line`), which reads the block's own text and no
+  // stored text of the decisions read.
   {
     files: ["packages/dispatch/web/src/features/issue/DecisionsPanel.tsx"],
     reach: "/issues/<ISSUE>/decisions, a decision's heading and paragraphs",
@@ -936,16 +947,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-statement-line",
   },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
-  },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
@@ -1002,8 +1003,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   // A document's margin: the decision card and the pinned conversations, which an issue's page
   // shows beside its spec, a suggestion's two sides and a thread's comments. The decision card's
-  // text is a passage of the issue's `decisions.md`, named by that document's artifact id as the
-  // Decisions panel names it (`issue-decision`).
+  // text is a passage of the decision's document, which the Decisions read names by artifact id.
   {
     files: ["packages/dispatch/web/src/features/margin/DecisionCard.tsx"],
     reach: "/issues/<ISSUE>/spec, a margin decision card's heading and passage",

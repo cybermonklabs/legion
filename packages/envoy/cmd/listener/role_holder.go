@@ -118,11 +118,11 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 // route's refusal, with nothing kept, of a send whose keep would tell nobody
 // (roleSend.keepTellsNobody), the route's confirmation of any other send's miss before its message
 // is handed to the daemon of the role's stopped Legion agent (roleSend.missConfirmed), and the
-// marked send's resolution before it hands the send off or keeps it (handOffOrKeepRoleSend). A
-// copy of either bucket that is behind answers a live holder as not live, and the cache can pass
-// a live deadline before the resolution judges it, so any other read would refuse a message a
-// live holder can take, or give it to the daemon of a stopped agent while the holder never
-// receives it.
+// marked send's resolution, which answerRoleSend or resolveMarkedKeepSend reads before the send
+// is handed off or kept. A copy of either bucket that is behind answers a live holder as not
+// live, and the cache can pass a live deadline before the resolution judges it, so any other read
+// would refuse a message a live holder can take, or give it to the daemon of a stopped agent while
+// the holder never receives it.
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
@@ -383,9 +383,10 @@ const (
 //   - This listener's own renewal of role's claim for the holder failed inside liveWindow
 //     (store.Registry.RenewalFailedWithin, which says what clears that record and how long it
 //     stands): a claim read or write that did not answer or failed, or a registration that
-//     failed before its renewal could run, at its store work or at a consumer call that met a
-//     NATS reconnect (store.Registry.RecordRenewalFailures, from subscribeHandler). The record
-//     is this listener's own and is lost at a restart, and a claim may reach another listener,
+//     failed before its renewal could run, at its store work or at a consumer call classified
+//     as deliveryRefusal.unanswered: a reconnect or a request lost with its connection
+//     (store.Registry.RecordRenewalFailures, from subscribeHandler). The record is this
+//     listener's own and is lost at a restart, and a claim may reach another listener,
 //     so the repair's bound and not this record is what bounds the harm.
 func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
 	if claim.HeldByProcess(claimantInstanceID) {
@@ -514,21 +515,33 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // test that asserts the bound moves a clocktest.Fake past it rather than waiting it out:
 //   - a route's on listenerDeps.clock: the session routes' reads (sessionEntryHandler,
 //     writeSessionRegistration), the claim route's (roleSetHandler's read of its claimant on a
-//     cache miss, roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's
+//     cache miss, roleSupersessionVerdict), its handover rule's reads of the principal a session
+//     last registered as (handoverRefusal, recordedPrincipal, under handoverReadBound), the
+//     successors route's (handoverSuccessors), the role lookup's (roleGetHandler) and a role send's
 //     resolutions and confirmations (roleSend, resolveRoleHolderFromLeaders);
 //   - the delivery paths' on listenerDeliveryHandlerConfig.clock: the role lane's resolution
 //     (roleLaneClaims, roleHolderSessions), a kept-lane handover's resolution and claim read
-//     (cachedThenLeaderHolderSessions, readRoleClaimHolder) and the takeover passes' session read
-//     (sessionLiveNow);
+//     (cachedThenLeaderHolderSessions, readRoleClaimHolder), the takeover passes' session read
+//     (sessionLiveNow) and a pass fence's read of the principal each session last registered as
+//     (handoverStands, recordedPrincipal);
+//   - a Legion hand-off's on legionHandoff.clock: its session read (handOffToLegion);
 //   - a reaper's on the clock its caller passes (sessionMayBeLive, roleHolderMayBeLive), which
 //     main.go passes as clock.Real.
 //
-// Three reads under this bound stay on the real clock, and no fake a test sets reaches them: the
-// session list route's, one context.WithTimeout around every read the list makes
-// (sessionsHandler); the handover's read of the principal a session last registered as
-// (recordedPrincipal, under handoverReadBound); and a Legion hand-off's session read
-// (handOffToLegion), which passes clock.Real.
+// One read under this bound stays on the real clock, and no fake a test sets reaches it: the
+// session list route's, one context.WithTimeout around every read the list makes (sessionsHandler).
 const roleHolderReadTimeout = 2 * time.Second
+
+// roleHolderReadBound is the bound of a read under roleHolderReadTimeout that no route wraps, so
+// sendRequestBound does not scale it: a reaper's session read (sessionMayBeLive), a Legion
+// hand-off's (handOffToLegion), a takeover pass's (sessionLiveNow), and, unless a test build set
+// claimReadTimeoutBuild, the claim reads of the role lane (roleLaneClaims.RoleClaim) and of the
+// kept lane (readRoleClaimHolder), through listenerClaimReadTimeout. It is roleHolderReadTimeout,
+// or storeRequestWait in a test build that set storeRequestWaitBuild (storeRequestWaitOr), so a
+// listener process a row starts does not end such a read at 2 s of a loaded machine.
+func roleHolderReadBound() time.Duration {
+	return storeRequestWaitOr(roleHolderReadTimeout)
+}
 
 // claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
 // reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
@@ -544,6 +557,7 @@ const roleHolderReadTimeout = 2 * time.Second
 var claimReadTimeoutBuild string
 
 // listenerClaimReadTimeout is the bound of a read of a role's claim this binary runs with, through
-// readRoleClaimHolder and through roleLaneClaims.RoleClaim: roleHolderReadTimeout, or
-// claimReadTimeoutBuild in a test build that set it. No other read takes it.
-var listenerClaimReadTimeout = listenerBuildDuration("claimReadTimeoutBuild", claimReadTimeoutBuild, roleHolderReadTimeout)
+// readRoleClaimHolder and through roleLaneClaims.RoleClaim: claimReadTimeoutBuild in a test build
+// that set it, and otherwise roleHolderReadBound, which is roleHolderReadTimeout in every deployed
+// build. No other read takes it.
+var listenerClaimReadTimeout = listenerBuildDuration("claimReadTimeoutBuild", claimReadTimeoutBuild, roleHolderReadBound())

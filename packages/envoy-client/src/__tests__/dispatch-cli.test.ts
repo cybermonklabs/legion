@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,10 +24,11 @@ import {
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { keyedLayer } from "../../test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { forgetBrokerClients } from "../broker-credential";
@@ -33,6 +43,11 @@ import {
 import { DRY_RUN_HELP } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
+import {
+  DISPATCH_TOOL_DEADLINE_MS,
+  DISPATCH_WRITE_RETRY,
+  stillRunningText,
+} from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -46,13 +61,15 @@ const makeDirectory = temporaryDirectories("dispatch-cli");
 
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 /**
  * What each child `bun` a row starts is given beside its own environment: no transpiler cache.
  * Its HOME is the row's folder (`makeDirectory`), where Bun keeps that cache, about 155 files,
- * and the folder is removed by an afterEach hook under Bun's 5 s hook limit, which no row's own
- * limit covers. With the cache off the hook removes what the command itself wrote, where a longer
- * limit for the hook would still leave it 155 files to remove on a loaded machine.
+ * and the fixture's afterEach removes the folder. With the cache off the removal reads only what
+ * the command itself wrote, not 155 more files on a loaded machine.
  */
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
@@ -84,18 +101,18 @@ function blockCapRefusal(block: number, units: number): string {
 const printedBlockCapRefusal = (block: number, units: number) =>
   `CAP_EXCEEDED: ${blockCapRefusal(block, units)}`;
 
-/** How the Dispatch server refuses a body whose block `block` is a decision block, worded as
+/** How the Dispatch server refuses a body whose block `block` is an ask block, worded as
  *  `itemblocks.DecisionBlock` words it: the card such a block draws is one nobody can answer
  *  where it stands, so the body is refused however short it is (INFRA-1201). */
 function decisionBlockRefusal(block: number): string {
   return (
-    `body block ${block} (ask) holds a decision block, which nobody can answer where it stands: ` +
-    "ask the question in the issue's own document, as a decision block there, or open an ask " +
-    "with `dispatch ask`; to show a decision block as an example, put it in a fenced code block"
+    `body block ${block} (ask) holds an ask block, which nobody can answer where it stands: ` +
+    "ask the question in the issue's own document, as an ask block there, or open an ask " +
+    "with `dispatch ask`; to show an ask block as an example, put it in a fenced code block"
   );
 }
 
-/** The server's refusal of `body`: a decision block in it (400 DECISION_BLOCK_IN_BODY), else a
+/** The server's refusal of `body`: an ask block in it (400 DECISION_BLOCK_IN_BODY), else a
  *  paragraph over the bound Dispatch holds each block to (400 CAP_EXCEEDED), else undefined.
  *  Dispatch bounds a body block by block and never as a whole, so a body of any length in
  *  paragraphs posts and one long paragraph does not. */
@@ -136,6 +153,38 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
+/** The reads Dispatch recorded of ACME's CI-results runs at SPEC_COMMIT, newest first, as the
+ *  read answers them beside the results: a refusal whose words hold a line break and a `##[`,
+ *  which print by the rule of a runner's log, and the recorded read that wrote the two results. */
+const storedRunReads = [
+  {
+    repository: "example-org/example-repo",
+    run_id: "4243",
+    attempt: 1,
+    workflow_path: ".github/workflows/ci-results-push.yaml",
+    event: "push",
+    outcome: "refused",
+    reason_code: "CALLER_NOT_THE_SHAPE",
+    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
+    results: 0,
+    read_at: "2026-11-16T10:05:00Z",
+  },
+  {
+    repository: "example-org/example-repo",
+    run_id: "4242",
+    attempt: 2,
+    workflow_path: ".github/workflows/ci-results.yaml",
+    event: "push",
+    outcome: "recorded",
+    reason_code: "",
+    reason: "",
+    results: 2,
+    read_at: "2026-11-16T10:00:00.5Z",
+  },
+];
+/** The run_reads the stand-in answers beside storedSpecResults, omitted when undefined to
+ *  exercise a Dispatch server that does not answer run_reads. */
+let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 /** The query of each search the stand-in was asked. */
 const searchQueries: string[] = [];
@@ -456,6 +505,23 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1/results/dry-run" && request.method === "POST") {
       return Response.json({ line: RESULT_DRY_RUN_LINE });
     }
+    if (pathname === "/api/v1/issues/DSP-1/results" && request.method === "POST") {
+      return Response.json(
+        {
+          line: RESULT_DRY_RUN_LINE,
+          result: {
+            id: "res-1",
+            verdict: body.verdict,
+            role: "implementer",
+            session: "ses-1",
+            check_block_id: body.check,
+            check_issue_key: "DSP-1",
+            commit_sha: body.commit,
+          },
+        },
+        { status: 201 }
+      );
+    }
     if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
       if (refusal !== undefined) return Response.json(refusal, { status: 400 });
@@ -615,7 +681,7 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults });
+      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -636,6 +702,7 @@ beforeEach(() => {
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
   specResultQueries.length = 0;
+  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
@@ -933,7 +1000,6 @@ const unasked = (why: string): string =>
 const RESULT_ARGS = {
   issue: "DSP-1",
   check: "k1",
-  role: "implementer",
   verdict: "pass",
   commit: "1111111111111111111111111111111111111111",
 };
@@ -943,6 +1009,147 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
+  // A write Dispatch is, or may be, still running waits past the command's usual minute, so the
+  // command says so once, under the write's key, so its caller does not stop it as a hang.
+  test.each([false, true])(
+    "stderr reports the run wait once, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      try {
+        const keys: string[] = [];
+        const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "POST" || !request.url.endsWith("/api/v1/issues/DSP-1/messages")) {
+            return fetch(request);
+          }
+          keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+          if (keys.length !== 1) return fetch(request);
+          if (!silent) return keyInFlight();
+          jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
+          return hang(init?.signal);
+        }) as typeof fetch;
+        let stderr = "";
+        const code = await runDispatchCli(
+          ["message", "--issue", "DSP-1", "--body", "Deliverable landed."],
+          environment(omp),
+          {
+            stdout: () => undefined,
+            stderr: (text) => {
+              stderr += text;
+              queueMicrotask(() => jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0));
+            },
+            readText: (path) => readFileSync(path, "utf8"),
+            cwd: stateDir,
+            fetchImpl,
+          }
+        );
+
+        expect(code, stderr).toBe(0);
+        expect(keys.length).toBeGreaterThan(1);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        const notices = stderr.split("\n").filter((line) => line !== "");
+        expect(notices).toHaveLength(1);
+        const notice = notices[0] ?? "";
+        expect(notice).toContain(keys[0] as string);
+        expect(notice).toContain(stillRunningText(!silent));
+        // The most it waits: longer than the usual minute, and no longer than Dispatch's run window
+        // and the last answer's silence bound.
+        const [, minutes = "0", seconds = "0"] =
+          /up to (?:(\d+) min)? ?(?:(\d+) s)?/.exec(notice) ?? [];
+        const mostMs = (Number(minutes) * 60 + Number(seconds)) * 1_000;
+        expect(mostMs).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
+        expect(mostMs).toBeLessThanOrEqual(
+          DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  // The stored answer is not the end of either command: resolving a document comment reads its
+  // owner next, and closing an issue posts the reason before it writes the issue's status.
+  test.each(["resolve-comment", "issue-update"] as const)(
+    "%s completes its remaining requests after collecting a write past the default minute",
+    async (command) => {
+      jest.useFakeTimers();
+      try {
+        const commentId = "55555555-5555-4555-8555-555555555555";
+        const artifactId = "66666666-6666-4666-8666-666666666666";
+        const slowPath =
+          command === "resolve-comment"
+            ? `/api/v1/comments/${commentId}/resolve`
+            : "/api/v1/issues/DSP-1/messages";
+        const keys: string[] = [];
+        const following: string[] = [];
+        let firstWriteAt: number | undefined;
+        let collected = false;
+        const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+          init?.signal?.throwIfAborted();
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (request.method === "POST" && path === slowPath) {
+            firstWriteAt ??= performance.now();
+            keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+            if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
+            collected = true;
+            return Response.json(
+              command === "resolve-comment"
+                ? { id: commentId, issue_key: null, artifact_id: artifactId }
+                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+            );
+          }
+          if (collected) following.push(`${request.method} ${path}`);
+          if (path === `/api/v1/artifacts/${artifactId}`) {
+            return Response.json({
+              id: artifactId,
+              issue_key: null,
+              project: "ACME",
+              slug: "notes-md",
+              name: "notes.md",
+            });
+          }
+          if (path === "/api/v1/issues/DSP-1") {
+            return Response.json({
+              ...issue,
+              ...(request.method === "PATCH" ? { status: "done" } : {}),
+            });
+          }
+          throw new Error(`unexpected ${request.method} ${path}`);
+        }) as typeof fetch;
+        const argv =
+          command === "resolve-comment"
+            ? ["resolve-comment", "--comment", commentId]
+            : ["issue-update", "--issue", "DSP-1", "--status", "done", "--reason", "Completed."];
+        let result: { code: number; stdout: string; stderr: string } | undefined;
+        const running = run(argv, omp, "", { fetchImpl }).then((answer) => {
+          result = answer;
+        });
+        await turnsUntil(
+          () => result !== undefined,
+          `${command} to finish after the stored answer`,
+          {
+            each: () => {
+              if (firstWriteAt !== undefined && !collected) jest.advanceTimersByTime(1_000);
+            },
+          }
+        );
+        await running;
+
+        expect(result?.code, JSON.stringify(result)).toBe(0);
+        expect(collected).toBe(true);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(following).toEqual([
+          command === "resolve-comment"
+            ? `GET /api/v1/artifacts/${artifactId}`
+            : "PATCH /api/v1/issues/DSP-1",
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   test("refuses without DISPATCH_HOST, naming it, and sends nothing", async () => {
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_SESSION_ID: "ses-1",
@@ -1114,8 +1321,6 @@ describe("the dispatch CLI", () => {
       "DSP-1",
       "--check",
       "k1",
-      "--role",
-      "implementer",
       "--verdict",
       "pass",
       "--commit",
@@ -1132,7 +1337,7 @@ describe("the dispatch CLI", () => {
       '- --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.',
       '- --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.',
       '- --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.',
-      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'",
+      "- Example: dispatch result --issue DSP-1 --check k1 --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'",
       "",
     ].join("\n");
     for (const call of [argv, [...argv, "--dry-run"]]) {
@@ -1231,7 +1436,42 @@ describe("the dispatch CLI", () => {
     ]);
     const { issue: _, ...body } = args;
     expect(requests[0]?.body).toMatchObject(body);
+    expect(requests[0]?.body).not.toHaveProperty("role");
     expect(existsSync(join(stateDir, "sessions", "ses-1", "results.jsonl"))).toBe(false);
+  });
+
+  // The command sends no role: Dispatch records the role that the session holds on the issue.
+  // It takes --role for one release, because the role prompts and skills that sessions already
+  // run tell them to pass it, and it warns on stderr that it did not send it.
+  test("dispatch result records with no --role, and sends no role where the call names one", async () => {
+    const recorded = [
+      "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
+      "",
+      "Pull request body line:",
+      RESULT_DRY_RUN_LINE,
+      "",
+    ].join("\n");
+    const unsent =
+      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role: a later release refuses it.\n";
+    expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
+    expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
+      code: 0,
+      stdout: recorded,
+      stderr: unsent,
+    });
+    const dry = await run([...RESULT_ARGV, "--role", "tester", "--dry-run"], omp);
+    expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
+
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      "POST /api/v1/issues/DSP-1/results",
+      "POST /api/v1/issues/DSP-1/results",
+      "POST /api/v1/issues/DSP-1/results/dry-run",
+    ]);
+    const { issue: _, ...fields } = RESULT_ARGS;
+    for (const request of requests) {
+      expect(request.body, request.path).toMatchObject(fields);
+      expect(request.body, request.path).not.toHaveProperty("role");
+    }
   });
 
   // The dry run needs Dispatch as the record does, so with Dispatch off it is refused in the
@@ -1280,6 +1520,81 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
+  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
+    const listed = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toBe(
+      [
+        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
+        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
+        "",
+      ].join("\n")
+    );
+
+    const rows = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(rows.code, rows.stdout).toBe(0);
+    expect(rows.stdout).not.toContain("##[");
+    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
+
+    specRunReads = [];
+    const emptyText = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(emptyText.code, emptyText.stdout).toBe(0);
+    expect(emptyText.stdout).toBe(
+      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+    );
+    const emptyJson = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(emptyJson.code, emptyJson.stdout).toBe(0);
+    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
+
+    specRunReads = undefined;
+    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
+    for (const argv of [
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+    ]) {
+      const missing = await run(argv, omp);
+      expect(missing.code, missing.stdout).toBe(0);
+      expect(missing.stdout).toBe(missingNotice);
+    }
+
+    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
+  });
+
+  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
+    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
+    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
+    expect(withoutCommit.stdout).toContain(
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints."
+    );
+    const withCheck = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
+      omp
+    );
+    expect(withCheck.code, withCheck.stdout).toBe(2);
+    expect(withCheck.stdout).toContain("--reads");
+    expect(withCheck.stdout).toContain("--check");
+
+    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
+    expect(withIssue.code, withIssue.stdout).toBe(2);
+    expect(withIssue.stdout).toContain("reads");
+
+    expect(specResultQueries).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
     const results = Array.from({ length: 65 }, (_, i) =>
       storedSpecResult(99 - i, "pass", "linux", 1)
@@ -1288,7 +1603,7 @@ describe("the dispatch CLI", () => {
       const url = new URL(new Request(input, init).url);
       if (url.pathname === "/api/v1/projects/ACME/results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results });
+        return Response.json({ results, run_reads: storedRunReads });
       }
       return fetch(input, init);
     }) as typeof fetch;
@@ -2909,8 +3224,9 @@ describe("the dispatch CLI", () => {
     expect(claude.stdout.length).toBeLessThanOrEqual(limit + 1);
     const pictureLine = /\n(- picture: [^\n]*)/.exec(claude.stdout)?.[1];
     expect(pictureLine).toBeDefined();
-    // The file holds the whole result, its picture lines included.
-    const marker = /\(the full result, (\d+) characters: (\S+)\)/.exec(claude.stdout);
+    // The file holds the whole result, its picture lines included. Its path is under the test's
+    // temporary directory, which may hold a space, so it runs to the line's closing parenthesis.
+    const marker = /\(the full result, (\d+) characters: (.+)\)$/m.exec(claude.stdout);
     const written = `${text}\n${pictureLine}`;
     expect(marker?.[1]).toBe(String(written.length));
     expect(readFileSync(marker?.[2] ?? "", "utf-8")).toBe(written);
@@ -3171,6 +3487,45 @@ describe("the dispatch CLI", () => {
     expect(code).toBe(0);
     expect(stdout).toBe("CORE Core\nSMOKE684 Smoke\n");
     expect(requests).toEqual([{ method: "GET", path: "/api/v1/projects", body: undefined }]);
+  });
+
+  // An insert's into, the block its markdown goes inside, reaches Dispatch as the caller wrote it,
+  // and `doc-edit --help` names the key with its spelling and a reading inserted into an ask.
+  test("dispatch doc-edit sends an insert's into as given, and its help names into", async () => {
+    const op = {
+      op: "insert",
+      into: "block:a1",
+      markdown: ":::reading{#r1}\nThe agent reads the answer as REST for every service.\n:::",
+    };
+    let sent: { ops?: unknown } | undefined;
+    // Behind Dispatch's keyed layer: the edit's answer names its request's key back, as Dispatch's does.
+    const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+        sent = await request.json();
+        return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
+      }
+      return fetch(request);
+    }) as typeof fetch;
+    const { code, stdout } = await run(
+      ["doc-edit", "--issue", "DSP-2", "--ops-json", JSON.stringify([op])],
+      omp,
+      "",
+      { fetchImpl }
+    );
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("Applied 1 ops (version 4)");
+    expect(sent?.ops).toEqual([op]);
+
+    const help = await run(["doc-edit", "--help"], omp);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain(
+      '\n        into (text): Insert inside this block, after its last child: "block:<id>" is the one form it takes.'
+    );
+    expect(help.stdout).toContain(
+      '{"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}'
+    );
   });
 
   // Dispatch refuses a read-only token's write with READ_ONLY_TOKEN before anything runs. The
@@ -3453,8 +3808,8 @@ describe("the dispatch entry as its own process", () => {
     expect(requests).toEqual([]);
   });
 
-  // The row's folder is the child's HOME, and the file's afterEach removes it under Bun's 5 s hook
-  // limit, which no row's own limit covers: what the child leaves there is all that removal reads.
+  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
+  // leaves there is all that removal reads.
   test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
     const { code } = await spawnDispatch(["projects"]);
     expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
@@ -3482,7 +3837,7 @@ describe("the dispatch entry as its own process", () => {
     }
   });
 
-  // A body holding a decision block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
+  // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
   // INFRA-1201), and what the writer reads is the whole of the server's message, which says
   // where the question belongs. The refusal now opens with the server's code, because
   // `skill://dispatch` has every agent branch on the code and the command printed none
@@ -3591,6 +3946,31 @@ describe("the dispatch CLI's envoy.json", () => {
     );
     return file;
   }
+
+  test("a checkout's askNudge section adds no CLI output or cliRefusals", async () => {
+    const file = serverConfig(join(stateDir, "profile"));
+    const checkout = join(stateDir, ".envoy", "envoy.json");
+    mkdirSync(join(stateDir, ".envoy"), { recursive: true });
+    for (const askNudge of [{ enabled: false }, { on: false }]) {
+      writeFileSync(checkout, JSON.stringify({ askNudge }));
+      for (const host of [
+        omp,
+        { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" },
+        { DISPATCH_HOST: "codex", CODEX_THREAD_ID: "ses-1" },
+      ]) {
+        const result = await run(["projects"], { ...fromFile, ...host, ENVOY_CONFIG_FILE: file });
+        expect(result).toEqual({ code: 0, stdout: "CORE Core\nSMOKE684 Smoke\n", stderr: "" });
+        expect(cliRefusals(`${result.stderr}${result.stdout}`)).toEqual([]);
+      }
+    }
+    expect(requests).toEqual(
+      Array.from({ length: 6 }, () => ({
+        method: "GET",
+        path: "/api/v1/projects",
+        body: undefined,
+      }))
+    );
+  });
 
   /** A directory whose envoy.json is not JSON, so a command that reads it exits 2. */
   function brokenConfigDirectory(): string {
@@ -3846,7 +4226,7 @@ describe("the dispatch CLI's envoy.json", () => {
         dispatch: {
           enabled: true,
           serverUrl: `http://127.0.0.1:${server.port}`,
-          token: `!touch ${marker}; echo old-token`,
+          token: `!touch ${shellQuote(marker)}; echo old-token`,
         },
       })
     );
@@ -3892,7 +4272,7 @@ describe("the dispatch CLI's envoy.json", () => {
         dispatch: {
           enabled: true,
           serverUrl: `http://127.0.0.1:${server.port}`,
-          token: `!touch ${marker}; echo old-token`,
+          token: `!touch ${shellQuote(marker)}; echo old-token`,
         },
       })
     );

@@ -230,6 +230,11 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 	return text.String()
 }
 
+// cutReadsBound is how many times the shared buffers the keyword legs of a phrase search read at
+// the present the same legs may read at the cut, which
+// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds them to.
+const cutReadsBound = 1.5
+
 // TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds a phrase search's
 // keyword legs at a cut, less the leg of the documents whose present version is after the cut, to
 // reading at most cutReadsBound times the shared buffers the same search's keyword legs read at
@@ -388,7 +393,7 @@ const (
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
-// keyword scan's settings (explainSearchTwice), and answers the shared buffers each keyword leg
+// keyword scan's settings, twice (explainSearch), and answers the shared buffers each keyword leg
 // of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
 // is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
 // kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
@@ -396,7 +401,7 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 // runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	plan := explainSearchTwice(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement")
+	plan := explainSearch(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", 2)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {

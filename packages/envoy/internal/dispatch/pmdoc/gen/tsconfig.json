@@ -8,10 +8,7 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "types": ["bun"],
-    "skipLibCheck": true,
-    "paths": {
-      "proof-sdk-upstream/src/*": ["../../../../../proof-editor/upstream/*"]
-    }
+    "skipLibCheck": true
   },
   "include": ["**/*.ts"]
 }

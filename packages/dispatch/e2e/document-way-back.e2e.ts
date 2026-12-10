@@ -1,3 +1,6 @@
+/** @stack real a correction and two removals written and then re-read on the open page, the issue's
+ *  list and its Activity; the refused removal is the server's judgement that the document holds
+ *  writing, which only a settled version makes true */
 import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifact, listIssueArtifacts } from "./api";

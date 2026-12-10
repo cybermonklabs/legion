@@ -1,19 +1,17 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
 
-import type { IssueDecisions } from "../web/src/api/types";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
   getIssue,
   patchIssue,
-  userHeaders,
 } from "./api";
 import { listTrigger } from "./filters";
+import { functionInPage } from "./function-in-page";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -91,7 +89,7 @@ export const TWENTY_LABELS = [
   "presets",
   "contents",
   "composer",
-  "decisions",
+  "revisions",
   "verification",
   "plan",
   "children",
@@ -328,18 +326,6 @@ export async function labelFillingTheRoom(page: Page, under: number): Promise<st
 /** The count of what waits on the reader, or whose turn it is when nothing waits. */
 export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
-}
-
-/** The issue's decisions as the server reads them for alice, each with `waiting_review`
- *  (`GET /api/v1/issues/{key}/decisions`). `e2e/api.ts` wraps no read of the route, so this is a
- *  plain fetch with her sign-in, as `e2e/bare-references.e2e.ts` reads an issue. */
-export async function issueDecisions(key: string): Promise<IssueDecisions> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/decisions`;
-  const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders("alice") });
-  if (!response.ok) {
-    throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as IssueDecisions;
 }
 
 /** Details, the drawer over the right of the page. */
@@ -691,8 +677,8 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
 
 /**
  * The header's height limit at `width`: at 1440 px 3 lines and 130 px, and 4 lines and 130 px
- * where the issue's project gates two or three steps, since the header then draws one approval
- * entry for each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
+ * where the issue's project gates two steps, since the header then draws one approval entry for
+ * each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
  * 8 lines and 250 px while no approval request waits on the reader and 9 lines and 280 px while
  * one does. No other width has a limit.
  */
@@ -839,7 +825,7 @@ export interface LabelsAgainstTheCount {
 
 /** Reads `LabelsAgainstTheCount` off the header's properties line `line`, inside the page.
  *  Playwright sends the page a page function's own source and nothing it closes over, so this
- *  closes over nothing, and a page function builds it there from `LABELS_READING`. */
+ *  closes over nothing, and a page function takes it as a handle (`labelsReading`) and calls it. */
 function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   const box = line.querySelector('[data-testid="issue-header-labels"]');
   if (box === null) throw new Error("the header draws no labels' box");
@@ -868,11 +854,14 @@ function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
 }
 
-/** The source of `readLabelsAgainstTheCount`, which a page function turns back into the reading
- *  with `new Function`, as `labelsAgainstTheCount` does. A row whose one page function reads the
- *  line at many widths reads with it too, so the two read a chip the same way. Dispatch sends no
- *  Content-Security-Policy, so the page may build a function from a string. */
-export const LABELS_READING = String(readLabelsAgainstTheCount);
+/** `readLabelsAgainstTheCount` in `page`, as a handle a page function takes in its argument and
+ *  calls (`functionInPage`), as `labelsAgainstTheCount` does. A row whose one page function reads
+ *  the line at many widths takes the same handle, so the two read a chip the same way. */
+export function labelsReading(
+  page: Page
+): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
+  return functionInPage(page, readLabelsAgainstTheCount);
+}
 
 /**
  * Reads `LabelsAgainstTheCount` on the header's properties line. With `narrowBy`, it reads the
@@ -881,19 +870,19 @@ export const LABELS_READING = String(readLabelsAgainstTheCount);
  * much under its width and the chips are then read. The line keeps the inline width; the row
  * takes it off.
  */
-export function labelsAgainstTheCount(
+export async function labelsAgainstTheCount(
   page: Page,
   narrowBy?: number
 ): Promise<LabelsAgainstTheCount> {
+  const read = await labelsReading(page);
   return propertiesLine(page).evaluate(
-    (line, { narrowBy, reading }) => {
+    (line, { narrowBy, read }) => {
       if (narrowBy !== undefined) {
         line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
       }
-      const read = new Function(`return ${reading}`)() as (line: Element) => LabelsAgainstTheCount;
       return read(line);
     },
-    { narrowBy, reading: LABELS_READING }
+    { narrowBy, read }
   );
 }
 

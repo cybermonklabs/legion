@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -33,8 +34,8 @@ import (
 )
 
 // hubRig is a delivery hub on the API test server: the handler a test writes through, the store
-// behind it, and the hub with the event stream relay it reads its events from, both run on one
-// lifetime of their own, which the test's cleanup ends and waits out.
+// behind it, and the hub with the event stream relay it reads its events from. The test's cleanup
+// waits out both, in the rig's own stop or in the registered server's background wait (stop).
 type hubRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -55,7 +56,10 @@ type hubRig struct {
 	// each note the hub makes (waitFor); nil until such a wait takes it, and after the note that
 	// closes it, as clocktest.Fake's changed is.
 	noted chan struct{}
-	stop  func()
+	// stop cancels and waits for the hub and relay started by hubOnStore.
+	// hubOnStore registers it with t.Cleanup.
+	// It is nil for liveSocketRig.hubOnClock, whose registered server owns cleanup.
+	stop func()
 }
 
 // newHubRig starts a hub on a new test server, on a clock that runs with the wall clock from noon
@@ -104,13 +108,14 @@ func newMeasuredHubRig(t *testing.T, clock *fakeHubClock) *hubRig {
 }
 
 // fakeHubClock is the hub's clock in these tests (hubClock). One from newStillHubClock or
-// newHeldHubClock is a thin adapter over a clocktest.Fake: Now is the fake's moment in UTC, and At
-// arms its function on the fake alone, for the moment it names, so the hub's timer fires only when
-// the test moves the clock (Advance, Set), and the fake tells the test what the hub has armed
-// (AwaitArmedAt). At reads the fake's present and arms the wait from there to the moment under mu,
-// which the adapter's own moves take too, so no move lands between that read and the arm: the
-// timer names a moment rather than a wait, as hubClock promises, and one armed for a moment the
-// clock has already reached fires at once. A move returns once each timer it fired has returned
+// newHeldHubClock, or the one liveSocketRig.hubOnClock makes over the fake its server runs on, is
+// a thin adapter over a clocktest.Fake: Now is the fake's moment in UTC, and At arms its function
+// on the fake alone, for the moment it names, so the hub's timer fires only when the test moves
+// the clock (Advance, Set), and the fake tells the test what the hub has armed (AwaitArmedAt). At
+// reads the fake's present and arms the wait from there to the moment under mu, which the
+// adapter's own moves take too, so no move lands between that read and the arm: the timer names a
+// moment rather than a wait, as hubClock promises, and one armed for a moment the clock has
+// already reached fires at once. A move returns once each timer it fired has returned
 // (clocktest.Fake.Advance), and the hub's timer only signals its worker, so no wake of a timer a
 // move fired is still on its way once the move has returned.
 //
@@ -253,15 +258,7 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
-	rig.hub.observe = func(note deliveryHubNote) {
-		rig.mu.Lock()
-		rig.notes = append(rig.notes, note)
-		if rig.noted != nil {
-			close(rig.noted)
-			rig.noted = nil
-		}
-		rig.mu.Unlock()
-	}
+	rig.observeHub()
 	if configure != nil {
 		configure(rig.hub)
 	}
@@ -275,6 +272,19 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	}
 	t.Cleanup(rig.stop)
 	return rig
+}
+
+// observeHub installs the observer that records the hub's notes and wakes waits on the next note.
+func (r *hubRig) observeHub() {
+	r.hub.observe = func(note deliveryHubNote) {
+		r.mu.Lock()
+		r.notes = append(r.notes, note)
+		if r.noted != nil {
+			close(r.noted)
+			r.noted = nil
+		}
+		r.mu.Unlock()
+	}
 }
 
 // hubAcquires is how many connections the hub's own pool has handed out so far.
@@ -999,7 +1009,10 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	// the job's change is the one mark left, and every read of its recompute follows it.
 	rig.settlePastQuiet(t)
 
-	// The production job finishes: every pull request the run's head holds ships.
+	// The production job finishes, the run's deploy is recorded, and the attribution step stores
+	// it as the deploy of every pull request its commit holds (deliverytest.ShipAsALinearHistory
+	// stands for the step over this linear main, logging each pull request's change as the step
+	// does): those pull requests ship.
 	done := now.Add(-3 * time.Hour)
 	success := delivery.DeliveryJobConclusionSuccess
 	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, []delivery.DeliveryRunJob{
@@ -1007,6 +1020,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}, false); err != nil {
 		t.Fatalf("finish the production job: %v", err)
 	}
+	deliverytest.ShipAsALinearHistory(t, rig.database.Pool)
 	rig.passQuiet(t)
 	delta := conn.delta(t, "p")
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1", "acme/widgets#2", "acme/widgets#3"}) {

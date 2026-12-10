@@ -1,0 +1,43 @@
+-- 20261205154717_claim_starting_since.up.sql — when a claim moved into its start.
+--
+-- claims.starting_since is when the claim moved into a state of a start under way that has not
+-- reached its agent's ready: queued, launch_uncertain, launching, shim_connected or registered
+-- (supervise.UnreadyStates). The claim store's write stamps it with its own time, Postgres's
+-- now(), on the move into one of those states from a state that is none of them, keeps it on a
+-- move between two of them, and clears it on a write in any other state (the claim store's
+-- upsertClaim). The slots reading dates a claim in such a state by it where the claim holds no
+-- pending task and no handshake time and the outbox holds no start of its role and no wake of it
+-- is open (record.Store.HolderClaims, record.HolderClaimFacts): an architect retried or woken with
+-- no task, which read as working with no time before. It is null on every claim the upgrade finds,
+-- so a claim starting at the upgrade reads with no time until its next move into a start. It
+-- changes no outbox kind and no queued row.
+--
+-- At a rollback, run 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Next run 20261203182606_release_suspends_claims, then
+-- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
+-- where the rollback runs them. Next run, in this order:
+-- 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
+-- 20261205174728_release_cyber_policy_holds, this claim-start way back,
+-- 20261204085751_cap_prompt, then the older releases.
+-- Newest means the newest to reach main, not the largest migration stamp.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned. The earlier
+-- daemon names no such column, so it boots with the column in place, but it never writes it, and
+-- so never clears it either: left standing, the time this release stamped on a claim outlives that
+-- claim's start, and a claim the earlier release moved out of that start and later into another
+-- would read after the roll-forward as starting since the first. So the way back drops the column
+-- and deletes this migration's row, and the roll-forward adds the column again, null on every
+-- claim. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims drop column if exists starting_since;
+-- delete from schema_version where version = 20261205154717;
+-- commit;
+alter table claims add column starting_since timestamptz;

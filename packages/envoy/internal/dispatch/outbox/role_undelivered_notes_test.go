@@ -381,7 +381,7 @@ func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone
 		ArtifactID: new(artifactID), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{
 			ID: askID, ArtifactID: new(artifactID), Author: asker, Question: question, State: "open",
-		}, model.ReferenceChanges{}),
+		}, model.ReferenceChanges{}, ""),
 	})
 	answerAs(t, answerRoute(t, rig.database, rig.broker), askID, "alice",
 		"East first. [@Reviewer](dispatch://role/"+role+") takes it from here.")

@@ -1,5 +1,7 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
+import { keyedListeners } from "../../lib/keyed-listeners";
+import { ownWords } from "../threads/quote-reply";
 import {
   entryNames,
   pageStorage,
@@ -13,11 +15,11 @@ import {
 export const EMPTY_DRAFT_REFUSAL = "Write something first.";
 
 /** Why a send that posts what the box holds refuses `text`, or `null` where it does not: the
- *  one rule, because the open card's Ask back and the answered ask's Reply are the same send. */
+ *  one rule, because the open card's Ask back and the answered ask's Reply are the same send.
+ *  A quote alone (`> ` lines) is the words the reply answers, not a reply (`ownWords`). */
 export function emptyDraftRefusal(text: string): string | null {
-  return text.trim() === "" ? EMPTY_DRAFT_REFUSAL : null;
+  return ownWords(text).trim() === "" ? EMPTY_DRAFT_REFUSAL : null;
 }
-
 /** One keyed store of unsent drafts, and the ways its callers reach it. Its drafts are `D`: text
  *  (`createDraftStore`), or the records a store's own `DraftKind` keeps (the reply drafts',
  *  `reply-drafts.ts`). */
@@ -107,8 +109,10 @@ const ENTRY_PREFIX = "dispatch.draft:";
 
 /** The names of the app's draft stores: the composers' drafts and the ones each keeps by
  *  address (`unsent-drafts.ts`), the asks' answers and replies (`answer-drafts.ts`,
- *  `reply-drafts.ts`), and the live views' drafts (`live-views.ts`). */
-const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
+ *  `reply-drafts.ts`), and the live views' drafts (`live-views.ts`). Exported for the tests that
+ *  hold every store to a rule (`DeploymentResilience.test.tsx`, `draft-restore.test.tsx`), so a
+ *  store added here is in each. */
+export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
@@ -218,7 +222,7 @@ export function draftStore<D>(
   storage: Storage | undefined = pageStorage()
 ): DraftStore<D> {
   const drafts = new Map<string, D>();
-  const listeners = new Map<string, Set<() => void>>();
+  const { subscribe, tell } = keyedListeners();
   /** The person signed in when the drafts were typed: the last sign-in that named someone. */
   let owner: string | undefined;
   /** Whether that person signed out, with nobody signed in since (`signedOut`): until someone
@@ -234,20 +238,6 @@ export function draftStore<D>(
   const waiting = new Set<string>();
 
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
-
-  const tell = (key: string): void => {
-    for (const listener of listeners.get(key) ?? []) listener();
-  };
-
-  const subscribe = (key: string, listener: () => void): (() => void) => {
-    const keyListeners = listeners.get(key) ?? new Set<() => void>();
-    listeners.set(key, keyListeners);
-    keyListeners.add(listener);
-    return () => {
-      keyListeners.delete(listener);
-      if (keyListeners.size === 0) listeners.delete(key);
-    };
-  };
 
   /** Writes the key's entry for `draft`, whose words are `text`, or says why the tab does not
    *  keep it. The kind's own fields come first, so none of them can stand for the entry's own. */

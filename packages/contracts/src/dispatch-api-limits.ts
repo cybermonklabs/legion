@@ -4,8 +4,9 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings and `DISPATCH_ASKS_HEADER` here. Most other constants
- * the dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
+ * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
+ * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
+ * schema either: it
  * imports only types, the ones it derives from that module's constants. The dashboard takes a
  * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
  * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
@@ -18,6 +19,30 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Request header a dashboard press sends with value `1` to ask for a timing ID. */
+export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
+
+/** A fresh response UUID, logged as `request_id`, for a timed person request that succeeds
+ * without replay. A timed GET that revalidates with 304 gets a fresh ID too, replacing the ID
+ * on the browser's cached response. */
+export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
+
+/** GET route patterns the dashboard can time when an Inbox press starts a read. */
+export const DISPATCH_TIMING_GET_ROUTES = {
+  ask: "/api/v1/asks/{id}",
+  issueComments: "/api/v1/issues/{key}/comments",
+  issueMessages: "/api/v1/issues/{key}/messages",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
+  live: "/api/v1/agents/{session_id}/messages",
+} as const;
+
+/** POST route patterns the dashboard can time. */
+export const DISPATCH_TIMING_POST_ROUTES = {
+  live: DISPATCH_TIMING_GET_ROUTES.live,
+  askAnswer: "/api/v1/asks/{id}/answer",
+  issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
+} as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];
 
@@ -127,6 +152,19 @@ export type IdempotencyLandedCode =
  *  from the record on the five routes that keep one (`IDEMPOTENCY_KEY_HEADER`), and otherwise
  *  takes the key over and runs the request again. 60 seconds. */
 export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
+
+/**
+ * How long Dispatch runs a keyed handler after taking off its client's cancellation.
+ * Past this limit its context ends, its work rolls back, and the key is released as after a 5xx.
+ * Ten minutes is far past what any route takes (an architecture refresh's imports each end at two
+ * minutes), so the limit only stops a run that would otherwise hold its key, its connections and
+ * the server's shutdown wait for ever.
+ * Lease renewal stops at this limit even if the handler ignores its context, so a run holds its
+ * key for at most this limit and one `IDEMPOTENCY_LEASE_MS` after it began.
+ * Clients waiting for a still-running write use the same limit to collect its stored answer.
+ * Generated into Go as `contracts.IdempotencyRunLimit`.
+ */
+export const IDEMPOTENCY_RUN_LIMIT_MS = 10 * 60 * 1000;
 
 /**
  * The words that open the Envoy listener's refusal of a session it will not answer for, one it

@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * The chooser uploads a file that Dispatch stores. The draft receives its reference, or shows
  * what to do if the page reloads before it receives the answer. Only Send delivers a message.
  */

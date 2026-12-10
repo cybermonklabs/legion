@@ -33,7 +33,7 @@ import type {
  * wake when the host is idle, no run started since the card's, no interrupt is in effect, and no
  * assistant message follows the card in the branch. The branch's order decides rather than the
  * events', because the host dispatches the extension `agent_end` without awaiting it
- * (`agent-session.ts` 8245-8247). A fold's `message_end` can reach this module before or after it.
+ * (`agent-session.ts` 8935-8937). A fold's `message_end` can reach this module before or after it.
  * A card a run read has the model's reply after it, and one not yet in the
  * branch has nothing after it, since the host persists every `message_end` in one first-in,
  * first-out chain (`#queueMessageEndPersistence`).
@@ -51,44 +51,44 @@ import type {
  * strands itself, so it holds nothing back here.
  *
  * An interrupt while the host sets up a prompt leaves no sign at all. From the prompt's start
- * (`agent-session.ts` `#promptWithMessage`, 13106 at the pinned tag) to its
+ * (`agent-session.ts` `#promptWithMessage`, 14047 at the pinned tag) to its
  * run's `agent_start` the host runs the usage preflight and the `before_agent_start` handlers,
  * pi-envoy's own read of the open asks (up to `OPEN_ASKS_TIMEOUT_MS`) among them. An abort there
  * cancels the setup with no loop running, so no aborted assistant message comes, and abort's
- * `finally` drains the queued cards after setting the interrupt state (16771-16791, 16890-16897).
+ * `finally` drains the queued cards after setting the interrupt state (17854-17874, 17978-17985).
  * A card sent while the host is busy but this module tracks no run is not a candidate for a fold
  * wake. If the prompt or a continuation starts a run, its loop can read the queued aside at
- * a work or stop boundary after a model response (`agent-loop.ts` 2576-2582, 2605-2612).
+ * a work or stop boundary after a model response (`agent-loop.ts` 2689-2695, 2718-2725).
  * The host can also drop a run with no
  * `agent_end` for extensions: a switch to a new or resumed session (`agent-session.ts` `newSession`,
- * 16926-16928; `switchSession`, 18880-18881) and a manual or extension compaction
- * (`session-maintenance.ts` 1563-1564) disconnect from the agent before they abort it. So a run also
+ * 18014-18016; `switchSession`, 20116-20117) and a manual or extension compaction
+ * (`session-maintenance.ts` 1588-1589) disconnect from the agent before they abort it. So a run also
  * ends for this module once the host is seen idle: by a card or a check, or at a
  * `session_switch`, `session_compact` or typed input that finds the host idle.
  * The `input` event comes before the prompt in these three cases: an RPC prompt, a terminal Enter
- * and `sendUserInput` (`rpc-mode.ts` 2084-2085, `input-controller.ts` 1089,
+ * and `sendUserInput` (`rpc-mode.ts` 2093-2094, `input-controller.ts` 1089,
  * `send-user-input-handler.ts` 139, at the pinned tag). The abort before a switch or a manual
  * compaction waits for the agent and resets the host's in-flight count (`agent-session.ts`
- * 16833-16859), so the host can be idle at its event. Automatic compaction can run between a
- * run's steps (`session-maintenance.ts` 3137-3151, called from `agent-session.ts` 3794), in a
- * prompt's setup (13106, 13315-13317), or in post-run maintenance (6215-6222, 7523-7528,
- * 13387-13392). At these boundaries, compaction is part of the existing prompt.
+ * 17916-17942), so the host can be idle at its event. Automatic compaction can run between a
+ * run's steps (`session-maintenance.ts` 3164-3178, called from `agent-session.ts` 4043), in a
+ * prompt's setup (14047, 14314-14316), or in post-run maintenance (6555-6562, 7918-7923,
+ * 14410-14415). At these boundaries, compaction is part of the existing prompt.
  *
  * On the normal end path the host completes post-run maintenance and runs the `session_stop`
- * pass before it publishes the extension `agent_end` (`agent-session.ts` 7136-7172, 7521-7571,
- * 8287-8288, 8223-8247). A card handed over while this module still tracks the run as active can
+ * pass before it publishes the extension `agent_end` (`agent-session.ts` 7520-7555, 7916-7969,
+ * 8979-8980, 8913-8937). A card handed over while this module still tracks the run as active can
  * get a fold wake. The first end for an async wait comes before its deferred stop pass
- * (8268-8288, 8337-8362). If a taken stop continuation starts no run, the host can publish a
- * terminal end from a post-prompt task without a second pass (8316-8333). Each `agent_end` ends
+ * (8964-8980, 9043-9068). If a taken stop continuation starts no run, the host can publish a
+ * terminal end from a post-prompt task without a second pass (9022-9039). Each `agent_end` ends
  * the run this module tracks (`#runActive`) and arms another check if startup cards remain. If
  * that check finds the host busy, it keeps only startup cards for a later check.
  *
  * An interrupt during an await in maintenance can fold a card without an aborted reply. The
  * auto-compaction and retry notifications can still signal the interrupt. An interrupt can go
  * unseen during the `session_stop` hooks, the todo reminder, or the earlier goal and empty-stop
- * passes (`agent-session.ts` 8396-8407, 7564-7565, 7156, 7344 at the pinned tag). The host latches
+ * passes (`agent-session.ts` 9097-9108, 7962-7963, 7539, 7736 at the pinned tag). The host latches
  * the interrupt while the prompt is still busy. It folds a card that the run's last step missed
- * if the interrupt came after the send (`agent-session.ts` 16771-16780, 2488-2490, 2546-2567 at
+ * if the interrupt came after the send (`agent-session.ts` 17854-17863, 2718-2720, 2776-2797 at
  * the pinned tag). If this module did not see the interrupt, that card remains eligible for a
  * wake when the check finds the host idle.
  * A setup card the host folds with no turn and no interrupt, in plan mode, gets no wake.
@@ -104,7 +104,7 @@ import type {
  * its agent subject in `session_start`, ran a whole turn inside the drain, and the host answered
  * no RPC command (`get_state`, `prompt`) until it ended. 18.16.0 passed `drainSends: false`, and
  * held every RPC frame but an extension dialog's answer and `set_ask_dialog` until its startup
- * was over. The pinned build (18.18.6-sami.20261204-164134, `rpc-mode.ts` `runRpcMode`) passes
+ * was over. The pinned build (18.18.6-sami.20261209-063202, `rpc-mode.ts` `runRpcMode`) passes
  * `drainSends: false` too and reads input while its startup runs: it answers `get_state` and every
  * other command that starts no turn at once, and holds one that starts a turn or changes the
  * session (`waitsForStartup`, `STARTUP_HELD_TYPES`: `prompt`, `steer`, `follow_up`,
@@ -115,10 +115,10 @@ import type {
  * "rpc", the mode that on 18.12.2 read nothing until the drain returned. ACP initialises
  * extensions with "rpc" too (`acp-agent.ts` 3481 at the pinned tag), so the phase holds there as
  * well. ACP's bridge can defer an agent-initiated turn to hidden next-turn context
- * (`agent-session.ts` 14929-14934 for a `nextTurn` wake, 15003-15006 for an idle aside).
+ * (`agent-session.ts` 15995-16000 for a `nextTurn` wake, 16069-16072 for an idle aside).
  * Print and JSON mode prompt right after their own awaits that follow it (`print-mode.ts`, MCP
  * readiness and tool refresh, 439-445; `session.prompt`, 506-513), and that prompt can throw
- * `AgentBusyError` (`agent-session.ts` 12097-12105, 12210-12216) if a wake claims the turn first.
+ * `AgentBusyError` (`agent-session.ts` 12861-12869, 12974-12980) if a wake claims the turn first.
  * A terminal subscribes to the agent before its startup hooks run, and runs
  * its whole init, the hooks, its mode, its plan-mode default and the draft included, inside
  * `sends.withHeld` (`interactive-mode.ts` 2475, 2865-2868 and 2927 at the pinned tag): every
@@ -131,16 +131,16 @@ import type {
  * So with mode "rpc", or in any mode while the start-turn mark holds, a card that finds the host
  * idle while the phase holds goes as a `followUp` with no `triggerTurn`. If the host is still idle
  * after the send's image normalization, it appends the card, persists it and emits `message_end`
- * without starting a turn (`agent-session.ts` 14881-14882, 15065-15090 at the pinned tag). A held
+ * without starting a turn (`agent-session.ts` 15947-15948, 16131-16156 at the pinned tag). A held
  * send does not start until the hold settles (`send-queue.ts` 40-67 at the pinned tag), so its
  * `message_end` follows the hold. That event arms a check on the host's timer, a macrotask
  * (`managed-timers.ts` 35-47 at the pinned tag). Once the tracked sends settle, the drain and the
  * rest of `initializeExtensions` return in microtasks (`send-queue.ts` 69-83, `runtime-init.ts`
  * 572 at the pinned tag). A send that reaches turn setup makes the host busy before the setup's
- * first await (`agent-session.ts` 14502-14530 at the pinned tag). So an idle check normally finds
+ * first await (`agent-session.ts` 15538-15583 at the pinned tag). So an idle check normally finds
  * the drain already over, if the caller enabled it, and the wake starts outside the drain. An
  * idle host can still have another extension's startup send pending before turn setup, while it
- * loads pictures or waits for deferred extensions (`agent-session.ts` 14881-14882, 5708-5712 at
+ * loads pictures or waits for deferred extensions (`agent-session.ts` 15947-15948, 6046-6050 at
  * the pinned tag). RPC skips the drain, so the check does not wait for its goal reconciliation.
  * The first check that finds no unseen startup card still within its wait, an idle host and no
  * hold from the start-turn mark ends the phase.
@@ -387,7 +387,7 @@ const NO_CARDS: ReadonlySet<string> = new Set();
  * whose replies ran the start procedure rather than reading it: it was read only by a reply after
  * the start turn ended, which is the first assistant message after the card that ends a model turn
  * (`endsModelTurn`). That later reply is a run of its own, or the start turn's run going on for an
- * aside, a steer or a follow-up the host took at the model's stop (`agent-loop.ts` 2605-2612 at
+ * aside, a steer or a follow-up the host took at the model's stop (`agent-loop.ts` 2718-2725 at
  * the pinned tag). Only the branch's order decides, as for every other card, so the order the host
  * emits its events in changes nothing. Walked from the end, stopping once every card is placed.
  */
@@ -556,8 +556,8 @@ export class CardWake {
   }
 
   /** The host may be idle: at a `session_switch` (a switch to a new or resumed session aborted any
-   *  run unseen, `agent-session.ts` 16926-16928, 18880-18881), a `session_compact` (so did a
-   *  manual or extension compaction, `session-maintenance.ts` 1563-1564), or a typed input.
+   *  run unseen, `agent-session.ts` 18014-18016, 20116-20117), a `session_compact` (so did a
+   *  manual or extension compaction, `session-maintenance.ts` 1588-1589), or a typed input.
    *  If it is, no run is active. A busy host there runs a live run (a fork, an automatic
    *  compaction), sets a prompt up or settles, which changes nothing. */
   noteIfIdle(context: Pick<CardWakeContext, "isIdle">): void {

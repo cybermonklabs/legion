@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -27,9 +29,10 @@ type bootReads struct {
 	nats                                  natsConnection     // the user the daemon's own NATS connection authenticates as
 	privateNameRules                      *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
 	instructions                          []byte             // nil when the configuration names none
+	planGuidance                          []byte             // nil when the configuration names none
 	variantInstructions                   []variantInstructions
 	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts                           []rolePrompt      // the words of each role of `roles`, in the file's order
+	rolePrompts                           []rolePrompt      // the words read for each role with a configured prompt file
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
@@ -49,14 +52,13 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-// rolePrompt is the prompt file of a role of `roles` as boot read it: the role and the file's words
-// (config.ReadRolePrompt). Boot writes one copy per entry under the state directory
-// (writeInstructionsCopies, config.RolePromptCopy), each launch reads the file again into that
-// copy (instructionsCopies.refresh), and a launch of the role reads the copy
-// (prompts.Composer.ComposeStep), never the operator's file.
+// rolePrompt records a role prompt boot read and how to read it again before a launch.
+// The source is the path as diagnostics may show it, not necessarily the actual path.
 type rolePrompt struct {
-	role  config.Role
-	words string
+	name   claim.Role
+	source string
+	words  []byte
+	read   func() ([]byte, error)
 }
 
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
@@ -69,19 +71,19 @@ type rolePrompt struct {
 // launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
 // compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
-// instructions file, every declared variant's instructions file, the file of every hook that reads
-// its words from one (`hooks[].prompt_file`), the prompt file of every role of `roles`
-// (`roles.<name>.prompt_file`), the Dispatch bearer's file, or under dispatch_token_broker the
-// transition token's file where the configuration names one, and the runtime's own reads
-// (readTmux, readSandbox).
+// instructions file, the owners' plan guidance file, every declared variant's instructions file,
+// the file of every hook that reads its words from one (`hooks[].prompt_file`), the configured
+// role prompt files (`roles.<name>.prompt_file` and `role_prompt_files`), the Dispatch bearer's
+// file, or under dispatch_token_broker the transition token's file where the configuration names
+// one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
 // runtime. prepare runs it first; CheckStart is it for `legion config check`, so the check refuses
 // whatever boot refuses before its first write, with one exception: under dispatch_token_broker,
 // the identity variables boot trades with and its first trade at the secrets broker are boot's
 // alone (dispatchCredential), so a check reads the file and needs no identity
 // (dispatch://INFRA-4425 R1). What boot does after it is not a check's to do: create the state
-// directory, write the instructions copies and the Dispatch token file, read provider keys from
-// secretsd, and run the plugin gate or the image probe.
+// directory, write the instructions and plan guidance copies and the Dispatch token file, read
+// provider keys from secretsd, and run the plugin gate or the image probe.
 func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
@@ -136,6 +138,11 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 			return bootReads{}, err
 		}
 	}
+	if cfg.PlanGuidancePath != "" {
+		if r.planGuidance, err = cfg.ReadPlanGuidance(); err != nil {
+			return bootReads{}, err
+		}
+	}
 	// Every hook that reads its words from a file rather than writing them in the key, read as
 	// the deployment's instructions are and refused the same way. The engine is given words and
 	// never a path, so a file a hook names is as much a part of boot as the instructions are: a
@@ -162,7 +169,21 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 		if err != nil {
 			return bootReads{}, err
 		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{role: role, words: words})
+		r.rolePrompts = append(r.rolePrompts, rolePrompt{
+			name: role.Name, source: role.PromptFile, words: words,
+			read: func() ([]byte, error) { return config.ReadRolePrompt(role) },
+		})
+	}
+	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
+		file := cfg.RolePromptFiles[role]
+		words, err := file.Read(role)
+		if err != nil {
+			return bootReads{}, err
+		}
+		r.rolePrompts = append(r.rolePrompts, rolePrompt{
+			name: role, source: file.PathShown(role), words: words,
+			read: func() ([]byte, error) { return file.Read(role) },
+		})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments

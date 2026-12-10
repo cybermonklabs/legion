@@ -32,7 +32,7 @@ const (
 	hiddenCheckChild = "LEGION-209"
 	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
 	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
-	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request #42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
+	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request acme/widgets#42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )
 
 // lookIDFixture is a live API server backed by a real Postgres store whose production check on
@@ -62,7 +62,7 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	if err != nil {
 		return State{}, nil, err
 	}
-	check, err := p.records.ProductionCheck(ctx, tx, hiddenCheckChild)
+	check, err := p.records.NewestProductionCheck(ctx, tx, hiddenCheckChild)
 	if err != nil {
 		return State{}, nil, err
 	}

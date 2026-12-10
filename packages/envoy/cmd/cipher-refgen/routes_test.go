@@ -1,7 +1,5 @@
 package main
 
-//ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit and TestTheReleaseDocumentsEachNamesVariables readAPI(repo root) and apiPage of what it read parse it
-
 import (
 	"net/http"
 	"path/filepath"
@@ -155,6 +153,30 @@ func TestTheSignInClassRefusesPastTheRateLimit(t *testing.T) {
 	}
 	if !strings.Contains(row, "429") {
 		t.Errorf("the %s row of the Authentication table is %q, want its 429 in the refusals column", class.Label, row)
+	}
+}
+
+// TestTheServiceClassRefusesAnUnreadableIssuer503 reads the broker's own source, as the docs build
+// does. authenticate's authService case answers a token whose issuer's discovery document or key
+// set the broker cannot read through refuseIssuerUnavailable, which writes 503 ISSUER_UNAVAILABLE
+// with one sentence, the answer every route that checks a ServiceAccount token gives that fault.
+// refgen has to read both through that call, so the routes page lists the 503 among the class's
+// refusals.
+func TestTheServiceClassRefusesAnUnreadableIssuer503(t *testing.T) {
+	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(a.classes, func(c authClass) bool { return c.Wrapper == "serviceAuth" })
+	if i < 0 {
+		t.Fatalf("no serviceAuth class among %+v", a.classes)
+	}
+	class := a.classes[i]
+	const code, sentence = "ISSUER_UNAVAILABLE", "the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
+	if !slices.ContainsFunc(class.Refusals, func(o outcome) bool {
+		return o.Status == http.StatusServiceUnavailable && o.Code == code && slices.Equal(o.Messages, []string{sentence})
+	}) {
+		t.Errorf("the %s class refuses %+v, want a 503 %s saying %q", class.Label, class.Refusals, code, sentence)
 	}
 }
 

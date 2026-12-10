@@ -54,7 +54,12 @@ type commentInput struct {
 	Suggestion *struct {
 		ReplaceWith string `json:"replace_with"`
 	} `json:"suggestion"`
-	Actor *model.Actor `json:"actor"`
+	// Visibility is who the comment is for (graphstore.VisibilityFor): `project`, which no
+	// visibility means too, writes it for everyone who reads the project; `author` is refused by
+	// the store, 400 VISIBILITY_NOT_ADMITTED naming the kind, because not every read of a comment
+	// binds the visibility predicate, and nothing of the comment is stored.
+	Visibility string       `json:"visibility" enum:"project,author"`
+	Actor      *model.Actor `json:"actor"`
 }
 
 // storedSuggestion is a suggestion as the create writes it into the row's suggestion column: the
@@ -254,13 +259,13 @@ type commentThreadTarget struct {
 	AskID       *string
 	ReplyRoot   *model.Comment
 	AskQuestion string
-	// AskState is the state of the thread's ask as its node holds it (askNodeStateOf), the state
+	// AskState is the state of the thread's ask as its node holds it (asks.NodeStateOf), the state
 	// the comment's event shows (commentEventThread), as every read of an answer reads the node
 	// (R3).
 	AskState string
 	// AskOpen says the ask's row holds it open, which decides whether a reply records a turn
 	// (openAsk). A reply's turn is a write the ask's turn moves by, so it is decided on the row,
-	// as every read that decides a transition reads it (askNodeStateOf); the two differ only
+	// as every read that decides a transition reads it (asks.NodeStateOf); the two differ only
 	// inside a roll's window, where the row is the newer of the two.
 	AskOpen bool
 	// AskMoved says the ask is an approval request a version moved past the one its agent last
@@ -569,7 +574,7 @@ func (s *server) describeAsk(
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, `+askNodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
+		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
@@ -885,6 +890,21 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if !ok {
 		return
 	}
+	// The visibility the request asks for is decided by the credential that proved the caller, as
+	// the reasoning write decides it (writeReasoningNodes), and never by the session a bearer's
+	// body names: that session proves nobody. A request that asks for none is project-visible.
+	visibility := graphstore.VisibilityProject
+	if input.Visibility != "" {
+		proving, ok := s.actingReader(w, r)
+		if !ok {
+			return
+		}
+		var err error
+		if visibility, err = graphstore.VisibilityFor(input.Visibility, proving); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidComment, "comment body is required")
 		return
@@ -1035,7 +1055,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
 	}
-	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, projectionKind)
+	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1186,6 +1206,17 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		events = append(events, event)
 	}
+	if comment.AskID != nil || comment.ReplyTo != nil {
+		if login := directPersonLogin(comment.Author); login != "" {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				queueOwnReplyDismissal(r.Context(), b, "", login, commentThread(comment), comment.CreatedAt)
+				return nil
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	event, err := s.queueCommentCreated(
 		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,
 	)
@@ -1214,7 +1245,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+	// Publishing stores the event's body tree. Store the full body only if the event cut it.
+	if event.Payload.(model.CommentEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+	}
 	// On a context the client's going away does not cancel: a send this sender refuses gives its
 	// attempt's claim back, which must not be left undone because the caller hung up.
 	//
@@ -1255,7 +1289,7 @@ type issueComment struct {
 // (commentStored) and is never left out of the store: its node and its two base attributes are
 // written as every comment's are. An author graphstore.AuthorOf names nobody of, as Dispatch's
 // system actors are, writes no authored_by and no author's node (graphstore.QueueAuthored), which
-// is what the store census reads off such a row (graphcensus's commentAuthor). It has no
+// is what the store census reads off such a row (graphcensus's authorNode). It has no
 // suggestion, so its row stores no suggestion and no kind (queueCommentRow).
 //
 // The body takes the comment route's own checks (createCommentFor): its line endings become line
@@ -1283,7 +1317,7 @@ func (s *server) queueIssueComment(
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, "")
+	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -1302,12 +1336,13 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 	return id, err
 }
 
-// queueCommentRow queues on ledger the comment's node and then the insert of comment's row, which
-// names that node, and writes the row's created_at into comment. It answers what the comment is in
-// the node and tuple store (commentStored), whose facts wait for the comment's event
-// (queueCommentCreated). Its caller holds the owner lock that every comment insert takes first:
-// the comment route's (lockCommentOwner), or that of the issue write that leaves the comment
-// (writeIssue, lockIssueOwners).
+// queueCommentRow queues on ledger the comment's node, at visibility, and then the insert of
+// comment's row, which names that node, and writes the row's created_at into comment. It answers
+// what the comment is in the node and tuple store (commentStored), whose facts wait for the
+// comment's event (queueCommentCreated). Its caller holds the owner lock that every comment insert
+// takes first: the comment route's (lockCommentOwner), or that of the issue write that leaves the
+// comment (writeIssue, lockIssueOwners). visibility is what graphstore.VisibilityFor answered the
+// comment route's request, and graphstore.VisibilityProject for a comment an issue write leaves.
 //
 // The row's suggestion column holds comment's suggestion with suggestionKind, the kind its mark
 // recorded (storedSuggestion), which the delete reads (loadStoredSuggestion). Every caller states
@@ -1329,7 +1364,7 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 // row's created_at against its node's made_at, and graph_edges answers a comment's edges from the
 // row before its kind's cutover and from the tuples after it.
 func queueCommentRow(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, suggestionKind string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string,
 ) (commentStoreWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -1351,15 +1386,16 @@ func queueCommentRow(
 		return commentStoreWrite{}, err
 	}
 	// What this comment is in the node and tuple store: its node, queued before the row that names
-	// it, and the facts the row is the projection of, which wait for the event that stores it. The
-	// node write appends nothing (graphstore.QueueNodes): every fact of this write, the two base
-	// attributes it states among them, is appended under that event, which is appended after the
-	// row. A comment left out of the store (unprojected) has no node to write.
+	// it, in the project of the issue or the document it belongs to, and the facts the row is the
+	// projection of, which wait for the event that stores it. The node write appends nothing
+	// (graphstore.QueueNodes): every fact of this write, the base attributes it states among them,
+	// is appended under that event, which is appended after the row. A comment left out of the
+	// store (unprojected) has no node to write.
 	project, parties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
-	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, comment.Anchor, comment.ArtifactID, project, parties)
+	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, project, parties)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
@@ -1427,7 +1463,7 @@ func (s *server) queueCommentCreated(
 		return nil, err
 	}
 	// What the comment states, under the event that stored it, queued right after that event
-	// (graphstore.LatestEvent): its node's cause, its two base attributes, and the artifacts it
+	// (graphstore.LatestEvent): its node's cause, its base attributes, and the artifacts it
 	// is anchored to and owned by, with the move of its node row onto that event
 	// (graphstore.QueueCaused). Then who wrote it, as the node and tuple store holds it: the
 	// author's node and the comment's authored_by tuple, under the same event. A comment left out
@@ -1437,8 +1473,8 @@ func (s *server) queueCommentCreated(
 	// takes the author's person node and their session node in one statement in ascending (kind,
 	// id): a follow before it would take the session first and leave the person to that
 	// statement, which is the pair in the other order, and two such writes racing over a session
-	// and an owner the store holds neither of would deadlock. The follow is planned here,
-	// in the read phase, under the owner lock the comment's write holds over the ask's thread
+	// and an owner the store holds neither of would deadlock. The follow is planned here, in the
+	// read phase, under the owner lock the comment's write holds over the ask's thread
 	// (asks.PlanFollowAuthor), and queued in that step.
 	var follow asks.PlannedFollow
 	if comment.AskID != nil {
@@ -1473,7 +1509,7 @@ func (s *server) queueCommentCreated(
 // the row and there is no node to name otherwise. The facts are not: on the request path no event
 // exists while the row is written, so they wait for the event that caused the write
 // (graphstore.QueueCaused), queued right after it in the same write phase, where refs.QueueStamp
-// already runs. The node's two base attributes wait with them: the write holds them for that
+// already runs. The node's base attributes wait with them: the write holds them for that
 // event rather than letting the node write state them, so that they carry the event that stored
 // the comment like every other fact of this write. The block index states its own nodes the same
 // way (graphstore.Uncaused). Each writer of a comment skips both for a comment left out of the
@@ -1485,22 +1521,28 @@ type commentStoreWrite struct {
 	// unprojected is a comment any of whose relation ends is past the store's address bound: it
 	// has no node and no tuples, and its row's node columns stay null, so the old comments arm of
 	// graph_edges answers every one of its edges rather than the tuple arm answering it without
-	// the edge the bound would drop (R22).
+	// the edge the bound would drop.
 	unprojected bool
 }
 
-// commentStored is what the comment rowID states (graphstore.CommentFacts): its node,
-// project-visible and live, in project or between parties (graphstore.ScopeOf of what it belongs
-// to), made by its author at the row's own created_at, and the artifact it is anchored to and the
+// commentStored is what the comment rowID states (graphstore.CommentFacts): its node, at
+// visibility and live, in project or between parties (graphstore.ScopeOf of what it belongs to),
+// made by its author at the row's own created_at, and the artifact it is anchored to and the
 // artifact that owns it, each stated only where the comment has one. Both relations name the
 // artifact by its address, which is its ref_key, so the two artifacts' addresses are read here, in
 // the caller's read phase, in one statement.
+//
+// visibility is what graphstore.VisibilityFor answered the request, and the store refuses a
+// comment reserved for its author (graphstore.ErrVisibilityNotAdmitted) when writeNode writes it.
+// A comment left out of the store (unprojected) reaches no node write, so it is held to that same
+// rule here, and a comment asked for `author` is refused whichever way it would be stored.
 func commentStored(
 	ctx context.Context,
 	tx pgx.Tx,
 	rowID string,
 	author model.Actor,
 	at time.Time,
+	visibility string,
 	anchor *model.Anchor,
 	ownerArtifactID *string,
 	project string,
@@ -1532,10 +1574,17 @@ func commentStored(
 	// arm answers both of its edges (graph_edges). The census counts it in the past-bound class.
 	if (anchorAddress != "" && !graphstore.AddressFits(anchorAddress)) ||
 		(ownerAddress != "" && !graphstore.AddressFits(ownerAddress)) {
+		if err := graphstore.CheckVisibilityAdmitted(graphstore.KindComment, rowID, visibility); err != nil {
+			return commentStoreWrite{}, err
+		}
 		return commentStoreWrite{unprojected: true}, nil
 	}
 	node, tuples := graphstore.CommentFacts(nil, rowID, author, at, graphstore.NoEvent, anchorAddress, ownerAddress, project, parties)
-	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{node}, tuples)}, nil
+	node.Visibility = visibility
+	// The comment is the node this write creates (graphstore.Created), named changed by a run
+	// where its cause is appended (caused); its author's node, which graphstore.QueueAuthored
+	// writes, is never marked.
+	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, tuples)}, nil
 }
 
 // rowNode is the node columns a comment's row names: the comment kind and the comment's own id,

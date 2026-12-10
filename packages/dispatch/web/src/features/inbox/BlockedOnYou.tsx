@@ -1,10 +1,15 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import type {
+  AuthenticatedUser,
+  CredentialPendingResponse,
+  CredentialPendingRow,
+  InboxRow,
+} from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { useCredentialRequests } from "../credentials/pending";
+import { credentialPendingQuery, credentialRequestsOf } from "../credentials/pending";
 import { formatAskAge } from "./ask-age";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -25,10 +30,10 @@ export function waitingOnHuman<
 /** The one rule for work waiting on the reader themselves: an open ask whose turn is a
  *  person's and that they have not deferred (`waitingOnHuman`), waiting on them
  *  (`isMine`, the same rule the list's own filter reads, which reads the server's
- *  `waiting_on_person`: whoever the ask was handed to, the assignee of its issue until
- *  somebody hands it on, and the default assignee of its project while the issue holds
- *  nobody - a question on a project document included, which reaches that project's default
- *  the same way). Every project names a default assignee, so every question is somebody's and
+ *  `waiting_on_person`: the explicit recipient, else the issue's assignee, else the project's
+ *  default when the issue holds nobody. A question on a project document follows that default
+ *  when it has no explicit recipient). Every project names a default assignee, so every question
+ *  is somebody's and
  *  a question nobody waits on is one an older server answered.
  *  Nobody is the reader until the login resolves, so an unknown viewer is waited on by
  *  nothing: a list taken over the whole inbox while the shell loads would not be theirs.
@@ -95,17 +100,55 @@ export function needsYou(
   return { count: since.length, oldest };
 }
 
-/** The rail's and the compact top bar's `Needs you N`: the reader's own, over the whole inbox.
- *  Undefined until each read it adds up has answered - the inbox, the sign-in that says whose
- *  asks are the reader's, and the credential requests - and while a first read of any of them
- *  has failed, so the rail draws no number rather than a sum that counts an unread list as
- *  empty. A read that answered once keeps its answer through a later refresh that fails. */
-export function useNeedsYouCount(): number | undefined {
-  const inbox = useQuery(inboxQuery());
-  const viewer = useQuery(whoAmIQuery()).data?.login;
-  const credentials = useCredentialRequests();
-  if (inbox.data === undefined || viewer === undefined || credentials.status !== "listed") {
+/** The three reads the reader's `Needs you N` adds up - the inbox, the sign-in that says whose
+ *  asks are the reader's, and the credential requests - as `useNeedsYouReads` opens them: the one
+ *  list of them, which the count (`needsYouCountOf`) and whether any of them is being fetched
+ *  (`needsYouFetching`) are both read from. */
+export interface NeedsYouReads {
+  readonly inbox: Pick<UseQueryResult<readonly InboxRow[]>, "data" | "isFetching">;
+  readonly viewer: Pick<UseQueryResult<AuthenticatedUser>, "data" | "isFetching">;
+  readonly credentials: Pick<
+    UseQueryResult<CredentialPendingResponse | null>,
+    "data" | "isFetching" | "isLoadingError" | "isPending"
+  >;
+}
+
+/** The options of a read that starts no fetch on mount while its query holds data, and sets no
+ *  poll of its own. */
+export const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
+
+/** Opens the reads `NeedsYouReads` lists. TanStack Query draws a caller again only for a property
+ *  of a read that the caller has read, so a caller of the count alone is not drawn again when a
+ *  read starts or ends a fetch. */
+export function useNeedsYouReads(reader: Partial<typeof READER_ONLY> = {}): NeedsYouReads {
+  return {
+    inbox: useQuery({ ...inboxQuery(), ...reader }),
+    viewer: useQuery({ ...whoAmIQuery(), ...reader }),
+    credentials: useQuery({ ...credentialPendingQuery(), ...reader }),
+  };
+}
+
+/** The rail's and the compact top bar's `Needs you N`, from the reads it adds up: the reader's
+ *  own, over the whole inbox. Undefined until each read it adds up has answered, and while a
+ *  first read of any of them has failed, so the rail draws no number rather than a sum that
+ *  counts an unread list as empty. A read that answered once keeps its answer through a later
+ *  refresh that fails. */
+export function needsYouCountOf({ credentials, inbox, viewer }: NeedsYouReads): number | undefined {
+  const login = viewer.data?.login;
+  const listed = credentialRequestsOf(credentials);
+  if (inbox.data === undefined || login === undefined || listed.status !== "listed") {
     return undefined;
   }
-  return needsYou(inbox.data, credentials.requests, viewer).count;
+  return needsYou(inbox.data, listed.requests, login).count;
+}
+
+/** Whether any of the reads `NeedsYouReads` lists is being fetched, its first read and every
+ *  refetch alike. */
+export function needsYouFetching({ credentials, inbox, viewer }: NeedsYouReads): boolean {
+  return inbox.isFetching || viewer.isFetching || credentials.isFetching;
+}
+
+/** `needsYouCountOf` over the reads it adds up, for a caller that needs the count alone. */
+export function useNeedsYouCount(): number | undefined {
+  return needsYouCountOf(useNeedsYouReads());
 }

@@ -55,7 +55,7 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 // the handlers answered, a refusal included.
 func pwApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
+	result, err := applyRankedFact(t, context.Background(), pool, source, id, fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
@@ -84,8 +84,15 @@ func pwRefused(t *testing.T, result intake.Result, code, what string) {
 // GitHub's last answer for that head mergeable and clean, so an approval of it ends its round.
 func pwPullRequest(t *testing.T, pool *pgxpool.Pool, key string, state record.PullRequestState) {
 	t.Helper()
+	pwPullRequestNumbered(t, pool, key, 42, state)
+}
+
+// pwPullRequestNumbered records the same reviewable head as pwPullRequest at a distinct pull
+// request number, so several issues can have pull requests in the same repository.
+func pwPullRequestNumbered(t *testing.T, pool *pgxpool.Pool, key string, number int, state record.PullRequestState) {
+	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: "head-42",
+		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: "head-42",
 			Generation: 1, State: state, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
 			t.Fatalf("record the pull request of %s: %v", key, err)
@@ -820,6 +827,7 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 // one live tree whose root, the parent, holds the slot its phase keeps, run through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
+	t.Parallel()
 	for _, move := range pwMoves(t) {
 		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
 	}
@@ -911,11 +919,11 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("worker starts = %+v, want none: the pass started no phase", starts)
 		}
 		queued := pwPayloads[record.MergeForwardMessage](t, pool, spParent)
-		if len(queued) != 1 || queued[0] != ask {
+		if len(queued) != 1 || !reflect.DeepEqual(queued[0], ask) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, admission.engine.Deployment(), spParent, queued[0].PullRequest, queued[0].Role, queued[0].Step, queued[0].Head)
+			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, admission.engine.Deployment(), spParent, queued[0])
 			if err != nil || left != "the record holds no merge forward" {
 				t.Fatalf("the queued ask to the implementer is left %q (%v), want it undelivered: the record holds no merge forward", left, err)
 			}
@@ -993,7 +1001,10 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 	// The request for changes that reaches the cap counts its round as today, and the cap's
 	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
-	// the architect adds that a child of another project is not theirs to release or end.
+	// the architect adds that a child of another project is not theirs to release or end. The same
+	// move prompts each agent of the task's implementation, testing and review steps on the role
+	// topic its claim names, as the cap does at a parent that waits on nothing (workflow's
+	// recordRound).
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1009,7 +1020,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
+			" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open,"+
+			" which the implementer records on the issue and closes with one final patch.",
 			pwRoundCap, pwRoundCap, spParent, spChild)
 		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
 			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
@@ -1023,6 +1036,19 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
+		}
+		// The prompt's words are the workflow's to hold (TestAHeldMoveCountsAsTodayAndFiresNoHook);
+		// here each agent its claim names gets one, and all three the same.
+		told := pwPayloads[record.CapPrompt](t, pool, spParent)
+		var tokens, wantTokens []claim.Token
+		for _, prompt := range told {
+			tokens = append(tokens, prompt.Claim)
+		}
+		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+			wantTokens = append(wantTokens, pwRoleToken(t, spParent, role))
+		}
+		if !reflect.DeepEqual(tokens, wantTokens) || told[0].Body == "" || told[1].Body != told[0].Body || told[2].Body != told[0].Body {
+			t.Fatalf("cap prompts = %+v, want one to each of %v, the same body to all three", told, wantTokens)
 		}
 	})
 

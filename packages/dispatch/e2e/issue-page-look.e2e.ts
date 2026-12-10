@@ -13,7 +13,10 @@
  *  helpers from `issue-page-typeface.ts`, `typefaceAddress` and `typefaceStatuses`, compare the
  *  declared name exactly, in the page. A part of a name never counts: `Inter` is inside
  *  `Inter fallback` and `Dispatch Inter`, and the root's own stack names `Inter`, which is a face
- *  the reader's machine may hold and not one the font set declares. */
+ *  the reader's machine may hold and not one the font set declares.
+ *
+ *  @stack real its rows read the Dispatch server's content type for the font file, its
+ *  /THIRD_PARTY_NOTICES.txt, and the issue.page preference under a real sign-in */
 
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor } from "./editor";

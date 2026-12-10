@@ -1,17 +1,24 @@
 package carry_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
 const (
@@ -99,64 +106,658 @@ func checkSplitCarried(t *testing.T, dir, rev string) {
 // colocated and not, the carry gives the same tree.
 func TestTransformedBaseCarrySplit(t *testing.T) {
 	testrepo.Isolate(t)
-	onMain, onBranch := splitBranchWork()
-	s := newSplit(t, splitGuideMap(), onMain, nil, onBranch)
-	o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
-	if o.err != nil || o.code != 0 {
-		t.Fatalf("the carry did not carry clean:\n%s", o)
-	}
-	if !slices.Equal(o.result.Moves, []string{splitID}) {
-		t.Fatalf("Moves = %v, want [%s]", o.result.Moves, splitID)
-	}
-	if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
-		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
-	}
-	checkSplitCarried(t, s.dir, "HEAD")
-	if status := testrepo.Git(t, s.dir, "status", "--porcelain"); status != "" {
-		t.Fatalf("the checkout is not clean after the carry: %s", status)
-	}
-	want := testrepo.Git(t, s.dir, "rev-parse", "HEAD^{tree}")
+	t.Run("a branch that edits the preamble and an entry, and adds an entry", func(t *testing.T) {
+		onMain, onBranch := splitBranchWork()
+		s := newSplit(t, splitGuideMap(), onMain, nil, onBranch)
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+		if o.err != nil || o.code != 0 {
+			t.Fatalf("the carry did not carry clean:\n%s", o)
+		}
+		if !slices.Equal(o.result.Moves, []string{splitID}) {
+			t.Fatalf("Moves = %v, want [%s]", o.result.Moves, splitID)
+		}
+		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
+			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		}
+		checkSplitCarried(t, s.dir, "HEAD")
+		if status := testrepo.Git(t, s.dir, "status", "--porcelain"); status != "" {
+			t.Fatalf("the checkout is not clean after the carry: %s", status)
+		}
+		want := testrepo.Git(t, s.dir, "rev-parse", "HEAD^{tree}")
 
-	plain := t.TempDir()
-	testrepo.Git(t, plain, "clone", "-q", "--no-local", s.dir, ".")
-	testrepo.Git(t, plain, "checkout", "-q", s.head)
-	if out, err := testrepo.Try(plain, "git", "merge", "--no-edit", "origin/main"); err == nil {
-		t.Fatalf("an ordinary git merge of the same commits merged clean, so this test shows nothing the carry adds:\n%s", out)
+		plain := t.TempDir()
+		testrepo.Git(t, plain, "clone", "-q", "--no-local", s.dir, ".")
+		testrepo.Git(t, plain, "checkout", "-q", s.head)
+		if out, err := testrepo.Try(plain, "git", "merge", "--no-edit", "origin/main"); err == nil {
+			t.Fatalf("an ordinary git merge of the same commits merged clean, so this test shows nothing the carry adds:\n%s", out)
+		}
+
+		t.Run("jj", func(t *testing.T) {
+			testrepo.RequireJJ(t)
+			for _, mode := range []string{"--colocate", "--no-colocate"} {
+				t.Run(mode, func(t *testing.T) {
+					ws := filepath.Join(t.TempDir(), "ws")
+					testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
+					testrepo.JJ(t, ws, "new", s.head)
+					// The carry runs the splitter in the workspace's own store, on B's copy and on H's,
+					// rather than reusing the git carry's runs.
+					runs := filepath.Join(t.TempDir(), "runs")
+					t.Setenv("SPLITTEST_RUNS", runs)
+					o := runCarry(t, carry.Options{Dir: ws})
+					if o.err != nil || o.code != 0 {
+						t.Fatalf("the jj carry did not carry clean:\n%s", o)
+					}
+					if ran, _ := os.ReadFile(runs); string(ran) != "run\nrun\n" {
+						t.Fatalf("the jj carry ran the splitter %d times, want 2 (B's copy and H's)", strings.Count(string(ran), "run\n"))
+					}
+					if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != s.head+" "+s.upstream {
+						t.Fatalf("the jj merge has parents %s, want %s %s", parents, s.head, s.upstream)
+					}
+					merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+					got, err := openRepo(t, ws).Tree(context.Background(), merge)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got != want {
+						t.Fatalf("the jj carry gave tree %s, the git carry %s", got, want)
+					}
+					noLeftovers(t, ws)
+				})
+			}
+		})
+	})
+
+	wholeFileMerges(t)
+}
+
+const (
+	// wholeGuide is the shared file before the move of the whole-file merges: a preamble and three
+	// entries of three values, two of them with a comment line of their own. Its entries start at
+	// lines 5, 11 and 16 of its 20.
+	wholeGuide = "Guide preamble.\nRead each entry.\nThen read it again.\n\n" +
+		"# Alpha's reason.\nentry alpha\n  value 1\n  value 1b\n  value 1c\n\n" +
+		"entry beta\n  value 2\n  value 2b\n  value 2c\n\n" +
+		"# Gamma's reason.\nentry gamma\n  value 3\n  value 3b\n  value 3c\n"
+	// pyReport is a Python module with import lines above and between its two functions, which
+	// start at lines 3 and 11 of its 12.
+	pyReport = "import os\n\ndef alpha():\n    a = os.sep\n    b = a * 2\n    c = b * 2\n    return c\n\nimport json\n\ndef beta():\n    return json.dumps(1)\n"
+	// goGuide is a Go file of two functions, which start at lines 5 and 12 of its 15.
+	goGuide = "package guide\n\nimport \"fmt\"\n\n// Alpha prints alpha.\nfunc Alpha() {\n\tfmt.Println(\"alpha 1\")\n\tfmt.Println(\"alpha 2\")\n\tfmt.Println(\"alpha 3\")\n}\n\n" +
+		"// Beta prints beta.\nfunc Beta() {\n\tfmt.Println(\"beta\")\n}\n"
+)
+
+func joinedGuideMap() manifest.Manifest {
+	return splittest.JoinedMap(splitID, splitShared, splitDir, "^entry ")
+}
+
+func edited(t *testing.T, s string, pairs ...string) string {
+	t.Helper()
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if !strings.Contains(s, pairs[i]) {
+			t.Fatalf("%q holds no %q", s, pairs[i])
+		}
+		s = strings.Replace(s, pairs[i], pairs[i+1], 1)
+	}
+	return s
+}
+
+// wholeMap is one map of a whole-file merge's history: B holds base at m's shared file, main
+// edits the split files after the move as the split of main, the whole file those edits give, and
+// H changes the shared file to branch.
+type wholeMap struct {
+	m                  manifest.Manifest
+	base, main, branch string
+}
+
+func newWholeSplit(t *testing.T, m manifest.Manifest, base, mainWhole, branchWhole string) split {
+	t.Helper()
+	return newWholeSplits(t, wholeMap{m: m, base: base, main: mainWhole, branch: branchWhole})
+}
+
+func newWholeSplits(t *testing.T, whole ...wholeMap) split {
+	t.Helper()
+	files := map[string]string{"README.md": "readme\n"}
+	branch := map[string]string{}
+	for _, w := range whole {
+		files[w.m.Sources[0]] = w.base
+		branch[w.m.Sources[0]] = w.branch
+	}
+	dir := testrepo.Init(t, files)
+	r := openRepo(t, dir)
+	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
+	moved := s.base
+	for _, w := range whole {
+		moved = splittest.MoveCommit(t, r, moved, w.m)
+	}
+	tree := moved
+	for _, w := range whole {
+		tree = splitTreeOf(t, r, tree, w.m, w.main)
+	}
+	upstream, err := r.CommitTree(context.Background(), nil, tree, []string{moved}, "main edits the split files\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.upstream = upstream
+	testrepo.Git(t, dir, "checkout", "-q", "--detach")
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", s.upstream)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", s.base)
+	s.head = testrepo.Commit(t, dir, branch, nil, "branch work")
+	return s
+}
+
+func onMain(t *testing.T, s *split, files map[string]string, remove, executable []string) {
+	t.Helper()
+	testrepo.Git(t, s.dir, "checkout", "-q", "main")
+	for _, p := range executable {
+		if err := os.Chmod(filepath.Join(s.dir, filepath.FromSlash(p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, s.dir, "update-index", "--chmod=+x", "--", p)
+	}
+	s.upstream = testrepo.Commit(t, s.dir, files, remove, "main changes the split's layout")
+	testrepo.Git(t, s.dir, "checkout", "-q", "branch")
+}
+
+func splitTreeOf(t *testing.T, r *gitx.Repo, rev string, m manifest.Manifest, whole string) string {
+	t.Helper()
+	ctx := context.Background()
+	loaded, err := manifest.Read(ctx, r, rev, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := r.LsTree(ctx, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := r.HashBlob(ctx, []byte(whole))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := []gitx.Edit{{Path: m.Sources[0], Mode: "100644", OID: blob}}
+	for _, e := range entries {
+		if e.Path != m.Sources[0] && manifest.MatchAny(m.Destinations, e.Path) {
+			edits = append(edits, gitx.Edit{Path: e.Path, Delete: true})
+		}
+	}
+	tree, err := r.EditTree(ctx, rev, edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	split, err := transform.Apply(ctx, r, tree, loaded.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return split
+}
+
+func mapFiles(t *testing.T, r *gitx.Repo, rev string, m manifest.Manifest) map[string]string {
+	t.Helper()
+	entries, err := r.LsTree(context.Background(), rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, e := range entries {
+		if e.Path == m.Sources[0] || manifest.MatchAny(m.Destinations, e.Path) {
+			content, _ := splitShow(r, rev, e.Path)
+			files[e.Path] = content
+		}
+	}
+	return files
+}
+
+// checkSplitOf holds the files of m at rev to the split of whole, the file the merge before the
+// move gives.
+func checkSplitOf(t *testing.T, s split, rev string, m manifest.Manifest, whole string) {
+	t.Helper()
+	r := openRepo(t, s.dir)
+	if got, want := mapFiles(t, r, rev, m), mapFiles(t, r, splitTreeOf(t, r, s.upstream, m, whole), m); !maps.Equal(got, want) {
+		t.Fatalf("the files of map %s at %s are\n%q\nwant the split of\n%s\nwhich is\n%q", m.ID, rev, got, whole, want)
+	}
+}
+
+// checkWholeConflict holds a carry over s to the conflict of each map's whole files, decided at
+// base lines run: exit 2 with only the shared files in conflict, each staged as the three whole
+// files (stage 2 the branch's, stage 3 main's), and no file under the map's destinations.
+func checkWholeConflict(t *testing.T, s split, o outcome, run string, whole ...wholeMap) {
+	t.Helper()
+	var shared []string
+	for _, w := range whole {
+		shared = append(shared, w.m.Sources[0])
+	}
+	slices.Sort(shared)
+	if unmerged := testrepo.Git(t, s.dir, "diff", "--name-only", "--diff-filter=U"); o.err != nil || o.code != 2 || unmerged != strings.Join(shared, "\n") {
+		t.Fatalf("want exit 2 with %v alone in conflict, and the unmerged paths are %q:\n%s", shared, unmerged, o)
+	}
+	r := openRepo(t, s.dir)
+	for _, w := range whole {
+		p, dest := w.m.Sources[0], w.m.Destinations[0]
+		testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [conflict]: map "+w.m.ID+": "+p+": base lines "+run+"\n")
+		mainBlob, err := r.HashBlob(context.Background(), []byte(w.main))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Join([]string{
+			"100644 " + testrepo.Git(t, s.dir, "rev-parse", s.base+":"+p) + " 1\t" + p,
+			"100644 " + testrepo.Git(t, s.dir, "rev-parse", s.head+":"+p) + " 2\t" + p,
+			"100644 " + mainBlob + " 3\t" + p,
+		}, "\n")
+		if got := testrepo.Git(t, s.dir, "ls-files", "-s", "--", p, dest); got != want {
+			t.Fatalf("the index holds\n%s\nwant\n%s", got, want)
+		}
+		if content := testrepo.Read(t, s.dir, p); !strings.Contains(content, "<<<<<<< ") || !strings.Contains(content, ">>>>>>> ") {
+			t.Fatalf("%s holds no conflict markers:\n%s", p, content)
+		}
+		if _, err := os.Stat(filepath.Join(s.dir, filepath.FromSlash(dest))); !os.IsNotExist(err) {
+			t.Fatalf("the work tree still holds %s: %v", dest, err)
+		}
+	}
+}
+
+func legionCarryCommand(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../../cmd/legion-carry")
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build legion-carry: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func runCarryCommand(t *testing.T, bin, dir string, args ...string) outcome {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var exit *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s %s: %v", bin, strings.Join(args, " "), err)
+	}
+	return outcome{stdout: stdout.String(), printed: stderr.String(), code: cmd.ProcessState.ExitCode()}
+}
+
+func finishCommand(t *testing.T, o outcome) string {
+	t.Helper()
+	i := strings.LastIndex(o.stdout, "\nNext: ")
+	if i < 0 {
+		t.Fatalf("the report has no Next line:\n%s", o)
+	}
+	next, _, _ := strings.Cut(o.stdout[i+1:], "\n")
+	_, after, ok := strings.Cut(next, ", then `")
+	command, _, closed := strings.Cut(after, "`")
+	if !ok || !closed {
+		t.Fatalf("the last Next line gives no command to run once the conflicts are resolved: %s", next)
+	}
+	return command
+}
+
+func runShell(t *testing.T, dir, bin, command string) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, out)
+	}
+}
+
+// wholeFileMerges are the subtests of TestTransformedBaseCarrySplit whose target, already split,
+// moves an entry boundary where the branch changes lines, or changes the split's layout: where
+// the map names a joiner, U joins and splits back to itself, and the boundaries U and T(H) give
+// differ between two adjacent anchors where both change lines, the carry merges the three whole
+// files and splits a clean result, and the tree is the split of the merge before the move.
+// Everywhere else it merges the entries one by one, as before, and says why.
+func wholeFileMerges(t *testing.T) {
+	bin := legionCarryCommand(t)
+	boundaryMain := edited(t, wholeGuide, "  value 1\n", "  value 1\nentry alpha-two\n")
+	boundaryBranch := edited(t, wholeGuide, "  value 1c\n", "  value 1c by the branch\n")
+	editedMain := edited(t, boundaryMain, "  value 2b\n", "  value 2b on main\n") + "\nentry delta\n  value 4\n"
+	pyMain := edited(t, pyReport, "    a = os.sep\n", "    a = os.sep\n    return alpha_tail(a)\n\n\ndef alpha_tail(a):\n")
+	pyBranch := []string{"    c = b * 2\n", "    c = b * 3\n", "import json\n", "import json\nimport sys\n"}
+	goMain := edited(t, goGuide, "\tfmt.Println(\"alpha 1\")\n", "\tfmt.Println(\"alpha 1\")\n\talphaTail()\n}\n\nfunc alphaTail() {\n")
+	goBranch := []string{`"alpha 3"`, `"alpha 3, by the branch"`}
+	goDefinition := []string{"import \"fmt\"\n", "import \"fmt\"\n\nconst greeting = \"hello\"\n", `fmt.Println("alpha 3")`, `fmt.Println(greeting)`}
+	sole := "Sole preamble.\n\nentry solo\n  value 1\n  value 2\n  value 3\n"
+	pyMap := splittest.PythonMap(splitID, "lib/report.py", "lib/report")
+	goMap := splittest.GoMap(splitID, "guide/guide.go", "guide/funcs")
+
+	for _, tc := range []struct {
+		name               string
+		m                  manifest.Manifest
+		base, main, branch string
+		// run is the first run of base lines that decides the merge whole, and want the file the
+		// merge of the whole files gives, as the merge before the move does.
+		run, want string
+	}{
+		{
+			name: "a new boundary inside an entry the head edits",
+			m:    joinedGuideMap(), base: wholeGuide, main: boundaryMain, branch: boundaryBranch,
+			run: "5-10", want: edited(t, boundaryMain, "  value 1c\n", "  value 1c by the branch\n"),
+		},
+		{
+			name: "a boundary before the first entry",
+			m:    joinedGuideMap(), base: wholeGuide,
+			main:   edited(t, wholeGuide, "Guide preamble.\n", "Guide preamble.\nentry intro\n"),
+			branch: edited(t, wholeGuide, "Then read it again.\n", "Then read it twice.\n"),
+			run:    "1-4", want: edited(t, wholeGuide, "Guide preamble.\n", "Guide preamble.\nentry intro\n", "Then read it again.\n", "Then read it twice.\n"),
+		},
+		{
+			name: "an entry renamed by its start line",
+			m:    joinedGuideMap(), base: wholeGuide,
+			main:   edited(t, wholeGuide, "entry beta\n", "entry beta-renamed\n"),
+			branch: edited(t, wholeGuide, "  value 2c\n", "  value 2c by the branch\n"),
+			run:    "5-15", want: edited(t, wholeGuide, "entry beta\n", "entry beta-renamed\n", "  value 2c\n", "  value 2c by the branch\n"),
+		},
+		{
+			name: "a renamed sole entry",
+			m:    joinedGuideMap(), base: sole,
+			main:   edited(t, sole, "entry solo\n", "entry only\n"),
+			branch: edited(t, sole, "  value 3\n", "  value 3 by the branch\n"),
+			run:    "1-6", want: edited(t, sole, "entry solo\n", "entry only\n", "  value 3\n", "  value 3 by the branch\n"),
+		},
+		{
+			name: "a renamed last entry",
+			m:    joinedGuideMap(), base: wholeGuide,
+			main:   edited(t, wholeGuide, "entry gamma\n", "entry gamma-renamed\n"),
+			branch: edited(t, wholeGuide, "  value 3c\n", "  value 3c by the branch\n"),
+			run:    "11-20", want: edited(t, wholeGuide, "entry gamma\n", "entry gamma-renamed\n", "  value 3c\n", "  value 3c by the branch\n"),
+		},
+		{
+			name: "a target whose entries main edited after the move",
+			m:    joinedGuideMap(), base: wholeGuide, main: editedMain, branch: boundaryBranch,
+			run: "5-10", want: edited(t, editedMain, "  value 1c\n", "  value 1c by the branch\n"),
+		},
+		{
+			// The skeleton keeps the module's own import lines, and puts an import of each entry in
+			// its place; the branch adds an import between the entries.
+			name: "a Python split whose skeleton keeps its import lines and whose splitter writes imports between entries",
+			m:    pyMap, base: pyReport, main: pyMain, branch: edited(t, pyReport, pyBranch...),
+			run: "3-10", want: edited(t, pyMain, pyBranch...),
+		},
+		{
+			// The splitter refuses anything but a whole Go file, so only a merge of whole files
+			// gives it something to split.
+			name: "a Go split whose splitter parses only a whole file",
+			m:    goMap, base: goGuide, main: goMain, branch: edited(t, goGuide, goBranch...),
+			run: "5-11", want: edited(t, goMain, goBranch...),
+		},
+		{
+			// The branch declares greeting in the skeleton and uses it in the lines main moved into
+			// the new function alphaTail.
+			name: "a definition the head adds outside the moved lines and uses inside them",
+			m:    goMap, base: goGuide, main: goMain, branch: edited(t, goGuide, goDefinition...),
+			run: "5-11", want: edited(t, goMain, goDefinition...),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newWholeSplit(t, tc.m, tc.base, tc.main, tc.branch)
+			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+			if o.err != nil || o.code != 0 {
+				t.Fatalf("the carry did not merge clean:\n%s", o)
+			}
+			testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [clean]: map "+splitID+": "+tc.m.Sources[0]+": base lines "+tc.run+"\n")
+			if strings.Contains(o.stdout, "NOT MERGED WHOLE") {
+				t.Fatalf("the carry says it did not merge the map whole:\n%s", o)
+			}
+			checkSplitOf(t, s, "HEAD", tc.m, tc.want)
+			if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
+				t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+			}
+			if status := testrepo.Git(t, s.dir, "status", "--porcelain"); status != "" {
+				t.Fatalf("the checkout is not clean after the carry: %s", status)
+			}
+		})
 	}
 
-	t.Run("jj", func(t *testing.T) {
-		testrepo.RequireJJ(t)
-		for _, mode := range []string{"--colocate", "--no-colocate"} {
-			t.Run(mode, func(t *testing.T) {
-				ws := filepath.Join(t.TempDir(), "ws")
-				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
-				testrepo.JJ(t, ws, "new", s.head)
-				// The carry runs the splitter in the workspace's own store, on B's copy and on H's,
-				// rather than reusing the git carry's runs.
-				runs := filepath.Join(t.TempDir(), "runs")
-				t.Setenv("SPLITTEST_RUNS", runs)
-				o := runCarry(t, carry.Options{Dir: ws})
-				if o.err != nil || o.code != 0 {
-					t.Fatalf("the jj carry did not carry clean:\n%s", o)
-				}
-				if ran, _ := os.ReadFile(runs); string(ran) != "run\nrun\n" {
-					t.Fatalf("the jj carry ran the splitter %d times, want 2 (B's copy and H's)", strings.Count(string(ran), "run\n"))
-				}
-				if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != s.head+" "+s.upstream {
-					t.Fatalf("the jj merge has parents %s, want %s %s", parents, s.head, s.upstream)
-				}
-				merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-				got, err := openRepo(t, ws).Tree(context.Background(), merge)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got != want {
-					t.Fatalf("the jj carry gave tree %s, the git carry %s", got, want)
-				}
-				noLeftovers(t, ws)
-			})
+	// main joins entry beta to entry alpha, so U lacks one of the base's entry starts, and the
+	// branch edits beta's last value and the preamble: the merged whole file keeps both, alpha
+	// holds what was beta, and entry beta leaves the tree.
+	t.Run("a clean whole-file merge", func(t *testing.T) {
+		m := joinedGuideMap()
+		s := newWholeSplit(t, m, wholeGuide,
+			edited(t, wholeGuide, "  value 1c\n\nentry beta\n", "  value 1c\n"),
+			edited(t, wholeGuide, "Read each entry.\n", "Read each entry twice.\n", "  value 2c\n", "  value 2c by the branch\n"))
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+		if o.err != nil || o.code != 0 {
+			t.Fatalf("the carry did not merge clean:\n%s", o)
+		}
+		testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [clean]: map "+splitID+": "+splitShared+": base lines 5-15\n")
+		want := map[string]string{
+			splitShared:        "Guide preamble.\nRead each entry twice.\nThen read it again.\n\n@entry docs/guide/entry-alpha\n@entry docs/guide/entry-gamma\n",
+			entryPath("alpha"): "# Alpha's reason.\nentry alpha\n  value 1\n  value 1b\n  value 1c\n  value 2\n  value 2b\n  value 2c by the branch\n\n",
+			entryPath("gamma"): "# Gamma's reason.\nentry gamma\n  value 3\n  value 3b\n  value 3c\n",
+		}
+		if got := mapFiles(t, openRepo(t, s.dir), "HEAD", m); !maps.Equal(got, want) {
+			t.Fatalf("the carried files are\n%q\nwant\n%q", got, want)
+		}
+		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
+			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
 		}
 	})
+
+	// The merge base and the branch hold the shared file with no entry, so their splits write the
+	// skeleton alone, and main adds the first entry: the merge of the whole files is clean, as the
+	// merge before the move is.
+	t.Run("a first entry that main adds where the merge base and the branch hold none", func(t *testing.T) {
+		m := joinedGuideMap()
+		base := "Preamble.\n\nbody 1\nbody 2\nbody 3\nbody 4\nbody 5\nbody 6\nbody 7\nbody 8\nbody 9\nbody 10\n"
+		main := edited(t, base, "body 2\n", "body 2\nentry alpha\n")
+		s := newWholeSplit(t, m, base, main, edited(t, base, "body 8\n", "body 8 by the branch\n"))
+		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
+		if o.code != 0 {
+			t.Fatalf("legion-carry did not merge clean:\n%s", o)
+		}
+		testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [clean]: map "+splitID+": "+splitShared+": base lines 1-12\n")
+		checkSplitOf(t, s, "HEAD", m, edited(t, main, "body 8\n", "body 8 by the branch\n"))
+		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
+			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		}
+	})
+
+	// Each side adds an entry right after entry beta: two starts at one point with different paths,
+	// so the whole files merge, and conflict as the merge before the move does.
+	t.Run("two entries added at one point, one by each side", func(t *testing.T) {
+		main := edited(t, wholeGuide, "  value 2c\n\n", "  value 2c\n\nentry delta\n  value 4\n\n")
+		w := wholeMap{m: joinedGuideMap(), base: wholeGuide, main: main, branch: edited(t, wholeGuide, "  value 2c\n\n", "  value 2c\n\nentry epsilon\n  value 5\n\n")}
+		s := newWholeSplits(t, w)
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+		checkWholeConflict(t, s, o, "11-15", w)
+		testrepo.Contains(t, splitShared, testrepo.Read(t, s.dir, splitShared), "entry delta\n  value 4\n", "entry epsilon\n  value 5\n")
+	})
+
+	// In each of two maps' files main moves a boundary inside entry alpha and edits the value the
+	// branch edits, so both maps' whole files conflict. The author resolves each shared file, the
+	// first map's with no entry left, so its apply writes nothing, and runs the command the last
+	// Next line gives, which finishes the merge and splits each resolved file into its move's
+	// layout; apply run again on that layout joins it, splits it again, and changes nothing.
+	t.Run("conflicted whole-file merges of two maps, finished as the last Next line says", func(t *testing.T) {
+		mainWhole := edited(t, boundaryMain, "  value 1c\n", "  value 1c on main\n", "  value 2b\n", "  value 2b on main\n")
+		branchWhole := edited(t, boundaryBranch, "Read each entry.\n", "Read each entry twice.\n")
+		notes := splittest.JoinedMap("20261201160000-notes", "docs/notes.md", "docs/notes", "^entry ")
+		twoMaps := []wholeMap{
+			{m: joinedGuideMap(), base: wholeGuide, main: mainWhole, branch: branchWhole},
+			{m: notes, base: wholeGuide, main: mainWhole, branch: branchWhole},
+		}
+		both := edited(t, mainWhole, "Read each entry.\n", "Read each entry twice.\n")
+		resolved := map[string]string{
+			splitShared: edited(t, both, "entry alpha\n", "", "entry alpha-two\n", "", "entry beta\n", "", "entry gamma\n", "",
+				"  value 1c on main\n", "  value 1c on main and by the branch\n"),
+			notes.Sources[0]: edited(t, both, "  value 1c on main\n", "  value 1c by the branch\n"),
+		}
+		s := newWholeSplits(t, twoMaps...)
+		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
+		checkWholeConflict(t, s, o, "5-10", twoMaps...)
+
+		testrepo.Write(t, s.dir, resolved)
+		for p := range resolved {
+			testrepo.Git(t, s.dir, "add", "--", p)
+		}
+		runShell(t, s.dir, bin, finishCommand(t, o))
+		for _, w := range twoMaps {
+			checkSplitOf(t, s, "HEAD", w.m, resolved[w.m.Sources[0]])
+		}
+		merge := testrepo.Git(t, s.dir, "rev-list", "--merges", "HEAD")
+		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", merge+"^1"), testrepo.Git(t, s.dir, "rev-parse", merge+"^2"); p1 != s.head || p2 != s.upstream {
+			t.Fatalf("the resolved merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		}
+		if below := testrepo.Git(t, s.dir, "rev-parse", "HEAD~2"); below != merge {
+			t.Fatalf("HEAD~2 is %s, want the merge %s under one commit of each map's split", below, merge)
+		}
+		if status := testrepo.Git(t, s.dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+			t.Fatalf("the checkout is not clean after the recovery: %s", status)
+		}
+		want := testrepo.Git(t, s.dir, "rev-parse", "HEAD^{tree}")
+		for _, w := range twoMaps {
+			if out, err := testrepo.Try(s.dir, bin, "apply", "-C", s.dir, w.m.ID); err != nil {
+				t.Fatalf("legion-carry apply %s on the move's layout: %v\n%s", w.m.ID, err, out)
+			}
+		}
+		if status := testrepo.Git(t, s.dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+			t.Fatalf("apply on the move's layout changed it: %s", status)
+		}
+
+		t.Run("jj", func(t *testing.T) {
+			testrepo.RequireJJ(t)
+			for _, mode := range []string{"--colocate", "--no-colocate"} {
+				t.Run(mode, func(t *testing.T) {
+					ws := filepath.Join(t.TempDir(), "ws")
+					testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
+					testrepo.JJ(t, ws, "new", s.head)
+					o := runCarryCommand(t, bin, ws, "-C", ws)
+					if o.code != 2 {
+						t.Fatalf("want exit 2 with the shared files in conflict:\n%s", o)
+					}
+					testrepo.Write(t, ws, resolved)
+					runShell(t, ws, bin, finishCommand(t, o))
+					if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@---", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != s.head+" "+s.upstream {
+						t.Fatalf("@---, under one commit of each map's split, has parents %s, want the merge's %s %s", parents, s.head, s.upstream)
+					}
+					last := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+					got, err := openRepo(t, ws).Tree(context.Background(), last)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got != want {
+						t.Fatalf("the jj recovery gave tree %s, the git recovery %s", got, want)
+					}
+					noLeftovers(t, ws)
+				})
+			}
+		})
+	})
+
+	t.Run("a refused apply retries the repaired whole-file resolution", func(t *testing.T) {
+		m := joinedGuideMap()
+		mainWhole := edited(t, boundaryMain, "  value 1c\n", "  value 1c on main\n", "  value 2b\n", "  value 2b on main\n")
+		w := wholeMap{m: m, base: wholeGuide, main: mainWhole,
+			branch: edited(t, boundaryBranch, "Read each entry.\n", "Read each entry twice.\n")}
+		s := newWholeSplits(t, w)
+		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
+		checkWholeConflict(t, s, o, "5-10", w)
+
+		repaired := edited(t, mainWhole, "Read each entry.\n", "Read each entry twice.\n", "  value 1c on main\n", "  value 1c by the branch\n")
+		testrepo.Write(t, s.dir, map[string]string{splitShared: repaired + "\nentry alpha\n  duplicate\n"})
+		testrepo.Git(t, s.dir, "add", "--", splitShared)
+		t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		refused := runCarryCommand(t, "sh", s.dir, "-c", finishCommand(t, o))
+		if refused.code != 1 || !strings.Contains(refused.printed, "REFUSED [splitter-failed]") {
+			t.Fatalf("the recovery must stop at apply's splitter refusal:\n%s", refused)
+		}
+		_, next, ok := strings.Cut(refused.printed, "\nNext: ")
+		next, _, _ = strings.Cut(next, "\n")
+		want := "run `legion-carry -C " + vcs.ShellQuoted(s.dir) + " apply " + vcs.ShellQuoted(m.ID) + "` again"
+		if !ok || !strings.Contains(next, want) || strings.Contains(next, "run legion-carry") {
+			t.Fatalf("apply's Next must retry the same apply command, want %s:\n%s", want, next)
+		}
+		_, after, ok := strings.Cut(next, "run `")
+		retry, _, closed := strings.Cut(after, "`")
+		if !ok || !closed {
+			t.Fatalf("apply's Next gives no retry command: %s", next)
+		}
+
+		testrepo.Commit(t, s.dir, map[string]string{splitShared: repaired}, nil, "repair the duplicate entry")
+		runShell(t, s.dir, bin, retry)
+		testrepo.Git(t, s.dir, "commit", "-q", "-m", "split the repaired resolution")
+		checkSplitOf(t, s, "HEAD", m, repaired)
+	})
+
+	// In each case below the map keeps the merge of its entries one by one, as before, and the
+	// carry says why: main moved a boundary inside entry alpha, so that merge conflicts there.
+	for _, tc := range []struct {
+		name string
+		m    manifest.Manifest
+		// layout is main's change to the split after its boundary move, on main's tree.
+		layout func(t *testing.T, s *split)
+		says   string
+		check  func(t *testing.T, s split)
+	}{
+		{
+			name: "a target that does not join",
+			m:    joinedGuideMap(),
+			layout: func(t *testing.T, s *split) {
+				onMain(t, s, map[string]string{splitDir + "/notes": "main's notes, which no skeleton line names\n"}, nil, nil)
+			},
+			says: "the target does not join: it failed: exit status 1; it wrote: join: entry docs/guide/notes: no skeleton line names it",
+		},
+		{
+			name:   "a map with no joiner",
+			m:      splittest.Map(splitID, splitShared, splitDir, "^entry "),
+			layout: func(*testing.T, *split) {},
+			says:   "the map names no joiner",
+		},
+		{
+			name: "a target where main renamed an entry file and a boundary changes elsewhere",
+			m:    joinedGuideMap(),
+			layout: func(t *testing.T, s *split) {
+				// git show's output, as testrepo.Show gives it, has lost its final newline.
+				skeleton := edited(t, testrepo.Show(t, s.dir, "main", splitShared)+"\n", "@entry "+entryPath("gamma")+"\n", "@entry "+splitDir+"/gamma-file\n")
+				gamma := testrepo.Show(t, s.dir, "main", entryPath("gamma")) + "\n"
+				onMain(t, s, map[string]string{splitDir + "/gamma-file": gamma, splitShared: skeleton}, []string{entryPath("gamma")}, nil)
+			},
+			says: "splitting the target's joined docs/guide.md does not give the target back: " +
+				"docs/guide.md: the target holds other bytes there than the split writes; " +
+				"docs/guide/entry-gamma: the split writes it, and the target does not hold it; docs/guide/gamma-file: the target holds it, and the split does not write it",
+			check: func(t *testing.T, s split) {
+				if got := testrepo.Git(t, s.dir, "ls-files", "--", splitDir+"/gamma-file", entryPath("gamma")); got != splitDir+"/gamma-file" {
+					t.Fatalf("the index holds %q, want main's renamed %s/gamma-file alone", got, splitDir)
+				}
+			},
+		},
+		{
+			name: "a target where main made an entry executable and a boundary changes elsewhere",
+			m:    joinedGuideMap(),
+			layout: func(t *testing.T, s *split) {
+				onMain(t, s, nil, nil, []string{entryPath("gamma")})
+			},
+			says: "splitting the target's joined docs/guide.md does not give the target back: " +
+				"docs/guide/entry-gamma: the target holds it with mode 100755, and the split writes mode 100644",
+			check: func(t *testing.T, s split) {
+				if got := testrepo.Git(t, s.dir, "ls-files", "-s", "--", entryPath("gamma")); !strings.HasPrefix(got, "100755 ") {
+					t.Fatalf("the index holds %q, want main's executable %s", got, entryPath("gamma"))
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newWholeSplit(t, tc.m, wholeGuide, boundaryMain, boundaryBranch)
+			tc.layout(t, &s)
+			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+			if o.err != nil || o.code != 2 || !slices.Contains(o.result.Conflicted, entryPath("alpha")) {
+				t.Fatalf("want exit 2 with %s in conflict, as the merge entry by entry leaves it:\n%s\nConflicted: %v", entryPath("alpha"), o, o.result.Conflicted)
+			}
+			// The line goes on with what the joiner wrote on standard error, where it failed: go
+			// run adds its own "exit status 1".
+			testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: NOT MERGED WHOLE: map "+splitID+": "+tc.says)
+			if strings.Contains(o.stdout, "legion-carry: MERGED WHOLE") {
+				t.Fatalf("the carry merged the map whole:\n%s", o)
+			}
+			if tc.check != nil {
+				tc.check(t, s)
+			}
+		})
+	}
 }
 
 // malformedMove commits on parent a move that applied m to the shared file and ships, under the
@@ -173,8 +774,9 @@ func malformedMove(t *testing.T, dir, parent string, m, shipped manifest.Manifes
 }
 
 // The carry refuses, with exit 1 and before writing anything, a splitter that exits non-zero, one
-// that writes a path outside the map's writes, and one whose output is not the protocol's, listing
-// every offending line of each in one refusal.
+// that writes a path outside the map's writes, one whose output is not the protocol's, and a split
+// that the map's joiner does not join back into the shared file, listing every offending line of
+// each in one refusal.
 func TestCarryRefusesMalformedSplit(t *testing.T) {
 	testrepo.Isolate(t)
 
@@ -205,19 +807,22 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		}
 	})
 
-	// shipping is a history whose move ships the splitter command splitter, and a branch that
-	// does not touch the shared file.
-	shipping := func(t *testing.T, splitter []string) (dir, head string) {
+	// shipping is a history whose merge base holds guide at the shared file, whose move ships its
+	// map as ship changes it, and whose branch does not touch the shared file.
+	shipping := func(t *testing.T, guide string, ship func(*manifest.Manifest)) (dir, head string) {
 		t.Helper()
-		dir = testrepo.Init(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"})
+		dir = testrepo.Init(t, map[string]string{splitShared: guide, "README.md": "readme\n"})
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 		shipped := splitGuideMap()
-		shipped.Splitter = splitter
+		ship(&shipped)
 		upstream := malformedMove(t, dir, base, splitGuideMap(), shipped)
 		testrepo.Git(t, dir, "checkout", "-q", "--detach")
 		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 		return dir, testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+	}
+	splitter := func(argv ...string) func(*manifest.Manifest) {
+		return func(m *manifest.Manifest) { m.Splitter = argv }
 	}
 
 	for _, tc := range []struct {
@@ -237,7 +842,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		{name: "no final NUL", script: `printf 'docs/guide.md\0skeleton'`, says: []string{"NUL"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, head := shipping(t, []string{"sh", "-c", tc.script})
+			dir, head := shipping(t, splitGuide, splitter("sh", "-c", tc.script))
 			o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 			refused(t, o, "malformed-split", dir, head, "")
 			for _, want := range tc.says {
@@ -248,10 +853,58 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		})
 	}
 
+	// A map that names a joiner holds each split to its join, before anything is written: a joiner
+	// that gives other bytes back, exits non-zero, or writes output that is not the protocol's
+	// fails the split it does not join back, a split of a file with no entry included.
+	for _, tc := range []struct {
+		name, guide, script string
+		says                []string
+	}{
+		{
+			name:   "a joiner that does not give the split back",
+			guide:  splitGuide,
+			script: `cat > /dev/null; printf '%s\0' 'not the guide' docs/guide/entry-alpha 1 docs/guide/entry-beta 1 docs/guide/entry-gamma 1`,
+			says:   []string{"does not join the split of " + splitShared, "back into that file: it gave back 13 bytes", "which differ from line 1 on"},
+		},
+		{
+			name:   "a joiner that exits non-zero",
+			guide:  splitGuide,
+			script: `cat > /dev/null; echo 'no join here' >&2; exit 3`,
+			says:   []string{"does not join the split of " + splitShared, "it failed: exit status 3", "no join here"},
+		},
+		{
+			name:   "a joiner that exits non-zero on a file with no entry",
+			guide:  "# The guide.\nNo entry yet.\n",
+			script: `cat > /dev/null; echo 'no join here' >&2; exit 3`,
+			says:   []string{"does not join the split of " + splitShared, "it failed: exit status 3", "no join here"},
+		},
+		{
+			name:   "a joiner whose output is not the protocol's",
+			guide:  splitGuide,
+			script: `cat > /dev/null; printf '%s\0' 'the guide' docs/guide/entry-beta x`,
+			says: []string{"not the joiner protocol's", `start 1 (docs/guide/entry-beta): "x" is no decimal line number`,
+				`the starts name the entries ["docs/guide/entry-beta"], and the joiner was given ["docs/guide/entry-alpha", "docs/guide/entry-beta", "docs/guide/entry-gamma"]`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, head := shipping(t, tc.guide, func(m *manifest.Manifest) { m.Joiner = []string{"sh", "-c", tc.script} })
+			o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+			refused(t, o, "malformed-split", dir, head, "")
+			testrepo.Contains(t, "the refusal", o.printed, tc.says...)
+		})
+	}
+
+	t.Run("an empty joiner", func(t *testing.T) {
+		dir, head := shipping(t, splitGuide, func(m *manifest.Manifest) { m.Joiner = []string{""} })
+		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+		refused(t, o, "bad-move-map", dir, head, "")
+		testrepo.Contains(t, "the refusal", o.printed, "joiner is empty")
+	})
+
 	// A splitter that cannot start said nothing about the shared file: the carry fails before
 	// writing, naming the command, rather than blaming a copy of the file.
 	t.Run("a splitter that cannot start", func(t *testing.T) {
-		dir, head := shipping(t, []string{"legion-carry-test-no-such-splitter"})
+		dir, head := shipping(t, splitGuide, splitter("legion-carry-test-no-such-splitter"))
 		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 		if o.code != 1 || !strings.Contains(o.printed, "legion-carry: FAILED: ") || strings.Contains(o.printed, "REFUSED") ||
 			!strings.Contains(o.printed, "legion-carry-test-no-such-splitter") {
@@ -262,6 +915,28 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		}
 		if status := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
 			t.Fatalf("the failure changed the tree: %q", status)
+		}
+	})
+
+	// A map the transform cannot run is at fault itself, not the merge base the carry transforms
+	// first: the carry gives the map's own refusal, and names no carry to the move's parent and no
+	// merge by hand.
+	t.Run("a settle rule the carry does not know", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"})
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		upstream := malformedMove(t, dir, base, splitGuideMap(), splitGuideMap("nonsense"))
+		testrepo.Git(t, dir, "checkout", "-q", "--detach")
+		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+		head := testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+		refused(t, o, "bad-move-map", dir, head, "")
+		file := manifest.RegistryDir + "/" + splitID + "/manifest.json"
+		testrepo.Contains(t, "the refusal", o.printed, `settle rule "nonsense" is none of`, "Next: fix "+file+" and run the command again")
+		for _, unwanted := range []string{"cannot take map", "by hand", "&& legion-carry"} {
+			if strings.Contains(o.printed, unwanted) {
+				t.Fatalf("the refusal of the map itself says %q, as if the merge base were at fault:\n%s", unwanted, o)
+			}
 		}
 	})
 }

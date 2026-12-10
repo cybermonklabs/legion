@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -85,6 +87,9 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
 const acceptedAsUserTurn = "user_turn"
 
+// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
+var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
+
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
 // wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
 // claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
@@ -124,6 +129,44 @@ type acceptedDelivery struct {
 	Body string `json:"body"`
 }
 
+// acceptDeliveryInput leaves the optional timing unparsed so a bad sample does not refuse an
+// otherwise valid v1 accept, including requests from clients built before the timing fields.
+type acceptDeliveryInput struct {
+	Actor                   *model.Actor    `json:"actor"`
+	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
+	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+}
+
+// The accept window bounds a useful sample, regardless of the wall clocks of the host and server.
+const maxPluginReceiptToAcceptMS = 60_000
+
+// Go's time parser also takes a comma fraction and some out-of-range offsets. Take only the
+// RFC3339 shape the relay uses, with a fraction that fits in a Go timestamp without truncation.
+var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
+	if len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
+		return time.Time{}, 0
+	}
+	var stamp string
+	if json.Unmarshal(input.EnvoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
+		return time.Time{}, 0
+	}
+	storedAt, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, 0
+	}
+	storedAt = storedAt.UTC()
+	if year := storedAt.Year(); year < 0 || year > 9999 {
+		return time.Time{}, 0
+	}
+	elapsedMs, err := strconv.ParseFloat(string(input.PluginReceiptToAcceptMS), 64)
+	if err != nil || !(elapsedMs >= 0 && elapsedMs <= maxPluginReceiptToAcceptMS) {
+		return time.Time{}, 0
+	}
+	return storedAt, elapsedMs
+}
+
 // acceptDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/accept: the session an
 // attempt went to records that it took the message as its user's own turn, and is answered the
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
@@ -157,7 +200,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
 		return
 	}
-	var input actorInput
+	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -166,7 +209,8 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor)
+	storedAt, elapsedMs := input.logTiming()
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
 }
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
@@ -174,7 +218,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 // who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
 // attempt with the message's stored body, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -299,6 +343,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
+	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
+		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
+			s.deliveryAcceptLatency.Observe(elapsed.Seconds())
+		}
 	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
@@ -1076,6 +1126,9 @@ type messageReplyInput struct {
 	Attempt int          `json:"attempt" required:"true"`
 	Body    *string      `json:"body"`
 	Error   *string      `json:"error"`
+	// CommandOutcome is optional terminal metadata from the original session of an accepted
+	// direct command Send or Aside. A notice that the command is still running leaves it out.
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
 	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2"), and Quote
 	// and Occurrence the words of that block the reply quotes, as createMessageInput's.
 	InReplyToBlock *string `json:"in_reply_to_block"`
@@ -1191,9 +1244,20 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+		return
+	}
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
+		return
+	}
+	// A reply to a definition's side question names the definition's id: it is the asking
+	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
+	// route reaches here with such an id: /api/v2's reads the message its path names first
+	// (requireMessageV2), and a definition's id names none.
+	if s.answerDefinitionFrame(w, r, actor, input) {
 		return
 	}
 	// The message's target and the session its attempt names are read before the transaction,
@@ -1294,6 +1358,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
+	// Acceptance proves the message was the person's own direct message to this session.
+	// Unlike the reply itself, its command outcome cannot come from a replacement session.
+	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+		return
+	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one
 	// commit, publish and write.
 	var response any
@@ -1309,6 +1379,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		answer, err := s.loadMessage(r.Context(), tx, messageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.CommandOutcome != nil && followUp && input.Body != nil &&
+			(answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
+			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
 		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
@@ -1384,6 +1459,18 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+	}
+	// Only a newly written reply or failed receipt can settle a command, never a duplicate.
+	// The attempt lock above serializes the first outcome with all other replies. now() is
+	// the transaction time used by both the reply and the receipt in the historical read.
+	if input.CommandOutcome != nil && len(events) != 0 {
+		if _, err := tx.Exec(r.Context(), `
+			update message_deliveries set command_outcome = $3, command_outcome_at = now()
+			where message_id = $1 and attempt = $2 and command_outcome is null
+		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

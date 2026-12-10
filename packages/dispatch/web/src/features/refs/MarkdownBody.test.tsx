@@ -115,6 +115,33 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  test("a pending picture shows the words Uploading <caption>… without an img beside web and Dispatch pictures", async () => {
+    const view = render(
+      withQueries(
+        <MarkdownBody
+          markdown={
+            "![sending.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![chart](https://example.com/a.png) ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+          }
+        />
+      )
+    );
+
+    try {
+      const body = within(view.container);
+      const stored = await body.findByRole("img", { name: "shot.png" });
+      expect(stored).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      const web = body.getByRole("img", { name: "chart" });
+      expect(web).toHaveAttribute("src", "https://example.com/a.png");
+      const pending = body.getByRole("img", { name: "Uploading sending.png" });
+      expect(pending.tagName).toBe("SPAN");
+      expect(pending).toHaveAttribute("data-dispatch-pending-picture", "");
+      expect(pending.textContent).toBe("Uploading sending.png…");
+      expect(view.container.querySelectorAll("img")).toHaveLength(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   // The composer escapes a file name's brackets and backslashes so the caption stays one; a reader
   // and a screen reader still get the file's own name.
   test("an escaped caption names the picture by its file name", async () => {
@@ -1280,22 +1307,42 @@ test("two references in one body each resolve their own inline link and title, r
   }
 });
 
-test("the inline variant drops a later paragraph's code span instead of leaking it as a bare linkifiable ref", async () => {
+test("inline bodies retain code marks in every paragraph and never link their literal references", async () => {
   const view = render(
     <MarkdownBody
-      markdown={"First line.\n\nSecond `dispatch://CORE-1` paragraph."}
+      markdown={"First `one`.\n\nSecond `dispatch://CORE-1`.\n\n- Third `three`"}
       variant="inline"
     />
   );
-
   try {
-    await waitFor(() => expect(view.container).toHaveTextContent("First line."));
-    expect(view.container.textContent).not.toContain("dispatch://CORE-1");
+    await waitFor(() => expect(view.container.querySelectorAll("code")).toHaveLength(3));
+    expect([...view.container.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      "one",
+      "dispatch://CORE-1",
+      "three",
+    ]);
     expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toBe("First one. Second dispatch://CORE-1. Third three");
   } finally {
     view.unmount();
   }
 });
+
+for (const [name, markdown, language] of [
+  ["unmarked code", "```\nplain\n```", null],
+  ["frontmatter", "---\ntitle: Plain\n---\n", null],
+  ["raw language", "```TypeScript\nconst n = 1\n```", "TypeScript"],
+] as const) {
+  test(`compact ${name} keeps only a nonempty authored language attribute`, async () => {
+    const view = render(<MarkdownBody markdown={markdown} variant="inline" />);
+    try {
+      await waitFor(() => expect(view.container.querySelector("code")).not.toBeNull());
+      expect(view.container.querySelector("code")?.getAttribute("data-language")).toBe(language);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();

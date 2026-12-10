@@ -199,7 +199,7 @@ type StoredDefaultBranch struct {
 }
 
 // ReadStoredDefaultBranch is the stored default branch of repoFull at now.
-func ReadStoredDefaultBranch(ctx context.Context, q refs.Queryer, repoFull string, now time.Time) (StoredDefaultBranch, error) {
+func ReadStoredDefaultBranch(ctx context.Context, q store.Queryer, repoFull string, now time.Time) (StoredDefaultBranch, error) {
 	var stored StoredDefaultBranch
 	var readAt time.Time
 	err := q.QueryRow(ctx, `
@@ -221,7 +221,7 @@ func ReadStoredDefaultBranch(ctx context.Context, q refs.Queryer, repoFull strin
 // refusal of a compare read of the branch is BranchUnseen, fresh for BranchCommitStaleAfter;
 // nothing stored is BranchUnknown, missing. The repository is compared in lower case, as both
 // tables key it; the branch as it is, since a branch name is case-sensitive.
-func ReadStoredCommitOnBranch(ctx context.Context, q refs.Queryer, repoFull, branch, sha string, now time.Time) (BranchAnswer, Freshness, error) {
+func ReadStoredCommitOnBranch(ctx context.Context, q store.Queryer, repoFull, branch, sha string, now time.Time) (BranchAnswer, Freshness, error) {
 	var onBranch *bool
 	var checkedAt, refusedAt *time.Time
 	if err := q.QueryRow(ctx, `
@@ -247,7 +247,7 @@ func ReadStoredCommitOnBranch(ctx context.Context, q refs.Queryer, repoFull, bra
 // ReadStoredCommitHolds is what commit_holds holds of whether commit's history holds merge in
 // repoFull: Holds or DoesNotHold, each fresh for good, since two commits never change, or
 // HoldUnknown, missing.
-func ReadStoredCommitHolds(ctx context.Context, q refs.Queryer, repoFull, commit, merge string) (HoldAnswer, Freshness, error) {
+func ReadStoredCommitHolds(ctx context.Context, q store.Queryer, repoFull, commit, merge string) (HoldAnswer, Freshness, error) {
 	holds, found, err := readCommitHold(ctx, q, repoFull, commit, merge)
 	if err != nil || !found {
 		return HoldUnknown, AnswerMissing, err
@@ -288,7 +288,7 @@ type owedReadRow struct {
 // listOwedReads is at most limit owed rows, in the order a pass reads them: the default branch
 // rows first, since the other reads of a repository the App cannot see are refused, then the rows
 // read the fewest times, then the rows owed longest.
-func listOwedReads(ctx context.Context, q refs.Queryer, limit int) ([]owedReadRow, error) {
+func listOwedReads(ctx context.Context, q store.Queryer, limit int) ([]owedReadRow, error) {
 	rows, err := q.Query(ctx, `
 		select kind, repo, ref, sha, number, issue_keys, revision from comparison_reads_owed
 		order by kind <> 'default_branch', reads, owed_at, kind, repo, ref, sha, number
@@ -630,7 +630,7 @@ func oweAgain(ctx context.Context, db refs.Execer, key owedReadKey) error {
 }
 
 // countOwedReads is how many rows comparison_reads_owed holds.
-func countOwedReads(ctx context.Context, q refs.Queryer) (int64, error) {
+func countOwedReads(ctx context.Context, q store.Queryer) (int64, error) {
 	var count int64
 	if err := q.QueryRow(ctx, `select count(*) from comparison_reads_owed`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count the owed GitHub reads: %w", err)

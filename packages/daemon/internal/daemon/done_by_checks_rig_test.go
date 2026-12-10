@@ -2,12 +2,13 @@
 // (doneByChecksRig): the walk of step_records_rig_test.go, over a real Dispatch whose events are on
 // and whose App reads a GitHub stand-in of the rig's own (doneByChecksGitHub), which the daemon reads
 // too. A run makes the issues its options name (doneByChecksOptions), each on a pull request of its
-// own, and the rig's own steps take each pull request's number and head, so an issue's next change
-// walks on a second pull request. Every wait of the rig is on a row the daemon or Dispatch wrote,
-// and its log line names that row. TestTheDoneByChecksRigDrivesAnIssueToItsMerge is the rig's own
-// acceptance: one issue of the default steps driven to its merge, then a pass and a fail of its
-// after-merge check recorded, each read back from Dispatch. It asserts nothing of when the issue
-// closes.
+// own. The rig's steps take each pull request's number and head, so an issue's next change walks
+// on a second pull request. The GitHub stand-in also supplies independently attributed repairs
+// and directed ancestry, so a later containing merge can be read without replacing the primary
+// merge/head. Every wait is on a row the daemon or Dispatch wrote, and its log line names that row.
+// TestTheDoneByChecksRigDrivesAnIssueToItsMerge is the rig's own acceptance: one issue of the
+// default steps driven to its merge, then a pass and a fail of its after-merge check recorded,
+// each read back from Dispatch. It asserts nothing of when the issue closes.
 package daemon
 
 import (
@@ -80,6 +81,7 @@ const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCh
 
 // doneByChecksOptions is what a run of the rig varies: the project's production check, the
 // period of the controller's tick, and each issue the run makes, in order.
+// A run may also change the overrides the daemon boots with and the address it calls Dispatch at.
 type doneByChecksOptions struct {
 	// production is the project's production_check, the role its looks start: claim.RoleTester,
 	// or "" for off.
@@ -89,6 +91,13 @@ type doneByChecksOptions struct {
 	controllerWake time.Duration
 	// issues is each issue the run makes, in order, so Dispatch numbers the first ACME-1.
 	issues []doneByChecksIssueSpec
+	// tune, when set, changes the overrides the daemon boots with, after the rig's own
+	// (stepRecordsRig.tune).
+	tune func(*overrides)
+	// dispatchURL, when set, answers the address the daemon calls Dispatch at from the scratch
+	// Dispatch's (scratchDispatch.base), such as a proxy's in front of it; nil is the scratch
+	// Dispatch's own address.
+	dispatchURL func(scratch string) string
 }
 
 // doneByChecksIssueSpec is one issue a run makes, in Dispatch and in the daemon's store: its title,
@@ -96,6 +105,8 @@ type doneByChecksOptions struct {
 // name, its pull request's number and head, open on legion/<KEY> from the boot on, and whether it
 // stands at its review when the daemon boots, as the release before left it there. A root that
 // does not stands at admitted with its gate approved, so its planning starts at the boot.
+// mergedAs, where it names a commit, is the merge GitHub made of the pull request before the boot,
+// and mergedBase the base the store's merged row of it names ("" for none) (mergedBeforeTheBoot).
 type doneByChecksIssueSpec struct {
 	title        string
 	verification string
@@ -103,6 +114,8 @@ type doneByChecksIssueSpec struct {
 	number       int
 	head         string
 	reviewing    bool
+	mergedAs     string
+	mergedBase   string
 }
 
 // doneByChecksRig is stepRecordsRig's walk of the run's issues, over a Dispatch with its events on
@@ -127,8 +140,9 @@ func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
 // which runs as options say, saves the delivery settings that turn Dispatch's intake of GitHub's
 // events on, and makes each issue of options with its documents (makeIssue). It seeds the daemon's
 // store with each as its options say (seedIssue), opens each one's pull request on GitHub and
-// publishes GitHub's opened of it, boots the daemon, registers each tree's architect and registers
-// the project's controller (registerController).
+// publishes GitHub's opened of it, merges the one its spec names merged (mergedBeforeTheBoot),
+// boots the daemon, registers each tree's architect and registers the project's controller
+// (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -155,6 +169,10 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
+	if options.dispatchURL != nil {
+		r.cfg.DispatchURL = options.dispatchURL(r.dispatch.base)
+	}
+	r.tune = options.tune
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	// Dispatch's intake reads GitHub's events only while delivery settings name a deploy
@@ -180,6 +198,9 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		r.seedIssue(issue, made[place])
 		opened := r.publishPull(issue.number, "opened")
 		t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", issue.number, liveRepo, claim.IssueBranch(r.key), issue.head, opened)
+		if issue.mergedAs != "" {
+			r.mergedBeforeTheBoot(issue)
+		}
 	}
 	r.boot()
 	for _, issue := range made {
@@ -189,6 +210,30 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.registerController()
 	r.on(made[0].Key)
 	return r
+}
+
+// mergedBeforeTheBoot is GitHub's merge of the walk's issue's pull request, as issue.mergedAs onto
+// main, before the daemon boots and while the issue's run has not started, as a release before
+// recorded a merge that came while the issue was not in merging: the daemon's store holds the
+// pull request's row merged, with its head, its merge commit, issue.mergedBase as its base, its
+// repository and GitHub's merged_at, and holds no merge snapshot of the issue (record.Issue.Merge).
+// GitHub's closed of the merge is the caller's to publish, after the boot: the consumer the
+// daemon's first boot makes starts at the next message (intake's createConsumer), so a closed
+// published here would reach Dispatch alone, never the daemon's merged handler.
+func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
+	t := r.t
+	t.Helper()
+	r.standIn.merge(issue.number, issue.mergedAs)
+	pull, _ := r.standIn.pullRequest(issue.number)
+	row := stepRecordsPullRequest(r.key, issue.number)
+	row.HeadSHA, row.State, row.MergeSHA, row.Base, row.MergedAt = issue.head, record.PullRequestMerged, issue.mergedAs, issue.mergedBase, pull.mergedAt.UTC()
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("record the merged pull request #%d of %s: %v", issue.number, r.key, err)
+	}
+	t.Logf("GitHub merged pull request #%d of %s as %s before the boot; the store holds its row merged at head %s, base %q, merged_at %s, and no merge snapshot",
+		issue.number, r.key, issue.mergedAs, issue.head, issue.mergedBase, row.MergedAt.Format(time.RFC3339Nano))
 }
 
 // registerController registers a controller session for the project as `legion controller start`
@@ -244,7 +289,10 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 		status = "needs_review"
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number})
+	// An issue whose record is written before the boot at its review (reviewing) ran under the
+	// release before the retro beside the merge, so its run walks that release's line: its sign-off
+	// moves it into retro, before its merge (walkIssue.retroBefore).
+	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number, retroBefore: issue.reviewing})
 	return madeIssue{createdIssue: created, spec: spec}
 }
 
@@ -362,11 +410,13 @@ func (r *doneByChecksRig) walkToMerging(number int, head string) {
 // walkToMergingPassingBefore walks the walk's issue, a root, to merging on its pull request number
 // at head as walkToMerging does, with a pass of its check before the merge
 // (doneByChecksBeforeCheck) at head recorded once it reaches reviewing, before its review.
-func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) {
+// It answers that pass's real result ID, which a caller can retract through Dispatch.
+func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
 	r.t.Helper()
 	r.walkToReviewing(head)
-	r.recordCheck(doneByChecksBeforeCheck, "pass", head)
+	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
 	r.walkReviewingToMerging(number, head)
+	return result
 }
 
 // walkToReviewing walks the walk's issue, a root, from its first step to reviewing at head: its
@@ -519,12 +569,20 @@ func (r *doneByChecksRig) mergeOf(issue string, number int, commit string) time.
 // its commit), and ends its turn. It answers the merge fact's time, and the daemon's status and
 // body for the completion, which lands in verifying once the merge has moved the issue there.
 func (r *doneByChecksRig) mergeAndComplete(number int, commit string) (time.Time, int, string) {
+	r.t.Helper()
+	return r.mergeAndCompleteAfter(number, commit, func() {})
+}
+
+// mergeAndCompleteAfter is mergeAndComplete with beforeFact run after GitHub merged and before
+// the daemon learns that merge: an independent repair can merge in that window.
+func (r *doneByChecksRig) mergeAndCompleteAfter(number int, commit string, beforeFact func()) (time.Time, int, string) {
 	t := r.t
 	t.Helper()
 	merger := r.worker(claim.RoleMerger)
 	r.taskOf(merger)
 	t.Logf("the merger took its task: %s in session %s", merger.token, merger.session)
 	r.standIn.merge(number, commit)
+	beforeFact()
 	at := r.mergeFact(number)
 	pull, _ := r.standIn.pullRequest(number)
 	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged #" + strconv.Itoa(number), Commit: pull.head})
@@ -1054,8 +1112,8 @@ func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
 // production check (taskWithin bound), with that look open and its start row done, and starts the
 // turn that works it. It answers the check's opening the task names (check_opened_at) and the look
 // id the task gives (lookIDOf), which the look's report names, both read from the task and never
-// from the store.
-func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string) {
+// from the store. It also answers the task's text for assertions about its production target.
+func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string, string) {
 	t := r.t
 	t.Helper()
 	prompt := r.taskWithin(c, bound)
@@ -1083,7 +1141,7 @@ func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration)
 	}
 	t.Logf("look %d of %s's production check (generation %d, merge %s, opened %s) started: its start row done, its task delivered to %s",
 		look, r.key, check.Generation, check.MergeSHA, opened.UTC().Format(time.RFC3339Nano), c.token)
-	return opened, lookID
+	return opened, lookID, prompt.Message
 }
 
 // reportLook is c's report of verdict on look of the walk's issue's production check, which opened

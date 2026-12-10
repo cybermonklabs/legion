@@ -217,7 +217,9 @@ this order, and needs no registered agent session:
    signed with the sign-in's key, answers not live. That read is made only for such a sign-in.
    The command then says so on stderr, in one line ending `; using the <source> source` where a
    later source serves, or `; tried the <source> source next` before that source's own refusal.
-   `renew` never passes a sign-in over: it reports the ended enrollment (exit 76).
+   `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no
+   renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where
+   the sign-in's record names no enrollment, it registers one first.
 3. `helper`: `agent-secrets-helper`, asked first whether the caller is in a session it registered.
    Absent when there is no socket and no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset, no
    helper unit installed), or the helper answers `NOT_A_SESSION`, as it does for a process that
@@ -335,13 +337,13 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
-A broker that cannot check the pod's token, because the key set of the token's issuer cannot be
-read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod` waits that wait out and
-asks again, on its login, its enrolment and the renewal of an enrollment its key already holds,
-reading a wait above 60 s as 60 s, for at most two minutes from its start across all three; it then
-exits 1 with a line naming the outage and how long it tried, which it records in
-`<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits the larger of
-its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
+A broker that cannot check the pod's token, because the discovery document or the key set of the
+token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
+waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment
+its key already holds, reading a wait above 60 s as 60 s, for at most two minutes from its start
+across all three; it then exits 1 with a line naming the outage and how long it tried, which it
+records in `<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits
+the larger of its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
 
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person acts for that person, and
 names its Dispatch projects as that person's session does: `enroll --pod` sends the list

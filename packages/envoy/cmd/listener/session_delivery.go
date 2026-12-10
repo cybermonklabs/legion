@@ -116,13 +116,12 @@ type deliveryRefusal struct {
 	// bucket holds before it returns (registerSession). Every other refusal is decided before
 	// anything is sent.
 	filtered bool
-	// unanswered is set on the refusal of a registration whose consumer call failed because NATS
-	// is reconnecting (bus.ErrReconnecting), and holds that call's error; status, Error and Reason
-	// are then unset. Such a registration is not refused by name, since the bus did not answer it.
-	// The route answers the error as it answers store work the bus did not answer
-	// (registerSession, writeStoreError): 503 with Retry-After: 1 under busUnansweredPrefix, its
-	// reason `bus: NATS is reconnecting`, which is what a new session's registration is answered
-	// when its first bucket read meets the same reconnect.
+	// unanswered holds the error of a registration whose consumer call brought no answer because
+	// NATS is reconnecting (bus.ErrReconnecting) or its request was lost with the connection
+	// (bus.ErrRequestLostWithConnection); status, Error and Reason are then unset. Such a
+	// registration is not refused by name, since the bus did not answer it. The route answers the
+	// error as it answers store work the bus did not answer (registerSession, writeStoreError):
+	// 503 with Retry-After: 1 under busUnansweredPrefix, followed by the call's error.
 	unanswered error
 }
 
@@ -203,11 +202,13 @@ type sessionDelivery struct {
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
 	now func() time.Time
-	// clock bounds a registration's consumer calls (consumerFor), a fenced filter write
-	// (storedFilterWrite), and a consumer delete after it has the lock (deleteConsumer).
-	// It also measures the time left for the shutdown drain (drain). Tests that set both
-	// listenerDeps.clock and this clock give them the same clock so the bounds agree.
-	// In production clk uses the wall clock.
+	// clock is what this delivery's own consumer calls are bounded on: a registration's
+	// (registrationCallBudgetOr in consumerFor), a session's delete (deleteConsumer) and a fenced
+	// filter write (storedFilterWrite), each sessionConsumerCallTimeout unless a test set a
+	// registration's, and it measures the time left for the shutdown drain (drain). It is nil in
+	// production and clk reads it as clock.Real then; a test hands a clocktest.Fake here
+	// (holdRouteBounds, or a rig's own), so how long a loaded machine takes over those calls is not
+	// what answers them.
 	clock clock.Clock
 	// beforeRegister runs at the top of each register call, before the session's lock is taken and
 	// the consumer's filter set; nil unless a test sets it. The window between a registration's
@@ -249,10 +250,11 @@ type sessionDelivery struct {
 	// registrationCallBudget bounds a registration's own consumer call (consumerFor), timed from
 	// before it waits for the session's lock, inside the registration's budget
 	// (listenerDeps.registrationBudget), which alone bounds the repair its confirm makes
-	// (confirmRegistered). Zero is sessionConsumerCallTimeout, which every listener main builds
-	// runs with. It is a seam for a test whose own work runs inside that bound, as a session's
-	// consumer lock it holds while it writes: such a test gives the call what is left of the test
-	// binary's deadline here, so the bound does not count the test's work.
+	// (confirmRegistered). Zero is sessionConsumerCallTimeout, which every deployed build runs
+	// with. It is a seam for a test whose own work runs inside that bound, as a session's consumer
+	// lock it holds while it writes: such a test gives the call what is left of the test binary's
+	// deadline here (budgetsUntilTheDeadline), so the bound does not count the test's work; a test
+	// build of the listener's binary sets it from storeRequestWaitBuild.
 	registrationCallBudget time.Duration
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
@@ -418,7 +420,8 @@ func (m *sessionDelivery) close() {
 	}
 }
 
-// clk returns the delivery's clock, or the wall clock if none was set.
+// clk is the clock this delivery's own consumer calls are bounded on (the clock field says which):
+// the one a test gave m, and clock.Real otherwise, which every production listener is.
 func (m *sessionDelivery) clk() clock.Clock {
 	if m.clock == nil {
 		return clock.Real()
@@ -917,7 +920,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if m.grantRefused() {
 		return sessionDeliveryOutcome{}, noGrantRefusal(body.SessionID), noUnlock
 	}
-	ctx, cancel := m.clk().WithTimeout(ctx, m.registrationCallBudgetOr())
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
 	streamID, err := m.consumers.StreamID(ctx)
 	if err != nil {
@@ -993,8 +996,8 @@ func consumerLimitRefusal(sessionID string) *deliveryRefusal {
 // the no-grant backoff (noGrantBackoff), or extends the episode running (grantRefusal). The one
 // that cannot pass is a filter whose request the bus refuses for its size (bus.ErrTooLarge): the
 // same registration is refused the same way at every retry, so it is a 413 naming the filter's
-// size and the bound, which no client retries. A call that failed because NATS is reconnecting is
-// no refusal by name (deliveryRefusal.unanswered).
+// size and the bound, which no client retries. A call lost with its connection or failed because
+// NATS is reconnecting is no refusal by name (deliveryRefusal.unanswered).
 func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal {
 	if m.grantRefusal("create or update a session consumer", sessionID, err) {
 		return noGrantRefusal(sessionID)
@@ -1022,9 +1025,10 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			slog.String("session_id", sessionID), slog.String("stream", bus.Stream), slog.String("error", err.Error()))
 		return consumerLimitRefusal(sessionID)
 	}
-	if errors.Is(err, bus.ErrReconnecting) {
+	if unanswered(err) {
 		// The bus did not answer, so the route answers and logs the error as it does for store
-		// work the bus did not answer (registerSession), and the client reads the reconnect.
+		// work the bus did not answer (registerSession), and the client reads the call's own
+		// failure, the reconnect or the lost request, after busUnansweredPrefix.
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
 	m.logger.Warn("session consumer call failed; the registration is refused",

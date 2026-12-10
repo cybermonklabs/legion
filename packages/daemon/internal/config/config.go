@@ -9,16 +9,12 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
-// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
-// against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
-// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
-// configuration loads on a machine that has none of the files it names; `legion config check`
-// then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart.
+// Load resolves path keys against the file's directory and keeps them as paths. It checks that
+// the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
+// Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
+// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
+// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
+// plan guidance and role prompt files again at each launch, so an edit needs no restart.
 package config
 
 import (
@@ -133,6 +129,14 @@ type Config struct {
 	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
 	// the file's directory, which is no value of the operator's.
 	instructionsUnshaped bool
+	// PlanGuidancePath is the operator's guidance for the plans of the deployment's owners, "" when
+	// none; boot copies it to `<state_dir>/plan-guidance.md` (WritePlanGuidance) and reads it with
+	// ReadPlanGuidance.
+	PlanGuidancePath string
+	// planGuidanceUnshaped is whether the file writes `plan_guidance` in no path's shape
+	// (pathShape), so a refusal of the file names the key and never the path (readPlanGuidance),
+	// judged on the path as written, as instructionsUnshaped is.
+	planGuidanceUnshaped bool
 	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
 	// daemon reads and compiles at boot and hands every launch as the launch secret
 	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
@@ -293,6 +297,13 @@ type Config struct {
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
+	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
+	// session to Dispatch, where it lets that session's broker credential make work of the project
+	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
+	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
+	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
+	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	ControllerP0 bool
 	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
 	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
 	// or not steps still arrive in the turn, and counts the end against the session
@@ -322,6 +333,9 @@ type Config struct {
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
 	// leaves out names those alone. Nil while the file names none.
 	RoleConfigFiles map[claim.Role][]string
+	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
+	// Paths are resolved against legion.yaml. Nil while the file names none.
+	RolePromptFiles map[claim.Role]RolePromptFile
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
 	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
@@ -457,7 +471,7 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 }
@@ -496,6 +510,7 @@ type fileConfig struct {
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
+	PlanGuidance     *string
 	WorkerStreamPort *int
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
@@ -541,6 +556,7 @@ type fileConfig struct {
 	PodUpdateRoundsPerMinute *int
 	ReviewRoundCap           *int
 	Controller               *string
+	ControllerP0             *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
@@ -548,6 +564,7 @@ type fileConfig struct {
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	RoleConfigFiles          map[claim.Role][]string
+	RolePromptFiles          map[claim.Role]string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
 	LeakCheck                *fileLeakCheck
@@ -560,20 +577,34 @@ type fileConfig struct {
 	Warnings []string
 }
 
+type loadPurpose uint8
+
+const (
+	loadRuntime loadPurpose = iota
+	loadValidation
+	loadLookup
+)
+
 // Load reads the daemon's complete runtime configuration, Warnings among it. App private-key
 // commands and secrets resolve only after the YAML's non-secret validation has passed.
 func Load(path string, env func(string) string) (Config, error) {
-	return load(path, env, true)
+	return load(path, env, loadRuntime)
 }
 
 // LoadForValidation checks a configuration without executing its App private-key commands or
 // secrets reads, and answers its Warnings as Load does. It is the Go equivalent of the shipped
 // daemon's `legion config check` path.
 func LoadForValidation(path string, env func(string) string) (Config, error) {
-	return load(path, env, false)
+	return load(path, env, loadValidation)
 }
 
-func load(path string, env func(string) string, resolveAppKeys bool) (Config, error) {
+// LoadForLookup validates the settings and resolves their paths without reading source files
+// or obtaining App credentials. Operator commands use it to find the daemon or its database.
+func LoadForLookup(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadLookup)
+}
+
+func load(path string, env func(string) string, purpose loadPurpose) (Config, error) {
 	if env == nil {
 		env = os.Getenv
 	}
@@ -598,8 +629,20 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
-		return cfg, err
+	if err != nil {
+		return Config{}, err
+	}
+	if purpose != loadLookup {
+		for _, role := range rolePromptFileRoles {
+			if file, ok := cfg.RolePromptFiles[role]; ok {
+				if _, err := file.Read(role); err != nil {
+					return Config{}, err
+				}
+			}
+		}
+	}
+	if purpose != loadRuntime || file.GitHubApps == nil {
+		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {
@@ -1649,6 +1692,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	resolveControllerP0(file, &cfg)
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1660,6 +1704,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
+	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err
@@ -1745,6 +1794,19 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
 	}
 	return nil
+}
+
+// controllerP0WithoutBroker is the warning of `controller_p0: true` beside a shared Dispatch token.
+const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"
+
+// resolveControllerP0 settles `controller_p0`, off unless the file sets it true. Beside a shared
+// Dispatch token it is taken with a warning rather than refused, so a deployment can turn it on
+// before it moves to dispatch_token_broker, and the two changes need not ship together.
+func resolveControllerP0(file fileConfig, cfg *Config) {
+	cfg.ControllerP0 = file.ControllerP0 != nil && *file.ControllerP0
+	if cfg.ControllerP0 && !cfg.DispatchTokenBroker {
+		cfg.Warnings = append(cfg.Warnings, controllerP0WithoutBroker)
+	}
 }
 
 // checkProviderKeyFiles refuses a `provider_keys` entry naming a file (`file:/abs/path`) under
@@ -1883,6 +1945,10 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
+	}
+	if file.PlanGuidance != nil {
+		cfg.PlanGuidancePath = underConfig(*file.PlanGuidance, configDir)
+		cfg.planGuidanceUnshaped = !pathShape(*file.PlanGuidance)
 	}
 
 	switch {

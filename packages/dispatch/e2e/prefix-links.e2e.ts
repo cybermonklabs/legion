@@ -1,3 +1,4 @@
+/** @stack real `sql`-forged id twins and the server's short-id resolution */
 import {
   createArtifactAsk,
   createComment,

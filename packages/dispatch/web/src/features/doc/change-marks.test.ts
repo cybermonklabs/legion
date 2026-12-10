@@ -1,6 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
-import * as Y from "yjs";
+import { type ProseMirrorNode, Y } from "@legion/proof-editor/testing";
 
 import type { DisplayTree } from "../../api/types";
 import { loadedEngine, type RawHtml, warmMarkdownRenderer } from "../refs/markdown-engine";

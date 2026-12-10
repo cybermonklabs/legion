@@ -1,3 +1,5 @@
+/** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
+ *  a recording answers with the cancelled entry */
 import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";

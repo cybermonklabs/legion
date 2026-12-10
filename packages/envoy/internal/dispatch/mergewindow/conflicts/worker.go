@@ -105,11 +105,22 @@ type ForwardMergeRequest struct {
 	Pairs      []ForwardMergePair `json:"pairs"`
 }
 
-// ForwardMergeAnswer says whether To only merges Base into From: From is an ancestor of To, and
-// every commit of From..To that Base does not hold is a merge whose other parents Base holds.
+// ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
+// so: From is an ancestor of To, and every commit of From..To that Base does not hold is a merge of
+// two parents of which Base holds at least one, the first or the second, and whose tree is the
+// tree a clean re-merge of its two parents writes. A merge that resolved a conflict, or that
+// adds an edit neither parent has, answers false, so an approval of From carries across no change
+// its reviewer did not see.
+// ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
+// least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
+// more than two parents.
+// It is read even when From is not an ancestor of To. For a conflict merge in Base..To,
+// absence from this complete list proves From already contains that merge.
+// Every successful answer carries a non-nil slice, so a reader can distinguish an older worker.
 type ForwardMergeAnswer struct {
 	Pair             ForwardMergePair `json:"pair"`
 	ForwardMergeOnly bool             `json:"forward_merge_only"`
+	ConflictMerges   []string         `json:"conflict_merges"`
 	Error            string           `json:"error,omitempty"`
 }
 
@@ -188,28 +199,28 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // An owner starts with a letter or digit and can include an underscore for a managed user.
 // Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
 // and neither part reads as a Git option.
-var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`)
-var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
+var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
-// The name must fit before stripping .git for validation. Callers keep the suffix as supplied.
+// The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
+// supplied.
 func CheckRepo(repo string) error {
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) ||
-		!nameRule.MatchString(strings.TrimSuffix(strings.ToLower(name), ".git")) {
-		return errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
-	}
-	return nil
+	_, err := parseRepo(repo)
+	return err
 }
 
 // parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
-// Every path and git argument the worker builds from a repository comes from its answer.
+// Every path and git argument the worker builds from a repository comes from its answer: the
+// value repoRule matched whole, as parseCommit's is the value shaRule matched, so CodeQL's
+// go/command-injection query reads it as checked where it reaches git's argv (the clone's
+// remote.origin.url, execute). A match on a part of repo would check another value than the one
+// that flows.
 func parseRepo(repo string) (string, error) {
-	if err := CheckRepo(repo); err != nil {
-		return "", err
+	if !repoRule.MatchString(repo) {
+		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
 }
@@ -501,13 +512,14 @@ func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answ
 	return a
 }
 
-// eachPrepared fetches, together, the commits of groups that the clone of name lacks, each group
-// naming base. Where the clone then holds some group's commits, base's among them, it readies the
-// repository's base for a request at base (enterBase), then calls answer with each group whose
-// commits the clone holds, all at once, each within a comparison slot. It calls fail with the
-// error of each group it could not prepare or that found no slot. With no groups it makes no
+// eachPrepared fetches, together, the commits of groups that the clone of name lacks. Where enter
+// is not "" and the clone then holds some group's commits, it readies the repository's base for a
+// request at enter (enterBase): a comparison request names its base there, and a forward-merge
+// request names none, since its answers read no kept result. It then calls answer with each group
+// whose commits the clone holds, all at once, each within a comparison slot. It calls fail with
+// the error of each group it could not prepare or that found no slot. With no groups it makes no
 // clone.
-func (h *handler) eachPrepared(ctx context.Context, name, token, base string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
+func (h *handler) eachPrepared(ctx context.Context, name, token, enter string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
 	if len(groups) == 0 {
 		return
 	}
@@ -519,8 +531,8 @@ func (h *handler) eachPrepared(ctx context.Context, name, token, base string, gr
 		return
 	}
 	errs := repo.prepareAll(ctx, token, groups)
-	if slices.Contains(errs, nil) {
-		repo.enterBase(ctx, base)
+	if enter != "" && slices.Contains(errs, nil) {
+		repo.enterBase(ctx, enter)
 	}
 	var wg sync.WaitGroup
 	for k, err := range errs {
@@ -614,12 +626,18 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
+// forwardAll answers each pair of req at req.Base, fetching the commits of each pair and of the
+// base, and moves no recorded base (enterBase): a forward-merge answer reads req.Base alone, and
+// its re-merge verdicts are kept by merge SHA, so it needs no kept result of a base. The evaluator
+// asks a stacked layer's pairs at the head of the layer below it, which need not descend from the
+// recorded base: a move there would clear every comparison's kept results, and the next
+// comparison would move the base back.
 func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
 	groups := make([][]string, len(req.Pairs))
 	for k, pair := range req.Pairs {
 		groups[k] = []string{req.Base, pair.From, pair.To}
 	}
-	h.eachPrepared(ctx, req.Repo, req.FetchToken, req.Base, groups, func(k int, err error) {
+	h.eachPrepared(ctx, req.Repo, req.FetchToken, "", groups, func(k int, err error) {
 		answers[k] = forwardErrorAnswer(req.Pairs[k], err)
 	}, func(k int, repo *repository) {
 		answers[k] = h.forward(ctx, repo, req, req.Pairs[k])
@@ -627,9 +645,9 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answe
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	only, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	only, merges, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)
 	}
-	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only}
+	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only, ConflictMerges: merges}
 }

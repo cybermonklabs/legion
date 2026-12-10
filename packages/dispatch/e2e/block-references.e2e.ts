@@ -1,3 +1,5 @@
+/** @stack real uploads, then asserts the server re-resolved the reference; an edit after load must
+ *  arrive live; a delete after load must arrive live */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import {

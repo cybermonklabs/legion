@@ -8,7 +8,7 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
-## Why the workflow level permissions block is empty, and the four stages a release waits for
+## Why the workflow level permissions block is empty, and the stages a release waits for
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
 pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
@@ -31,13 +31,16 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the ref job, which decides whether the run is on
+So a release waits for a runner six times: for the ref job, which decides whether the run is on
 main; for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; and for worker_image_attest's attestation beside
+jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
 attestations: write, cannot run in the job that ran the Dockerfile.
+
+worker_image_release waits for worker_image_attest because it names the image only once that
+attestation verifies ("What names the worker image on the legion release", below).
 
 Every job condition downstream of a skippable job takes one shape: `always() &&
 needs.<job>.result == 'success' && …` before it reads that job's outputs. GitHub gives an `if:`
@@ -118,9 +121,9 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change the go_notices filter selects, which names release.yaml, the target list, the check
-and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
-runs it after the module cache that filter restores: it reads the step that
+every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
+`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
@@ -165,7 +168,8 @@ restore less, and `skip_attest` skips an attestation.
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
 bounds a lost runner only. It is a job of its own in each workflow, never a step of a job that
 runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
-release-envoy-listener.yaml, release-envoy-infra.yaml and docs-pages.yaml carry copies of it.
+release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
+dispatch-grant-backfill.yaml carry copies of it.
 
 ## What legion_build releases and why it holds no credential
 
@@ -329,24 +333,18 @@ and extract-built put into the package before the pack), and the changelog entri
 as legion_names says. A job of its own, because the check reads the deployment's term list
 (PRIVATE_NAME_TERMS) and no build job holds it: this one checks out the .github cone and runs
 .github/actions/private-names-packed-plugin, which downloads the tarball, lays its two
-directories out at their repository path and runs the check, and
-.github/actions/private-names-release-notes when the release rendered entries, and no
-dependency code (.github/scripts/check-release-credentials.sh reads the actions' steps). The
-check fails a push's run without the list. publish needs this job, and its claude-envoy steps
-run only when it succeeded.
+directories out at their repository path under a directory of its own, and runs the check with
+that directory as the scan root, and .github/actions/private-names-release-notes when the
+release rendered entries, and no dependency code (.github/scripts/check-release-credentials.sh
+reads the actions' steps). The check fails a push's run without the list. publish needs this
+job, and its claude-envoy steps run only when it succeeded.
 
 ## Why the jobs that read a secret run on the release Environment
 
-DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the
-repository, and the Environment's branch policy admits runs from main alone. A push or a
-dispatched run of any other branch runs that branch's own workflow files, and a pull request's
-jobs run its own, so a repository secret could be printed by any change that edits a workflow
-before a person reviews it; an Environment secret reaches a job only when the run is on main,
-whose workflow files came through review and the merge queue.
-Each names and publish job that reads a stored secret names `environment: release` itself,
-with `deployment: false`. The names jobs call the scanner action from their own steps:
-an Environment secret resolves to an empty string in a reusable workflow if the caller does
-not pass it. .github/scripts/check-workflow-secrets.py disallows forwarding stored secrets.
+DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the repository, and the Environment's branch policy admits runs from main alone.
+A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
+Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
+The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
 The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
@@ -502,7 +500,7 @@ version legion_build decided (`legion_version`; empty when legion_build skips or
 release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
 pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
 worker_image_release tags it with that version and names it on the legion release once publish
-released it.
+released it and that attestation verifies.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
@@ -510,9 +508,11 @@ No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives au
 `inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
-only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:
-write, for the image's GitHub attestation). The release note, which needs contents: write,
-and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
+only on ci.yaml's merge_group call,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
+write, for the image's GitHub attestation).
+worker_image_release needs contents: write for `gh release edit`, which writes the release note.
+It needs packages: write for the legion version tag on ghcr.io.
 
 ## Why the image attestation is a second call of worker-image.yaml
 
@@ -529,6 +529,9 @@ job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish s
 image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
 which that `github.ref` comparison takes for main, publish skips and the image is not attested.
 
+This call needs the same scopes as worker_image.
+The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
+
 ## Why the attest call is handed the image repository
 
 The image repository the attestation names. worker-image.yaml derives it from
@@ -543,11 +546,26 @@ called.
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
 reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed. It runs beside worker_image_attest, not after it: if the attestation
-fails, the release names a digest that the consumers' `gh attestation verify` refuses, which
-fails closed. It runs no build and no dependency code, only the runner's own `docker buildx
-imagetools`, release-push.sh, gh and the pinned login action, so the scopes it holds never meet
-the Dockerfile worker_image ran.
+package in publish failed, and only once worker_image_attest succeeded: its `if:` is on
+`always()`, so a job skipped upstream does not skip it, and it tests the result of each job it
+needs. So a run whose worker_image_attest call fails or is skipped names no version.
+
+A successful call is no proof that an attestation exists: under `skip_attest` the call's inner
+attest job skips and attests nothing, and the call's own result need not show it. The job's
+"Verify the image's attestation" step refuses that case too. After the registry login and before
+the steps that tag and name the image, it runs the consumers' `gh attestation verify`
+(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image pushed: the
+attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
+its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest
+with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
+run, so no version tag and no release section names it. `attestations: read` is the scope that
+read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
+workflow and runs the verify step against a stub gh.
+
+It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
+release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
+Dockerfile worker_image ran.
+The job restores no cache because it holds a credential.
 
 ## Why worker_image_release checks the run's commit out
 

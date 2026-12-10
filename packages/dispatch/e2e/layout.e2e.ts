@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * The shell's resize row reads a whole page load of a real issue, whose shell and review margin
  * are drawn from what the server answers for that issue, which a recording does not replay. It
  * reads that load on every frame of two resizes across 1280 px.

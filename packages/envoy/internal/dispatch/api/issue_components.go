@@ -86,6 +86,17 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 // writeIssueComponents replaces the issue's own attachment row inside tx. For mode explicit
 // every id must be a component of the issue's project that is not external; the 400 names each
 // id that is unknown (never imported, or retired by a re-import) and each that is external.
+//
+// Mode inherit deletes the row, whose members go with it (on delete cascade). Modes explicit and
+// none write the row as one statement: it clears the old members and upserts the row on its key,
+// setting created_at and updated_at to the statement's now() as a fresh insert's defaults do, so
+// the row and its members are what a delete and an insert would leave
+// (TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft). The row is updated in place rather than
+// deleted and inserted because an edit that keeps a row, explicit or none to either, moves no
+// owner: an update of the row's mode or reason fires none of issue_resolved's triggers
+// (20261205103101), so such an edit recomputes no subtree, where a delete and an insert would each
+// recompute it under the lock every write of the projections takes
+// (TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree).
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input componentsInput) error {
 	if input.Mode == "explicit" {
 		rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
@@ -122,17 +133,20 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 			return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key); err != nil {
-		return err
-	}
 	if input.Mode == "inherit" {
-		return nil
+		_, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key)
+		return err
 	}
 	var reason any
 	if input.Mode == "none" {
 		reason = input.Reason
 	}
-	if _, err := tx.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)`, key, input.Mode, reason); err != nil {
+	if _, err := tx.Exec(ctx, `
+		with cleared as (delete from issue_component_members where issue_key = $1)
+		insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)
+		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason,
+			created_at = excluded.created_at, updated_at = excluded.updated_at
+	`, key, input.Mode, reason); err != nil {
 		return err
 	}
 	if input.Mode == "explicit" {
@@ -165,7 +179,8 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 
 // issueComponentsTermsWith are issueComponentsTerms with chain as their walk, the term comp_chain:
-// issueComponentsWalk, or issueComponentsChainOf a walk the statement shares. It writes both forms
+// issueComponentsWalk, or refs.IssueComponentChainOn a walk the statement shares, and comp_owner
+// over it by refs' one component-owner rule (refs.IssueComponentOwnerTerms). It writes both forms
 // of the terms, and byteOrder picks one; the two answer the same rows:
 //
 //   - byteOrder false, the collated form: comp_owner sorts the subjects' keys under the database's
@@ -194,7 +209,7 @@ var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 // alone takes the byte order.
 func issueComponentsTermsWith(chain string, byteOrder bool) string {
 	if !byteOrder {
-		return issueComponentsOwnerTerms(chain, false) + `, comp as (
+		return refs.IssueComponentOwnerTerms(chain, false) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -203,10 +218,19 @@ func issueComponentsTermsWith(chain string, byteOrder bool) string {
 		group by o.key, o.owner_key, o.mode, o.reason
 	)`
 	}
-	// cm.owner_key carries collate "C" and o.owner_key the database's default collation. Of two
-	// implicit collations Postgres takes the one that is not the default, and only two different
-	// non-default ones conflict, so the join is valid and compares bytes.
-	return issueComponentsOwnerTerms(chain, true) + `, comp_members as (
+	return refs.IssueComponentOwnerTerms(chain, true) + issueComponentsMembersByOwner
+}
+
+// issueComponentsMembersByOwner are the byte-order form's terms after comp_owner, which the
+// statement defines before them with each subject's key, its owner's key, and the owner's mode and
+// reason: comp_members groups the members of those owners alone by owner key in byte order, and
+// comp joins each owner to its group. issueComponentsTermsWith's byte-order form and
+// issueComponentsTermsResolved both end in them, so the two read the members alike.
+//
+// cm.owner_key carries collate "C" and o.owner_key the database's default collation. Of two
+// implicit collations Postgres takes the one that is not the default, and only two different
+// non-default ones conflict, so the join is valid and compares bytes.
+const issueComponentsMembersByOwner = `, comp_members as (
 		select m.issue_key collate "C" as owner_key,
 		       ` + issueComponentsMemberArrays + `
 		from issue_component_members m
@@ -217,7 +241,21 @@ func issueComponentsTermsWith(chain string, byteOrder bool) string {
 		select o.key, o.owner_key, o.mode, o.reason, coalesce(cm.ids, '{}'::text[]) as ids, coalesce(cm.unknown, '{}'::text[]) as unknown
 		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
 	)`
-}
+
+// issueComponentsTermsResolved are issueComponentsTermsOn read from issue_resolved rather than
+// climbed, for the resolved listing texts once the fill of issue_resolved is done (listingResolved):
+// comp_owner takes each subject's owner, the nearest issue of its own project on its chain with
+// an issue_components row, from the subject's stored row (component_owner), which the walk's rule
+// wrote (migration 20261205103100), and the owner's mode and reason from that issue_components row
+// by the owner's key, as the walk's comp_owner reads them; the members follow as the byte-order
+// form reads them (issueComponentsMembersByOwner). A subject with no owner has no row, as the walk
+// answers none for it.
+const issueComponentsTermsResolved = `comp_owner as (
+		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
+		from issue_resolved r
+		join issue_components ic on ic.issue_key = r.component_owner
+		where r.issue_key in (select key from subjects)
+	)` + issueComponentsMembersByOwner
 
 // issueComponentsMemberArrays split the members `m` of an owner, joined to the project's component
 // model `x` by issueComponentsModelJoin, into the ids the model still holds and the ids a re-import
@@ -229,26 +267,10 @@ const issueComponentsMemberArrays = `coalesce(array_agg(m.component_id order by 
 // issueComponentsModelJoin joins each member `m` to the component of its project's model it names.
 const issueComponentsModelJoin = `left join components x on x.project_key = m.project_key and x.id = m.component_id`
 
-// issueComponentsOwnerTerms are chain, the walk of issueComponentsTerms, and comp_owner over it:
-// the nearest issue of each subject's own project on its parent chain with an issue_components
-// row, and that row's mode and reason. byteOrder sorts the subjects' keys in byte order rather than
-// under the database's collation, as issueComponentsTermsWith says.
-func issueComponentsOwnerTerms(chain string, byteOrder bool) string {
-	start := `c.start`
-	if byteOrder {
-		start = `c.start collate "C"`
-	}
-	return chain + `, comp_owner as (
-		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
-		from comp_chain c join issue_components ic on ic.issue_key = c.key
-		order by ` + start + `, c.depth
-	)`
-}
-
 // issueComponentsWalk is comp_chain as a walk of its own: each subject and each issue above it
 // of the subject's project, up to the first parent of another project or parentDepthCap links.
 // Its step is refs.IssueParentInProject, which refs.IssueChainTerm's in_project flag splices too,
-// so issueComponentsChainOf keeps the rows this walk makes.
+// so refs.IssueComponentChainOn keeps the rows this walk makes.
 var issueComponentsWalk = `comp_chain as (
 		select s.key as start, i.project_key, i.key, i.parent_key, 0 as depth
 		from subjects s join issues i on i.key = s.key
@@ -257,18 +279,6 @@ var issueComponentsWalk = `comp_chain as (
 		from comp_chain c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
-
-// issueComponentsChainOf is comp_chain read from chain, a refs.IssueChainTerm the statement
-// defines before it, rather than walked: the rows of chain that issueComponentsWalk makes, those
-// whose every issue up from the subject is of the subject's project (in_project), with its
-// columns. comp_owner reads it once, so Postgres plans it inside comp_owner.
-func issueComponentsChainOf(chain string) string {
-	return `comp_chain as (
-		select c.start, c.project_key, c.key, c.parent_key, c.depth
-		from ` + chain + ` c
-		where c.in_project
-	)`
-}
 
 // issueComponentsTermsAtCut are issueComponentsTerms for a read at a cut (asof): the same owner,
 // mode and reason of each subject, which the shadows of issues and issue_components give at the
@@ -283,7 +293,7 @@ var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWal
 // byteOrder picks, which statements take which order and why as issueComponentsTermsWith says. They
 // read no member, so comp_owner's sort is all the order changes.
 func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
-	return issueComponentsOwnerTerms(chain, byteOrder) + `, comp as (
+	return refs.IssueComponentOwnerTerms(chain, byteOrder) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
 	)`
@@ -295,11 +305,11 @@ func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
 // their one caller, reads its rows' components so (issueListingQuery), for the reason
 // issueComponentsTermsWith gives.
 func issueComponentsTermsOn(chain string) string {
-	return issueComponentsTermsWith(issueComponentsChainOf(chain), true)
+	return issueComponentsTermsWith(refs.IssueComponentChainOn(chain), true)
 }
 
 func issueComponentsTermsAtCutOn(chain string) string {
-	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain), true)
+	return issueComponentsTermsAtCutWith(refs.IssueComponentChainOn(chain), true)
 }
 
 // issueComponentsJoin attaches issueComponentsTerms' answer to the issue aliased `i` in the

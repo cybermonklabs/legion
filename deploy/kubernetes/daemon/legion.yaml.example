@@ -41,6 +41,9 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
+# controller_p0: true                  # let the controller make work of this project P0 with its own
+#                                      # Dispatch credential, with no person's token; it needs
+#                                      # dispatch_token_broker: true. Off by default
 # controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
 #                                      # open, steps or none, before the daemon ends that launch and
 #                                      # counts the end against the session; once the session has
@@ -82,9 +85,9 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # its phase's task again; 30 by default, and a value under 16 is
 #                                      # refused, since a healthy worker that says it is waiting stays
 #                                      # quiet for 15 minutes before its own reminder comes again
-# worker_background_hours: 4           # age of a running activity report before the daemon tells the
-#                                      # architect, including when the report blocks working-copy
-#                                      # adoption. The notice does not release the hold. Default 4.
+# worker_background_hours: 4           # age of a running activity report or a turn/send hold on
+#                                      # working-copy adoption before the daemon tells the architect.
+#                                      # The notice does not release the hold. Default 4.
 #                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
@@ -294,19 +297,20 @@ projects:
 #                                      # the boot and legion config check with it.
 gates:
   design: [spec]                       # the design gate steps, in the order a person approves
-                                       # them: decisions (the root issue's decisions document),
-                                       # criteria (its Verification document), spec (its primary
-                                       # document). The daemon keeps one gate record per step,
-                                       # and the tree's phases, each released child and the
-                                       # merger's READY wait until a person has approved the
-                                       # document of every step listed here.
+                                       # them: criteria (the root issue's Verification
+                                       # document), spec (its primary document). The daemon
+                                       # keeps one gate record per step, and the tree's phases,
+                                       # each released child and the merger's READY wait until a
+                                       # person has approved the document of every step listed
+                                       # here.
                                        # [spec] is the default, and the word root-issues means
                                        # it. [] gates nothing, and the word off means that: each
                                        # registration opens its record at once and no person is
                                        # asked. Any other word, a value that is neither a word
-                                       # nor a list, and a list naming one step twice are
+                                       # nor a list, a list naming one step twice and a list
+                                       # naming decisions (decisions are nodes of the spec) are
                                        # refused at load. legion config check prints the resolved
-                                       # list, design-gate-steps=decisions,criteria, or
+                                       # list, design-gate-steps=criteria,spec, or
                                        # design-gate-steps=none when the list is empty.
 github_apps:
   implement:

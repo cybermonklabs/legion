@@ -152,16 +152,27 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	const retry = readRigWait
 
 	t.Run("unknown five times and then CONFLICTING is recorded and reaches R0's decision", func(t *testing.T) {
+		// The second read's CONFLICTING REST answer, at the head of a first read that stands in
+		// implementing, takes the whole answer, which reads the head's checks (applyMergeability).
+		// That query is timed by the real clock (queryChunk), which here
+		// stands before the minute the row's clock is moved on, so an answer from it would date the
+		// read inside the confirmation's minute; the rig answers it 502 (unavailablePull at read
+		// wholeAnswer), and the read decides on its REST answer, at the row's clock, with no rollup:
+		// as checks that ended.
+		wholeAnswer := int32(mergeStateLadderReads + 3)
 		rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
-			if read <= mergeStateLadderReads {
+			switch {
+			case read <= mergeStateLadderReads:
 				return unknownPull
+			case read == wholeAnswer:
+				return unavailablePull
 			}
 			return conflictingPull
 		})
 		rig.start(t)
 		// Implementing has no approval for the settlement to resume. Start the same ladder
 		// with an explicit read request so its confirmed answer can ask the implementer.
-		rig.w.queueMergeState("CAPTURE-1")
+		rig.w.queueMergeState(ownWork("CAPTURE-1"))
 		testwait.Eventually(t, "the read after the ladder to record GitHub's CONFLICTING and log itself", func() bool {
 			_, pr := capturePhase(t, rig.pool)
 			return pr.ConflictRead != nil && len(rig.follows(t)) >= 1
@@ -196,8 +207,8 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		if asked := loggedLines(t, rig.logs.String(), "workflow: merge forward asked"); len(asked) != 1 {
 			t.Fatalf("the workflow logged %v, want one merge forward asked", asked)
 		}
-		if got := rig.reads.Load(); got != mergeStateLadderReads+2 {
-			t.Fatalf("GitHub was read %d times, want the ladder's, the one after it and the second read", got)
+		if got := rig.reads.Load(); got != wholeAnswer {
+			t.Fatalf("GitHub was read %d times, want the ladder's, the one after it, and the second read with the whole answer it asked for", got)
 		}
 	})
 
@@ -421,7 +432,7 @@ func TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails(t *testin
 		t.Fatalf("start read reports computing %t with error %v, want an incomplete merge state", computing, err)
 	}
 	armed.on.Store(true)
-	rig.w.ladderAtStart(ctx, "CAPTURE-1")
+	rig.w.ladderAtStart(ctx, "CAPTURE-1", ownWork("CAPTURE-1"))
 	if armed.on.Load() {
 		t.Fatal("the issue record read did not encounter the injected error")
 	}
@@ -536,7 +547,7 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 	testwait.Eventually(t, "the request reached the ladder that is running", func() bool {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
-		run := w.mergeStateRunning["CAPTURE-1"]
+		run := w.mergeStateRunning[ownWork("CAPTURE-1")]
 		return run != nil && run.asked
 	})
 	release <- struct{}{}
@@ -545,13 +556,17 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 		got, _ := capturePhase(t, pool)
 		return got == phase.Accepting
 	})
+	// The ladder takes its mark off after the read whose answer moved the issue (mergeStateEnds),
+	// so the counts wait for its end: a mark that stays fails this wait, and GitHub's reads are
+	// counted once no climb is left to read it again.
+	testwait.Eventually(t, "the ladder to take its mark off once the climbs are over", func() bool {
+		running, _ := ladders(w)
+		return running == 0
+	})
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("GitHub was read %d times, want two: the first answer ended one climb, and the request that arrived during it asked for another", got)
 	}
-	w.mergeStateMu.Lock()
-	running := len(w.mergeStateRunning)
-	w.mergeStateMu.Unlock()
-	if running != 0 {
+	if running, _ := ladders(w); running != 0 {
 		t.Fatalf("%d ladders are still marked as running, want none once the climbs are over", running)
 	}
 }
@@ -794,13 +809,13 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 	// climb asks for a climb, as the same push asks it for an issue in reviewing; follow hands the
 	// batch the head a climb of one pull request ended on `unknown` for.
 	once := func(rig *readRig) {
-		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1", Once: true}})
+		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{PullRequestKey: workflow.PullRequestKey{Repo: "acme/widgets", Number: 86}, Once: true}})
 	}
 	climb := func(rig *readRig) {
-		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1"}})
+		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{PullRequestKey: workflow.PullRequestKey{Repo: "acme/widgets", Number: 86}}})
 	}
 	follow := func(rig *readRig) {
-		rig.w.queueBaseReads(acme, "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
+		rig.w.queueBaseReads(acme, "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "code"}}, false)
 	}
 	// placed waits until CAPTURE-1's place in its base's batch holds what holds reads.
 	placed := func(t *testing.T, rig *readRig, what string, holds func(baseOwed) bool) {
@@ -808,17 +823,17 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		testwait.Eventually(t, what, func() bool {
 			rig.w.mergeStateMu.Lock()
 			defer rig.w.mergeStateMu.Unlock()
-			read := rig.w.baseReads[rig.w.baseReadOf["CAPTURE-1"]]
+			read := rig.w.baseReads[rig.w.baseReadOf[ownWork("CAPTURE-1")]]
 			if read == nil {
 				return false
 			}
-			place, owed := read.owed["CAPTURE-1"]
+			place, owed := read.owed[ownWork("CAPTURE-1")]
 			return owed && holds(place)
 		})
 	}
 	// askedNow is the number of the request CAPTURE-1's place in its batch stands under.
 	askedNow := func(rig *readRig) uint64 {
-		_, asked := rig.w.heldUnder("CAPTURE-1")
+		_, asked := rig.w.heldUnder(ownWork("CAPTURE-1"))
 		return asked
 	}
 	// heldFirst answers GitHub's first read only once released, and every other as answer says.
@@ -952,12 +967,12 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		captureInTesting(t, pool)
 		w := readRuntime(pool, api, quietLogger())
-		state, _, _, err := w.readMergeState(context.Background(), "CAPTURE-1")
+		state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
 		if err != nil || state != record.MergeStateBlocked {
 			t.Fatalf("the first read answered %s, %v; want blocked", state, err)
 		}
 		first := recordedPull(t, pool, "CAPTURE-1")
-		state, _, pr, err := w.readMergeState(context.Background(), "CAPTURE-1")
+		state, _, pr, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
 		if err != nil || state != record.MergeStateBlocked || pr == nil || pr.HeadSHA != "code" {
 			t.Fatalf("the read answered 304 answered %s of %+v, %v; want the blocked of the answer it kept, at code", state, pr, err)
 		}

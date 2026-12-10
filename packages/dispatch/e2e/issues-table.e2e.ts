@@ -1,3 +1,6 @@
+/** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
+ *  patched through the API and read back through `getIssue`, plus a refused write retried from the
+ *  store and an interrupted action finished after a reload */
 import type { Issue } from "../web/src/api/types";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
@@ -1956,10 +1959,10 @@ test("a stopped committed epic retries one key and reload finishes only its rema
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     const pending = page.getByRole("region", { name: "Pending changes" });
     await pending.getByRole("button", { name: "Stop trying", exact: true }).click();
-    await expect(pending).toContainText("Not saved");
+    await expect(pending).toContainText("Not confirmed");
     held.resolve();
     await page.reload();
-    await expect(pending).toContainText("Not saved");
+    await expect(pending).toContainText("Not confirmed");
     await pending.getByRole("button", { name: "Retry", exact: true }).click();
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
     await expect(interrupted).toContainText("not yet adopted");

@@ -12,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -59,9 +61,6 @@ type writeAdvice struct {
 	// SupersededApproval is set by a document write that stored a version replacing the one a
 	// person or a plan review had approved; nil (omitted) everywhere else.
 	SupersededApproval *supersededApproval `json:"superseded_approval,omitempty"`
-	// StandingReview is the person's review the issue's specification already carries, set only
-	// on a question opened on an issue (createAskFor); nil (omitted) everywhere else.
-	StandingReview *standingReview `json:"standing_review,omitempty"`
 	// MovedApprovalRequest is set by a document write that took an open approval request back
 	// from the person it waits on; nil (omitted) everywhere else.
 	MovedApprovalRequest *movedApprovalRequest `json:"moved_approval_request,omitempty"`
@@ -129,7 +128,7 @@ type adviceAsks struct {
 // ordinary issue gains no query at all. status is the issue's status as the write committed it,
 // the same value writeAdvice reports. route names the caller for the two queries whose failure
 // is logged rather than returned (declinedAsksAdvice, legionManagedStatusAdvice). appending is
-// the event the write appends after the advice is read (writeAdvice), and asks what the write
+// the event the write appends after the advice is read (writeAdvice), and moved what the write
 // moves about the issue's open asks (adviceAsks). row is the issue row as the write leaves it
 // when the write reads its advice before it writes that row (writeAdviceBefore), nil to read
 // the stored one.
@@ -139,7 +138,7 @@ func (s *server) computeWriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	moved adviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -170,17 +169,17 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
-	// An ask is open as its node holds it (askNodeStateOf), as every read of an answer reads it
+	// An ask is open as its node holds it (asks.NodeStateOf), as every read of an answer reads it
 	// (R3): the read takes one issue's asks, so it picks by the node alone.
 	rows, err := tx.Query(ctx, `
 		select id::text, question from asks a
 		where issue_key = $1
 		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((`+askNodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
+		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
 		limit $4
-	`, issueKey, actor.ID, asks.excluded, adviceOpenAskLimit, asks.opened)
+	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -312,7 +311,7 @@ func declinedAskHead(body string) string {
 }
 
 // declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it
-// (askNodeResolutionOf), that holds for an ask a person declined to answer
+// (asks.NodeResolutionOf), that holds for an ask a person declined to answer
 // (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew. The
 // resolution is read off the node, as every read of an answer reads it (R3); it is none on an ask
 // the node holds other than resolved.
@@ -337,7 +336,7 @@ func (s *server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 	rows, err := tx.Query(ctx, `
 		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
 		from asks a
-		cross join lateral (select `+askNodeResolutionOf("a")+` as resolution) r
+		cross join lateral (select `+asks.NodeResolutionOf("a")+` as resolution) r
 		where a.issue_key = $1 and r.`+declinedResolution+`
 		order by a.created_at, a.id
 	`, issueKey)
@@ -488,7 +487,7 @@ func (s *server) adviseWrite(
 }
 
 func (s *server) logAdviceError(route, issueKey, query string, err error) {
-	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", err)
+	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
 }
 
 // adviceSavepoint opens the savepoint one document report runs behind and bounds its statements,
@@ -542,7 +541,7 @@ type editBlocks struct {
 	DecisionBlockChecks []decisionBlockCheck `json:"decision_block_checks,omitempty"`
 }
 
-// decisionBlockCheck is one added decision block's related-item check: the block, its
+// decisionBlockCheck is one added ask block's related-item check: the block, its
 // question, and the check's result.
 type decisionBlockCheck struct {
 	BlockID     string             `json:"block_id"`
@@ -588,7 +587,8 @@ type supersededApproval struct {
 // the one the advice is about, so the row names it nowhere.
 type supersededApprovalGate struct {
 	Issue string `json:"issue"`
-	Step  string `json:"step" enum:"decisions,criteria,spec"`
+	// kept for one release: steps-write-admits
+	Step string `json:"step" enum:"decisions,criteria,spec"`
 }
 
 // supersededApprovalAdvice reports the approval the write of version just made stale, or nil when
@@ -689,17 +689,23 @@ func (s *server) supersededApprovalAdvice(
 // working.
 //
 // The order is the issue's key and then the order a gate runs the steps in ($2,
-// model.GatedStepsKnown), the order the issue read lists an issue's own gates in.
-func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID string) ([]supersededApprovalGate, error) {
+// model.GatedStepsKnown), the order the issue read lists an issue's own gates in. A row of a step
+// outside that list, the retired `decisions` step a daemon of the release before wrote, is left
+// out, and a project's stored list of that step alone reads as [spec], as every read of a stored
+// list does (gatedStepsWithout).
+func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID string) ([]supersededApprovalGate, error) {
 	rows, err := q.Query(ctx, `
 		select g.issue, g.step
 		from design_gates g
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
 		where g.artifact_id = $1 and i.status <> 'done'
-			and coalesce(g.holds, g.step = any(p.gated_steps))
+		  and g.step = any($2::text[]) -- kept for one release: design-gate-rows
+		  and coalesce(g.holds, g.step = any(p.gated_steps) or (g.step = $3 and p.gated_steps = array[$4]::text[])) -- kept for one release: check-narrowings
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown)
+	`, artifactID, model.GatedStepsKnown,
+		// kept for one release: check-narrowings
+		model.GatedStepSpec, retiredDecisionsStep)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -720,7 +726,7 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 // right below version. A document with no review at all, an approval of an older version, an
 // approval of version itself (the approval carry's own review) and a changes request each report
 // nothing.
-func newestReviewAsApproval(ctx context.Context, q docs.Queryer, artifactID string, version int) (*supersededApproval, error) {
+func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
 	review, err := docs.NewestReview(ctx, q, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's newest review: %w", err)
@@ -869,7 +875,7 @@ func (s *server) movedApprovalRequestAdvice(
 // whose row is missing is simply absent from the map, which is what the caller reports it as.
 func movedApprovalArtifacts(
 	ctx context.Context,
-	q docs.Queryer,
+	q store.Queryer,
 	documents []model.AskApprovalDocument,
 ) (map[string]model.Artifact, error) {
 	ids := make([]string, len(documents))
@@ -931,7 +937,7 @@ var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 func readDocumentBlocks(markdown string) *documentBlocks {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		slog.Warn("dispatch: decision block count failed", "error", err)
+		slog.Warn("dispatch: ask block count failed", "error", docs.LoggedError(err))
 		return nil
 	}
 	return documentBlocksOf(tree)
@@ -941,10 +947,10 @@ func readDocumentBlocks(markdown string) *documentBlocks {
 func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 	blocks := &documentBlocks{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		switch node.Type {
-		case "ask":
+		switch {
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			blocks.DecisionBlocks++
-		case "code_block":
+		case node.Type == "code_block":
 			// Code is text on purpose, and its children are text nodes, whose own visits read
 			// nothing, so the walk moves on past it: pmdoc.Walk's false stops the whole
 			// traversal, which would leave every block after the code uncounted.

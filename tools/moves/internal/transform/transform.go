@@ -4,6 +4,7 @@ package transform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -41,6 +42,25 @@ func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) 
 	return t(ctx, r, tree, m)
 }
 
+// composeError identifies the map that could not be applied while retaining its cause.
+type composeError struct {
+	m   manifest.Manifest
+	err error
+}
+
+func (e *composeError) Error() string { return fmt.Sprintf("map %s: %v", e.m.ID, e.err) }
+
+func (e *composeError) Unwrap() error { return e.err }
+
+// FailedMap returns the map whose transform failed within a Compose call.
+func FailedMap(err error) (manifest.Manifest, bool) {
+	var failed *composeError
+	if errors.As(err, &failed) {
+		return failed.m, true
+	}
+	return manifest.Manifest{}, false
+}
+
 // Compose applies each map of ms to tree in order, the first map first, and returns the result.
 func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loaded) (string, error) {
 	tracked, _ := ctx.Value(splitEntriesKey{}).(SplitEntries)
@@ -50,7 +70,7 @@ func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loade
 			err = tracked.invalidateChangedPaths(ctx, r, tree, next, m.Manifest)
 		}
 		if err != nil {
-			return "", fmt.Errorf("map %s: %w", m.ID, err)
+			return "", &composeError{m: m.Manifest, err: err}
 		}
 		tree = next
 	}

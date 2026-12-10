@@ -1,4 +1,5 @@
-/** Dispatch must relay the fake Envoy registry's capability strings through its agent-list
+/** @stack real
+ * Dispatch must relay the fake Envoy registry's capability strings through its agent-list
  * endpoint to both single-session live views. This also lets the test drive a prebuilt base SPA. */
 
 import { DELIVERY_CAPABILITIES, SHELL_INPUT_CAPABILITY } from "@legion/contracts";

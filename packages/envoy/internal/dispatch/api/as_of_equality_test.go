@@ -41,7 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -182,6 +182,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	}
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfProject+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfOtherProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	publishGatedSteps(t, handler, asOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfKeptPriority, "title": "Keep the record"}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfAddedPriority, "title": "Answer the past"}, "alice")
 
@@ -297,14 +298,15 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 
 // seedHiddenComment writes the comment brokerTestPerson keeps to herself (asOfWorld.hidden): a
 // comment of hers on the parent that holds the world's search word, written through the route,
-// whose node is then reserved for her, as a later release's author-private write marks one. No
-// route writes such a node yet, so the store's own writer (graphstore.Write) moves the comment's
-// node to the visibility graphstoretest.VisibilityFor answers for author on the credential that
-// wrote it (graphstore.ProvesAuthor) and states that attribute beside it, as
-// TestAPersonPageDecidesAndListsInOneSnapshot reserves one. Written through the route, the comment
-// has the event the keyword table's fill reads, so a search at the cut matches it as a search at
-// the present does. Reserved, it is seen by its author alone: the read-only token that holds
-// person names her and sees it, and the one that names asOfOtherPerson does not.
+// whose node is then reserved for her, as a later release's author-private write marks one. The
+// store's writers take no comment reserved for its author (graphstore.ErrVisibilityNotAdmitted),
+// so the move of the comment's node to visibility author, with that attribute stated beside it,
+// is seeded straight into the store as such a write would store it
+// (graphseedtest.SeedAuthorOnly), as TestAPersonPageDecidesAndListsInOneSnapshot reserves one.
+// Written through the route, the comment has the event the keyword table's fill reads, so a
+// search at the cut matches it as a search at the present does. Reserved, it is seen by its
+// author alone: the read-only token that holds person names her and sees it, and the one that
+// names asOfOtherPerson does not.
 //
 // It is a comment, and no block of a document, because a keyword search answers a comment as a
 // hit of its own, and binds the visibility predicate over it: the search's kinds
@@ -316,23 +318,25 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	t.Helper()
 	w.hidden = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "The " + asOfSearchWord + " notes its author keeps to herself."}, brokerTestPerson)).ID
+	reserveForItsAuthor(t, database, graphstore.KindComment, w.hidden)
+}
+
+// reserveForItsAuthor uses the graph store's writer to give a node author-only visibility.
+// No route writes that visibility yet, so the read tests set it through graphstore.Write.
+func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
+	t.Helper()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, w.hidden)
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
 		if !found {
-			return errors.New("the store holds no node of the comment")
+			return errors.New("the store holds no node of it")
 		}
-		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
-		if err != nil {
-			return err
-		}
-		node.Visibility = visibility
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
 	}); err != nil {
-		t.Fatalf("reserve the comment %s for its author, %s: %v", w.hidden, brokerTestPerson, err)
+		t.Fatalf("reserve the %s %s for its author: %v", kind, id, err)
 	}
 }
 
@@ -421,6 +425,7 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child,
 		map[string]any{"external_links": []map[string]string{{"url": asOfExternalURL}}}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	publishGatedSteps(t, handler, asOfProject, []string{model.GatedStepSpec})
 
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},

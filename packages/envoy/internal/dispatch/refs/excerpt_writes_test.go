@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold what dispatch://INFRA-7790 asks of the writers of a mention's
-// excerpt (refs.excerpt_version, excerpt_block_id, excerpt_text): a write of a document's version
-// writes a mention row only where the row is owed or its excerpt changes (R1), and writes no
-// column of a row whose excerpt it leaves as it was (R2), while every row keeps main's contract (a
-// null excerpt_version is owed; a set one holds the cut of the document's latest version, or of
-// the text a reconciliation read at that version). The version at which this build last checked
-// every mention row of a document is kept once for the document, in reference_excerpt_freshness,
-// rather than stamped on each row.
+// The tests of this file hold the writers of a mention's excerpt (refs.excerpt_version,
+// excerpt_block_id, excerpt_text) to two rules: a write of a document's version writes a mention
+// row only where the row is owed or its excerpt changes (R1), and writes no column of a row whose
+// excerpt it leaves as it was (R2), while every row keeps main's contract (a null excerpt_version is
+// owed; a set one holds the cut of the document's latest version, or of the text a reconciliation
+// read at that version). The version at which this build last checked every mention row of a
+// document is kept once for the document, in reference_excerpt_freshness, rather than stamped on
+// each row.
 
 // stampedExcerpt is what a mention row holds of its excerpt: the version stamped on it, 0 where
 // the row is owed (excerpt_version null), and its block and text, "" for a null one. No row these
@@ -56,7 +56,7 @@ func (row mentionRow) untouched(other mentionRow) bool {
 }
 
 // readMentionRows reads the rows of refs where holds, keyed by the SQL expression key.
-func readMentionRows(t *testing.T, q Queryer, key, where string, args ...any) map[string]mentionRow {
+func readMentionRows(t *testing.T, q store.Queryer, key, where string, args ...any) map[string]mentionRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select `+key+`, r.xmin::text, to_jsonb(r)::text,
@@ -82,13 +82,13 @@ func readMentionRows(t *testing.T, q Queryer, key, where string, args ...any) ma
 }
 
 // refsRows is every row of refs, keyed by its primary key.
-func refsRows(t *testing.T, q Queryer) map[string]mentionRow {
+func refsRows(t *testing.T, q store.Queryer) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.from_kind || '/' || r.from_id || ' -> ' || r.to_kind || '/' || r.to_id`, `true`)
 }
 
 // documentRows is every mention row of the document, keyed by the id of the issue it cites.
-func documentRows(t *testing.T, q Queryer, document string) map[string]mentionRow {
+func documentRows(t *testing.T, q store.Queryer, document string) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.to_id`, `r.from_kind = 'artifact' and r.from_id = $1`, document)
 }
@@ -217,8 +217,9 @@ func citingParts(count int, rewritten map[int]string, uncited string) []part {
 
 // largeParts is parts and then paragraphs that cite nothing, blocks blocks in all: past docs'
 // block bound (blockIndexBound, 2,000 blocks) a version written through the upload path cannot cut
-// its excerpts in its request, and marks its mentions owed (ClearExcerpts) for the block-index
-// pass to record.
+// its excerpts in its request, and owes its document's excerpts in one row (OweExcerpts), with
+// every mention row set null as well (ClearExcerpts) while a process of the release before lives,
+// for the block-index pass to record.
 func largeParts(parts []part, blocks int) []part {
 	large := slices.Clone(parts)
 	for i := len(parts); i < blocks; i++ {
@@ -251,7 +252,7 @@ func writeVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutT
 
 // requireFreshness fails the test unless reference_excerpt_freshness holds one row for document,
 // at version want, or none where want is 0.
-func requireFreshness(t *testing.T, q Queryer, step, document string, want int) {
+func requireFreshness(t *testing.T, q store.Queryer, step, document string, want int) {
 	t.Helper()
 	var rows, version int
 	if err := q.QueryRow(context.Background(), `
@@ -507,21 +508,22 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 }
 
 // The rows of the check that a version which cuts its excerpts writes only the mention rows whose
-// excerpt changes, and changes no column of the others
-// (dispatch://INFRA-7790/artifact/verification-md#b-ce-written-once): a document of 50 mentions
-// of distinct issues, each in a block of its own, recorded at version 1 before the measurement.
-// Each later version is one transaction, and inside it, before the commit, the updates of refs its
-// write phase made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the
-// block that cites nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as
-// it was, and moves the document's freshness to 2, and no mention's stamp. Version 3 rewrites one
-// cited block: it updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts),
-// run on a twin document's version 2, updates all 50 rows, which proves the counter counts.
+// excerpt changes, and changes no column of the others: a document of 50 mentions of distinct
+// issues, each in a block of its own, recorded at version 1 before the measurement. Each later
+// version is one transaction, and inside it, before the commit, the updates of refs its write phase
+// made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the block that cites
+// nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as it was, and moves
+// the document's freshness to 2, and no mention's stamp. Version 3 rewrites one cited block: it
+// updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts), run on a twin
+// document's version 2, updates all 50 rows, which proves the counter counts.
 //
 // A version of more than 2,000 blocks, written through the upload path, cannot cut its excerpts in
-// its request: its ClearExcerpts updates the 50 rows, and the block-index pass's record at that
-// version 50 more, each row once; a replay of the same version updates none. These two writes of
-// each row are the previous build's, which this release keeps and dispatch://INFRA-7808 makes one,
-// as R1 says.
+// its request. Where a process of the release before lives it sets every mention row null
+// (ClearExcerpts) beside its owed row, as that release does: that ClearExcerpts updates the 50
+// rows, and the block-index pass's record at that version 50 more, each row once; a replay of the
+// same version updates none. With no such process the version writes no mention row and its pass
+// writes only the rows whose excerpt changed
+// (TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows).
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -868,10 +870,13 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 // served answer (StoredExcerpts) the record it then queues (QueueRecordExcerpts) moves, for each
 // state of a mention row - owed; stamped below the version with the document's freshness below it,
 // or at it (a replay); stamped at the version; stamped below it in a document with no freshness
-// row - and each cut of the version's (equal to the stored one, different, without the target). The
-// two run in one transaction, as the write does; a row the record writes and ExcerptsMoved does not
-// name serves what it served, which the first check holds. Each pair also names which of the two
-// the rules give.
+// row; stamped below it in a document owed whole (OweExcerpts), at the pass that records the
+// version that owed it and at a version written after it - and each cut of the version's (equal
+// to the stored one, different, without the target). A document owed whole serves no row before
+// the record and the record ends that state, so a row left holding the version's cut moves too.
+// The two run in one transaction, as the write does; a row the record writes and ExcerptsMoved
+// does not name serves what it served, which the first check holds. Each pair also names which of
+// the two the rules give.
 //
 // The answer is a statement about served answers, and so it holds where main's reconciliation,
 // which takes no lock, records the row between the two phases: the version's read phase names an
@@ -920,6 +925,8 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	states := []struct {
 		name  string
 		state excerptState
+		// owed is the version the document's owed row holds (reference_excerpt_owed), 0 for none.
+		owed int
 		// replay says version 2 is written already, so the write is a replay of it (the
 		// block-index pass, the forms drain); else the write is version 2's own.
 		replay bool
@@ -950,11 +957,26 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			state:  excerptState{latest: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}},
 			replay: false, want: [3]outcome{{false, false}, {true, true}, {true, true}},
 		},
+		{
+			name:   "stamped below the version, the document owed whole by version 2",
+			state:  excerptState{latest: 2, freshness: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}},
+			owed:   2,
+			replay: true, want: [3]outcome{{true, false}, {true, true}, {false, true}},
+		},
+		{
+			name:   "stamped below the version, the document owed whole by version 1, before a version 2",
+			state:  excerptState{latest: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}},
+			owed:   1,
+			replay: false, want: [3]outcome{{true, false}, {true, true}, {false, true}},
+		},
 	}
 	for s, state := range states {
 		for c, candidate := range candidates {
 			t.Run(state.name+", "+candidate.name, func(t *testing.T) {
 				document := writeState(t, database, fmt.Sprintf("pair-%d-%d", s, c), state.state)
+				if state.owed > 0 {
+					writeOwedRow(t, database.Pool, document, state.owed)
+				}
 				servedBefore, wasServed := served(t, document)
 				before := documentRows(t, database.Pool, document)["CORE-1"]
 				var moved []Target
@@ -1034,9 +1056,11 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 // a rendered version, a replay of it, the reconciliation's record, a version too large to cut
 // (which checks nothing), the block-index pass that records it, a reconciliation's read a newer
 // version passed (which checks nothing), MarkStaleExcerpts over a version written with no record
-// and over a document main wrote, which has none - the document holds one row at the version it
-// was last checked at. ForgetDocument deletes the row of the document it removes, and rebuild-refs'
-// orphan sweep the row of a document that is gone, each leaving every other document's.
+// (which owes the rows stamped below it and so checks nothing, leaving the version for the
+// reconciliation's record of it) and over a document main wrote, which has none - the document
+// holds one row at the version it was last checked at. ForgetDocument deletes the row of the
+// document it removes, and rebuild-refs' orphan sweep the row of a document that is gone, each
+// leaving every other document's.
 func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1100,7 +1124,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	if _, err := MarkStaleExcerpts(ctx, database.Pool); err != nil {
 		t.Fatalf("mark stale excerpts: %v", err)
 	}
-	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 4)
+	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 3)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", mains, 1)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", kept, 1)
 	writeInTx(t, ctx, database.Pool, record(4))

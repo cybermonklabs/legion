@@ -2,9 +2,10 @@
 
 // The live proof's driver of an owner's plan: the owner of an issue writes its plan.md through the
 // real `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the steps
-// that plan names, in the order it names them and no other, then the retro and the merge, while an
-// issue whose owner gives no plan runs the project's default steps. scripts/e2e/owner-steps.sh
-// builds this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// that plan names, in the order it names them and no other, then the merge with the retro beside
+// it, while an issue whose owner gives no plan runs the project's default steps.
+// scripts/e2e/owner-steps.sh builds this driver with `-tags e2e` and owns the nats-server and the
+// PostgreSQL it runs against.
 //
 // Nothing of the plan's path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server. The daemon is the
@@ -116,7 +117,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		if err := l.launchedInOrder([]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}); err != nil {
 			l.t.Fatal(err)
 		}
-		l.note("%s walked implementing, reviewing, testing, retro and merging, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
+		l.note("%s walked implementing, reviewing, testing and merging, with its retro beside the merge, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
 		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
 	})
 }
@@ -222,8 +223,9 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 }
 
 // ownersPlanWalked is walk-implementer-reviewer: the issue's gate opens, and it walks the steps of
-// its owner's plan (steps), then its retro and its merge, which takes it to verifying or on to
-// done, with no planner and no tester launched at any point. The error names what does not hold.
+// its owner's plan (steps), then its merge with its retro beside it, which takes it to verifying or
+// on to done, with no planner and no tester launched at any point. The error names what does not
+// hold.
 func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 	l.t.Helper()
 	first := l.firstStep()
@@ -237,13 +239,13 @@ func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 			return fmt.Errorf("%s's %s was launched %v on the plan %v, want never", l.key, role, launches, steps)
 		}
 	}
-	l.note("%s walked %s, then retro and merging, and left merging on its merge; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
+	l.note("%s walked %s, then merging with its retro beside it, and left merging on its merge; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
 	return nil
 }
 
 // stepsRead runs `dispatch steps --issue <issue>` as the person and holds that it prints task's
-// steps, each step of steps at its place, then the retro and the merge, each ended passed, and no
-// other run.
+// steps, each step of steps at its place, then the merge and the retro, which its last step's pass
+// starts together, each ended passed, and no other run.
 func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -254,8 +256,8 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 		role, _, _ := strings.Cut(step, ":")
 		want = append(want, stepWant{kind: "step", step: place + 1, attempt: 1, role: role, typ: types[step], result: "passed"})
 	}
-	want = append(want, stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
-		stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"})
+	want = append(want, stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"},
+		stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"})
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
@@ -305,23 +307,24 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 }
 
 // walkDefault is the walk of an issue whose owner gives no plan: its gate opens, and it walks the
-// default steps, then its retro and its merge, which takes it to verifying or on to done.
+// default steps, then its merge with its retro beside it, which takes it to verifying or on to done.
 func (l *ownerStepsLive) walkDefault() {
 	l.t.Helper()
 	l.openGate(phase.Planning)
 	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off), retro and merging, and left merging on its merge for verifying or done", l.key)
+	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
 }
 
 // walkDefaultWithRowsDeleted is walkDefault with the issue's plan rows deleted from the daemon's
 // store once its planner has taken its task and before it completes: the rest of the walk is
-// today's line of an issue with no plan rows.
+// today's line of an issue with no plan rows, whose sign-off moves it into its retro.
 func (l *ownerStepsLive) walkDefaultWithRowsDeleted() {
 	l.t.Helper()
 	l.openGate(phase.Planning)
 	planner := l.worker(claim.RolePlanner)
 	planner.take()
 	l.deletePlanRows()
+	l.onTodaysLine(true)
 	l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans while its planner works", l.key)
 	l.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	for place, step := range ownerStepsDefault[1:] {

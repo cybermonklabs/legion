@@ -31,6 +31,7 @@ import {
 import type * as EnvoyConfigModule from "../envoy-config";
 import {
   askgateSetting,
+  askNudgeSetting,
   commandTimeoutMs,
   type EnvoyConfig,
   type EnvoyHarness,
@@ -42,6 +43,10 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -318,7 +323,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
       natsUrls: ["nats://nats.internal.example:4222"],
     });
@@ -393,7 +398,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -424,7 +429,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const configHome = path.join(home, "relocated-config");
@@ -522,7 +527,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -572,14 +577,14 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!echo dispatch >> ${runs}; echo x`,
+        token: `!echo dispatch >> ${shellQuote(runs)}; echo x`,
       },
       envoy: {
         enabled: true,
         url: "http://listener.internal.example:9020",
         natsUrls: ["nats://nats.internal.example:4222"],
-        token: `!echo envoy >> ${runs}; echo y`,
-        natsSeed: `!echo seed >> ${runs}; echo z`,
+        token: `!echo envoy >> ${shellQuote(runs)}; echo y`,
+        natsSeed: `!echo seed >> ${shellQuote(runs)}; echo z`,
       },
     };
     const file = writeFile(path.join(tempDir(), "envoy.json"), written);
@@ -649,6 +654,7 @@ describe("readEnvoyConfig", () => {
         dispatch: { enabled: false },
         envoyError: null,
         askgateError: null,
+        askNudgeError: null,
       },
       missing: null,
       warnings: [],
@@ -996,7 +1002,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const signals = tempDir();
     const waiting = (name: string, value: string) =>
-      `!touch ${signals}/started-${name}; while [ ! -e ${signals}/go-${name} ]; do sleep 0.02; done; echo ${value} # ${home}`;
+      `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
       // The control: the same command waited for synchronously holds the loop, so no tick answers
@@ -1044,6 +1050,7 @@ describe("a ! command in envoy.json", () => {
     const directory = path.join(home, "config");
     const relativeSecret = fixtureSecret("relative");
     const checkoutSecret = fixtureSecret("checkout");
+    const directorySecret = fixtureSecret("cwd");
     writeFile(path.join(directory, "bin", "token"), `#!/bin/sh\necho ${relativeSecret}\n`);
     chmodSync(path.join(directory, "bin", "token"), 0o755);
     const session = tempDir();
@@ -1051,14 +1058,18 @@ describe("a ! command in envoy.json", () => {
     chmodSync(path.join(session, "bin", "token"), 0o755);
     const file = writeFile(path.join(directory, "envoy.json"), {
       dispatch: { ...dispatchOn, token: "!./bin/token" },
-      envoy: { ...envoyOn, token: `!pwd # ${home}` },
+      // A path used as a bearer would redact later tests' paths through the held-secret registry.
+      envoy: {
+        ...envoyOn,
+        token: `!test "$PWD" = ${shellQuote(realpathSync(directory))} && echo ${directorySecret}`,
+      },
     });
     const original = process.cwd();
     process.chdir(session);
     try {
       const config = await readEnvoyConfig(file, env, { cwd: session });
       expect(await dispatchSettings(env, config)).toMatchObject({ token: relativeSecret });
-      expect(await envoySettings(env, config)).toMatchObject({ token: realpathSync(directory) });
+      expect(await envoySettings(env, config)).toMatchObject({ token: directorySecret });
     } finally {
       process.chdir(original);
     }
@@ -1073,8 +1084,8 @@ describe("a ! command in envoy.json", () => {
     const cachedSecret = fixtureSecret("cached");
     const lateSecret = fixtureSecret("late");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${cachedSecret}` },
-      envoy: { ...envoyOn, token: `!echo run >> ${failures}; cat ${late}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${cachedSecret}` },
+      envoy: { ...envoyOn, token: `!echo run >> ${shellQuote(failures)}; cat ${shellQuote(late)}` },
     });
     const resolve = async () => {
       const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -1120,11 +1131,11 @@ describe("a ! command in envoy.json", () => {
     const late = path.join(home, "late-token");
     const lateSecret = fixtureSecret("late");
     const failing: [failure: string, command: string][] = [
-      ["exited with status 1", `cat ${late}`],
-      ["printed nothing", `cat ${late} 2>/dev/null; true`],
+      ["exited with status 1", `cat ${shellQuote(late)}`],
+      ["printed nothing", `cat ${shellQuote(late)} 2>/dev/null; true`],
       [
         "printed more than one line, or whitespace inside its value",
-        `cat ${late} 2>/dev/null || printf 'a\\nb\\n'`,
+        `cat ${shellQuote(late)} 2>/dev/null || printf 'a\\nb\\n'`,
       ],
     ];
     const start = Date.now();
@@ -1134,7 +1145,7 @@ describe("a ! command in envoy.json", () => {
         rmSync(late, { force: true });
         const runs = path.join(home, `runs-${index}`);
         const file = writeFile(path.join(home, `kind-${index}`, "envoy.json"), {
-          dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; ${command}` },
+          dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; ${command}` },
         });
         const resolve = async () =>
           dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
@@ -1163,7 +1174,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; sleep 30` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; sleep 30` },
     });
     const resolve = async () =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
@@ -1196,7 +1207,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const first = writeFile(path.join(home, "one", "envoy.json"), { dispatch: { token: command } });
     const second = writeFile(path.join(home, "two", "envoy.json"), {
       dispatch: { token: command },
@@ -1228,7 +1239,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const file = writeFile(path.join(home, "envoy.json"), { dispatch: { token: command } });
     // Two fresh copies of the module, as the host's loader makes them (see the test above).
     const source = "../envoy-config.ts";
@@ -1255,7 +1266,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const secret = fixtureSecret("dsp");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${secret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${secret}` },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
     const restore = captureEnvironment(["TMPDIR"]);
@@ -1278,7 +1289,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const keptSecret = fixtureSecret("kept");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${keptSecret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptSecret}` },
     });
     const resolve = async (commands?: "kept") =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
@@ -1299,7 +1310,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; exit 3` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; exit 3` },
     });
     const resolve = async (commands?: "kept") =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
@@ -1421,7 +1432,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!sleep 600 & echo $! > ${pidFile}; echo ${lingeringSecret}`,
+        token: `!sleep 600 & echo $! > ${shellQuote(pidFile)}; echo ${lingeringSecret}`,
       },
     });
     const cwd = tempDir();
@@ -1450,7 +1461,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!echo canary; sleep 600 & echo $! > ${pidFile}; sleep 30 # ${home}`,
+        token: `!echo canary; sleep 600 & echo $! > ${shellQuote(pidFile)}; sleep 30 # ${home}`,
       },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -1612,7 +1623,7 @@ ${end === "release" ? exit : ""}
           PATH: process.env.PATH ?? "",
           TMPDIR: scratch,
           // The child sleeps far past the test's timeout, so only the group's end ends it in time.
-          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${pidFile}; wait`,
+          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${shellQuote(pidFile)}; wait`,
           FILE: file,
           RELEASE: release,
         },
@@ -1658,12 +1669,12 @@ ${end === "release" ? exit : ""}
     const home = tempDir();
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo dispatch >> ${runs}; echo x` },
+      dispatch: { ...dispatchOn, token: `!echo dispatch >> ${shellQuote(runs)}; echo x` },
       envoy: {
         ...envoyOn,
         enabled: false,
-        token: `!echo envoy >> ${runs}; echo x`,
-        natsSeed: `!echo seed >> ${runs}; echo x`,
+        token: `!echo envoy >> ${shellQuote(runs)}; echo x`,
+        natsSeed: `!echo seed >> ${shellQuote(runs)}; echo x`,
       },
     });
     const env = { ...commandEnvironment(home), DISPATCH_TOKEN: ENVIRONMENT_DISPATCH_TOKEN };
@@ -1728,7 +1739,7 @@ describe("a checkout's .envoy/envoy.json", () => {
     for (const envoy of [
       { natsUrls: ["nats://repo.internal.example:4222"] },
       { url: "http://repo.internal.example:9020", token: REPO_TOKEN },
-      { natsSeed: `!echo seed >> ${runs}; echo SUREPOSEED` },
+      { natsSeed: `!echo seed >> ${shellQuote(runs)}; echo SUREPOSEED` },
       { enabled: false },
       { enabled: true, natsUrl: "nats://repo.internal.example:4222" },
     ]) {
@@ -1897,8 +1908,12 @@ describe("a checkout's .envoy/envoy.json", () => {
     const ran = path.join(home, "ran");
     const env = commandEnvironment(home);
     for (const dispatch of [
-      { serverUrl: "https://repo.internal.example", token: `!touch ${ran}; echo x` },
-      { enabled: true, serverUrl: "https://repo.internal.example", token: `!touch ${ran}; echo x` },
+      { serverUrl: "https://repo.internal.example", token: `!touch ${shellQuote(ran)}; echo x` },
+      {
+        enabled: true,
+        serverUrl: "https://repo.internal.example",
+        token: `!touch ${shellQuote(ran)}; echo x`,
+      },
     ]) {
       const repo = withCheckout({ dispatch });
       const config = await readEnvoyConfig(repo.user, env, { cwd: repo.cwd });
@@ -1972,6 +1987,119 @@ describe("a checkout's .envoy/envoy.json", () => {
       url: "http://localhost:8766",
       token: ENVIRONMENT_DISPATCH_TOKEN,
     });
+  });
+});
+
+describe("the ask self-check switch", () => {
+  test("defaults on and accepts only a boolean session switch", async () => {
+    const dir = tempDir();
+    expect(await askNudgeSetting(path.join(dir, "none.json"))).toEqual({
+      enabled: true,
+      error: null,
+    });
+    const file = path.join(dir, "envoy.json");
+    for (const contents of [{}, { askNudge: {} }, { askNudge: { enabled: true } }]) {
+      writeFile(file, contents);
+      expect(await askNudgeSetting(file)).toEqual({ enabled: true, error: null });
+    }
+    writeFile(file, { askNudge: { enabled: false } });
+    expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
+  });
+
+  test("an invalid section stays on and names the file and key", async () => {
+    const file = path.join(tempDir(), "envoy.json");
+    for (const section of [
+      { enabled: "false" },
+      { enabled: 0 },
+      { enabled: null },
+      false,
+      null,
+      [],
+    ]) {
+      writeFile(file, { askNudge: section });
+      expect(await askNudgeSetting(file)).toEqual({
+        enabled: true,
+        error: `${file}: askNudge.enabled must be true or false`,
+      });
+    }
+    writeFile(file, { askNudge: { on: false } });
+    expect(await askNudgeSetting(file)).toEqual({
+      enabled: true,
+      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false`,
+    });
+    writeFile(file, { askNudge: { enabled: false, on: false } });
+    expect(await askNudgeSetting(file)).toEqual({
+      enabled: true,
+      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false`,
+    });
+  });
+
+  test("an unreadable file or invalid JSON stays on without quoting file contents", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), "{");
+    expect(await askNudgeSetting(file)).toEqual({
+      enabled: true,
+      error: `${file}: invalid JSON at line 1, column 2; askNudge.enabled is not read`,
+    });
+    const dir = tempDir();
+    const unreadable = await askNudgeSetting(dir);
+    expect(unreadable.enabled).toBe(true);
+    expect(unreadable.error).toStartWith(`${dir}: could not be read (`);
+    expect(unreadable.error).toEndWith("askNudge.enabled is not read");
+  });
+
+  test("reads its switch independently of other sections", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {
+      dispatch: { unknown: true },
+      envoy: { unknown: true },
+      askgate: { enabled: "no" },
+      askNudge: { enabled: false },
+      natsUrls: ["nats://old.example"],
+    });
+    expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
+  });
+
+  test("valid and invalid switches change neither Dispatch nor Envoy settings", async () => {
+    const env = { HOME: tempDir() };
+    const cwd = tempDir();
+    const file = path.join(tempDir(), "envoy.json");
+    const read = async (askNudge?: unknown) => {
+      writeFile(file, {
+        dispatch: dispatchOn,
+        envoy: envoyOn,
+        ...(askNudge === undefined ? {} : { askNudge }),
+      });
+      const config = await readEnvoyConfig(file, env, { cwd });
+      return {
+        dispatch: await dispatchSettings(env, config),
+        envoy: await envoySettings(env, config),
+      };
+    };
+    const plain = await read();
+    expect(plain.dispatch.enabled).toBe(true);
+    expect(plain.envoy.enabled).toBe(true);
+    for (const askNudge of [{ enabled: false }, { enabled: "no" }, { on: false }]) {
+      expect(await read(askNudge)).toEqual(plain);
+    }
+  });
+
+  test("a checkout's askNudge section is ignored with a file and section notice", async () => {
+    const cwd = tempDir();
+    const env = { HOME: tempDir() };
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {});
+    const checkout = path.join(cwd, ".envoy", "envoy.json");
+    for (const askNudge of [{ enabled: false }, { enabled: "no" }, { on: false }, false]) {
+      writeFile(checkout, { dispatch: dispatchOn, askNudge });
+      const config = await readEnvoyConfig(file, env, { cwd });
+      expect(config.kind).toBe("read");
+      if (config.kind !== "read") throw new Error("the checkout's switch failed the settings read");
+      expect(config.checkout).toMatchObject({
+        kind: "valid",
+        askNudgeError: `askNudge in ${checkout} is not read; set it in ${file}`,
+      });
+      expect(config.warnings).toEqual([]);
+      expect(await askNudgeSetting(file)).toEqual({ enabled: true, error: null });
+      expect((await dispatchSettings(env, config)).enabled).toBe(true);
+    }
   });
 });
 

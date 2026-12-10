@@ -11,6 +11,8 @@ Take the first step that fits:
 
 1. **Fix it yourself.**
    A defect that stops your work, and a defect with a clear fix, are your tree's to fix, in any repository your credentials reach, in a separate pull request of your tree, from the default branch.
+   Your issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, opened from a branch of that repository, never from a fork, and linked on your issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
+   Your issue's work ends when none of its pull requests is open.
    The implementer makes the fix, and a tester or a reviewer sends it to the implementer with its evidence (a tester with its red test, the reviewer in its review).
    Say so in the PR body.
    A phase worker whose issue cannot carry the fix sends it to the architect that owns its issue with `envoy_publish`;
@@ -61,13 +63,13 @@ The controller replies under your comment with what it ran, or why it ran nothin
 
 ## What the ask says
 
-The question stands alone in at most 2,000 characters, the `Ref:` line `--ref` appends included.
+The question stands alone in at most 2,000 characters, the `Ref:` line `--ref` appends included; `--ref` appends none when the question already holds its link.
 Its first line is `Finding from <your role token>`.
-Then the concrete case: what went wrong, where and to whom (`dispatch://<KEY>`, the machine, file, command or session, the numbers);
+Then the concrete case: what went wrong, where and to whom (the issue in plain words with its `dispatch://<KEY>` link after them, the machine, file, command or session, the numbers);
 where the fix belongs, saying plainly when it is not Legion's;
 the decision a person must make, each option's effect, and your recommendation with its reason where the options are real choices (`skill://dispatch/SKILL.md#asks-and-ask-blocks`).
 Offer only the real choices.
-Evidence the decision does not need goes in a comment posted first and cited by `--ref`:
+Evidence the decision does not need goes in a comment posted first, named in the question in plain words with its link after them, and cited by `--ref`:
 
 ```bash
 dispatch comment --issue '<ASK KEY>' --body-file - <<'EOF'
@@ -79,7 +81,8 @@ dispatch ask --issue '<ASK KEY>' --ref 'dispatch://<ASK KEY>/comment/<id>' --que
   --option 'File it for Legion: Legion works it once it is filed' \
   --option 'Do not file: <what stays as it is, and what that costs>' <<'EOF'
 Finding from <your role token>
-<what went wrong, where and to whom, with dispatch://<KEY> and the numbers; where the fix belongs; what each option does to whom; where the options are real choices, your recommendation and why>
+<what went wrong, where and to whom, with the issue in plain words followed by its link (dispatch://<KEY>) and the numbers; where the fix belongs; what each option does to whom; where the options are real choices, your recommendation and why>
+The evidence is in <what the comment holds, in plain words> (dispatch://<ASK KEY>/comment/<id>).
 EOF
 ```
 

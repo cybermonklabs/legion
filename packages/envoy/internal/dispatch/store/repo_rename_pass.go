@@ -38,7 +38,8 @@ import (
 // (spec_check_results), github_rate_limits, whose scope names no repository, or the head
 // repository and the cited issues of a pull request's texts (pull_request_texts.head_repo and
 // .cited_issues). A row of spec_check_results is the record of one CI run, with its repository
-// as the run's results token named it, which the row's in-toto statement holds too: nothing
+// as the run's results token named it, or as Dispatch's read of a CI-results run read it from
+// GitHub, which the row's in-toto statement holds too: nothing
 // updates or deletes such a row, and no read selects or compares by its repository column. The
 // record of Dispatch's own read of a CI-results run (spec_check_run_reads) is written, since its
 // repository is its key (its line, below). No statement of the server writes a pull_request_texts
@@ -800,11 +801,44 @@ var repoRenameLines = []repoRenameLine{
 			}
 		},
 	},
-	// A program's current deploy is its newest row under the repository's name
-	// (delivery.CurrentDeploys), so the rows recorded under the old name join the new name's
-	// history rather than leave the program with no deploy until its next one. No key of the
-	// table holds the repository, so nothing collides.
-	nameLine("deploys", "repo"),
+	{
+		// A program's current deploy is its newest row under the repository's name
+		// (delivery.CurrentDeploys), so the rows recorded under the old name join the new name's
+		// history rather than leave the program with no deploy until its next one. One key holds
+		// the repository, deploys_generation (repo, program, generation): a row under the old name
+		// whose program and generation a row under the new name holds, or another row under the old
+		// name that sorts first, keeps its place in the history with no generation rather than be
+		// deleted, since pull_request_deploys can name it.
+		fields: "deploys.repo, .generation",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				{
+					table: "deploys",
+					where: r.named("repo"),
+					write: "generation",
+					sql: `update deploys d set generation = null
+						where ` + r.named("d.repo") + ` and d.generation is not null
+						  and exists (
+							select 1 from deploys t
+							where (lower(t.repo) = ` + r.to() + ` or (` + r.named("t.repo") + ` and t.repo < d.repo))
+							  and t.program = d.program and t.generation = d.generation)`,
+				},
+				nameWrite(r, "deploys", "repo"),
+			}
+		},
+	},
+	{
+		// One row for each pull request, keyed by its repository in lower case and its number: a
+		// pull request under the new name keeps its row, as delivery_pull_requests keeps the row
+		// under the new name.
+		fields: "pull_request_deploys.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "pull_request_deploys", "number"),
+				nameWrite(r, "pull_request_deploys", "repo"),
+			}
+		},
+	},
 	{
 		// Each pull request is copied under the new name (copyPullRequests), or deleted where it
 		// collides, and the old row of each copy is then deleted: a copy, as a run's is, so that a

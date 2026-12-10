@@ -60,6 +60,7 @@ type factRuns struct {
 	closed   map[string]bool
 	unrested []string
 	settled  bool
+	owesSlot bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -235,6 +236,28 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
 		"place", placeWords(w.Place), "role", role, "agent", agent)
 	return e.start(ctx, tx, s, role, row.WaitedStart)
+}
+
+// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
+// the project's owed marks. Admission still reads the binding, which another move may have ended.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := factRunsOf(ctx)
+	return runs != nil && runs.owesSlot
+}
+
+// SlotOwedAccounted records that admission has checked the project's live issues and cleared
+// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
+func SlotOwedAccounted(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = false
+	}
+}
+
+// noteSlotOwed records that admission should check for a slot owed by this fact at settle.
+func noteSlotOwed(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = true
+	}
 }
 
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.
@@ -431,6 +454,11 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	return nil
 }
 
+// offWalkEndedLine is the line endOffWalk logs. The tests that tell an end on no step of the walk
+// from an end of a step on it read this constant, so a change of the words changes what they read
+// and cannot leave them reading a line nothing logs.
+const offWalkEndedLine = "workflow: a run on no step of the walk of its run is ended"
+
 // endOffWalk ends row, an open run that is over and whose place no step of the walk of its own
 // generation holds: the plan rows that named its step are gone, as the way back of a rollback
 // drops them while a task's step runs, so no standing names its step, and endStep, which writes
@@ -448,7 +476,7 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 	if err != nil || !ended {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a run on no step of the walk of its run is ended", "issue", row.Issue, "generation", row.Generation,
+	e.logOnCommit(ctx, offWalkEndedLine, "issue", row.Issue, "generation", row.Generation,
 		"task", row.Place.Task, "kind", row.Place.Kind, "place", row.Place.Place, "result", end.Result,
 		"reason", "no step of the walk of its run holds its place: the plan rows that named its step are gone")
 	return nil
@@ -574,21 +602,18 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // mergeCanLand says whether member's merge, which awaits its landing in the tree root lingers, can
-// still land there: while the linger runs and no fact has closed it, while the pull request of its
-// task that merges is open, or where the close of root's linger handed it over, whose re-admission
-// ends the merge's run instead. The pull request's state is all it reads, so it reads the row alone
-// (record.Store.MergePullRequestRow), with none of what the pull request remembers of its settled
-// heads; an open pull request of another task of member's plan is no merge that can land.
+// still land there: while the linger runs and no fact has closed it, while member is left with a
+// merge to land (mergeToLand: the pull request of its task that merges is open, or a link of its
+// set holds its close), in merging or held from it for any reason, or where the close of root's
+// linger handed it over, whose re-admission ends the merge's run instead. An open pull request of
+// another task of member's plan is no merge that can land.
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
 	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
 		return true, nil
 	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
-	if err != nil {
-		return false, err
-	}
-	if pr != nil && pr.State == record.PullRequestOpen {
-		return true, nil
+	toLand, err := e.mergeToLand(ctx, tx, member)
+	if err != nil || toLand {
+		return toLand, err
 	}
 	handover, err := e.store.Handover(ctx, tx, member.Key)
 	if err != nil {
@@ -599,12 +624,22 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 
 // phaseAt is the phase whose step runs at place on w, the walk of the run: of its line (Walk.Line,
 // phase.Order for a run with no plan rows), the phase of the position whose step (placeOnWalk) is
-// at place, so of two steps that run as step, each its own.
+// at place, so of two steps that run as step, each its own. The line of the retro beside the merge
+// (Walk.RetroBesideMerge) holds no retro, which runs beside the merge as a task of no phase at the
+// task's retro place (Walk.PlaceOf), so the retro is read there too: the end of its step row is its
+// step's end (endStep), as on every other line.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
-	for at, p := range w.Line {
-		if step, _, _, ok := placeOnWalk(w, placeNamed(placeAt(w.Line, at), p)); ok && step == place {
+	at := func(stands record.TaskPlace, p phase.Phase) bool {
+		s, ok := placeOnWalk(w, placeNamed(stands, p))
+		return ok && s.place == place
+	}
+	for i, p := range w.Line {
+		if at(placeAt(w.Line, i), p) {
 			return p, true
 		}
+	}
+	if retro, ok := w.PlaceOf(phase.Retro); ok && w.RetroBesideMerge && at(retro, phase.Retro) {
+		return phase.Retro, true
 	}
 	return "", false
 }

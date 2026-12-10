@@ -1,18 +1,18 @@
 // Answering an agent's ask from the Inbox, and where the answer lands. Rebuild it with the command
 // in docs/site/media/README.md. Each narration line was written to its measured clip and starts
 // at the cue it names, once that moment is on screen.
+import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
-import { sessionIds } from "../../../../packages/dispatch/e2e/session-ids";
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "../harness";
 import { highlight, linger, pointTo, ring, scrollBy, type Walkthrough } from "../recording";
 
 const ISSUE_TITLE = "Retry failed webhook deliveries";
 /** The key the seed's issue gets, which the narration names as the Inbox shows it. */
 const ISSUE_KEY = "CORE-8";
-/** The spec alice files: what is wrong, and the requirements the fix must meet. The Spec tab lists
- *  a spec's requirements under the document (`web/src/features/issue/SpecRequirements.tsx`), and a
- *  spec that marks none shows an empty panel there, which a capture refuses. */
+/** The spec alice files: what is wrong, and the requirements the fix must meet. The Spec tab marks
+ *  each requirement on its own block of the document (`web/src/features/doc/requirement-marks.tsx`),
+ *  and a spec that marks none shows no mark at all, which a capture refuses. */
 const SPEC =
   `# ${ISSUE_TITLE}\n\n` +
   "When a customer's endpoint answers with an error, the delivery is dropped. Retry it with " +
@@ -43,8 +43,6 @@ interface Seeded extends DispatchWorkspace {
   readonly webhooks: string;
 }
 
-/** The e2e workspace, plus an issue of alice's whose spec the Planner (a live agent session)
- *  writes its two decision blocks into, as an agent's document edit does. */
 async function seed(): Promise<Seeded> {
   const workspace = await seedDispatchWorkspace();
   const api = await dispatchApi();
@@ -149,11 +147,18 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await pointTo(page, note);
         await note.click();
         await note.pressSequentially(NOTE, { delay: 40 });
-        // The line starts as the typing ends; the pointer reaches Ask back as it is named, and
-        // Answer as the line ends. The next line names Answer as it is clicked.
+        // The line starts as the typing ends; the pointer opens the card's other actions and
+        // reaches their Ask back as it is named, the menu closes, and the pointer reaches Answer
+        // as the line ends. The next line names Answer as it is clicked.
         cue("ask-back");
-        await pointTo(page, card.getByRole("button", { exact: true, name: "Ask back" }));
+        const more = card.getByRole("button", { exact: true, name: "More actions" });
+        await pointTo(page, more);
+        await more.click();
+        const menu = page.locator("[data-ask-menu]");
+        await pointTo(page, menu.getByRole("menuitem", { exact: true, name: "Ask back" }));
         await linger(page, 1.25);
+        await page.keyboard.press("Escape");
+        await expect(menu).toHaveCount(0);
         const answer = card.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         cue("answer");
@@ -187,7 +192,6 @@ const answerAnAsk: Walkthrough<Seeded> = {
         { at: "who", text: "and who answered." },
       ],
       open: async (page, seeded) => {
-        // The click the Inbox section ended on, and the spec it opens, loaded.
         await page.goto("/");
         await openInDocument(page).click();
         await page.waitForURL(new RegExp(`/issues/${seeded.webhooks}`));

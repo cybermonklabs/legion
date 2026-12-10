@@ -106,8 +106,30 @@ export interface OutlineReads {
  *  opening, which read it, see one value; the tree's own where the page gives it none. */
 export const NO_FAILED_READS: readonly FailedRead[] = [];
 
+/** One of the six reads (`sixReads`): its query, the key its line is drawn under (`line`), what
+ *  the line says, and whether the questions come from the read. */
+interface SixRead<Line extends string> {
+  readonly bringsQuestions: boolean;
+  readonly line: Line;
+  readonly message: string;
+  readonly query: object;
+}
+
+/** The six reads, in the order `sixReads` gives them, each by its line's key; `sixReads` is held
+ *  to it place by place. `ReadKey` reads the keys from here, not from `sixReads`' own type: that
+ *  type names a file inside TanStack Query's core, which this package does not depend on, so a
+ *  declaration that read it could not be written (TS2742). */
+type SixReads = readonly [
+  SixRead<"coverage">,
+  SixRead<"issue-decisions">,
+  SixRead<"results">,
+  SixRead<"asks">,
+  SixRead<"comments">,
+  SixRead<"messages">,
+];
+
 /** The key the line of a read rows come from is drawn under (`FailedRead.key`). */
-export type ReadKey = ReturnType<typeof sixReads>[number]["line"] | `blocks:${string}`;
+export type ReadKey = SixReads[number]["line"] | `blocks:${string}`;
 
 /** The key the line of the blocks read of the document `id` is drawn under. */
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
@@ -126,7 +148,7 @@ function sixReads(key: string) {
     },
     {
       bringsQuestions: false,
-      line: "decisions",
+      line: "issue-decisions",
       message: STATE_LINES.issue_decisions_unreadable,
       query: { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
     },
@@ -157,7 +179,7 @@ function sixReads(key: string) {
         ...EVENT_FRESH,
       },
     },
-  ] as const;
+  ] as const satisfies SixReads;
 }
 
 /** Each of `reads`' queries, in their order: a tuple, since `useQueries` types each answer by
@@ -196,13 +218,13 @@ function failedLines(
 }
 
 /** What the outline says where the blocks of the document `id` could not be read: the document
- *  named by the part the tree reads it for (`treeDocumentIds`), the first of them where one
- *  document plays two. */
+ *  named by the part the tree reads it for (`treeDocumentIds`) - the spec, the plan or
+ *  Verification - the first of them where one document plays two. No decisions document plays a
+ *  part: a decision is a `decision` block of a document of the issue. */
 function blocksUnreadable(issue: IssueDetails, id: string): string {
   if (primarySpec(issue)?.id === id) return STATE_LINES.spec_unreadable;
   if (roleDocument(issue, "plan")?.id === id) return STATE_LINES.plan_unreadable;
-  if (roleDocument(issue, "verification")?.id === id) return STATE_LINES.verification_unreadable;
-  return STATE_LINES.decisions_document_unreadable;
+  return STATE_LINES.verification_unreadable;
 }
 
 /** The names' line while it stands (`IssueTreeView.namesFailure`), in the outline's words: the

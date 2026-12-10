@@ -81,18 +81,41 @@ func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions .
 	return newRelayRigUnownedAs(t, first, max, nil, sessionOptions...)
 }
 
+// newRelayRigUnownedWith is newRelayRigUnowned with options on the listener's client
+// (newRelayRigUnownedAsWith).
+func newRelayRigUnownedWith(t *testing.T, first, max time.Duration, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	return newRelayRigUnownedAsWith(t, first, max, nil, options...)
+}
+
 // newRelayRigUnownedAs is newRelayRigUnowned whose relay is an edge listener's when edge is set,
 // as main starts it in edge mode (listenerDeliveryHandlerConfig.edge): its receipts arrive under
 // its machine's receipt family (natsgrant.EdgeRelayReplyPrefix, under bus.RelayReplyPrefix).
 func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	return newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, first, max, edge, sessionOptions...)
+}
+
+// newRelayRigUnownedAsWith is newRelayRigUnownedAs with options on the listener's client
+// (relayRigClient).
+func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edgeGrant, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	url := testnats.URL(t)
+	return newRelayRigUnownedOnAs(t, relayRigClient(t, url, options...), url, first, max, edge)
+}
+
+// relayRigClient is a relay rig's listener client of the server at url, closed with t, with
+// options on it: its JetStream requests wait to the shared give-up (answeredRequests) unless
+// options set a wait of their own.
+func relayRigClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return newRelayRigUnownedOnAs(t, client, url, first, max, edge, sessionOptions...)
+	return client
 }
 
 // newRelayRigUnownedOn is newRelayRigUnowned over client, the listener's main connection, which
@@ -181,13 +204,15 @@ func (f relayedFrame) listener() string {
 // silent. A message carrying the connection probe's header (bus.ConnectionProbeHeader) is no frame:
 // it is answered done before anything is decoded, as the plugins' shared consumer delivery
 // answers it, unless the stand-in is silent, and counted in probed rather than collected; the last
-// probe's reply subject is kept in probeReply. Once it is closed (close), by its test's cleanup or
-// by a test that stops the session early, it reports no answer the closed connection cut short: a
-// frame the listener delivers just as the test ends meets that close, and its reply has no session
-// left to reach (closedUnder).
+// probe's reply subject is kept in probeReply. After explicit close, connection closure and flush
+// cancellation do not fail the test (closedUnder). All live errors and all other errors after
+// close still fail it. Its subscription and reply flushes wait for the
+// server's answer up to the shared give-up (flushes, testnats.Context), made once on the test's
+// goroutine since the replies run on the subscription's.
 type sessionStandIn struct {
 	t          *testing.T
 	conn       *natsgo.Conn
+	flushes    context.Context
 	frames     chan relayedFrame
 	silent     atomic.Bool
 	closed     atomic.Bool
@@ -207,7 +232,7 @@ func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relaye
 // a proxy it can cut, or one a server whose users are granted authenticates.
 func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
-	standIn := &sessionStandIn{t: t, conn: conn, frames: make(chan relayedFrame, 256)}
+	standIn := &sessionStandIn{t: t, conn: conn, flushes: testnats.Context(t), frames: make(chan relayedFrame, 256)}
 	t.Cleanup(standIn.close)
 	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
@@ -239,7 +264,7 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in of %s to its relay subject: %v", sessionID, err)
 	}
-	if err := standIn.conn.Flush(); err != nil {
+	if err := standIn.conn.FlushWithContext(standIn.flushes); err != nil {
 		t.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 	return standIn
@@ -253,11 +278,13 @@ func (s *sessionStandIn) close() {
 	s.conn.Close()
 }
 
-// closedUnder reports whether err is the closed connection of a stand-in that was closed (close):
-// its test is over, or stopped the session, and the answer has no session left to reach. Any
-// other failure to answer is the test's.
+// closedUnder accepts natsgo.ErrConnectionClosed or context.Canceled only after close marks
+// shutdown. Cleanup closes the connection before canceling flushes (testnats.Context). A flush
+// already parked in its select wakes on connection closure. If it reaches the select after both
+// close and cancellation, either case can win. Every error while live, and deadline or unrelated
+// errors after shutdown, still fail the test.
 func (s *sessionStandIn) closedUnder(err error) bool {
-	return s.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)
+	return s.closed.Load() && (errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.Canceled))
 }
 
 // reply sends word as the answer to frame, and fails the test when it cannot, unless the stand-in
@@ -266,7 +293,7 @@ func (s *sessionStandIn) reply(frame relayedFrame, word string) {
 	if err := s.conn.Publish(frame.msg.Reply, []byte(word)); err != nil && !s.closedUnder(err) {
 		s.t.Errorf("reply %s to a frame: %v", word, err)
 	}
-	if err := s.conn.Flush(); err != nil && !s.closedUnder(err) {
+	if err := s.conn.FlushWithContext(s.flushes); err != nil && !s.closedUnder(err) {
 		s.t.Errorf("flush the reply %s: %v", word, err)
 	}
 }
@@ -600,7 +627,7 @@ func awaitAcked(t *testing.T, consumers *bus.SessionConsumers, sessionID string,
 func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID string, pending int, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold %d pending ack with everything through %d acked", sessionID, pending, floor), func() (string, bool) {
-		info, err := consumers.Info(context.Background(), sessionID)
+		info, err := consumers.Info(testwait.Context(t), sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return "no consumer yet", false
 		}
@@ -1544,9 +1571,9 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 // follows waits for the main connection to read the session's stored topics, so it starts no pull.
 // The row lets the session-consumer connection back only once that restart holds its turn, which it
 // takes only after the run has dealt with the ended pull, and takes the session away once that
-// connection answers again. A run that detached the kept pull while its connection was down waited
-// out the drain's 1 s (bus.SessionPull.Detach) and kept that failure, so its hand-over after the
-// reconnect wrote the failed line, naming a drain that never finished, although it gave the frame
+// connection answers again. A run that detached the kept pull while its connection was down kept
+// that detach's failure across the reconnect (bus.SessionPull.Connected), so its hand-over after
+// the reconnect wrote the failed line, naming a drain that failed, although it gave the frame
 // back.
 func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
 	t.Parallel()
@@ -1621,11 +1648,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	if frames[0].seq != heldSeq {
 		t.Fatalf("the first frame of session %s carries seq %d, want %d, the message the stand-in leaves unanswered", sessionID, frames[0].seq, heldSeq)
 	}
-	select {
-	case <-reached:
-	case <-time.After(time.Minute):
-		t.Fatalf("the relay of session %s did not reach the role message, the last of the %d messages its pull request asks for, within 1m", sessionID, bus.SessionConsumerMaxAckPending)
-	}
+	testwait.Receive(t, fmt.Sprintf("the relay of session %s to reach the role message, the last of the %d messages its pull request asks for", sessionID, bus.SessionConsumerMaxAckPending), reached)
 	// The relay has forgotten every answered frame once its acks reached the server: what awaits
 	// an ack is the unanswered frame's message and the role message it holds in the claim read.
 	awaitAckState(t, rig.consumers, sessionID, 2, 0)
@@ -2107,10 +2130,11 @@ func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
 	}
 }
 
-// observeConsumers opens the test's own view of the session consumers on uri.
+// observeConsumers opens the test's own view of the session consumers on uri, whose JetStream
+// requests wait to the shared give-up (answeredRequests).
 func observeConsumers(t *testing.T, uri string) *bus.SessionConsumers {
 	t.Helper()
-	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, answeredRequests(t))
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}

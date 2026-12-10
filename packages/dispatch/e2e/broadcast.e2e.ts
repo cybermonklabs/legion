@@ -1,3 +1,4 @@
+/** @stack real broadcast sends, server-side exclusion, retry and idempotency */
 import { shortSessionId } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";

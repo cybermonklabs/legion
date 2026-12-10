@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -84,10 +86,11 @@ func (f privateNodeFixture) sharedCommentPrefix() string {
 // TestNoReadAnswersANodeTheActingPersonMayNotSee: a node whose `visibility` is `author` is
 // absent from every read a second person makes, and present in each of them for its author.
 //
-// Nothing writes such a node from a production path yet - no route asks for `author` - so the
-// seed writes it through the store's own writer (graphstore.Write), which is the write this
-// ticket's read side is built against: the rule under test is the read, not the write that one
-// day asks for it.
+// The store's writer takes a node reserved for its author of no kind these reads answer - the
+// kinds cybermonklabs/legion#3178 registers, none of which every read binds the predicate of
+// (graphstore.ErrVisibilityNotAdmitted) - so the seed writes the rows such a write would store
+// straight into the store (graphseedtest.SeedAuthorOnly): the rule under test is the read, not
+// the write that asks for it.
 //
 // The bound of a node-level predicate: the keyword `document` arm of search ranks a document's
 // whole body, and the private block's text is part of its document's body, so that document
@@ -152,10 +155,13 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		t.Errorf("the author reads %d block link, want the two the chain holds", count)
 	}
 
-	// 2. Search, with an embedder configured, so the meaning body runs and its window of the
-	// private block is a candidate. The document matches for both people, because its own body
-	// holds the phrase; for the second person no result is either private node and none names
-	// the private block as the block it matched, and the author finds both.
+	// 2. Search, with an embedder configured, so the meaning body runs. The document matches for
+	// both people, because its own body holds the phrase; for the second person no result is
+	// either private node and none names the private block as the block it matched, and the
+	// author finds her private comment. The present's meaning body reads no document window
+	// (searchMeaningUnindexedKinds), so a document hit of the present names no block at all; the
+	// same search at a past time reads the document's windows, and that is where the private
+	// block is a block a hit can name (step 2b).
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
 	searches := map[string]model.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
@@ -187,10 +193,10 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 				result.Kind, result.ID, block, result.Href)
 		}
 	}
-	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
-		return result.Kind == "document" && result.ID == held.specID && namesPrivateBlock(result, held)
+	if slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+		return result.Kind == "document" && result.BlockID != nil
 	}) {
-		t.Errorf("the author's search names no hit of the document at the private block: %+v", searches["alice"].Results)
+		t.Errorf("the author's search names a document block, which the present's meaning body never reads: %+v", searches["alice"].Results)
 	}
 	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
 		return result.Kind == "comment" && result.ID == held.privateComment
@@ -200,6 +206,53 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if never := searchCount(t, absent, searchTarget, "bob"); searches["bob"].Total != never {
 		t.Errorf("the second person's search counts %d matches, and %d where the private nodes were never written",
 			searches["bob"].Total, never)
+	}
+
+	// 2b. The same search at a past time, a cut after every window was embedded: its document arm
+	// reads the document's window, which covers the private block (searchAsOfMeaningBody), so the
+	// author's hit of the document names the private block as the block it matched, the block
+	// whose text holds the phrase. The second person's hit of the document names a block of that
+	// window too, and never the private one: the page's test of each covered block
+	// (searchPageAndTailReading's visible block) leaves it out for them alone. The second person's
+	// search at the cut is recorded as every read of theirs is, so each statement it issues is held
+	// to binding the registry's predicate (requirePredicatesInSQL).
+	cut := databaseCut(t, held.database)
+	fillTextVersionsPast(t, held.database, cut)
+	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
+	past := map[string]*model.SearchResult{}
+	for _, who := range []string{"bob", "alice"} {
+		var response *httptest.ResponseRecorder
+		if who == "bob" {
+			response = asReader("search at the cut", pastTarget)
+		} else {
+			response = dispatchRequest(t, held.handler, http.MethodGet, pastTarget, nil, who)
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("search at the cut as %s: status=%d body=%s", who, response.Code, response.Body.String())
+		}
+		found := decodeBody[model.SearchResponse](t, response)
+		if found.Degraded != "" {
+			t.Fatalf("search at the cut as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
+		}
+		for index, result := range found.Results {
+			if result.Kind == "document" && result.ID == held.specID {
+				past[who] = &found.Results[index]
+			}
+			if who == "bob" && (result.ID == held.private || result.ID == held.privateComment || namesPrivateBlock(result, held)) {
+				t.Errorf("search at the cut as the second person answers a private node: the %s hit %s, block %q, links %s",
+					result.Kind, result.ID, *cmp.Or(result.BlockID, new("none")), result.Href)
+			}
+		}
+		if past[who] == nil {
+			t.Fatalf("search at the cut as %s names no hit of the document, and the document's own body holds the phrase: %+v", who, found.Results)
+		}
+	}
+	if !namesPrivateBlock(*past["alice"], held) {
+		t.Errorf("the author's search at the cut names block %q of the document, want the private block %q, which holds the phrase",
+			*cmp.Or(past["alice"].BlockID, new("none")), privateBlockID)
+	}
+	if past["bob"].BlockID == nil {
+		t.Errorf("the second person's search at the cut names no block of the document, so its meaning arm never reached the window that covers the private block")
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a
@@ -586,7 +639,12 @@ var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|gr
 //     statement that stopped binding it fails here, whatever else the read binds; a count of
 //     the markers against the rules a statement states would pass such a statement at 0 == 0;
 //   - every visibility rule a statement states is one the registry rendered
-//     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule.
+//     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule; the
+//     column a loader selects to answer a node's stored state and visibility reads
+//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read; and a
+//     column a statement projects under its own name (`p.visibility as visibility`, the project's
+//     own visibility as the projects shadow of a search at a cut selects it, asof's
+//     projectsShadow) tests nothing either.
 func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -607,7 +665,9 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 				t.Errorf("%s reads the store's tables in a statement that binds no predicate of the registry's:\n%s",
 					read.name, statement.SQL)
 			}
-			if rules := strings.Count(statement.SQL, ".visibility"); markers != rules {
+			rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker) -
+				strings.Count(statement.SQL, ".visibility as visibility")
+			if markers != rules {
 				t.Errorf("%s states %d visibility rule and the registry rendered %d of them:\n%s",
 					read.name, rules, markers, statement.SQL)
 			}
@@ -691,10 +751,11 @@ func requireOneAuthorRule(t *testing.T) {
 	if written, err := graphstoretest.VisibilityFor("", graphstore.ProvesAuthor(bearer)); err != nil || written != graphstore.VisibilityProject {
 		t.Errorf("a node written on the shared bearer = %q, %v; want %q", written, err, graphstore.VisibilityProject)
 	}
-	// The going routes call the one rule for the asker, and hold a run's owner to graphstore's
-	// test of whether a record names a credential (goingRunIsTheCallers): a run is read by the
-	// credential that asked it, whatever its record proves under the rule. Read from the source,
-	// because what is under test is that no second copy of either exists to drift from it.
+	// The going routes call the one rule for the asker, and hold a run's owner to the
+	// credential that asked it (graphstore.NamesCredential beside model.Actor.SameCredential),
+	// which is no second copy of the rule: an interaction compares the whole credential. Read
+	// from the source, because what is under test is that no second copy of the rule exists to
+	// drift from it.
 	source, err := os.ReadFile("going_routes.go")
 	if err != nil {
 		t.Fatalf("read the going routes: %v", err)
@@ -703,10 +764,10 @@ func requireOneAuthorRule(t *testing.T) {
 		t.Error("the going routes keep a copy of the author rule")
 	}
 	if calls := strings.Count(string(source), "graphstore.ProvesAuthor("); calls != 1 {
-		t.Errorf("the going routes call the one author rule %d time(s), want the asker's test alone", calls)
+		t.Errorf("the going routes call the one author rule %d time(s), want once, the asker's test", calls)
 	}
 	if calls := strings.Count(string(source), "graphstore.NamesCredential("); calls != 1 {
-		t.Errorf("the going routes call graphstore.NamesCredential %d time(s), want the run's owner test alone", calls)
+		t.Errorf("the going routes hold a run's author to a named credential %d time(s), want once, the run owner's test", calls)
 	}
 }
 
@@ -825,11 +886,10 @@ func privateNodePeer(held, absent privateNodeFixture, id string) string {
 }
 
 // dispatchReferences reads one address through GET /api/v1/references, the route a
-// `dispatch://` address is read by.
+// `dispatch://` address is read by: the edges into it (referencesAt's `to`).
 func dispatchReferences(t *testing.T, handler http.Handler, reference, login string) *httptest.ResponseRecorder {
 	t.Helper()
-	return dispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/references?to="+url.QueryEscape(reference), nil, login)
+	return referencesAt(t, handler, "to", reference, login)
 }
 
 // seedPrivateNode builds the fixture, with the private nodes or without them ever having been
@@ -838,8 +898,8 @@ func dispatchReferences(t *testing.T, handler http.Handler, reference, login str
 // person reads of the one has to be what they read of the other.
 //
 // The server runs with an embedder configured, and the document's blocks are windowed and
-// embedded, the private block's window among them, so a search runs its meaning body over a
-// window that covers the private block.
+// embedded, the private block's window among them, as the document's writer leaves them; the
+// present's meaning body reads no document window (searchMeaningUnindexedKinds).
 func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -929,15 +989,11 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	seedExec(t, database, "the comment's citation of the private block", `
 		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'block', $2)
 	`, fixture.comment, fixture.private)
-	// The nodes themselves, reserved for their author. No route writes one yet, so the store's
-	// own writer writes them, exactly as a route that asked for `author` would
-	// (graphstoretest.VisibilityFor answers the visibility, and refuses this one to a credential
-	// that proves no author, graphstore.ProvesAuthor).
+	// The nodes themselves, reserved for their author. The store's writer takes a node reserved
+	// for its author of no kind these reads answer (graphstore.ErrVisibilityNotAdmitted), so the
+	// rows a route that asked for `author` would store are seeded straight into the store
+	// (graphseedtest.SeedAuthorOnly).
 	author := privateNodeAuthor()
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
-		t.Fatalf("reserve the node for its author: %v", err)
-	}
 	// The private comment's id starts as the public comment's does (sharedCommentPrefix), so the
 	// two comments carry that short id, and goes on as a uuid drawn for it.
 	var drawn string
@@ -951,15 +1007,13 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 		t.Fatalf("begin the private nodes' write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: "block", ID: fixture.private, Supertag: "block",
-		Visibility: visibility, State: graphstore.StateLive,
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		Kind: "block", ID: fixture.private, Supertag: "block", State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}, {
-		Kind: graphstore.KindComment, ID: fixture.privateComment, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive,
+	}, graphstore.Node{
+		Kind: graphstore.KindComment, ID: fixture.privateComment, Supertag: graphstore.KindComment, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("write the private nodes: %v", err)
 	}
 	// The private comment's row, the projection of its node, written after the node as the

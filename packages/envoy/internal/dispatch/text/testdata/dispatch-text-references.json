@@ -90,6 +90,15 @@
     ]
   },
   {
+    "body": "Is it dispatch://CORE-1? Ask dispatch://CORE-2! See dispatch://CORE-3; then dispatch://CORE-4: done.",
+    "refs": [
+      "dispatch://CORE-1",
+      "dispatch://CORE-2",
+      "dispatch://CORE-3",
+      "dispatch://CORE-4"
+    ]
+  },
+  {
     "body": "Filed as dispatch://CORE-40/ and dispatch://CORE-41/.",
     "refs": [
       "dispatch://CORE-40",
@@ -168,7 +177,14 @@
     ]
   },
   {
-    "body": "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan, https://dispatch.test/issues/CORE-49/plan/ and dispatch://CORE-49/decisions.",
+    "body": "The decisions: dispatch://CORE-55/decisions and https://dispatch.test/issues/CORE-56/decisions.",
+    "refs": [
+      "dispatch://CORE-55",
+      "dispatch://CORE-56"
+    ]
+  },
+  {
+    "body": "No tab: https://dispatch.test/issues/CORE-49/log, dispatch://CORE-49/plan/, dispatch://CORE-49/Plan and https://dispatch.test/issues/CORE-49/plan/.",
     "refs": []
   },
   {
@@ -257,6 +273,10 @@
   },
   {
     "body": "A slug is all of its segment and a version has no leading zero: dispatch://CORE-1/artifact/notes-md!x, dispatch://CORE/artifact/Notes-md, https://dispatch.test/issues/CORE-1/artifacts/notes_md and dispatch://CORE-1/artifact/notes-md@v03",
+    "refs": []
+  },
+  {
+    "body": "A slug neither ends in a hyphen nor doubles one: dispatch://CORE-1/artifact/notes-md- and dispatch://CORE-1/artifact/notes--md",
     "refs": []
   },
   {
@@ -392,6 +412,12 @@
     ]
   },
   {
+    "body": "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+    "refs": [
+      "dispatch://LEGION-1/artifact/shot-png@v1"
+    ]
+  },
+  {
     "body": "[@Bob](dispatch://agent/abc)hello",
     "refs": [
       "dispatch://agent/abc"
@@ -419,6 +445,12 @@
     "body": "(see dispatch://CORE-1)",
     "refs": [
       "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "(see dispatch://CORE-1/spec#b-a(b)).",
+    "refs": [
+      "dispatch://CORE-1/spec#b-a%28b%29"
     ]
   },
   {
@@ -512,6 +544,50 @@
     "refs": [
       "dispatch://CORE-1/ask/22222222-2222-4222-8222-222222222222#b-b3"
     ]
+  },
+  {
+    "body": "Ran dispatch://interaction/7c1e0000-0000-4000-8000-000000000001 and dispatch://lens/7c1e0000-0000-4000-8000-000000000002.",
+    "refs": [
+      "dispatch://interaction/7c1e0000-0000-4000-8000-000000000001",
+      "dispatch://lens/7c1e0000-0000-4000-8000-000000000002"
+    ],
+    "links": []
+  },
+  {
+    "body": "**dispatch://risk/7c1e0000-0000-4000-8000-000000000003** (dispatch://constraint/7c1e0000-0000-4000-8000-000000000004)",
+    "refs": [
+      "dispatch://risk/7c1e0000-0000-4000-8000-000000000003",
+      "dispatch://constraint/7c1e0000-0000-4000-8000-000000000004"
+    ],
+    "links": []
+  },
+  {
+    "body": "Of the kind dispatch://lens_kind/pre-mortem.",
+    "refs": [
+      "dispatch://lens_kind/pre-mortem"
+    ],
+    "links": []
+  },
+  {
+    "body": "Found in dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-f%c3%a9-1.",
+    "refs": [
+      "dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-f%C3%A9-1"
+    ],
+    "links": []
+  },
+  {
+    "body": "See `dispatch://lens/7c1e0000-0000-4000-8000-000000000002` here.",
+    "refs": [
+      "dispatch://lens/7c1e0000-0000-4000-8000-000000000002"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://lens/7c1e0000-0000-4000-8000-000000000002"
+    ]
+  },
+  {
+    "body": "Not one: dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-x@v1, dispatch://lens/7C1E0000-0000-4000-8000-000000000002, dispatch://lens/7c1e0000, dispatch://risk/7c1e0000-0000-4000-8000-000000000003/x, dispatch://lens_kind/Pre-mortem, dispatch://lens_kind/pre_mortem, dispatch://risk/7c1e0000-0000-4000-8000-000000000003#b-x, dispatch://CORE-1/lens/7c1e0000-0000-4000-8000-000000000002 and dispatch://interaction/ here.",
+    "refs": []
   },
   {
     "body": "dispatch://CORE-1/spec#b-",
@@ -706,6 +782,10 @@
   },
   {
     "body": "dispatch://CORE-1/spec#b-a@b",
+    "refs": []
+  },
+  {
+    "body": "No version: dispatch://CORE-1/artifact/notes-md@2, dispatch://CORE-1/artifact/notes-md@v2x and dispatch://CORE-1/spec#b-ship-it@v2x",
     "refs": []
   },
   {
@@ -1642,6 +1722,26 @@
     ]
   },
   {
+    "body": "~~~\n```\ndispatch://CORE-1\n~~~",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "~~~ a~b\ndispatch://CORE-1\n~~~",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
     "body": "```\ndispatch://CORE-1\n`````",
     "refs": [
       "dispatch://CORE-1"
@@ -1658,6 +1758,38 @@
     ],
     "links": [],
     "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "````\n```\ndispatch://CORE-1\n````",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "```\nx\n````\ndispatch://CORE-1",
+    "refs": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "```\n``` x\ndispatch://CORE-1\n```",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "``\ndispatch://CORE-1",
+    "refs": [
       "dispatch://CORE-1"
     ]
   },
@@ -1756,6 +1888,12 @@
     ]
   },
   {
+    "body": "    x\n   dispatch://CORE-1\n",
+    "refs": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
     "body": "Run `dispatch://CORE-1` now.",
     "refs": [
       "dispatch://CORE-1"
@@ -1777,6 +1915,22 @@
   },
   {
     "body": "Run `` dispatch://CORE-1 ``` ``",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "Run `` dispatch://CORE-1 ``` now.",
+    "refs": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "Run `` ` dispatch://CORE-1 ``",
     "refs": [
       "dispatch://CORE-1"
     ],
@@ -1949,6 +2103,28 @@
     "body": "Run `grep \\` here` then ask dispatch://role/reviewer.",
     "refs": [
       "dispatch://role/reviewer"
+    ]
+  },
+  {
+    "body": "Run `grep \\` dispatch://CORE-1` now.",
+    "refs": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "Note <!-- ` --> dispatch://CORE-1 and ` here.",
+    "refs": [
+      "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "Note <!-- ` --> then `dispatch://CORE-1` here.",
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://CORE-1"
     ]
   },
   {

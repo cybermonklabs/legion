@@ -1,0 +1,111 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReasoningAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/components/schemas/LensFindingRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LensReadKind"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "on": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "risks": {
+      "items": {
+        "$ref": "#/components/schemas/RiskRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "triggered": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "triggered_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "verdict": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "kind",
+    "on",
+    "author",
+    "created_at",
+    "verdict",
+    "state",
+    "visibility",
+    "triggered_by",
+    "triggered",
+    "findings",
+    "risks"
+  ],
+  "type": "object"
+}

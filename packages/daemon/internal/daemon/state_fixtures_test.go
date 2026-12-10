@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-api/* TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (testgolden.Check, paths from apifixture.Path)
-//ci:reads packages/daemon/internal/api/state_golden_test.go apiSettings (stringConstant parses apiGoldenFile, ../api/state_golden_test.go, for its settingsFixtureFile and minimalSettingsFile)
-
 import (
 	"bytes"
 	"context"
@@ -420,6 +417,23 @@ func (s *seeding) published(project string, at time.Time) {
 	})
 }
 
+// ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
+// read for the line's keys in waiting, the first of which in the decision's line is first. The
+// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
+	s.t.Helper()
+	var returned []string
+	for _, band := range bands {
+		returned = append(returned, band.Returned...)
+	}
+	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
+			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
+			Waiting: waiting, Returned: returned,
+		}})
+	})
+}
+
 // must fails the seed where a writer of the store refused what it was given.
 func (s *seeding) must(what string, err error) {
 	s.t.Helper()
@@ -516,8 +530,11 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 // claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
 // persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
 // stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
-// state dates a slot holder's `stopped` by (record.Store.HolderClaims). A zero at leaves the row as
-// claimAs wrote it, at the wall clock.
+// state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
+// left in a start that has not reached its agent's ready, the moment its start began (the claim
+// store's starting_since, stamped the same way), which the state dates such a claim's `working` by
+// where nothing else of its start holds a time. A zero at leaves the row as claimAs wrote it, at
+// the wall clock.
 func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	c = s.claimAs(c)
@@ -525,7 +542,8 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 		return c
 	}
 	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
-		stopped_at = case when stopped_at is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
+		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
 		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}
 	return c

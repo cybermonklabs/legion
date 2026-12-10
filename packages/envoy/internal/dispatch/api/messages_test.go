@@ -909,10 +909,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list agent messages: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	messages := decodeBody[[]struct {
-		Message model.Message   `json:"message"`
-		Replies []model.Message `json:"replies"`
-	}](t, listed)
+	messages := decodeBody[[]agentConversationRead](t, listed)
 	if len(messages) != 2 || messages[0].Message.ID != failedMessage.ID ||
 		len(messages[0].Message.Deliveries) != 2 || len(messages[0].Replies) != 1 ||
 		messages[0].Replies[0].Body != "It is ready." || messages[1].Message.ID != firstMessage.ID {

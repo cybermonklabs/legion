@@ -8,6 +8,7 @@ import { surfaceMutedHoverBg } from "../../theme/classes";
 import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import type { SeriesToken } from "./lib/colorScale";
 import { ROW_HEIGHT_PX } from "./lib/prList";
 import { PRList } from "./PRList";
 
@@ -79,16 +80,24 @@ function measureBoxAt(height: number): () => void {
 
 function renderList(
   rows: DeliveryPR[],
-  onSelect = (_id: string) => {},
-  onSelectRun = (_id: number) => {},
-  selectedId?: string
+  {
+    onSelect = (_id: string) => {},
+    onSelectRun = (_id: number) => {},
+    selectedId,
+    colorScale = new Map(),
+  }: {
+    onSelect?: (id: string) => void;
+    onSelectRun?: (id: number) => void;
+    selectedId?: string;
+    colorScale?: ReadonlyMap<string, SeriesToken>;
+  } = {}
 ) {
   return render(
     <KeymapProvider>
       <PRList
         allRepos={["acme/widgets"]}
         colorBy="repo"
-        colorScale={new Map()}
+        colorScale={colorScale}
         columnFilters={[]}
         counted
         facetCounts={{}}
@@ -153,7 +162,7 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   const opened: string[] = [];
   try {
-    renderList(prs(200), (id) => opened.push(id));
+    renderList(prs(200), { onSelect: (id) => opened.push(id) });
     const box = screen.getByTestId("delivery-pr-list");
     // What the box scrolls, which happy-dom does not lay out: its 200 rows. The table asks the
     // box to go no further than that (the virtualizer bounds each scroll it asks for by the box's
@@ -230,12 +239,30 @@ test("a deployed row's 'deployed' opens its deploy run, and the row's own click 
           deployed_status: "deployed",
         },
       ],
-      (id) => opened.push(id),
-      (id) => runs.push(id)
+      { onSelect: (id) => opened.push(id), onSelectRun: (id) => runs.push(id) }
     );
     await user.click(screen.getByRole("button", { name: "Open deploy run #500" }));
     expect(runs).toEqual([500]);
     expect(opened).toEqual([]);
+  } finally {
+    cleanup();
+    restore();
+  }
+});
+
+test("the list shows merge-to-production lead times in minutes and hours", () => {
+  const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
+  try {
+    renderList(
+      prs(2).map((pr) => ({
+        ...pr,
+        merged_at: "2024-06-01T01:00:00Z",
+        deployed_at: pr.number === 1 ? "2024-06-01T01:05:00Z" : "2024-06-01T03:00:00Z",
+        deployed_status: "deployed",
+      }))
+    );
+    const times = screen.getAllByTitle("Merge to production");
+    expect(times.map((time) => time.textContent)).toEqual(["5.0m", "2.0h"]);
   } finally {
     cleanup();
     restore();
@@ -248,7 +275,7 @@ test("a deployed row's 'deployed' opens its deploy run, and the row's own click 
 test("an unselected row's hover shows on every cell, and a selected row keeps its colour", () => {
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   try {
-    renderList(prs(2), undefined, undefined, "acme/widgets#2");
+    renderList(prs(2), { selectedId: "acme/widgets#2" });
     const plain = document.querySelector<HTMLElement>('[data-pr-row="acme/widgets#1"]');
     const picked = document.querySelector<HTMLElement>('[data-pr-row="acme/widgets#2"]');
     if (plain === null || picked === null) throw new Error("the two rows are not drawn");
@@ -265,6 +292,32 @@ test("an unselected row's hover shows on every cell, and a selected row keeps it
     for (const cell of picked.querySelectorAll("td")) {
       expect(cell).toHaveClass(...surfaceMutedBg.split(" "));
     }
+  } finally {
+    cleanup();
+    restore();
+  }
+});
+
+// Each row leads with its merge's dot, drawn in the `--color-series-*` token the window's colour
+// scale gives its value (here its repository), as a `var()` so the token's own value follows the
+// scheme; a value the scale holds no colour for takes the placeholder's grey token.
+test("renders merge colour dot with var(--color-series-*) and placeholder token", () => {
+  const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
+  try {
+    renderList([base, { ...base, id: "acme/gadgets#2", number: 2, repo: "acme/gadgets" }], {
+      colorScale: new Map<string, SeriesToken>([["acme/widgets", "--color-series-1"]]),
+    });
+    const dots = Object.fromEntries(
+      [...document.querySelectorAll<HTMLElement>("[data-pr-row]")].map((row) => [
+        row.dataset.prRow ?? "",
+        row.querySelector<HTMLElement>("td:first-child [aria-hidden='true']")?.style
+          .backgroundColor,
+      ])
+    );
+    expect(dots).toEqual({
+      "acme/gadgets#2": "var(--color-series-placeholder)",
+      "acme/widgets#1": "var(--color-series-1)",
+    });
   } finally {
     cleanup();
     restore();

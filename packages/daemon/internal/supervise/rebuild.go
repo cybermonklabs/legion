@@ -18,6 +18,30 @@ import (
 // reason RefusedWriteLine is: the claim-write-refused notice names both lines whole.
 const RereadLine = "supervise: the claim was read again from the store after a refused write"
 
+// AwaitsResultLine is the line of a pending task whose confirmation rests on no result of its
+// prompt, at Info: logged at each build of the machine from the store that finds the stored
+// delivery confirmed with no successful result recorded (Delivery.Ran), a daemon start's
+// (NewMachine) and the read after a refused claim write (reread), and at each confirmation the
+// question a restart leaves makes on the agent's word alone (confirmByQuestion). It names the
+// delivery and the event that left the confirmation in doubt (event: "refused claim write",
+// "daemon restart" or "restart question"); the claim is the machine logger's own attribute. Such a
+// task waits for its own result, and goes out again when none comes within the bound
+// (ResentInDoubtLine). It is exported for the reason RereadLine is: a production check reads it
+// whole, and counts it to tell a rebuild that found no doubt from a doubt its result ended.
+const AwaitsResultLine = "supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes"
+
+// ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),
+// at Info, once for each take-back the bound decides: no result of the task's prompt came within
+// the bound after the turn's end, so the task is taken back to go out again rather than retired as
+// served. It names the delivery in doubt (delivery), the id the task holds once the take-back
+// returns (sentAs: the new id where its write landed, the id it kept where that write failed) and
+// the event that left it in doubt (event); the claim is the machine logger's own attribute. It
+// records the decision, not the send: the send that follows keeps its own rules (a pause holds it;
+// a busy answer, or a rewrite at the send, gives the task another id), and a refused write of the
+// take-back builds the machine again with the doubt, so the line can come a second time for the
+// same delivery. It is exported for the reason RereadLine is: a production check reads it whole.
+const ResentInDoubtLine = "supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again"
+
 // rereadFailedLine is the line of a read after a refused claim write that failed or answered no
 // row, at Warn, at each try (reread): the claim decides nothing until a read lands, and the read
 // is tried again at the probe interval.
@@ -48,17 +72,51 @@ func (m *Machine) refused() error {
 // decision goes on over memory as it stands, and the first decision after the window makes the
 // write (repair). Every claim write asks it first: the writes through writeClaim, revive's
 // admission and ReleaseNames' release.
+//
+// The window holds back no claim write of a decision a person or the controller asked an end in
+// (asksAnEnd). It is the decision, not the end's own write: withheld answers by the event the
+// decision runs (Machine.Deciding), and handle sets that before the repair at the decision's
+// head, so the repair of an earlier owed write passes the window too. That repair writes what
+// memory already holds, which the window's end would write anyway, so such a decision makes at
+// most one write more than the request's own.
+//
+// The pacing is there so that a claim whose every write the store refuses tries one write in each
+// probe interval and starts no process. A request of a person's or the controller's makes one
+// write and one read of the row, and comes no faster than its asker. Holding one back costs what
+// the window was never for: the asker is answered that the claim's writes wait, the end is owed
+// in memory alone, and a daemon that stops inside the window loses it, leaving the row the claim
+// as it was — the session still listed in Dispatch, with no process behind it (the `stale` run of
+// scripts/e2e/role-holders-real-sessions.sh). A refusal the decision has already met still stands
+// above this: it is read first, so an asked end whose own write the store has just refused is not
+// sent twice in one decision.
 func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
 	}
-	if _, waits := m.writesWait(); waits {
+	if _, waits := m.writesWait(); waits && !asksAnEnd(m.Deciding()) {
 		return errWritesWait
 	}
 	return nil
 }
 
-// writeClaim is write for a claim write (SortClaimWriteFailure names the seven): a write withheld
+// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop or a
+// suspension their route originated (RequestStop.Asked, RequestSuspend.Asked), or the operator's
+// close, which only the operator's close route sends and so carries no flag. Every other event
+// is the daemon's own or the agent's, whatever source it names, and is paced by the window as
+// every decision of the daemon's own is.
+func asksAnEnd(ev Event) bool {
+	switch r := ev.(type) {
+	case RequestStop:
+		return r.Asked
+	case RequestSuspend:
+		return r.Asked
+	case RequestOperatorClose:
+		return true
+	}
+	return false
+}
+
+// writeClaim is write for a claim write (SortClaimWriteFailure names them): a write withheld
 // answers is not made, and every other is made as write makes it.
 func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {
@@ -221,11 +279,16 @@ func (m *Machine) rereadWait() error {
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and one of that delivery at its generation is taken.
+// stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
+// the outcome moot; one of that delivery at its generation with no result recorded is taken, and
+// it settles the confirmation the rebuild leaves in doubt as before a rebuild
+// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
+// takes the confirmation back.
 //
-// The start parked at the issue pod's gate, the refresh credit and the wake wait the daemon was
-// told of stay in their fields: unlock gives them back against the claim the decision leaves, as it
-// does at the end of every decision (endPodPark, endRefreshLane, tellWakeQueue).
+// The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
+// of and the record of a logged join stay in their fields: unlock gives them back against the claim
+// the decision leaves, as it does at the end of every decision (endPodPark, endRefreshLane,
+// endLoggedWake, tellWakeQueue).
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
@@ -239,7 +302,9 @@ func (m *Machine) giveBackHeld() {
 // rebuild is the second half of the rebuild: the machine built again over row, the claim and its
 // pending delivery as the store holds them, through the build NewMachine builds every machine
 // through (build), so it holds what a daemon start builds over that row but for what it keeps of
-// memory. Every field of Machine is built or kept, and
+// memory and the event a confirmation it finds in doubt is named by ("refused claim write", where a
+// daemon start names "daemon restart": Machine.restoredDoubt, AwaitsResultLine). Every field of
+// Machine is built or kept, and
 // TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt holds the kept list beside this one.
 //
 // Kept as they are, each for its reason:
@@ -261,11 +326,13 @@ func (m *Machine) giveBackHeld() {
 //     again.
 //   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
 //     keeps the cache so a refused claim write does not repeat a log or notice already sent.
+//   - adoptionTurnHold: keeps the delivery's first turn-hold time and its notice decision. A
+//     refused claim write must neither restart the wait nor repeat a notice.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
-//   - podPark, refreshCredit, queueTold: kept to the end of the decision, and settled there by
-//     unlock against the rebuilt claim (giveBackHeld).
+//   - podPark, refreshCredit, queueTold, parkedWake: kept to the end of the decision, and settled
+//     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
 //
@@ -275,6 +342,13 @@ func (m *Machine) giveBackHeld() {
 // The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the rebuild
 // disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
+//
+// Built, among the rest, is the doubt of a confirmation the row holds with no result of its
+// prompt recorded (Machine.restoredDoubt): the send and the prompts outstanding that a refused
+// decision held go (giveBackHeld), and so does what memory knew of a result taken (ranTask), so the
+// rebuilt machine reads the row as a daemon start does. Its bound is no part of a rebuilt machine
+// either: the end of the rebuilding decision arms it, with the window's end its earliest due, and
+// the rebuild's connection standing (armRestoredResult).
 //
 // Kept in part:
 //
@@ -318,7 +392,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row)
+	m.build(row, doubtEventRefusedWrite)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

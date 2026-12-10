@@ -1,3 +1,5 @@
+/** @stack real every row reads the Agents list, which folds a session unseen for ten minutes
+ *  against the clock, and a recording freezes last_seen */
 import {
   agentFilter,
   agentGroupToggle,

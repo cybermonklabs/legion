@@ -497,15 +497,17 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
-	// Suspend per-row priority_members triggers during bulk COPY so 17,646 issues and 1,034
-	// tuples do not recompute row by row; re-enable immediately after and populate via the
-	// batched boot fill (fillPriorityMembers) so the projection matches its sources.
+	// Suspend the per-row triggers of priority_members and issue_resolved during bulk COPY so
+	// 17,646 issues and 1,034 tuples do not recompute row by row; re-enable immediately after and
+	// populate both via their batched boot fills (fillPriorityMembers, fillIssueResolved) so each
+	// projection matches its sources, as a deployment's stands once both fills are done.
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
+		`alter table issues disable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("pause priority_members triggers for bulk seed: %w", err)
+			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
 		}
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
@@ -514,13 +516,15 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
 	for _, stmt := range []string{
 		`alter table issues enable trigger issues_priority_members_insert`,
+		`alter table issues enable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable priority_members triggers after bulk seed: %w", err)
+			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
 		}
 	}
 	fillPriorityMembers(t, database)
+	fillIssueResolved(t, database)
 
 	// Populate search tsvectors matching production's spread (avg 6,418 B, p50 3,136, p90 13,238,
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the

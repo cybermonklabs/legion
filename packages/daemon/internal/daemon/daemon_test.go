@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/issue-updated.json TestAnIssueMovedWhileBootListsIsStillAdmitted reads the captured event through ../intake/testdata
-
 import (
 	"bufio"
 	"bytes"
@@ -1202,6 +1200,52 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 	}
 }
 
+// A launch the daemon holds out of the pacing because its claim's launches failed
+// launch_failure_limit times within the hour is no wake the pacing holds: the state's
+// `wakesWaiting` does not list it, so the list still empties when a wave has gone out, and the
+// claim's own view names it, kind `launch-held`, due at the moment the hold ends. This restart
+// finds a launch the previous daemon did not finish whose claim's three failed launches, the
+// limit here, are all within the hour, so it holds that launch until the oldest of them is an
+// hour old.
+func TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWakesWaiting(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-7"
+	token, err := claim.NewToken(project, issue, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	failures := []time.Time{now.Add(-50 * time.Minute), now.Add(-40 * time.Minute), now.Add(-30 * time.Minute)}
+	putClaim(t, cfg, supervise.Claim{
+		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
+		Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), LaunchFailureTimes: failures,
+	})
+	writePrompt(t, cfg, token)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	var state api.State
+	testwait.Eventually(t, "the state to name the held launch on its claim's view", func() bool {
+		state = d.state()
+		return state.Issues[issue].Workers[claim.RolePlanner].Claim.Wake != nil
+	})
+	held := state.Issues[issue].Workers[claim.RolePlanner].Claim.Wake
+	if until := failures[0].Add(time.Hour); held.Kind != supervise.WakeLaunchHeld || !held.DueAt.Equal(until) {
+		t.Fatalf("the planner's view names the wake %+v, want a %s wake due at %s, when the oldest failure is an hour old", *held, supervise.WakeLaunchHeld, until)
+	}
+	if state.WakesWaiting == nil || len(state.WakesWaiting) != 0 {
+		t.Fatalf("wakesWaiting = %+v, want an empty list: the pacing holds no wake, and the held launch is on its claim's view alone", state.WakesWaiting)
+	}
+	if launches := rt.CallsOf("Spawn"); len(launches) != 0 {
+		t.Fatalf("the restart launched %+v, want nothing inside the hour", launches)
+	}
+}
+
 // The other lane of the same wave (api.State.WakesWaiting): a re-admission whose architect is
 // already running writes it a catch-up in place of a launch, and that wake waits on its outbox row
 // rather than in a machine (record.Notice.PacedAt). The row here is one a release before the
@@ -1491,6 +1535,22 @@ func (d *daemon) stop() {
 	case <-time.After(stopHangGuard(stopBudget)):
 		d.t.Fatal("run did not return after its context was cancelled")
 	}
+}
+
+// replyContext is the context one request or read a test makes of a server it started (a scratch
+// Dispatch, a database) waits for its reply under: until idleRigRequestSpare (15 s,
+// idle_rig_listener_test.go) before the test binary's deadline, at no span of its own, and with
+// no end under -timeout 0. That is after every testwait wait has given up at its 30 s margin, so
+// the last question of a poll that gives up is still answered, and the poll fails with its own
+// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
+// still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
+// itself, so a goroutine other than the test's may call it. The reply's body is read under it
+// too, so the caller cancels it once the body is read.
+func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
+	if deadline, bounded := t.Deadline(); bounded {
+		return context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
+	}
+	return context.WithCancel(context.Background())
 }
 
 // request sends one request; a nil body sends none. It returns the status and the body.
@@ -2423,17 +2483,27 @@ func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, pro
 }
 
 // workflowDispatch is workflowConfig's board (dispatchBoard): the calls every boot makes
-// (servedBootCall) and an empty listing of issues, and any other call of the daemon's fails the
-// test.
+// (servedBootCall), an empty listing of issues, and the read of one issue the boot makes of each
+// running issue for its links (readLinksAtBoot), which Dispatch answers with the issue linking
+// nothing; any other call of the daemon's fails the test.
 func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		if !ofIssue {
+			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
+		}
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
+			}
+		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
+				t.Errorf("write Dispatch issue %s: %v", key, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
@@ -2526,6 +2596,9 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
+	if serveFixtureRank(t, w, r, project, nil) {
+		return true
+	}
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
 		strings.HasSuffix(r.URL.Path, "/gated-steps") {
 		w.WriteHeader(http.StatusNoContent)
@@ -2536,8 +2609,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/role-holders") {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}

@@ -1,3 +1,4 @@
+/** @stack real the action is a write; the server's search answer; the server's search hits */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { issueSearchIn, openAgents, plannerMention, seedAgents, shownAgentRows } from "./agents";

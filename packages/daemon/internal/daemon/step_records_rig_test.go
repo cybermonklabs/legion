@@ -84,6 +84,14 @@ type stepRecordsRig struct {
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
+	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
+	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	clock supervise.Clock
+	// tune, when set, changes the overrides each boot hands the daemon, after the rig's own: the
+	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
+	// boots the daemon with the rig's overrides alone.
+	tune func(*overrides)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -131,11 +139,15 @@ type heldAnswer struct {
 }
 
 // walkIssue is one issue of the run, the title Dispatch was given for it, and the number of its
-// pull request.
+// pull request. retroBefore says its run walks the line of the release before the retro beside the
+// merge: the pass of its task's last step, the owner's sign-off on the default steps, moves it into
+// its retro, whose completion moves it into merging. On every other run that pass moves it into
+// merging, and the implementer does the retro beside the merge as a task of no phase.
 type walkIssue struct {
-	key    string
-	title  string
-	number int
+	key         string
+	title       string
+	number      int
+	retroBefore bool
 }
 
 // newStepRecordsRig is newStepRecordsRigWith for a run of issues issues over the package's broker
@@ -152,6 +164,19 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
 // the first step of each walk. The walk's steps act on the first issue until on moves them.
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigSeeded(t, proof, dispatch, issues, func(r *stepRecordsRig, created createdIssue, spec string) bool {
+		r.seed(created.Rank, created.LastSeq, spec)
+		return true
+	})
+}
+
+// newStepRecordsRigSeeded is newStepRecordsRigWith whose seed of each issue is seed, called with
+// the walk on that issue, the issue as Dispatch answered its last write and its approved spec id:
+// it records the issue in the store as the test needs it, and answers whether it recorded its
+// architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
+// registers.
+func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -174,18 +199,22 @@ func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispa
 	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Step records"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	launched := map[string]bool{}
 	for place := range issues {
 		created, spec := r.approvedIssue(walkTitles[place])
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
 		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.github.open("legion/"+r.key, r.number)
-		r.seed(created.Rank, created.LastSeq, spec)
+		launched[created.Key] = seed(r, created, spec)
 	}
 	r.boot()
 	// The architect's pane is met at the boot's relaunch, so it is a live session before any
 	// restart: a restarted daemon re-observes a claim it finds live and does not launch it again.
 	for _, issue := range r.issues {
+		if !launched[issue.key] {
+			continue
+		}
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
 	}
@@ -275,6 +304,15 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
+	r.seedArchitect()
+}
+
+// seedArchitect records the issue's lifecycle under the workflow and its architect's claim a
+// launch a previous daemon began and never recorded, which the boot relaunches.
+func (r *stepRecordsRig) seedArchitect() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
@@ -330,6 +368,12 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.clock != nil {
+		o.clock = r.clock
+	}
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -450,30 +494,91 @@ func (r *stepRecordsRig) test() {
 	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
 }
 
-// retro is the implementer's retro rating the plan 4 (rate).
+// retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
 func (r *stepRecordsRig) retro() {
 	r.t.Helper()
-	r.rate(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
+	rating := stepRecordsRating
+	r.rate(&rating)
 }
 
-// rate is the implementer's retro, whose completion names no record, the head it leaves, as each
-// completion of the implementer's does, and the rating of the plan with its reason, which a pane
-// at api.PlanRatingContract or later must give (PLAN_RATING_REQUIRED). A nil rating is a retro
-// with none, a pane's of the plugin before that contract.
+// rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
+// with its reason, which a pane at api.PlanRatingContract or later must give
+// (PLAN_RATING_REQUIRED), and leaves the issue in merging: on the line of the release before
+// (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
+// a task of no phase, moves it nowhere. A nil rating is a retro with none, a pane's of the plugin
+// before that contract.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)
 }
 
-// retroCompletion is the implementer's completion of its retro with rating and its reason, and with
-// neither for a nil rating.
+// retroCompletion is the implementer's completion of the retro of the walk's issue, where the pass
+// of its task's last step moved it (lastStepInto), with rating and its reason (retroCompletionIn).
 func (r *stepRecordsRig) retroCompletion(rating *record.PlanRating) api.HandoffCompleteRequest {
-	req := api.HandoffCompleteRequest{Summary: "retro written", Commit: stepRecordsHead}
+	return retroCompletionIn(r.lastStepInto(), rating)
+}
+
+// retroCompletionIn is the implementer's completion of its retro while its issue stands in at,
+// with rating and its reason, and with neither for a nil rating. The completion of the retro phase
+// names no record and the head it leaves, as each completion of the implementer's does. In merging
+// it is the report of the retro beside the merge, which names no commit, as this release's plugin
+// reports a retro its claim serves.
+func retroCompletionIn(at phase.Phase, rating *record.PlanRating) api.HandoffCompleteRequest {
+	req := api.HandoffCompleteRequest{Summary: "retro written"}
+	if at == phase.Retro {
+		req.Commit = stepRecordsHead
+	}
 	if rating != nil {
 		score, reason := rating.Rating, rating.Reason
 		req.PlanRating, req.PlanReason = &score, &reason
 	}
 	return req
+}
+
+// lastStepInto is the phase the pass of the last step of the walk's issue's task moves it into:
+// its retro on the line of the release before (walkIssue.retroBefore), and merging on every other
+// run, with the retro beside the merge.
+func (r *stepRecordsRig) lastStepInto() phase.Phase {
+	if r.retroBefore {
+		return phase.Retro
+	}
+	return phase.Merging
+}
+
+// walkTodaysLine makes the run of the walk's issue one of the release before the retro beside the
+// merge (keepTodaysLine), and the walk's steps take that line from then on (onTodaysLine).
+func (r *stepRecordsRig) walkTodaysLine() {
+	r.t.Helper()
+	keepTodaysLine(r.t, r.st, r.key)
+	r.onTodaysLine(true)
+}
+
+// keepTodaysLine makes the run of issue, at the generation st holds it at, one of the release
+// before the retro beside the merge, as the migration that keeps the line on the run's record makes
+// each run it finds: once the run's start has written its row of run_retros, the row says the run
+// walks that release's line (record.RunRetro.RetroBesideMerge false), whose last step moves the
+// issue into its retro.
+func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
+		tag, err := st.Pool().Exec(context.Background(), `update run_retros set retro_beside_merge = false
+			where issue = $1 and generation = (select generation from issues where key = $1)`, issue)
+		if err != nil {
+			t.Fatalf("mark the run of %s as one of the release before: %v", issue, err)
+		}
+		return tag.RowsAffected() == 1
+	})
+}
+
+// onTodaysLine says whether the run of the walk's issue walks the line of the release before the
+// retro beside the merge (walkIssue.retroBefore), which the walk's steps read from then on.
+func (r *stepRecordsRig) onTodaysLine(before bool) {
+	r.retroBefore = before
+	for place := range r.issues {
+		if r.issues[place].key == r.key {
+			r.issues[place].retroBefore = before
+		}
+	}
 }
 
 // work is one role's turn of the walk: it takes the task, its agent's model answering (c.model),
@@ -573,15 +678,19 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
-// accept is the tree architect answering and signing off the walk's issue (signOff).
+// accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
+// into the phase after its task's last step (lastStepInto).
 func (r *stepRecordsRig) accept() {
 	r.t.Helper()
-	r.signOff(r.key)
+	if into, want := r.signOff(r.key), r.lastStepInto(); into != want {
+		r.t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, want)
+	}
 }
 
 // signOff is the tree architect answering in a turn of its own and signing off issue, a member of
-// its tree, through its own route; issue then reaches its retro.
-func (r *stepRecordsRig) signOff(issue string) {
+// its tree, through its own route, and answers the phase issue then stands in once it has left
+// accepting.
+func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 	t := r.t
 	t.Helper()
 	c := r.worker(claim.RoleArchitect)
@@ -590,7 +699,12 @@ func (r *stepRecordsRig) signOff(issue string) {
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
-	r.waitPhaseOf(issue, phase.Retro)
+	var into phase.Phase
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", func() bool {
+		into = r.d.state().Issues[issue].Phase
+		return into != "" && into != phase.Accepting
+	})
+	return into
 }
 
 // merge waits for the merger's launch and publishes GitHub's merge of the pull request
@@ -968,6 +1082,14 @@ type stepRecordRead struct {
 	// Answers is each model that answered the record, with its calls. It is nil where the record
 	// does not know them, and empty for a step with no call.
 	Answers *[]stepAnswerRead `json:"answers"`
+	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
+	// where the record holds none.
+	Rating       *int    `json:"rating"`
+	RatingReason *string `json:"rating_reason"`
+	// StartCommit and EndCommit are the commits the record's run started and ended at, nil where
+	// the record names none.
+	StartCommit *string `json:"start_commit"`
+	EndCommit   *string `json:"end_commit"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -1280,12 +1402,10 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // is open (inTurn), which joins that turn as the pane would run it.
 //
 // The walk takes no task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// A turn a task of the architect's began and nothing ended, or the architect's send in flight, is
-// what the daemon reads as the issue's shared working copy in use (supervise's IssueInTurn), so the
-// issue's next phase task waited on it, and only a turn's end wakes that task (IssueTurnEnded):
-// the first step of a root whose gate opened as its architect's start task went out waited for
-// ever. The model answers nothing in this turn, so a record of the architect's step names the
-// model of the walk's own turn.
+// The architect's send in flight holds adoption of the issue's shared working copy
+// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
+// run and settle their reports, without the walk taking their tasks. The model answers nothing
+// in these turns, so a record of the architect's step names the model of the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
@@ -1779,8 +1899,9 @@ func countingHello(bootToken string) shimwire.Hello2 {
 
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
 // default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
-// merges, the person of the reviews with write access, and a GraphQL root that knows no pull
-// request. Every other route is a 404, so nothing reaches github.com.
+// merges, whose list of state open leaves the merged ones out, the person of the reviews with
+// write access, and a GraphQL root that knows no pull request. Every other route is a 404, so
+// nothing reaches github.com.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -1790,13 +1911,23 @@ type stepRecordsGitHub struct {
 	pulls []stepRecordsPull
 }
 
-// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, and
-// whether GitHub has merged it.
+// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
+// GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
+// empty, the base it merges into, main where empty, and when GitHub last updated it,
+// stepRecordsPullUpdated where the walk names no time.
 type stepRecordsPull struct {
-	number int
-	branch string
-	merged bool
+	number  int
+	branch  string
+	merged  bool
+	closed  bool
+	repo    string
+	base    string
+	updated time.Time
 }
+
+// stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
+// of its own (open).
+var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 
 func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
@@ -1809,6 +1940,20 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			answer, known = g.pullRequest(number)
 		}
 		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"):
+			// A pull request of the second repository, which only a link of the walk's issue names.
+			number, linkedReviews := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"), "/reviews")
+			n, err := strconv.Atoi(number)
+			linked, known := g.pullRequest(n)
+			switch {
+			case err != nil || !known || !g.inRepository(n, linkedDeploy):
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			case linkedReviews:
+				_, _ = io.WriteString(w, `[]`)
+			default:
+				_, _ = io.WriteString(w, linked)
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.Count(r.URL.Path, "/") == 3:
@@ -1820,7 +1965,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(), ","))
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(r.URL.Query().Get("state") == "open"), ","))
 		case r.Method == http.MethodGet && isRepository && known && !reviews:
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
@@ -1837,9 +1982,50 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 
 // open is the pull request number of branch, open at stepRecordsHead.
 func (g *stepRecordsGitHub) open(branch string, number int) {
+	g.openAt(branch, number, stepRecordsPullUpdated)
+}
+
+// openAt is open with GitHub's last update of the pull request at updated.
+func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch})
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
+}
+
+// openIn is open of a pull request of repo, a repository other than liveRepo.
+func (g *stepRecordsGitHub) openIn(repo, branch string, number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, repo: repo, updated: stepRecordsPullUpdated})
+}
+
+// openOnto is open of a pull request of liveRepo onto base, a branch other than main.
+func (g *stepRecordsGitHub) openOnto(branch string, number int, base string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, base: base, updated: stepRecordsPullUpdated})
+}
+
+// closedUnmerged is GitHub's close of pull request number with no merge: every read from now on
+// answers it closed, and the list of open pull requests leaves it out (pullRequests). A number the
+// walk never opened fails the walk's test, as merged does.
+func (g *stepRecordsGitHub) closedUnmerged(number int) {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.find(number)
+	if pull == nil {
+		g.t.Fatalf("GitHub closed pull request #%d, which the walk never opened", number)
+	}
+	pull.closed = true
+}
+
+// inRepository says whether pull request number is of repo.
+func (g *stepRecordsGitHub) inRepository(number int, repo string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.find(number)
+	return pull != nil && (pull.repo == repo || pull.repo == "" && repo == liveRepo)
 }
 
 // opened says whether the walk opened pull request number (find).
@@ -1877,13 +2063,17 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-// pullRequests is each pull request as GitHub answers it now, in the order they were opened.
-func (g *stepRecordsGitHub) pullRequests() []string {
+// pullRequests is each pull request of liveRepo as GitHub answers it now, in the order they were
+// opened: where openOnly, only the ones not merged, as GitHub's list of state open answers. One
+// GitHub closed without a merge (closedUnmerged) is left out of either.
+func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	answers := make([]string, len(g.pulls))
-	for place, pull := range g.pulls {
-		answers[place] = pull.answer()
+	answers := []string{}
+	for _, pull := range g.pulls {
+		if pull.repo == "" && !pull.closed && (!openOnly || !pull.merged) {
+			answers = append(answers, pull.answer())
+		}
 	}
 	return answers
 }
@@ -1900,12 +2090,23 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 }
 
 // answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on.
+// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
+// without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
-	if p.merged {
+	switch {
+	case p.merged:
 		state, merged, mergeable = "closed", true, "unknown"
+	case p.closed:
+		state, mergeable = "closed", "unknown"
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-17T00:00:00Z"}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, liveRepo, liveRepo)
+	repo, base := liveRepo, "main"
+	if p.repo != "" {
+		repo = p.repo
+	}
+	if p.base != "" {
+		base = p.base
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
 }

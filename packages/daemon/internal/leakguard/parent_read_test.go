@@ -5,11 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -575,6 +575,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 		tip := h.publishParentMain(t)
 		work := filepath.Join(t.TempDir(), "parent-work")
 		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.parent, work)
+		noAutoMaintenance(h.fixture, h.git, work)
 		if err := os.WriteFile(filepath.Join(work, "tagged-blob"), []byte("a blob outside the commit history\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -611,6 +612,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 		h.commit(t, h.clone, "push-base.md", line)
 		work := filepath.Join(t.TempDir(), "tag-work")
 		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.clone, work)
+		noAutoMaintenance(h.fixture, h.git, work)
 		tip := h.commit(t, work, "tag-tip.md", "a clean line on the tag's commit\n")
 		h.run(work, "tag", "--annotate", "--message", "a parent release", "tag-only")
 		tag := h.run(work, "rev-parse", "refs/tags/tag-only")
@@ -835,14 +837,11 @@ func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) 
 	answered(t, "the push whose parent "+stage+" never answers", func() {
 		err = New(p.opts).Push(ctx, p.req)
 	})
-	const stop = "was stopped by its bound of "
 	line := p.stderr.String()
-	_, duration, found := strings.Cut(line, stop)
-	var seconds int64
-	if _, err := fmt.Sscanf(duration, "%d s", &seconds); !found || err != nil || seconds < 0 {
-		t.Errorf("stderr = %q, want %q followed by a bound in seconds", line, stop)
-	} else if seconds > wholeSeconds(limit) {
-		t.Errorf("parent %s was stopped by a bound of %d s, want at most %s", stage, seconds, limit)
+	if said := parentReadStop.FindStringSubmatch(line); said == nil {
+		t.Errorf("stderr = %q, want it to match %q", line, parentReadStop)
+	} else if bound := heard(t, said[1], said[2]); bound > asSaid(t, limit) {
+		t.Errorf("parent %s was stopped by a bound of %s, want at most %s", stage, spoken(bound), limit)
 	}
 	calls := 0
 	if stage == "curl" {
@@ -855,6 +854,10 @@ func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) 
 	}
 	return err
 }
+
+// parentReadStop is the stop of a parent read by its bound in the guard's diagnostic: the bound in
+// whole seconds or milliseconds (spoken).
+var parentReadStop = regexp.MustCompile(`was stopped by its bound of ` + saidTime + `\b`)
 
 // TestEachReadOfTheParentStopsAtItsBound checks the distinct time limits and what each stop
 // leaves held. A stop during fetch must keep the tag that the clone already has.

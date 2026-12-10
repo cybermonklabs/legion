@@ -11,6 +11,7 @@
 **/bin/*                    quality-class=shell
 packages/daemon/docker/**   quality-class=shell
 packages/dispatch/e2e/**    quality-class=text
+bazel/**                    quality-class=config
 
 # Files by kind.
 *.go           quality-class=go
@@ -61,6 +62,7 @@ Dockerfile     quality-class=dockerfile
 *.cast         quality-class=media
 *.vtt          quality-class=media
 *.txt          quality-class=text
+*.env          quality-class=text
 *.tsv          quality-class=text
 *.csv          quality-class=text
 *.log          quality-class=text
@@ -91,16 +93,19 @@ LICENSE        quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
 CODEOWNERS     quality-class=config
+BUILD.bazel    quality-class=config
+MODULE.bazel   quality-class=config
+REPO.bazel     quality-class=config
+.bazelrc       quality-class=config
+.bazelversion  quality-class=config
+*.bzl          quality-class=config
 
 # Single files that their kind does not name.
-tests/models/reads.txt                             quality-class=generated
 tests/models/**/faults/*.patch                     quality-class=test-data
 .github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/changelog-packages                         quality-class=config
-.github/scripts/ci-reads-convert                   quality-class=python
-.github/scripts/ci-router-carry                    quality-class=python
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
@@ -113,7 +118,7 @@ docs/plans/**                    quality-class=history
 docs/solutions/**                quality-class=history
 docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
-packages/proof-editor/upstream/** quality-class=vendored
+packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data

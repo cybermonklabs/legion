@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +42,12 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 	answerPulls := func(pair *parityPair, issue string) {
 		pair.github.answersPulls(func(string) string { return parityOpenPull(61, headCommit, issue) })
+	}
+	// notAvailable is GitHub's 422 for a compare whose diff it cannot build, which
+	// githubapp.Client.CommitOnBranch answers as a branch that does not carry the commit.
+	notAvailable, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", "compare-not-available.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	merge := func(t *testing.T, pair *parityPair, issue, base string) {
 		pair.each(func(stack *parityStack) {
@@ -182,6 +190,17 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 					storeParityHead(t, s.rig.database, 71, headCommit, other.Key, p.clock.now().Add(-time.Hour))
 				})
 			}},
+		{name: "22 a missing branch answer whose owed compare GitHub answers 422 not_available", verification: parityDefaultBranchCheck,
+			check: "d1", commits: []string{mergeCommit}, before: []string{unknown}, after: []string{other},
+			owes: []owedRead{branch("main", mergeCommit)},
+			// GitHub answers not_available only where the branch does not carry the commit, since a
+			// branch that carries it leaves an empty diff. So the owed read stores a no, and the
+			// result is at another commit once it lands, where a failed read leaves it unknown.
+			github: func(p *parityPair, _ string) {
+				p.github.answersCompare(func(string, string) (int, string) {
+					return http.StatusUnprocessableEntity, string(notAvailable)
+				})
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -240,7 +259,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				assert(read, row.after)
 				if row.ci {
 					read.calls(t, parityCheckRuns, 1)
-					assertDerived(t, checkOf(t, read.writer, "c1"), 11, ciCheckRun, ciConclusionSuccess, model.CIStatePass, headCommit)
+					assertDerived(t, checkOf(t, read.writer, "c1"), 11, ciCheckRun, "success", model.CIStatePass, headCommit)
 				} else {
 					read.callsNone(t)
 				}
@@ -343,7 +362,7 @@ func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 	read := pair.read(t, issue, "read after the head was learned")
 	standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], atHead)
 	ci := checkOf(t, read.writer, "c1")
-	assertDerived(t, ci, 11, ciCheckRun, ciConclusionSuccess, model.CIStatePass, headCommit)
+	assertDerived(t, ci, 11, ciCheckRun, "success", model.CIStatePass, headCommit)
 	read.calls(t, parityPulls, 0)
 	read.calls(t, parityCheckRuns, 1)
 }
@@ -480,11 +499,12 @@ func (c *parityClock) set(at time.Time) {
 
 // parityGitHub is the script one stack's stand-in GitHub answers from: whether the App can read
 // parityRepo, the pull requests GitHub names for a commit of it (none until the test sets any), a
-// compare read's HTTP status and status field (200 and diverged until the test sets them), the
-// pull requests of it whose commits GitHub refuses to list for a rate limit (limitsCommitsOf),
-// the check runs it lists at each of its commits (listsRuns), and parityLinkedRepo, which the
-// stand-in holds only once the test gives it one (linksTo). A row changes it through
-// parityScript, which makes each change on the script of every stack.
+// compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
+// with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
+// refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
+// (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
+// (linksTo). A row changes it through parityScript, which makes each change on the script of every
+// stack.
 type parityGitHub struct {
 	mu         sync.Mutex
 	unreadable bool
@@ -811,6 +831,10 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		if status != http.StatusOK {
 			w.WriteHeader(status)
+			if comparison != "" {
+				_, _ = fmt.Fprint(w, comparison)
+				return
+			}
 			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 			return
 		}

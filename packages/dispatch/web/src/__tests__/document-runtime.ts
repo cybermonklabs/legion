@@ -1,29 +1,31 @@
 import type {
   BlockMark,
   DocumentJSON,
+  EditorInsertHost,
   EditorReferencePicker,
   EditorReferences,
+  PendingPicture,
   ReferenceInsertion,
+  RetryPlace,
 } from "@legion/proof-editor";
-import { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import { Awareness, Y } from "@legion/proof-editor/testing";
+import type {
+  ConnectionCallbacks,
+  ConnectionStatus,
+  DocumentConnection,
+  PendingState,
+} from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
+import type { ConnectDocument } from "../features/doc/connection";
 import type {
-  ConnectDocument,
-  ConnectionCallbacks,
-  ConnectionState,
-  DocumentConnection,
-} from "../features/doc/connection";
-import {
-  type CreateEditor,
-  type EditorConstruction,
-  type EditorHandle,
-  type EditorOptions,
-  editorAttributes,
-  type StoredMark,
+  CreateEditor,
+  EditorConstruction,
+  EditorHandle,
+  EditorOptions,
+  StoredMark,
 } from "../features/doc/editor";
-import type { PendingState } from "../features/doc/pending-sync";
+import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
 export interface FakeEditor {
@@ -40,6 +42,13 @@ export interface FakeEditor {
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
+  insertHost: EditorInsertHost | null | undefined;
+  insertedPictures: [RetryPlace, PendingPicture][];
+  insertPictureResult: boolean;
+  removedPictures: string[];
+  removePictureResult: RetryPlace | undefined;
+  resolvedPictures: [string, string][];
+  resolvePictureResult: boolean;
   options: EditorOptions;
   remoteMarks: Record<string, StoredMark>[];
   root: HTMLElement;
@@ -89,7 +98,7 @@ export interface FakeDocumentRuntime {
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
   runtime: DocumentRuntimeValue;
-  status(state: ConnectionState): void;
+  status(state: ConnectionStatus): void;
   sync(): void;
   text: string;
 }
@@ -160,12 +169,19 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
+      insertHost: undefined,
+      insertedPictures: [],
+      insertPictureResult: false,
       insertions: [],
       markdown: undefined,
       options,
       remoteMarks: [],
       references: undefined,
       referencePicker: undefined,
+      removedPictures: [],
+      removePictureResult: undefined,
+      resolvedPictures: [],
+      resolvePictureResult: false,
       root,
       revealed: false,
       selectionEmpty: true,
@@ -232,6 +248,23 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         editor.insertions.push(insertion);
         return true;
       },
+      setInsertHost(host: EditorInsertHost | null) {
+        editor.insertHost = host;
+      },
+      resolvePendingPicture(address: string, markdown: string) {
+        editor.resolvedPictures.push([address, markdown]);
+        return !editor.destroyed && editor.access === "edit" && editor.resolvePictureResult;
+      },
+      removePendingPicture(address: string) {
+        editor.removedPictures.push(address);
+        return !editor.destroyed && editor.access === "edit"
+          ? editor.removePictureResult
+          : undefined;
+      },
+      insertPendingPicture(place: RetryPlace, picture: PendingPicture) {
+        editor.insertedPictures.push([place, picture]);
+        return !editor.destroyed && editor.access === "edit" && editor.insertPictureResult;
+      },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
       },
@@ -258,13 +291,16 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     } as unknown as EditorHandle;
     // The real `createEditor` installs Dispatch's node views once the editor library has
     // loaded (`features/doc/editor.ts`); the fake stands in for that call too, so a test reads
-    // the same `viewProps.nodeViews` the host would.
+    // the same `viewProps.nodeViews` the host would. The fake view holds no state to reconfigure,
+    // so the refusal of a reading in an open ask (`askStateOf`) is not installed.
     installTypedBlocks(
       handle.view,
       options.blockSchema,
       options.onAskBlockHosts,
       options.watchPicture,
-      options.anchoredBlock
+      options.anchoredBlock,
+      undefined,
+      options.requirementSlots
     );
     editors.push(editor);
     // The real `createEditor` hands its caller the construction before its build, which answers

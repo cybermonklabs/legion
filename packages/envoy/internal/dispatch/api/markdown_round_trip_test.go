@@ -892,7 +892,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	if err != nil {
 		t.Fatalf("parse the browser's document: %v", err)
 	}
-	repeated.Children[1].Attrs[pmdoc.BlockIDAttr] = "c1"
+	repeated.Children[1].Attrs.BlockID = pmdoc.Some("c1")
 	peer := connectBrowserPeer(t, documentService, artifactID)
 	t.Cleanup(peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {

@@ -1,4 +1,5 @@
-/** The spec is drawn by the live Proof editor over the document's Yjs socket (`/ws/doc`); the
+/** @stack real
+ *  The spec is drawn by the live Proof editor over the document's Yjs socket (`/ws/doc`); the
  *  priority's description is the server's stored description, drawn in the same editor; the
  *  comment, on today's page and as a row of the new page, is drawn from the display tree the
  *  server sends for it; and each hover card reads the reference's target from the server. */

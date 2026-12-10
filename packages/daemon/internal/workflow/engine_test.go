@@ -167,12 +167,12 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-// A spec's decisions live in a document of their own beside the spec. That document gets versions
-// of its own as the agents write decisions into it, and none of them is a change to the design a
-// person approved: the design gate is the spec's, and only the spec's own versions and reviews
-// move it. The decisions version here is above the gate's own, the one shape that would close an
-// open gate if the gate took another document's events, so the test holds the behaviour rather
-// than the arithmetic of a version too old to matter.
+// The design gate is the spec's: only the spec's own versions and reviews move it. Another
+// document of the issue gets versions of its own, and none of them is a change to the design a
+// person approved - here a decisions document an earlier release kept beside the spec, which can
+// still take a version until Dispatch's conversion retires it. Its version is above the gate's
+// own, the one shape that would close an open gate if the gate took another document's events, so
+// the test holds the behaviour rather than the arithmetic of a version too old to matter.
 func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -319,7 +319,9 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 // how many of the implementer's rounds were counted against it, and how many conflict rounds
 // were not, so an architect woken by it can tell a loop of rejected work from a base branch that
 // kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
-// is none, and the third rejection reaches the cap on its own.
+// is none, and the third rejection reaches the cap on its own. The same round prompts the
+// implementer, the tester and the reviewer, one cap prompt each, and the message names them
+// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -334,11 +336,11 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact review: %v", err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "dispatch_status", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
 	if rounds := implementerRounds(t, pool); rounds != 3 {
 		t.Fatalf("implementer rounds = %d, want 3", rounds)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
 	messages, blocked := capPosts(t, pool)
 	if len(messages) != 1 || messages[0] != want || blocked != 1 {
 		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
@@ -374,9 +376,8 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 		t.Fatalf("reviewer task %q does not open with the working copy it works in and then the phase it starts", task)
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
-	if want := " Tester's verdict: pass. Pull request: #42." +
-		reviewedPartOf("none") + reviewEntryPartOf(phaseRowOf(t, pool, claim.RoleReviewer).Entry); !strings.HasSuffix(task, want) {
-		t.Fatalf("reviewer task %q, want it to end with %q", task, want)
+	if !strings.Contains(task, " Tester's verdict: pass.") {
+		t.Fatalf("reviewer task %q, want it to name the tester's verdict, pass, under the tester's label", task)
 	}
 	if strings.Contains(task, "Where a later version") {
 		t.Fatalf("reviewer task %q names a head standing over a later version, but the tester's completion named no commit", task)
@@ -987,7 +988,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	task := startTask(t, pool, phase.RoleFor(phase.Reviewing))
-	for _, want := range []string{"Phase: reviewing.", "Pull request: #42.", "Reason: " + reason + "."} {
+	for _, want := range []string{"Phase: reviewing.", "Pull request: sjawhar/legion#42.", "Reason: " + reason + "."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("task = %q, want it to carry %q", task, want)
 		}

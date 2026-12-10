@@ -35,6 +35,19 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
+// roleForwardBound is the wait a kept lane's forward gives the stream's acknowledgement, and a
+// role lane's unless a test build set laneForwardTimeoutBuild (listenerLaneForwardTimeout):
+// roleForwardTimeout, or storeRequestWait in a test build that set storeRequestWaitBuild
+// (storeRequestWaitOr), the wait that build gives each answer of the server, so a listener process
+// a row starts does not end a forward the row needs answered at 2 s of a loaded machine. The kept
+// lane's forward goes through listenerDeliveryHandlerConfig's forwardRole (startRoleForward),
+// which makes it with bus.Client.StartRequestStoredWithin under a context of this bound on the
+// clock startRoleForward was built on (clock.Real in production). The publish route's forward
+// waits the client's request wait instead (forwardWindow), which a test's own client sets too.
+func roleForwardBound() time.Duration {
+	return storeRequestWaitOr(roleForwardTimeout)
+}
+
 // laneForwardTimeoutBuild is a test build's window of a role lane forward, as time.ParseDuration
 // reads it, which TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
 // "-X main.laneForwardTimeoutBuild=1000h" (heldWindowsListenerBinary), so the forward that test
@@ -45,11 +58,12 @@ const roleForwardTimeout = 2 * time.Second
 var laneForwardTimeoutBuild string
 
 // listenerLaneForwardTimeout is the window of a role lane forward this binary runs with:
-// roleForwardTimeout, or laneForwardTimeoutBuild in a test build that set it. It is the wait of
-// the forward the role lane's forwarder starts (roleForwarder.publish), the wait the late-forward
-// judgement of that forward names (lateForwardFailure) and the drain's wait for the forwards the
-// lane handed over (roleLane.drain); every other forward keeps roleForwardTimeout.
-var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardTimeout)
+// laneForwardTimeoutBuild in a test build that set it, and otherwise roleForwardBound, which is
+// roleForwardTimeout in every deployed build. It is the wait of the forward the role lane's
+// forwarder starts (roleForwarder.publish), the wait the late-forward judgement of that forward
+// names (lateForwardFailure) and the drain's wait for the forwards the lane handed over
+// (roleLane.drain); a kept lane's forward takes roleForwardBound.
+var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardBound())
 
 // exceptionPublishFailedLine is the line a delivery logs at ERROR when its delivery exception could
 // not be published. The deployed publish-failure metric filter, which the deployment repository's
@@ -83,7 +97,7 @@ type listenerDeliveryHandlerConfig struct {
 	// not acknowledge storing it inside timeout, and any other error, returned by the publish (a
 	// raw nats.ErrTimeout from its flush included) or by the wait, means the forward is not known
 	// to have left this process.
-	forwardRole func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (wait func() (bus.StoredAck, error), err error)
+	forwardRole roleForwardStart
 	// roleForwards runs the role lane's forwards off its handler (roleForwarder); every delivery
 	// path hands its forwards to it, so it is always set: wireRoleForwarder builds it from the
 	// configuration it reports through, once that configuration is otherwise built, and main.go
@@ -112,14 +126,16 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
-	// roleKeptExpired counts the kept role copies a walk dropped at the end of their hour
+	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
-	// role, under two labels: kept_by, listener or dispatch_outbox for a copy Dispatch's outbox
-	// kept (bus.KeptCopyOutbox), and stale, true for a copy no walk had claimed whose hour ended more
-	// than an hour before the walk that dropped it (roleKeepStaleAge). A listener copy dropped
-	// with stale false is one whose sender is sent a dead letter when its publish named one, or
-	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
-	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
+	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
+	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
+	// keep (bus.KeptCopyDispatchKept); and stale, true for a copy no walk had claimed whose
+	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
+	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
+	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
+	// stale, a copy of its delivery of a post (bus.KeptCopyDispatchDelivery) among them.
+	// A reading that climbs says messages kept for roles go unread by any holder in their windows.
 	roleKeptExpired *metrics.Counter
 	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
 	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
@@ -133,10 +149,10 @@ type listenerDeliveryHandlerConfig struct {
 	roleDeadLetters *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
-	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept and a copy of Dispatch's delivery
-	// of a post, each at the end of its hour or when the role's live holder does not take its
-	// delivery mode. It counts under the label result: stored for one the stream
-	// took, refused for one it refused for good, which is not sent again.
+	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
+	// of a post, or a copy kept for a keep_for time. A walk drops one at the end of its keep
+	// window, on a delivery-mode refusal or at a terminal key conflict. The result label is
+	// stored for a notice the stream took, or refused for one it refused for good and is not sent again.
 	roleKeptExpiryNotices *metrics.Counter
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
@@ -146,11 +162,15 @@ type listenerDeliveryHandlerConfig struct {
 	// from where the last completed pass left off through the newest kept copy at walk start.
 	// A large increase each pass means the walk starts far behind the newest kept copy.
 	roleKeptSweepWalked *metrics.Counter
+	// roleKeptSweepPasses counts the kept-role sweep's completed passes
+	// (envoy_role_kept_sweep_passes_total, keptRoleSweep.advance).
+	roleKeptSweepPasses *metrics.Counter
 	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
 	// because a lane the sweep cannot say is finished holds it there
 	// (envoy_role_kept_sweep_hold_age_seconds, keptRoleSweep.advance), 0 when no copy holds the walk;
-	// a pass sets it once it has completed. A copy waiting inside its hour holds it for up to that
-	// hour and one interval, so a reading past two hours is a lane no handover ends.
+	// a pass sets it once it has completed. A copy can hold the walk for its keep window plus
+	// one interval, so a reading past two hours can be normal for a copy kept up to three hours.
+	// Past its keep window plus an hour, it is a lane no handover ends.
 	roleKeptSweepHoldAge *metrics.Gauge
 	// takeoverFaults holds the takeover copy's test seams (takeoverFaultSet), shared by every copy
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
@@ -165,9 +185,9 @@ type listenerDeliveryHandlerConfig struct {
 	// answer of its own, and may set it again over an earlier one.
 	consumerGrant *consumerGrantAnswer
 	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
-	// (keepTakenRoleFrame) make onto a role's kept lane: main.go sets it to
-	// client.PublishStoredAck, and so does every test that builds a config, while a test that
-	// answers that publish itself replaces it on its copy.
+	// (keepTakenRoleFrame) make onto a role's kept lane, and a handover makes onto the next
+	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
+	// while a test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
 	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
 	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, and returns the stream's
@@ -220,7 +240,7 @@ type listenerDeliveryHandlerConfig struct {
 	handoffGiveUpWindow time.Duration
 	// handoffGiveUpClock sets the clock for that window. Nil uses the real clock.
 	handoffGiveUpClock clock.Timeouts
-	// now is the listener's clock, which a kept copy's age and the end of its hour are measured
+	// now is the listener's clock, which a kept copy's age and the end of its keep window are measured
 	// by, against the time the stream stored the copy: the keep's answer (storeKeptRoleCopy), the
 	// handovers the claim route, the keep, a registration that makes a holder live again,
 	// the session relay (sessionRelays.takeOverFrame) and a takeover pass (runTakeoverPass)
@@ -229,30 +249,40 @@ type listenerDeliveryHandlerConfig struct {
 	// interval of (raiseKeptRoleWake). It is required: main.go sets it to time.Now, and so does
 	// every test whose config reaches a read of it; a config a test builds only for a call that
 	// takes its clock as an argument (judgeKeptRoleCopy) or reads none (handOverDirectFrame) leaves
-	// it unset. A test that must cross a copy's hour moves this clock, or hands a clock of its own
-	// to the call it makes (drainKeptRole, handOverKeptRole, walkKeptRole, judgeKeptRoleCopy),
-	// rather than waiting the hour out, since the store time is the stream's own and no caller
-	// chooses it.
+	// it unset. A test that must cross a copy's keep window moves this clock, or hands a clock of
+	// its own to the call it makes (drainKeptRole, handOverKeptRole, walkKeptRole,
+	// judgeKeptRoleCopy), rather than waiting out the window, since the store time is the stream's
+	// own and no caller chooses it.
 	now func() time.Time
 	// clock is what the delivery paths' own bounds and pauses are measured on: the role
 	// holder's read bounds (listenerClaimReadTimeout for a claim read, roleHolderReadTimeout for
 	// a session read) of each claim and session read the role lane, the kept lane and the
-	// takeover passes make, the agent delivery's session read
-	// (deliverySessionReadTimeout), the pauses a kept-lane handover waits between its walks
-	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow), the pause before a publish is made again
-	// under a message id the stream refused as still in process (inProcessPause,
-	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
-	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
-	// (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads the
-	// time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go
-	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
-	// that asserts one of those bounds or pauses sets a clocktest.Fake here before it wires the
-	// role forwarder (wireRoleForwarder copies the configuration), waits for the deadline armed
-	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
-	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
-	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
-	// this clock. The one attempt (wakeReportAttempt) of the agent delivery's wake report
-	// (storeAgentWake) runs on it too.
+	// takeover passes make, the agent delivery's session read (deliverySessionReadTimeout), the
+	// one attempt (wakeReportAttemptBound) of the agent delivery's wake report (storeAgentWake,
+	// reportNoRecordWake) and of the sweep's repeated role wake report (publishSweptRoleWake,
+	// raiseKeptRoleWake), the write window of each takeover and handover record
+	// (takeoverRecordWindow), a pass's read of a known-session record (handoverReadBound,
+	// recordedPrincipal), the window of the relay's copy to the kept lane (roleKeepPublishWindow,
+	// relayCopyFrame) and of each withdrawal mark's publish (roleForwardTimeout,
+	// withdrawLateForward), the kept lane's own windows - a keep's (roleKeepPublishWindow,
+	// keepRoleMessage), a handover's discovery of the role's lanes (roleKeepDrainWindow,
+	// keptRoleLanes), its holder resolution (roleKeepHolderWindow) and a whole handover
+	// (roleKeepHandoverWindow), but not a walk's or a lane-head read's (roleKeepDrainWindow, whose
+	// doc says why) - the pauses a kept-lane handover waits between its walks
+	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow),
+	// the pause before a publish is made again under a message id the stream refused as still in
+	// process (inProcessPause, publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a
+	// handover's copy to the successor (handOverDirectFrame) and a takeover's copy and withdrawal
+	// mark (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads
+	// the time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go,
+	// and clk reads it as clock.Real then. A test that asserts one of those bounds or pauses sets a
+	// clocktest.Fake here before it wires the role forwarder (wireRoleForwarder copies the
+	// configuration), waits for the deadline armed on it (clocktest.Fake.AwaitArmedAt) and moves
+	// the fake past it, rather than waiting it out on the machine's clock; every other bound, pause
+	// and loop on this list then waits on that fake too, and ends only where the test moves it. A
+	// test that only must not be ended by a bound its machine outlasted sets a clock whose bounds
+	// nothing moves and whose pauses run on the machine's clock (heldBounds, in the role takeover
+	// and role claim tests). A copy's age is measured on now, not on this clock.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the
@@ -268,8 +298,7 @@ type listenerDeliveryHandlerConfig struct {
 }
 
 // clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
-// clock.Real for a configuration built without one, which main.go's and every test's that does
-// not drive time is.
+// clock.Real for a configuration built without one, which main.go's is.
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 	if cfg.clock == nil {
 		return clock.Real()
@@ -683,7 +712,8 @@ type roleLaneClaims struct {
 	clock  clock.Timeouts
 }
 
-// RoleClaim reads role's claim within ctx and listenerClaimReadTimeout, whichever ends first.
+// RoleClaim reads role's claim within ctx and listenerClaimReadTimeout (roleHolderReadTimeout in
+// every deployed build), whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
 	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, listenerClaimReadTimeout)
 	defer cancel()
@@ -712,8 +742,9 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // registration that makes a holder live again (subscribeHandler), or that of the claim route's
 // refresh of a claimant that was not live (roleSetHandler) - finds a live holder: the holder
 // answering again, or a successor that claimed the role. The walk that handover makes forwards
-// the copy while it is inside its hour (roleKeepWindow); once it is older, the first walk that
-// reads it drops it with a WARN, with a holder or without one, and sends its sender a dead letter
+// the copy while it is inside its keep window (keptCopyWindow); once it is older, the first
+// walk that reads it drops it, with a holder or without one, and reports the drop. It sends
+// its sender a dead letter when one is owed or such a copy's expiry notice to Dispatch
 // (judgeKeptRoleCopy).
 //
 // Every other case leaves its branch as it was before the kept lane: an unclaimed role whose keep
@@ -982,6 +1013,14 @@ func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, e
 // and the alternative - taking the cache's miss for an answer - ACKs the message away.
 const deliverySessionReadTimeout = 2 * time.Second
 
+// deliverySessionReadBound is the bound agentSubjectDelivery gives its read of the target
+// session: deliverySessionReadTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), so a listener process a row starts does not end a
+// read the row needs answered at 2 s of a loaded machine.
+func deliverySessionReadBound() time.Duration {
+	return storeRequestWaitOr(deliverySessionReadTimeout)
+}
+
 // agentSubjectDelivery decides a message on the agent subject of a session, in either form
 // (notifications.agent.<session> or notifications.agent.<PROJECT or _>.<session>,
 // agentSubjectSession). The session's own consumer delivers every such message, relayed
@@ -1032,7 +1071,8 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 	// nats.ErrKeyNotFound is the bucket's own word that no record exists, and the answer for a
 	// record past the gone horizon (notGone). Any other error is a read that did not answer: it
 	// says nothing about the session, so it is neither a record nor the lack of one.
-	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, deliverySessionReadTimeout, notGone, cfg.sessions.Refresh)
+	readBound := deliverySessionReadBound()
+	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, readBound, notGone, cfg.sessions.Refresh)
 	// A read that did not answer is logged here at WARN, at each delivery that made it, with the
 	// bound it was given and its error: the message's own line of it (unreadAgentDelivery) is
 	// logged once however many deliveries the failing read spans, and a message another
@@ -1043,7 +1083,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		cfg.logger.Warn("listener agent delivery could not read the session's record within its bound",
 			slog.String("session_id", sessionID),
 			slog.String("event_id", item.EventID),
-			slog.Duration("bound", deliverySessionReadTimeout),
+			slog.Duration("bound", readBound),
 			slog.String("error", readErr.Error()))
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)

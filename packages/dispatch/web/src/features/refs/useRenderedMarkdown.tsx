@@ -1,4 +1,4 @@
-import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
+import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ReactNode,
   type RefObject,
@@ -17,8 +17,10 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -751,13 +753,18 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
-        drawing.current = drawMermaidDiagrams(
+        const stopHighlighting = drawCodeHighlights(element);
+        const stopDiagrams = drawMermaidDiagrams(
           element,
           parsed,
           markdown,
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        drawing.current = () => {
+          stopHighlighting();
+          stopDiagrams();
+        };
         notifyRendered();
       };
       const layoutBatch = (): void => {
@@ -926,11 +933,13 @@ export function useRenderedMarkdown(
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
+  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
+
   return {
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(
+      ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
@@ -946,7 +955,7 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...pictureAnchors.map(({ anchor, caption, key, route }) =>
+      ...portals.pictures.map(({ anchor, caption, key, route }) =>
         createPortal(
           <DispatchPicture caption={caption} route={route} variant={pictures} />,
           anchor,

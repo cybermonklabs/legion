@@ -1,3 +1,5 @@
+/** @stack real the picker's rows come from the server's search and its registry read, and the row
+ *  that reaches another project's node is that search answering across projects */
 import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
@@ -10,9 +12,13 @@ import {
   createPriority,
   createProject,
   createProjectDocument,
+  getArtifact,
   getArtifactText,
+  getIssue,
   syncArchitectureSource,
 } from "./api";
+import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
+import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -874,6 +880,79 @@ test("in the document body `#` and a space make a heading, and the picker the `#
     await alice.close();
   }
 });
+
+for (const trigger of ["@", "#", "[["] as const) {
+  // SLOW(>=2s): seed two picker targets, open the live spec and wait for the saved reference.
+  test(`in the document body the keyboard takes a row of the \`${trigger}\` picker`, async ({
+    page,
+  }) => {
+    const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n`);
+    const candidates = new Map<string, string>();
+    for (const suffix of ["alpha", "beta"]) {
+      const title = `Keyboard ${suffix}`;
+      if (trigger === "@") {
+        candidates.set(`Agents: ${title}`, `dispatch://agent/keyboard-${suffix}`);
+      } else if (trigger === "#") {
+        const issue = await createIssue({ project: "CORE", title });
+        candidates.set(`Issues: ${title}`, `dispatch://${issue.key}`);
+      } else {
+        const { artifact } = await createProjectDocument("CORE", {
+          content: "A document the keyboard can pick.\n",
+          name: `${title}.md`,
+        });
+        candidates.set(`Documents: ${artifact.name}`, `dispatch://CORE/artifact/${artifact.slug}`);
+      }
+    }
+    if (trigger === "@") {
+      await setLiveSessions(
+        ["alpha", "beta"].map((suffix) => ({
+          session_id: `keyboard-${suffix}`,
+          title: `Keyboard ${suffix}`,
+        }))
+      );
+    }
+
+    // mentionOptions (packages/dispatch/web/src/features/refs/party-options.ts) sorts agents by
+    // last_seen descending, then title. fake-envoy.ts gives these sessions tied timestamps,
+    // so alpha precedes beta. Equal search matches follow updated_at desc after the score in
+    // packages/envoy/internal/dispatch/api/search.go.
+    const expected = trigger === "@" ? [...candidates.keys()] : [...candidates.keys()].reverse();
+    // Autosave can make the typed query find this spec and its own issue, which the picker lists
+    // after the candidates: the issue, then its spec.
+    const autosaved: string[] = [];
+    if (trigger !== "@") {
+      const host = await getIssue(document.owner.issue);
+      autosaved.push(`Issues: ${host.title}`);
+      if (trigger === "[[") {
+        const spec = await getArtifact(document.id);
+        autosaved.push(`Documents: ${spec.name}`);
+      }
+    }
+
+    await openSpec(page, document.owner.issue, ANCHOR);
+    await placeCaret(page, "after", ANCHOR);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(`${trigger}Keyboard`);
+    const list = refPicker(page);
+    const rows = list.getByRole("option");
+    // Require the exact candidate prefix, with only the complete host tail allowed after it.
+    await expect
+      .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
+        message: `the ${trigger} door's rows`,
+      })
+      .toBeUndefined();
+    await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+    // The exact candidate prefix keeps the second row a candidate even if the host tail arrives later.
+    const selected = (await pickerRows(list))[1];
+    const picked = candidates.get(selected);
+    if (picked === undefined) throw new Error("The selected row was not a seeded reference");
+    await page.keyboard.press("Enter");
+    await expect(list).toHaveCount(0);
+    await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toContain(picked);
+  });
+}
 
 // SLOW(>=2s): seed the reference world, then open the issue composer and its live document.
 test("a delivering comment picker omits non-routable sessions that the document can cite", async ({

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,35 +30,6 @@ import (
 // declinedResolution is the SQL predicate, on a resolution the events carry, that holds for an
 // ask a person declined to answer (model.AskResolutionDeclined).
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
-
-// nodeAnswer is the answer of the ask a as every read of an answer shows it (R3), as
-// model.AskAnswer's JSON without its act: where the row names its node (asks.node_kind), the answer
-// the node holds on an ask it holds answered - its words, its selection, its time and its person,
-// each fact that stands read through the one reading of the node's answer in SQL
-// (asks.NodeAnswerTuples), as api's askNodeAnswerColumn reads them - and null on an ask it holds
-// otherwise; and the row's own answer where the row names no node, its answer's one record until
-// the boot step's backfill marks it. The node holds no act, so scan lays the row's on it where the
-// node holds the row's answer (asks.NodeAnswer.Gave), as asks.NodeAnswer.ApplyTo does.
-//
-// It decodes the node's facts in SQL rather than through the decoder every reader in Go shares
-// (asks.NodeAnswer): the one statement of List reads the answers of every ask that reached the
-// session at once, and holds them to the window and orders them among the comments, messages and
-// declines by the answer's own time (query's answer arm, `(n.answer->>'at')::timestamptz`), so the
-// time must be read in the statement. Its cast refuses a node's answered_at that is no time, which
-// fails the read as the decoder fails it.
-var nodeAnswer = `case when a.node_kind is null then a.answer else (
-		select case when f.state = '` + asks.StateAnswered + `' then jsonb_build_object(
-			'user', f.answered_by, 'selected', coalesce(f.selected::jsonb, '[]'::jsonb), 'text', f.answer, 'at', f.answered_at) end
-		from (
-			select max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnswerState + `') as state,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnswer + `') as answer,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleSelected + `') as selected,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnsweredAt + `') as answered_at,
-			       max(n.to_id) filter (where n.kind = '` + graphstore.TupleAnsweredBy + `') as answered_by
-			from (` + asks.NodeAnswerTuples(`a.id::text`) + `) n
-			where n.asserted
-		) f
-	) end`
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
 // owns that ask: it wrote the ask (asks.author) or follows it, read through ask_followers' primary
@@ -118,6 +88,9 @@ func destinationPredicate(since, topic string) string {
 //     prove it, and over two states it keeps the arm's own state test, which the carried column
 //     answers from the index. message_id is the one column the arm returns, so a cached generic
 //     plan chooses it over message_deliveries_session (0051, session_id alone) too.
+//     Readers that declare commandOutcomes also list failed accepted commands with an explicit
+//     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads session-authored
+//     failures through events_session_failed_message_deliveries. Other readers omit this source.
 //   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
 //     (comment_deliveries_session, 0146), by the same two states.
 //
@@ -131,13 +104,19 @@ func destinationPredicate(since, topic string) string {
 // and no such transaction runs for an hour.
 //
 // Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
-// is one row. Every row is then read at its current words: an ask's current answer, as its node
-// holds it (nodeAnswer), when that answer's own time is in the window; a comment or message's
-// current body, with its edit time and deletion mark. A decline is read from its ask.resolved
-// event, whose published_destinations hold the session's topic. The asks row supplies the
-// question, owner and whether the session owns the ask. The read excludes agent and system posts.
-// IDs are compared as text through the asks_id_text, comments_id_text and messages_id_text
-// indexes, so an event with a non-UUID payload ID cannot fail the read.
+// is one row. Every row is then read at its current words: an ask's current answer as every read
+// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
+// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
+// node, its answer's one record until the boot step's backfill marks it - when that answer's own
+// time is in the window; a comment or message's current body, with its edit time and deletion
+// mark. The answer is read in the statement rather than through the decoder every reader in Go
+// shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
+// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
+// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
+// published_destinations hold the session's topic. The asks row supplies the question, owner and
+// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
+// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
+// non-UUID payload ID cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -154,10 +133,15 @@ func destinationPredicate(since, topic string) string {
 // whose predicate the check implies, and reads every entry of that index for each ask. row_answer
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
 // other arm.
-var query = `
+var query = currentQuery(false)
+var commandQuery = currentQuery(true)
+
+func currentQuery(commandOutcomes bool) string {
+	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes) + itemRows + itemOrder
+}
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
 // destination arm, created since $1 with the session's topic $2 in its published_destinations,
@@ -187,11 +171,16 @@ var cutPublicationQuery = `
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
 // cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
-var cutQuery = `
+var cutQuery = queryAtCut(false)
+var commandCutQuery = queryAtCut(true)
+
+func queryAtCut(commandOutcomes bool) string {
+	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes) + itemRows + itemOrder
+}
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, read by their type and their payload id
@@ -208,7 +197,16 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 
 // itemSources lists the items of each source of query and cutQuery, answerEvents being the from
 // item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
-func itemSources(answerEvents string) string {
+// Only readers that can mark commands include failed receipts.
+func itemSources(answerEvents string, commandOutcomes bool) string {
+	failedReceipts := `select null::text as id where false`
+	if commandOutcomes {
+		failedReceipts = `select distinct e.payload->>'message_id' as id
+		from events e
+		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
+		  and e.created_at >= $2 - interval '1 hour'
+		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+	}
 	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
@@ -245,12 +243,28 @@ func itemSources(answerEvents string) string {
 		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'
+	), failed_receipt_ids as (
+		` + failedReceipts + `
 	)`
 }
 
+// The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
+// by message ID before treating it as a direct Send; a broadcast thread is not a direct Send.
+const directCommandThread = `exists (
+		with recursive ancestors as (
+			select p.in_reply_to, p.target, p.broadcast_id
+			from messages p where p.id = m.in_reply_to
+			union all
+			select p.in_reply_to, p.target, p.broadcast_id
+			from messages p join ancestors a on p.id = a.in_reply_to
+		)
+		select from ancestors
+		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
+	)`
+
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
-// node holds it (nodeAnswer). At a cut the asks shadow names no node, so nodeAnswer reads the
-// answer that the ask's newest state event at the cut carries.
+// node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
+// the answer that the ask's newest state event at the cut carries.
 var itemRows = `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -261,10 +275,11 @@ var itemRows = `
 	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name,
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
-	       ` + ownsAsk + ` as owns
+	       ` + ownsAsk + ` as owns,
+	       ''::text as command_outcome
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select ` + nodeAnswer + ` as answer) n
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
@@ -276,7 +291,8 @@ var itemRows = `
 	       c.reply_to is not null,
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
 	       false,
-	       ` + ownsAsk + `
+	       ` + ownsAsk + `,
+	       ''
 	from comment_ids x
 	join comments c on c.id::text = x.id
 	left join asks a on a.id = c.ask_id
@@ -290,11 +306,73 @@ var itemRows = `
 	       false, false, false,
 	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
-	       false
+	       false,
+	       case when accepted.session_id = $1 then
+			coalesce(accepted.command_outcome,
+				case when accepted.stopped then ` + notSent + ` end,
+				legacy.outcome, ` + notKnown + `)
+		    when taken.delivery in ('steer', 'aside')
+			 and (m.in_reply_to is null or ` + directCommandThread + `)
+		    then ` + notKnown + ` else '' end
 	from message_ids x
-	join messages m on m.id::text = x.id
+	full join failed_receipt_ids s on s.id = x.id
+	join messages m on m.id::text = coalesce(x.id, s.id)
 	left join issues i on i.key = m.issue_key
+	cross join lateral (
+		select case when m.issue_key is null and m.broadcast_id is null
+			and m.target = 'session:' || $1 and not (m.author ? 'act')
+		    then ` + model.CommandHeadSQL("m.body") + ` end as head
+	) cmd
+	left join lateral (
+		-- The one accepted attempt wins, even if someone later tried a different mode.
+		select d.session_id, d.state, d.reply_id, d.command_outcome,
+		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
+		from message_deliveries d
+		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
+		limit 1
+	) accepted on true
+	left join lateral (
+		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome.
+		-- Whoever asked for that attempt does not matter, since only the accept route decides a turn.
+		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
+		-- subquery lets the planner scan that same window again for every command.
+		select d.delivery
+		from (
+			select attempt, delivery, session_id, state, created_at
+			from message_deliveries
+			where message_id = m.id and accepted.session_id is null and cmd.head is not null
+			order by attempt desc offset 0
+		) d
+		where d.session_id = $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
+		  and d.created_at >= $2 - interval '1 hour'
+		order by d.attempt desc limit 1
+	) taken on true
+	-- The explicit fact stands without reading the reply. Older replies are classified in
+	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
+	left join messages reply on accepted.session_id = $1
+		and accepted.command_outcome is null and accepted.stopped is not true
+		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
+		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
+	left join lateral (
+		select classified.outcome
+		from (
+			select reply.body, reply.created_at, reply.id
+			where reply.id is not null and reply.body <> cmd.head || $$` + commandWaitingSuffix + `$$
+			union all
+			select r.body, r.created_at, r.id from messages r
+			where reply.body = cmd.head || $$` + commandWaitingSuffix + `$$
+			  and r.in_reply_to = reply.id
+			  and r.author->>'kind' = 'session' and r.author->>'id' = $1
+		) r
+		cross join lateral (
+			select ` + legacyReplyOutcome + ` as outcome offset 0
+		) classified
+		where classified.outcome is not null
+		order by r.created_at desc, r.id desc limit 1
+	) legacy on true
 	where m.author->>'kind' = 'user' and m.created_at >= $2
+	  and (x.id is not null or (accepted.session_id = $1
+		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -306,7 +384,8 @@ var itemRows = `
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,
 	       false,
-	       ` + ownsAsk + `
+	       ` + ownsAsk + `,
+	       ''
 	from decline_ids x
 	join asks a on a.id::text = x.id
 	left join issues i on i.key = a.issue_key
@@ -326,6 +405,8 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
 // At a cut it first reads cutPublicationQuery. Where that answers true, List answers
 // ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
+// Readers that declare commandOutcomes also receive failed accepted commands with a recorded
+// outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -340,7 +421,7 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // words, for any other session. The follower route delivers an ask's answer, decline and replies
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
-func List(ctx context.Context, pool *store.Pool, session string, since time.Time) ([]model.SessionAnswer, error) {
+func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
 	var rows pgx.Rows
 	var err error
@@ -353,9 +434,17 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 		if unknown {
 			return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
 		}
-		rows, err = pool.Query(ctx, cutQuery, session, since, topic, cut.Time())
+		statement := cutQuery
+		if commandOutcomes {
+			statement = commandCutQuery
+		}
+		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time())
 	} else {
-		rows, err = pool.Query(ctx, query, session, since, topic)
+		statement := query
+		if commandOutcomes {
+			statement = commandQuery
+		}
+		rows, err = pool.Query(ctx, statement, session, since, topic)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
@@ -388,6 +477,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
+		&item.CommandOutcome,
 	); err != nil {
 		return model.SessionAnswer{}, err
 	}
