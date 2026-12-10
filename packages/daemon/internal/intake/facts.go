@@ -218,9 +218,9 @@ type DispatchIssue struct {
 }
 
 // PullRequestLink is one pull request an issue links in Dispatch by its URL: its repository, as
-// the URL names it, lowercased, owner/name, and its number. Dispatch writes a link under the name
-// its own renames give the repository now (refs.Renames.CanonicalURL); the decoder's index of the
-// links reads one under either name of a rename the daemon is configured with (linkIndex).
+// the URL names it, lowercased, owner/name, and its number. Dispatch holds a link under the same
+// name and maps no old name of a repository to a new one; the decoder's index of the links reads
+// one under either name of a rename the daemon is configured with (linkIndex).
 type PullRequestLink struct {
 	Repo   string
 	Number int
