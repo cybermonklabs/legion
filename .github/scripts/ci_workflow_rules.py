@@ -1,13 +1,13 @@
 """The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
-12 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what every
+12 to 20 (its header numbers and says each): what no condition in ci.yaml may say, what every
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
 jobs that ci-ok's accounting reads, with no `always()` in the job condition of a job that can carry
 ci-ok, what ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action
-may run go test with, and what
+may run go test with, what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
-a change touched.
+which calls it, and the program checks of .dispatch/spec must hold, and the one aggregate each
+tested unit has. None of them reads which files a change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the rules that
 hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
@@ -808,9 +808,10 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
 
 
 @cache
-def cache_unit_runs() -> dict:
-    """The unit reader's concrete run shapes, including each evaluated setup-bazel call. A
-    workflow fixture with no unit declares no dependency on that producer."""
+def unit_answer() -> dict:
+    """`bazel/bazel-select.sh units` over the tree, parsed: {caller: {unit: its legs, patterns and
+    runs}}. Rules 14 and 20 read this one answer. A workflow fixture with no unit declares no
+    dependency on that producer, and reads as declaring no unit."""
     if not any(any(str(key) == "BAZEL_UNIT" or str(key).startswith("BAZEL_UNIT_")
                    for key in ((job or {}).get("env") or {}))
                for document in directory_workflows().values()
@@ -820,8 +821,20 @@ def cache_unit_runs() -> dict:
         done = subprocess.run(["bash", UNIT_PROGRAM, "units"], cwd=REPO,
                               capture_output=True, text=True, check=True)
         units = json.loads(done.stdout)
+        if not isinstance(units, dict) or not all(isinstance(by_unit, dict) for by_unit in units.values()):
+            raise ValueError("units printed no JSON object of callers' units")
+        return units
+    except (OSError, subprocess.CalledProcessError, ValueError) as failure:
+        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
+        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
+
+
+@cache
+def cache_unit_runs() -> dict:
+    """The unit reader's concrete run shapes, including each evaluated setup-bazel call."""
+    try:
         found = defaultdict(list)
-        for by_unit in units.values():
+        for by_unit in unit_answer().values():
             for unit in by_unit.values():
                 for run in unit["runs"]:
                     if not isinstance(run.get("matrix"), dict) or not isinstance(run.get("setup_bazel_calls"), list):
@@ -830,9 +843,8 @@ def cache_unit_runs() -> dict:
                     if run not in found[key]:
                         found[key].append(run)
         return found
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as failure:
-        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
-        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
+    except (ValueError, KeyError, TypeError, AttributeError) as failure:
+        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {failure}")) from failure
 
 
 def cache_text(value, inputs: dict, matrix):
@@ -2708,10 +2720,210 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"{VERDICT_JOB} job has waited for every other job of the run"))
 
 
+# ------------------------------------------------- the aggregate of each unit
+# Rule 20. A unit runs whichever of its tests the change selected, so the check of the job that
+# runs its legs proves no fixed set of tests. Each unit `bazel/bazel-select.sh units` lists whose
+# steps run Bazel's `test` has one aggregate: a job of the unit's workflow named
+# `unit <caller>/<unit>`, so its check reads `<caller> / unit <caller>/<unit>`, whose
+# UNIT_RESULT_ACTION step judges the legs the selector planned. The job that runs the legs (the
+# producer) reads the unit's plan in a `mode: plan` step of the same action and hands its state on
+# as a job output; the aggregate needs the producer, runs where that output is `planned` and the run
+# is not cancelled, reads the repository alone, and passes the producer's one result for every leg.
+# So an unselected unit's aggregate is skipped, and a failed, cancelled, missing or skipped planned
+# leg refuses it. A unit no Bazel test runs in has none: the action judges test evidence alone.
+UNIT_RESULT_ACTION = "./.github/actions/ci-unit-result"
+UNIT_CHANGES = "${{ inputs.ci-ok-changes }}"
+UNIT_PERMISSIONS = {"contents": "read"}
+# The two terms of a plan step's `if:`: it runs after a failed step, so a refused plan fails the
+# producer then too, and only on a call whose `changes` succeeded, since a fail-open run and a call
+# that passes no `ci-ok-changes` have no plan, and a refusal there would fail a producer whose
+# tests passed.
+PLAN_OPENS = "${{ !cancelled() &&"
+PLAN_SUCCESS = "fromJSON(inputs.ci-ok-changes || '{}').result == 'success'"
+INPUT_COMPARED = re.compile(r"inputs\.([A-Za-z0-9_-]+)\s*==\s*'([^']*)'")
+STATE_OUTPUT = re.compile(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.state\s*\}\}")
+AGGREGATE_IF = re.compile(r"\$\{\{ (?:inputs\.job == '(?P<caller>[^']*)' && )?!cancelled\(\) && "
+                          r"needs\.(?P<producer>[A-Za-z0-9_-]+)\.outputs\.(?P<output>[A-Za-z0-9_-]+) == 'planned' \}\}")
+
+
+@dataclass(frozen=True)
+class UnitStep:
+    """A UNIT_RESULT_ACTION step that names a unit, under one caller of ci.yaml it runs for, with
+    its `unit:` and its job's name read through that caller's literal inputs."""
+    caller: str
+    path: str
+    job_id: str
+    job: dict
+    step: dict
+    unit: str
+    name: str
+
+    @property
+    def plan(self) -> bool:
+        return str((self.step.get("with") or {}).get("mode", "evaluate")) == "plan"
+
+    @property
+    def where(self) -> str:
+        return f"job {self.job_id} of {self.path}"
+
+
+def runs_for(holder: dict, given: dict) -> bool:
+    """Whether a job or step of a called file runs for a caller that passes the literal inputs
+    `given`: not when its `if:` compares an input with literals none of which is the caller's value
+    of that input (`inputs.job == 'envoy-infra-build'`, `inputs.lane == 'pull-request'`)."""
+    condition = str(holder.get("if") or "")
+    for key, value in given.items():
+        compared = [literal for name, literal in INPUT_COMPARED.findall(condition) if name == key]
+        if compared and value not in compared:
+            return False
+    return True
+
+
+def read_through(text, given: dict) -> str:
+    """`text` with each `${{ inputs.<name> }}` the caller passes as a literal read as that value."""
+    return CALLER_VALUE.sub(lambda named: given.get(named.group(1), named.group(0)), squash(str(text)))
+
+
+def unit_steps(documents: dict) -> list:
+    """A UnitStep for each UNIT_RESULT_ACTION step with a `unit:` in a workflow ci.yaml calls, under
+    each caller whose literal inputs run its job and the step (runs_for)."""
+    ci_jobs = documents[WORKFLOW].get("jobs") or {}
+    found = []
+    for path, callers in workflow_callers(documents[WORKFLOW]).items():
+        for job_id, job in ((documents.get(path) or {}).get("jobs") or {}).items():
+            steps = [step for step in job.get("steps") or [] if isinstance(step, dict)
+                     and step.get("uses") == UNIT_RESULT_ACTION and "unit" in (step.get("with") or {})]
+            for caller in called_job_owners(callers, job_id):
+                given = {str(key): str(value) for key, value in ((ci_jobs.get(caller) or {}).get("with") or {}).items()
+                         if "${{" not in str(value)}
+                if runs_for(job, given):
+                    found += [UnitStep(caller, path, job_id, job, step, read_through(step["with"]["unit"], given),
+                                       read_through(job.get("name", job_id), given))
+                              for step in steps if runs_for(step, given)]
+    return found
+
+
+def aggregate_faults(found: UnitStep, workflow: str, producer: str, documents: dict, steps: list) -> list:
+    """What keeps `found`, an evaluating step, from being the aggregate of its unit, whose legs job
+    `producer` of `workflow` runs, each fault a clause naming what to write instead. `steps` are
+    every UnitStep, the producer's plan step among them."""
+    unit, job, faults = found.unit, found.job, []
+    given = found.step.get("with") or {}
+    if found.name != f"unit {unit}":
+        faults.append(f"is named `{found.name}`: name it `unit {unit}`, so that its check reads "
+                      f"`{found.caller} / unit {unit}`")
+    if found.path != workflow:
+        faults.append(f"is not in {workflow}, whose job {producer} runs unit {unit}'s legs")
+        return faults
+    needs = job.get("needs") or []
+    needs = [needs] if isinstance(needs, str) else [str(need) for need in needs]
+    if needs != [producer]:
+        faults.append(f"needs {', '.join(needs) or 'no job'}: give it `needs: {producer}`, the job that runs unit "
+                      f"{unit}'s legs and reads its plan")
+    result = f"${{{{ needs.{producer}.result }}}}"
+    if squash(str(given.get("result", ""))) != result:
+        faults.append(f"passes `result: {squash(str(given.get('result', '')))}`: pass `result: {result}`, the one "
+                      f"result of every leg of unit {unit}")
+    if squash(str(given.get("changes", ""))) != UNIT_CHANGES:
+        faults.append(f"passes `changes: {squash(str(given.get('changes', '')))}`: pass `changes: {UNIT_CHANGES}`, "
+                      f"the selector's answer the plan of unit {unit} is read from")
+    if job.get("permissions") != UNIT_PERMISSIONS:
+        faults.append("does not hold `permissions: contents: read` alone: it posts no check, and its checkout and "
+                      "downloads need only the read of the repository")
+    gate = AGGREGATE_IF.fullmatch(squash(str(job.get("if", ""))))
+    want_if = (f"${{{{ !cancelled() && needs.{producer}.outputs.<output> == 'planned' }}}}, with `inputs.job == "
+               f"'{found.caller}' &&` first where the file has more than one caller")
+    if not gate or gate["producer"] != producer or gate["caller"] not in (None, found.caller):
+        faults.append(f"carries `if: {squash(str(job.get('if', '')))}`: give it `if: {want_if}`, so that it is "
+                      f"skipped where the selector planned no leg of unit {unit} and judges every run that planned one")
+        return faults
+    source = ((documents.get(workflow) or {}).get("jobs") or {}).get(producer) or {}
+    output = str((source.get("outputs") or {}).get(gate["output"], ""))
+    read = STATE_OUTPUT.fullmatch(output.strip())
+    plans = [one for one in steps if one.plan and read and one.caller == found.caller and one.path == workflow
+             and one.job_id == producer and one.step.get("id") == read.group(1)]
+    if not plans:
+        faults.append(f"reads output {gate['output']} of job {producer}, which is no `steps.<id>.outputs.state` of a "
+                      f"`mode: plan` step of {UNIT_RESULT_ACTION} in that job: read unit {unit}'s plan there")
+        return faults
+    plan = plans[0]
+    if plan.unit != unit:
+        faults.append(f"reads the plan of unit {plan.unit} (step {read.group(1)} of job {producer}), not unit {unit}'s")
+    if squash(str((plan.step.get("with") or {}).get("changes", ""))) != UNIT_CHANGES:
+        faults.append(f"reads a plan whose step {read.group(1)} of job {producer} does not pass `changes: {UNIT_CHANGES}`")
+    condition = squash(str(plan.step.get("if", "")))
+    if not condition.startswith(PLAN_OPENS) or PLAN_SUCCESS not in condition:
+        faults.append(f"reads a plan whose step {read.group(1)} of job {producer} carries `if: {condition}`: open it with "
+                      f"`!cancelled() &&` and hold `{PLAN_SUCCESS}`, so a refused plan fails {producer} after a failed "
+                      f"step too, and a call with no plan refuses none")
+    order = [step for step in source.get("steps") or [] if isinstance(step, dict)]
+    reports = [index for index, step in enumerate(order) if step.get("uses") == REPORT_ACTION]
+    if reports and order.index(plan.step) > reports[0]:
+        faults.append(f"reads a plan whose step {read.group(1)} of job {producer} comes after its ci-ok report step, "
+                      f"which then reports the job without that step's refusal")
+    return faults
+
+
+def check_unit_aggregates(documents: dict, problems: list) -> None:
+    """Rule 20: each unit the unit reader lists whose steps run Bazel's `test` has exactly one
+    aggregate under its caller, a UnitStep that evaluates it and whose shape aggregate_faults
+    accepts; a unit no Bazel test runs in has none; and no step of UNIT_RESULT_ACTION names a unit
+    the reader does not list, or a unit of another caller than the one it runs under."""
+    units = {f"{caller}/{name}": entry for caller, by_unit in unit_answer().items() for name, entry in by_unit.items()}
+    steps = unit_steps(documents)
+    aggregates = defaultdict(list)
+    for found in steps:
+        entry = units.get(found.unit)
+        if found.unit.split("/", 1)[0] != found.caller or entry is None:
+            why = (f"which is no unit of {found.caller}, the caller it runs under" if entry is not None
+                   else f"which `{UNIT_PROGRAM} units` does not list, as no BAZEL_UNIT of the workflows declares it")
+            problems.append(error(found.path, f"{found.where} names unit {found.unit} to {UNIT_RESULT_ACTION} under "
+                                              f"ci.yaml's {found.caller}, {why}: name a unit the reader lists for "
+                                              f"that caller, or drop the step"))
+            continue
+        if found.plan:
+            continue
+        commands = sorted({str(step.get("command")) for run in entry.get("runs") or [] for step in run.get("steps") or []})
+        if "test" not in commands:
+            ran = f"`bazel {' '.join(commands)}` and no `bazel test`" if commands else "no Bazel step"
+            problems.append(error(found.path, f"{found.where} evaluates unit {found.unit}, whose steps run {ran}, so "
+                                              f"{UNIT_RESULT_ACTION}, which judges test evidence alone, refuses it whenever "
+                                              f"it is planned: drop the job"))
+            continue
+        aggregates[found.unit].append(found)
+    for unit, entry in sorted(units.items()):
+        runs = entry.get("runs") or []
+        if not any(step.get("command") == "test" for run in runs for step in run.get("steps") or []):
+            continue
+        producers = sorted({(str(run["workflow"]), str(run["job"])) for run in runs})
+        found = aggregates.get(unit) or []
+        if len(producers) != 1:
+            problems.append(error(producers[0][0] if producers else WORKFLOW,
+                                  f"unit {unit} runs its legs in {len(producers)} jobs "
+                                  f"({', '.join(f'{job} of {path}' for path, job in producers)}), and its aggregate "
+                                  f"needs the one job that runs them and reads its plan"))
+            continue
+        (workflow, producer), = producers
+        if not found:
+            problems.append(error(workflow, f"unit {unit} runs Bazel tests in job {producer} of {workflow}, and no job "
+                                            f"evaluates it with {UNIT_RESULT_ACTION}: add its aggregate, a job named "
+                                            f"`unit {unit}` that needs {producer}, so that its check "
+                                            f"`{unit.split('/', 1)[0]} / unit {unit}` passes only when every leg the "
+                                            f"selector planned ran and passed"))
+            continue
+        if len(found) > 1:
+            problems.append(error(found[0].path, f"unit {unit} has {len(found)} aggregates "
+                                                 f"({', '.join(sorted(one.where for one in found))}): keep one, so "
+                                                 f"that one check names it"))
+        for one in found:
+            for fault in aggregate_faults(one, workflow, producer, documents, steps):
+                problems.append(error(one.path, f"{one.where}, the aggregate of unit {unit}, {fault}"))
+
+
 # ------------------------------------------------- what check-workflow-files.sh runs
 def check(documents: dict | None = None, reported_inputs: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
-    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
+    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16, 17 and 20) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
     others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow that
     cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
@@ -2753,4 +2965,5 @@ ROUTER_RULES = (
     check_cache_round_trip,
     check_ci_ok,
     lambda documents, problems: check_binaries_fill(BINARIES_FILLS, problems),
+    check_unit_aggregates,
 )

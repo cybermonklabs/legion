@@ -123,11 +123,11 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
-# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
-# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
-# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
-# to none of them.
+# Rules 12 to 20 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
+# whose harness for rules 12 to 19 is .github/scripts/ci-workflow-rules.test.sh. None reads which
+# files a change touched. Rules 12, 13, 14, 16, 17 and 20 hold the router: ci.yaml where it holds
+# its `changes` job, and every workflow its jobs call. A ci.yaml without that job (a fixture of
+# another rule) is held to none of them.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
 #      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
 #      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
@@ -151,16 +151,24 @@
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS;
 #  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
-#      shape Dispatch takes a run of, letter by letter.
+#      shape Dispatch takes a run of, letter by letter;
+#  20. a unit `bazel/bazel-select.sh units` lists whose steps run Bazel's test with no aggregate,
+#      or with more than one: a job of its workflow named `unit <caller>/<unit>` whose
+#      ./.github/actions/ci-unit-result step evaluates it, that needs the job running its legs,
+#      reads that job's `mode: plan` step of the same action through a job output, runs only
+#      where it is `planned` and not cancelled, passes that job's result and reads the repository
+#      alone; an aggregate of a unit no Bazel test runs in; and a step of that action naming a
+#      unit the selector does not list, or a unit of another caller.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 19 pass over a tree that holds one.
+# faults; rules 12 to 20 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
-# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
-# directories is passed over. Files are discovered by listing the directories, not by asking git,
-# so an unsnapshotted change cannot read green locally.
+# actions' cache steps too, rule 19 the spec files of .dispatch/spec, and rules 14 and 20 the units
+# `bazel/bazel-select.sh units` declares. Any other file of those directories is passed over.
+# Files are discovered by listing the directories, not by asking git, so an unsnapshotted change
+# cannot read green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
 # CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml.
@@ -169,7 +177,7 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-# is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py; rule 7 also reads the command
+# is bun_test_steps.py and rules 12 to 20 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
@@ -221,7 +229,7 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
+    a key holding a newline would start one. Rules 12 to 20's refusals are printed through it
     too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
@@ -894,7 +902,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12 to 20, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 preloaded = (
@@ -948,8 +956,9 @@ router = os.path.join(WORKFLOWS, "ci.yaml")
 print(
     f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
     f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
-    f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
-    f"texts; no other workflow runs on a merge group; " + "; ".join(router_report)
+    f"paths, keep the job shapes ci-ok's accounting reads, run the browser-binaries fill's texts "
+    f"and give each tested unit its one aggregate; no other workflow runs on a merge group; "
+    + "; ".join(router_report)
     + "; and the results workflows hold rule 19"
 )
 PY

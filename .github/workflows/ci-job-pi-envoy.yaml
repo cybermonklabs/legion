@@ -2,7 +2,8 @@ name: CI job pi-envoy
 
 # The steps of `.github/workflows/ci.yaml#pi-envoy` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# whole `if:` that decides whether these steps run, so the job of those steps carries no `if:` of
+# its own; the aggregate job below runs where that job's plan selected its unit.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -41,6 +42,8 @@ jobs:
     # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//") is
     # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard.
     timeout-minutes: 15
+    outputs:
+      pi_envoy: ${{ steps.plan-pi-envoy.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The nats service below, for extensions/card-delivery-omp.test.ts; .bazelrc's ci
@@ -103,6 +106,15 @@ jobs:
           path: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/testlogs/packages/pi-envoy/pack/test.outputs/*.tgz
           if-no-files-found: ignore
 
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-pi-envoy
+        name: Read the selector's plan of unit pi-envoy/pi-envoy
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: pi-envoy/pi-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -110,3 +122,27 @@ jobs:
           job: pi-envoy
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The unit's check: it passes only when every leg the selector planned ran and passed, and is
+  # skipped where it planned none. It posts no check run, so it reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-pi-envoy:
+    name: unit pi-envoy/pi-envoy
+    needs: pi-envoy
+    if: ${{ !cancelled() && needs.pi-envoy.outputs.pi_envoy == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: pi-envoy/pi-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.pi-envoy.result }}

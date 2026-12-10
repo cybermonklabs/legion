@@ -4,7 +4,8 @@ name: CI job test
 # ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
+# that is (each unit's aggregate job at the end also reads its job's plan). The two share a file
+# because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
@@ -322,6 +323,9 @@ jobs:
     # builds, lints and typechecks that ran beside the harnesses. No run has measured them apart
     # yet, so the limit stays the one they ran under there.
     timeout-minutes: 30
+    outputs:
+      tooling_checks: ${{ steps.plan-tooling-checks.outputs.state }}
+      cancellation: ${{ steps.plan-cancellation.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: tooling-checks/tooling-checks
@@ -385,6 +389,24 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: cancellation
 
+      # Each unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-tooling-checks
+        name: Read the selector's plan of unit tooling-checks/tooling-checks
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: tooling-checks/tooling-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-cancellation
+        name: Read the selector's plan of unit tooling-checks/cancellation
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: tooling-checks/cancellation
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -392,3 +414,49 @@ jobs:
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each tooling-checks unit's check: it passes only when every leg the selector planned for the
+  # unit ran and passed, and is skipped where it planned none. It posts no check run, so it reads
+  # the repository alone. The job's one result is both units'.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-tooling-checks:
+    name: unit tooling-checks/tooling-checks
+    needs: tooling-checks
+    if: ${{ inputs.job == 'tooling-checks' && !cancelled() && needs.tooling-checks.outputs.tooling_checks == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: tooling-checks/tooling-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.tooling-checks.result }}
+
+  unit-cancellation:
+    name: unit tooling-checks/cancellation
+    needs: tooling-checks
+    if: ${{ inputs.job == 'tooling-checks' && !cancelled() && needs.tooling-checks.outputs.cancellation == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: tooling-checks/cancellation
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.tooling-checks.result }}

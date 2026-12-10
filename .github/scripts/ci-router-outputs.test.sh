@@ -1195,24 +1195,27 @@ echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on e
 # starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
 # gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
 # the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+# Each unit's plan step and aggregate carry no such term: such a changes planned no leg, so they
+# skip (`.github/scripts/ci_workflow_rules.py#check_unit_aggregates`).
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "daemon-go: all three of its sub-jobs run" \
-  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
+check "daemon-go: all three of its sub-jobs run, and its four unit aggregates skip" \
+  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true unit-legs=false unit-race-daemon=false unit-race=false unit-merge-order=false ")"
 for sub in daemon-go-legs daemon-go-race-legs; do
   check "  $sub's matrix lists every leg its BAZEL_UNIT names" \
     "$(is "$(value "$failed" "$sub.matrix.leg")" "$(unit_legs ci-job-daemon-go.yaml "$sub")")"
 done
 gated=$(steps_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" || true)" 0)"
+check "  every step its units gate runs, but the plan steps" \
+  "$(is "$(grep -v "^Read the selector's plan of unit " <<<"$gated" | grep -cv '=true$' || true)" 0)"
 check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
-check "text-checks: its sub-job runs" \
-  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
+check "text-checks: its sub-job runs, and its unit aggregate skips" \
+  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" $'text-checks=true\nunit-text-checks=false')"
 check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
   "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
 broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
   "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
 check "a sub-job whose term is gone skips when changes failed" \
-  "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=false)"
+  "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" $'text-checks=false\nunit-text-checks=false')"
 broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
   "leg: \${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}" \
   "leg: \${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
@@ -1521,8 +1524,8 @@ image_verdict() {
 }
 
 echo "case: on a merge group, worker-image's build and report step run, and its Bazel steps where the answer lists its unit"
-check "on a merge group, worker-image's build runs and its attest does not" \
-  "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false ")"
+check "on a merge group, worker-image's build runs and its attest and unit aggregate do not" \
+  "$(is "$(jobs_of "$ci" worker-image --event merge_group | tr '\n' ' ')" "build=true attest=false unit-worker-image=false ")"
 check "  its report step runs" \
   "$(is "$(running "$(steps_of "$ci" worker-image --event merge_group)" | grep -c '^Report ci-ok when this job decides a merge-group run$' || true)" 1)"
 image_unit='bazel_units={"worker-image": {"worker-image": [1]}}'

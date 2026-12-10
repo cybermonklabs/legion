@@ -6,6 +6,7 @@ name: CI job envoy-infra-go
 # The matching share job runs while the other is skipped.
 # Each caller keeps `needs: changes` and the `if:` that decides whether its job runs.
 # The proof job runs only for envoy-infra-build with complete component-input coverage planned.
+# Each unit's aggregate job runs only for its own caller, where its job's plan selected the unit.
 # The share jobs use one file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
@@ -69,6 +70,8 @@ jobs:
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
     # the one it ran under.
     timeout-minutes: 32
+    outputs:
+      envoy_infra_go: ${{ steps.plan-envoy-infra-go.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
@@ -132,6 +135,15 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-envoy-infra-go
+        name: Read the selector's plan of unit envoy-infra-go/envoy-infra-go
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-infra-go/envoy-infra-go
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -155,6 +167,7 @@ jobs:
     # //packages/envoy/infra/... plans no complete proof, and that job is then skipped.
     outputs:
       component_inputs: ${{ steps.component-plan.outputs.state }}
+      envoy_infra_build: ${{ steps.plan-envoy-infra-build.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-infra-build/envoy-infra-build
@@ -238,6 +251,15 @@ jobs:
           proof: component-inputs
           changes: ${{ inputs.ci-ok-changes }}
           mode: plan
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-envoy-infra-build
+        name: Read the selector's plan of unit envoy-infra-build/envoy-infra-build
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-infra-build/envoy-infra-build
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -270,5 +292,51 @@ jobs:
       - uses: ./.github/actions/ci-unit-result
         with:
           proof: component-inputs
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-infra-build.result }}
+
+  # Each unit's check, under its own caller: it passes only when every leg the selector planned
+  # for the unit ran and passed, and is skipped where it planned none. It posts no check run, so
+  # it reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-envoy-infra-go:
+    name: unit envoy-infra-go/envoy-infra-go
+    needs: envoy-infra-go
+    if: ${{ inputs.job == 'envoy-infra-go' && !cancelled() && needs.envoy-infra-go.outputs.envoy_infra_go == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-infra-go/envoy-infra-go
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-infra-go.result }}
+
+  unit-envoy-infra-build:
+    name: unit envoy-infra-build/envoy-infra-build
+    needs: envoy-infra-build
+    if: ${{ inputs.job == 'envoy-infra-build' && !cancelled() && needs.envoy-infra-build.outputs.envoy_infra_build == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-infra-build/envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           result: ${{ needs.envoy-infra-build.result }}

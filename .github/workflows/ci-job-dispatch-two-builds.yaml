@@ -4,7 +4,8 @@ name: CI job dispatch-two-builds
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # `if:` that decides whether this file runs at all. Inside it, the same-build job below and each
 # step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
-# Go step, which reads the input below; the same-build job also reads the caller's event.
+# Go step, which reads the input below; the same-build job also reads the caller's event. Each
+# unit's aggregate job at the end reads the plan of the job it judges.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -84,6 +85,10 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      dispatch_two_builds: ${{ steps.plan-dispatch-two-builds.outputs.state }}
+      dispatch_two_builds_go: ${{ steps.plan-dispatch-two-builds-go.outputs.state }}
+      browser: ${{ steps.plan-browser.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The Go half's database. The browser half runs on a Postgres of its own, which the harness
@@ -363,6 +368,32 @@ jobs:
           name: dispatch-two-builds-browser-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
 
+      # Each unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-dispatch-two-builds
+        name: Read the selector's plan of unit dispatch-two-builds/dispatch-two-builds
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-dispatch-two-builds-go
+        name: Read the selector's plan of unit dispatch-two-builds/dispatch-two-builds-go
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/dispatch-two-builds-go
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-browser
+        name: Read the selector's plan of unit dispatch-two-builds/browser
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/browser
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -423,6 +454,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      same: ${{ steps.plan-same.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -518,6 +551,15 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-same
+        name: Read the selector's plan of unit dispatch-two-builds/same
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/same
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -525,3 +567,91 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check: it passes only when every leg the selector planned for the unit ran and
+  # passed, and is skipped where it planned none. It posts no check run, so it reads the
+  # repository alone. A job that runs three units has one result for all three.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-dispatch-two-builds:
+    name: unit dispatch-two-builds/dispatch-two-builds
+    needs: dispatch-two-builds
+    if: ${{ !cancelled() && needs.dispatch-two-builds.outputs.dispatch_two_builds == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-two-builds.result }}
+
+  unit-dispatch-two-builds-go:
+    name: unit dispatch-two-builds/dispatch-two-builds-go
+    needs: dispatch-two-builds
+    if: ${{ !cancelled() && needs.dispatch-two-builds.outputs.dispatch_two_builds_go == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/dispatch-two-builds-go
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-two-builds.result }}
+
+  unit-browser:
+    name: unit dispatch-two-builds/browser
+    needs: dispatch-two-builds
+    if: ${{ !cancelled() && needs.dispatch-two-builds.outputs.browser == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/browser
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-two-builds.result }}
+
+  unit-same:
+    name: unit dispatch-two-builds/same
+    needs: dispatch-two-builds-same
+    if: ${{ !cancelled() && needs.dispatch-two-builds-same.outputs.same == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: dispatch-two-builds/same
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.dispatch-two-builds-same.result }}

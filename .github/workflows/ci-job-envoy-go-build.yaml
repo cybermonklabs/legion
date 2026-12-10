@@ -1,8 +1,10 @@
 name: CI job envoy-go-build
 
-# The steps of `.github/workflows/ci.yaml#envoy-go-build` and its stable OpenAPI proof job.
-# ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:` that
-# decides whether it runs. The proof job's own `if:` permits evaluation after a producer failure.
+# The steps of `.github/workflows/ci.yaml#envoy-go-build`, its stable OpenAPI proof job and the
+# aggregate job of each of its three test units (its build unit, services, runs no test and has
+# none). ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:`
+# that decides whether it runs. The proof job's own `if:` permits evaluation after a producer
+# failure.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -88,6 +90,10 @@ jobs:
     # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
     # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
     timeout-minutes: 15
+    outputs:
+      envoy_go_build: ${{ steps.plan-envoy-go-build.outputs.state }}
+      vet_darwin: ${{ steps.plan-vet-darwin.outputs.state }}
+      vet_linux: ${{ steps.plan-vet-linux.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The four targets of the unit before its _steps target port four plain steps below: "Pack
@@ -399,6 +405,32 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
 
+      # Each test unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-envoy-go-build
+        name: Read the selector's plan of unit envoy-go-build/envoy-go-build
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go-build/envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-vet-darwin
+        name: Read the selector's plan of unit envoy-go-build/vet-darwin
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go-build/vet-darwin
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-vet-linux
+        name: Read the selector's plan of unit envoy-go-build/vet-linux
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go-build/vet-linux
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -436,3 +468,70 @@ jobs:
           path: ${{ runner.temp }}/ci-unit-openapi
       - name: Judge the OpenAPI command's receipts
         run: python3 .github/scripts/ci_unit_results.py openapi --receipts "$RUNNER_TEMP/ci-unit-openapi"
+
+  # Each test unit's check: it passes only when every leg the selector planned for the unit ran
+  # and passed, and is skipped where it planned none. It posts no check run, so it reads the
+  # repository alone. The job's one result is all three units'.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-envoy-go-build:
+    name: unit envoy-go-build/envoy-go-build
+    needs: envoy-go-build
+    if: ${{ !cancelled() && needs.envoy-go-build.outputs.envoy_go_build == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go-build/envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-build.result }}
+
+  unit-vet-darwin:
+    name: unit envoy-go-build/vet-darwin
+    needs: envoy-go-build
+    if: ${{ !cancelled() && needs.envoy-go-build.outputs.vet_darwin == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go-build/vet-darwin
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-build.result }}
+
+  unit-vet-linux:
+    name: unit envoy-go-build/vet-linux
+    needs: envoy-go-build
+    if: ${{ !cancelled() && needs.envoy-go-build.outputs.vet_linux == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go-build/vet-linux
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-build.result }}

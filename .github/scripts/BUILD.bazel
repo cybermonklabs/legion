@@ -13,7 +13,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10 and 12 to 20 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
 # router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
 # target that runs the check names this one list, so a module the check imports later is declared

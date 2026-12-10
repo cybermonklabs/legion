@@ -2,7 +2,8 @@ name: CI job broker-multiprocess
 
 # The steps of `.github/workflows/ci.yaml#broker-multiprocess` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# whole `if:` that decides whether these steps run, so the job of those steps carries no `if:` of
+# its own; the aggregate job below runs where that job's plan selected its unit.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -54,6 +55,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      broker_multiprocess: ${{ steps.plan-broker-multiprocess.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -100,6 +103,15 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: broker-multiprocess
           flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-broker-multiprocess
+        name: Read the selector's plan of unit broker-multiprocess/broker-multiprocess
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: broker-multiprocess/broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -107,3 +119,27 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The unit's check: it passes only when every leg the selector planned ran and passed, and is
+  # skipped where it planned none. It posts no check run, so it reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-broker-multiprocess:
+    name: unit broker-multiprocess/broker-multiprocess
+    needs: broker-multiprocess
+    if: ${{ !cancelled() && needs.broker-multiprocess.outputs.broker_multiprocess == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: broker-multiprocess/broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.broker-multiprocess.result }}

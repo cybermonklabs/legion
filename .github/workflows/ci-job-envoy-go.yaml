@@ -8,7 +8,8 @@ name: CI job envoy-go
 #
 # The unit's legs, at most five, and four other jobs run beside one another, and each leg counts
 # the database skips of its own targets. ci-ok reads them through the caller's result: any failed
-# or cancelled job fails the call.
+# or cancelled job fails the call. Each unit's aggregate job at the end judges its job's legs
+# against the selector's plan.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -76,6 +77,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      legs: ${{ steps.plan-legs.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -319,6 +322,15 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-legs
+        name: Read the selector's plan of unit envoy-go/legs
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/legs
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -356,6 +368,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      alone: ${{ steps.plan-alone.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 185 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -468,6 +482,15 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-alone
+        name: Read the selector's plan of unit envoy-go/alone
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/alone
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -501,6 +524,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      race_impossible: ${{ steps.plan-race-impossible.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -625,6 +650,15 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-race-impossible
+        name: Read the selector's plan of unit envoy-go/race-impossible
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/race-impossible
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -661,6 +695,8 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      skips: ${{ steps.plan-skips.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -798,6 +834,15 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-skips
+        name: Read the selector's plan of unit envoy-go/skips
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/skips
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -834,6 +879,9 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+    outputs:
+      natslive: ${{ steps.plan-natslive.outputs.state }}
+      natslive_plain: ${{ steps.plan-natslive-plain.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -976,6 +1024,23 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # Each unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-natslive
+        name: Read the selector's plan of unit envoy-go/natslive
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/natslive
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-natslive-plain
+        name: Read the selector's plan of unit envoy-go/natslive-plain
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/natslive-plain
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -983,4 +1048,134 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check: it passes only when every leg the selector planned for the unit ran and
+  # passed, and is skipped where it planned none. It posts no check run, so it reads the
+  # repository alone. The natslive job's one result is both of its units'.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-legs:
+    name: unit envoy-go/legs
+    needs: envoy-go-legs
+    if: ${{ !cancelled() && needs.envoy-go-legs.outputs.legs == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/legs
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-legs.result }}
+
+  unit-alone:
+    name: unit envoy-go/alone
+    needs: envoy-go-alone
+    if: ${{ !cancelled() && needs.envoy-go-alone.outputs.alone == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/alone
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-alone.result }}
+
+  unit-race-impossible:
+    name: unit envoy-go/race-impossible
+    needs: envoy-go-race-impossible
+    if: ${{ !cancelled() && needs.envoy-go-race-impossible.outputs.race_impossible == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/race-impossible
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-race-impossible.result }}
+
+  unit-skips:
+    name: unit envoy-go/skips
+    needs: envoy-go-skips
+    if: ${{ !cancelled() && needs.envoy-go-skips.outputs.skips == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/skips
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-skips.result }}
+
+  unit-natslive:
+    name: unit envoy-go/natslive
+    needs: envoy-go-natslive
+    if: ${{ !cancelled() && needs.envoy-go-natslive.outputs.natslive == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/natslive
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-natslive.result }}
+
+  unit-natslive-plain:
+    name: unit envoy-go/natslive-plain
+    needs: envoy-go-natslive
+    if: ${{ !cancelled() && needs.envoy-go-natslive.outputs.natslive_plain == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-go/natslive-plain
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-natslive.result }}
 

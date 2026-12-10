@@ -6,6 +6,7 @@ name: CI job text-checks
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
 # success, which runs the unit whole
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+# The aggregate job below reads that sub-job's plan instead, which a fail-open run has none of.
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
@@ -89,6 +90,8 @@ jobs:
     # The job took 377 s and the repository walks, run apart under --config=race (which this job
     # does not use), 264 s; one runner of both stays well inside 15 minutes.
     timeout-minutes: 15
+    outputs:
+      text_checks: ${{ steps.plan-text-checks.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: text-checks/text-checks
@@ -175,6 +178,15 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
           flags: --test_timeout=900
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-text-checks
+        name: Read the selector's plan of unit text-checks/text-checks
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: text-checks/text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -182,3 +194,27 @@ jobs:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The unit's check: it passes only when every leg the selector planned ran and passed, and is
+  # skipped where it planned none. It posts no check run, so it reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-text-checks:
+    name: unit text-checks/text-checks
+    needs: text-checks
+    if: ${{ !cancelled() && needs.text-checks.outputs.text_checks == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: text-checks/text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.text-checks.result }}

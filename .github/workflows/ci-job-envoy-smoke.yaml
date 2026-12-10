@@ -2,7 +2,8 @@ name: CI job envoy-smoke
 
 # The steps of `.github/workflows/ci.yaml#envoy-smoke` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# whole `if:` that decides whether these steps run, so the job of those steps carries no `if:` of
+# its own; each unit's aggregate job below runs where that job's plan selected its unit.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -38,6 +39,11 @@ jobs:
     name: envoy-smoke-share
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      smoke_image: ${{ steps.plan-smoke-image.outputs.state }}
+      smoke: ${{ steps.plan-smoke.outputs.state }}
+      heldport_image: ${{ steps.plan-heldport-image.outputs.state }}
+      pulumi_host: ${{ steps.plan-pulumi-host.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -220,6 +226,39 @@ jobs:
           # shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
+      # Each unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-smoke-image
+        name: Read the selector's plan of unit envoy-smoke/smoke-image
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/smoke-image
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-smoke
+        name: Read the selector's plan of unit envoy-smoke/smoke
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/smoke
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-heldport-image
+        name: Read the selector's plan of unit envoy-smoke/heldport-image
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/heldport-image
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
+      - id: plan-pulumi-host
+        name: Read the selector's plan of unit envoy-smoke/pulumi-host
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/pulumi-host
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -227,3 +266,91 @@ jobs:
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check: it passes only when every leg the selector planned for the unit ran and
+  # passed, and is skipped where it planned none. It posts no check run, so it reads the
+  # repository alone. The job's one result is all four units'.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-smoke-image:
+    name: unit envoy-smoke/smoke-image
+    needs: envoy-smoke
+    if: ${{ !cancelled() && needs.envoy-smoke.outputs.smoke_image == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/smoke-image
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-smoke.result }}
+
+  unit-smoke:
+    name: unit envoy-smoke/smoke
+    needs: envoy-smoke
+    if: ${{ !cancelled() && needs.envoy-smoke.outputs.smoke == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/smoke
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-smoke.result }}
+
+  unit-heldport-image:
+    name: unit envoy-smoke/heldport-image
+    needs: envoy-smoke
+    if: ${{ !cancelled() && needs.envoy-smoke.outputs.heldport_image == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/heldport-image
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-smoke.result }}
+
+  unit-pulumi-host:
+    name: unit envoy-smoke/pulumi-host
+    needs: envoy-smoke
+    if: ${{ !cancelled() && needs.envoy-smoke.outputs.pulumi_host == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-smoke/pulumi-host
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-smoke.result }}

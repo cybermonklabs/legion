@@ -5,7 +5,8 @@ name: CI job envoy-e2e-local
 # ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
+# that is (each unit's aggregate job at the end also reads its job's plan). The two share a file
+# because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both build the same listener and
 # natsd from the go-envoy cache.
@@ -49,6 +50,8 @@ jobs:
     if: inputs.job == 'envoy-e2e-local'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
+    outputs:
+      envoy_e2e_local: ${{ steps.plan-envoy-e2e-local.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-e2e-local/envoy-e2e-local
@@ -107,6 +110,15 @@ jobs:
         with:
           name: envoy-e2e-local-evidence-${{ github.run_attempt }}
           path: packages/envoy/out/e2e
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-envoy-e2e-local
+        name: Read the selector's plan of unit envoy-e2e-local/envoy-e2e-local
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-e2e-local/envoy-e2e-local
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -128,6 +140,8 @@ jobs:
     # 74 to 76 s, so the 4 attempts this can add (2 shapes, 2 more attempts each) take up to about
     # 5 minutes. The budget adds 6 minutes for them.
     timeout-minutes: 46
+    outputs:
+      envoy_refill: ${{ steps.plan-envoy-refill.outputs.state }}
     env:
       BAZEL_UNIT: envoy-refill/envoy-refill
       BAZEL_TARGETS: >-
@@ -170,6 +184,15 @@ jobs:
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill
+      # The unit's plan, for its aggregate job below; a refused plan fails this job.
+      - id: plan-envoy-refill
+        name: Read the selector's plan of unit envoy-refill/envoy-refill
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-refill/envoy-refill
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -177,3 +200,49 @@ jobs:
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # Each unit's check, under its own caller: it passes only when every leg the selector planned
+  # for the unit ran and passed, and is skipped where it planned none. It posts no check run, so
+  # it reads the repository alone.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-envoy-e2e-local:
+    name: unit envoy-e2e-local/envoy-e2e-local
+    needs: envoy-e2e-local
+    if: ${{ inputs.job == 'envoy-e2e-local' && !cancelled() && needs.envoy-e2e-local.outputs.envoy_e2e_local == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-e2e-local/envoy-e2e-local
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-e2e-local.result }}
+
+  unit-envoy-refill:
+    name: unit envoy-refill/envoy-refill
+    needs: envoy-refill
+    if: ${{ inputs.job == 'envoy-refill' && !cancelled() && needs.envoy-refill.outputs.envoy_refill == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          unit: envoy-refill/envoy-refill
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-refill.result }}
