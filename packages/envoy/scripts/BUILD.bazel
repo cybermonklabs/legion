@@ -25,6 +25,19 @@ filegroup(
     ),
 )
 
+# The priority page probe's fixture of the page's first-page request, which the web lanes of
+# //packages/dispatch read (web/src/api/issue-pages.test.ts holds it equal to the page's own
+# request). The glob matches the file once the acceptance directory is in this package; until then
+# //packages/dispatch holds the file and names it by its own label.
+# keep
+exports_files(
+    glob(
+        ["dispatch-acceptance/priority-page-request.json"],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the acceptance tests and their
 # TypeScript program live in packages/dispatch/e2e/acceptance.
 # Keep the targets in this package on both trees, with explicit source labels and a runner

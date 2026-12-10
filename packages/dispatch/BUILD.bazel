@@ -14,7 +14,8 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 # block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
 # table beside it, and the notices script web/vite.config.ts imports (which the scripts program,
 # web/tsconfig.scripts.json, lists). Not what a local run writes: the builds' dist and the
-# typecheck's .tsbuild.
+# typecheck's .tsbuild. Not the priority page probe's fixture either, which the web lanes name by
+# its label (_WEB_DATA).
 _LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -22,6 +23,7 @@ _LANE_DATA = glob(
         "**/*.test.tsx",
         ".tsbuild/**",
         "blob-report/**",
+        "e2e/acceptance/priority-page-request.json",
         "e2e/playwright-report/**",
         "e2e/test-results/**",
         "web/dist/**",
@@ -39,9 +41,12 @@ _LANE_DATA = glob(
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
 # (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
-# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), and the base
+# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), the base
 # script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
-# merge-group row's repository.
+# merge-group row's repository, and the priority page probe's fixture of the page's first-page
+# request, which web/src/api/issue-pages.test.ts reads by its path from the repository root. The
+# fixture is named by its label so that the move map of the acceptance directory carries it, and
+# //packages/envoy/scripts exports it to this package once the directory is there.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
@@ -51,6 +56,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
+    "//packages/dispatch:e2e/acceptance/priority-page-request.json",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
