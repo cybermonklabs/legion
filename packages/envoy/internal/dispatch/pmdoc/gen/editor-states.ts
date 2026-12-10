@@ -226,6 +226,22 @@ for (const [name, seed] of [
   add(`${name}, in a quote`, quote(seed), deleted([], true));
 }
 
+// An empty heading, or one whose final run of hard breaks is written as nothing, opens on the
+// line right after a table or quote: no blank line spreads the tight item.
+for (const [container, block] of [
+  ["table", "  | a |\n  | :- |\n  | b |"],
+  ["quote", "  > q"],
+] as const) {
+  const seed = `- P\n${block}\n  # Zed\n`;
+  add(`a ${container} then an empty heading in a tight item`, seed, deleted(["Zed"], true));
+  add(`a ${container} then a heading ending in two hard breaks in a tight item`, seed, {
+    kind: "insert-breaks",
+    word: "Zed",
+    breaks: 2,
+    empty: false,
+  });
+}
+
 // Shift+Enter at a paragraph's end, once or more, in a top-level paragraph, a list item and a
 // quote, and in an empty paragraph: a paragraph that ends in hard breaks, or holds only them. The
 // last one breaks a paragraph in its middle, which keeps its break.

@@ -585,6 +585,32 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		add(writerTreeRow{name: after.name + ", in a quote", goSpread: inQuote, proofSpread: inQuote}, quoted(after.seed), tightening)
 	}
 
+	// The heading handler drops its final run of hard breaks. Empty or left on one ATX line,
+	// a heading opens right after the table or quote without spreading the item.
+	for _, before := range []struct {
+		name, block, goBlock, proofBlock string
+	}{
+		{"table", "| a |\n| :- |\n| b |", "| a |\n| :--- |\n| b |", "| a  |\n| :- |\n| b  |"},
+		{"quote", "> q", "> q", "> q"},
+	} {
+		seed := "- P\n" + indented(before.block, 2) + "\n  # Zed\n"
+		for _, empty := range []bool{true, false} {
+			heading, goHeading, proofHeading := "a heading ending in two hard breaks", "# Zed", "# Zed"
+			edit := insertingBreaks("Zed", 2, false)
+			if empty {
+				heading, goHeading, proofHeading = "an empty heading", "# ", "#"
+				edit = deleting("Zed")
+			}
+			add(writerTreeRow{
+				name:        "a " + before.name + " then " + heading + " in a tight item",
+				goWrites:    "- P\n" + indented(before.goBlock, 2) + "\n  " + goHeading + "\n",
+				proofWrites: "* P\n" + indented(before.proofBlock, 2) + "\n  " + proofHeading + "\n",
+				goSpread:    readsTight,
+				proofSpread: readsTight,
+			}, seed, edit, tightening)
+		}
+	}
+
 	// Shift+Enter puts a hard break at the caret; a second one at the end of a paragraph splits
 	// it, leaving an empty paragraph after it, which a third one breaks.
 	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a top-level paragraph"}, "Zed\n", breaking("Zed", 1))

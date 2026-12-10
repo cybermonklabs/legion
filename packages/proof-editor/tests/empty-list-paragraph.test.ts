@@ -930,6 +930,48 @@ for (const [state, seed, make, written, spread] of [
     spread: { holds: (block) => block.type.name === "table", value: spread },
   });
 
+// The join rule reads a heading as its handler writes it: an empty heading has no children in
+// Milkdown's mdast, and a final run of hard breaks is written as nothing, leaving an ATX heading.
+// Neither needs a blank line after a table or a quote in a tight item.
+for (const [container, block, writtenBlock] of [
+  ["table", "  | a |\n  | :- |\n  | b |", "  | a  |\n  | :- |\n  | b  |"],
+  ["quote", "  > q", "  > q"],
+] as const) {
+  for (const empty of [true, false]) {
+    const heading = empty ? "an empty heading" : "a heading ending in two hard breaks";
+    for (const writer of ["headless", "live"]) {
+      test(`a ${container} then ${heading} in a tight item: ${writer}`, async () => {
+        const engine = await createHeadlessProof();
+        const read = tightRead(engine, `- P\n${block}\n  #${empty ? "" : " Zed"}\n`);
+        const hardbreak = engine.schema.nodes.hardbreak;
+        const doc = empty
+          ? read
+          : new Transform(read).insert(wordAt(read, "Zed") + "Zed".length, [
+              hardbreak.create({ isInline: false }),
+              hardbreak.create({ isInline: false }),
+            ]).doc;
+        const expectWriting = (saved: string) => {
+          expect(saved).toBe(`* P\n${writtenBlock}\n  #${empty ? "" : " Zed"}\n`);
+          expect(shape(engine.parseMarkdown(saved))).toEqual(shape(read));
+        };
+        if (writer === "headless") {
+          expectWriting(engine.serializeMarkdown(doc));
+        } else {
+          await withMarksEditor(
+            "",
+            ({ handle, view }) => {
+              handle.setDocumentJSON(doc.toJSON());
+              expectWriting(handle.getMarkdown());
+              expect(shape(view.state.doc)).toEqual(shape(doc));
+            },
+            { proofMarks: false }
+          );
+        }
+      });
+    }
+  }
+}
+
 // In a quote, both readers read the item that holds x, the sublist and y tight, from Go's writing
 // as from this writer's, though a blank line stands between the sublist and y: that row takes the
 // reading Go's writing gets (`quotedSpread`).

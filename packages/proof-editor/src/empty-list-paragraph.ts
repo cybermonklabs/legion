@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+import { headingChildrenAsWritten } from "./hard-break-before-html";
 
 /** A remark-stringify `join` rule. */
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
@@ -346,13 +347,14 @@ function endsInParagraph(block: FlowNode): boolean {
  * A list does, whatever its first line holds, since only a paragraph of the same block takes that
  * line as its own text; a table does not, since after a container its header row reads as one
  * more line of the paragraph the container ends in; a heading does where it is written on one
- * line, holding no hard break; and so do a quote, a code block (which remark writes fenced), a
+ * line, holding no hard break before its final run of breaks, which the heading handler drops
+ * (`headingChildrenAsWritten`); and so do a quote, a code block (which remark writes fenced), a
  * rule, a footnote definition and a typed block, whatever they hold.
  * It copies `opensAfterBlock` in the Go renderer (render_list_spacing.go) for a quote or a list
  * before `block`, with `opensAfterParagraphAlone`.
  */
 function opensAfterContainer(block: FlowNode): boolean {
-  if (block.type === "heading") return !holdsBreak(block.children);
+  if (block.type === "heading") return !holdsBreak(headingChildrenAsWritten(block));
   switch (block.type as string) {
     case "list":
     case "blockquote":
@@ -369,8 +371,9 @@ function opensAfterContainer(block: FlowNode): boolean {
 /**
  * Whether `block`'s first line, written on the line right after a table's last row, would read
  * back as more of the table rather than as `block`: a paragraph's text, or the text of a heading
- * remark writes setext (a level-one or level-two heading holding a hard break), which both readers
- * read as a row; another table's header row, a row too; an ordered list starting past 1, which
+ * remark writes setext (a level-one or level-two heading holding a hard break before its final run
+ * of breaks, which the heading handler drops, as `headingChildrenAsWritten` reads it), which both
+ * readers read as a row; another table's header row, a row too; an ordered list starting past 1, which
  * interrupts no paragraph and which Go's reader refuses there; and a list whose first item holds
  * only an empty paragraph, which remark writes as its marker alone (a task's box left off too),
  * which interrupts no paragraph either.
@@ -388,7 +391,7 @@ function continuesTable(block: FlowNode): boolean {
     case "table":
       return true;
     case "heading":
-      return block.depth <= 2 && holdsBreak(block.children);
+      return block.depth <= 2 && holdsBreak(headingChildrenAsWritten(block));
     case "list": {
       if (block.ordered && (block.start ?? 1) !== 1) return true;
       const first = block.children[0];
@@ -429,6 +432,8 @@ function continuesTable(block: FlowNode): boolean {
  * Between a quote or a list that ends in a paragraph holding text (`endsInParagraph`) and a block
  * that cannot open on the line right after it (`opensAfterContainer`), it writes one blank line,
  * and one between two quotes.
+ * The heading checks in `opensAfterContainer` and `continuesTable` read `headingChildrenAsWritten`:
+ * no children where Milkdown leaves them off, and otherwise without the final run its handler drops.
  * On the line right after that paragraph, the block's first line would read back as a lazy line of
  * its text (`    > q\n    y` reads back as a quote holding `q y`), and a quote right after a quote
  * would read back as more of it.

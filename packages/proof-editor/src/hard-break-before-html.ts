@@ -463,6 +463,17 @@ function htmlAfterBreakHandler(
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
+/** A heading's children as the writer writes them: none where Milkdown leaves `children` off,
+ *  and otherwise every child before its final run of hard breaks. */
+export function headingChildrenAsWritten<T extends { readonly type: string }>(heading: {
+  readonly children?: T[];
+}): T[] {
+  const children = heading.children ?? [];
+  let end = children.length;
+  while (end > 0 && children[end - 1]?.type === "break") end--;
+  return end === children.length ? children : children.slice(0, end);
+}
+
 /** remark-stringify `heading` handler: the default, handed the heading without its final run of
  *  hard breaks, every break after its last other inline node, which is so written as nothing. Left
  *  in, the run would make the default write a heading of level 1 or 2 setext, its breaks as
@@ -476,10 +487,8 @@ function headingHandler(
   state: State,
   info: Info
 ): string {
-  const children = node.children ?? [];
-  let end = children.length;
-  while (end > 0 && children[end - 1]?.type === "break") end--;
-  const written = end === children.length ? node : { ...node, children: children.slice(0, end) };
+  const children = headingChildrenAsWritten(node);
+  const written = children === node.children ? node : { ...node, children };
   return defaultHandlers.heading(written, parent, state, info);
 }
 
