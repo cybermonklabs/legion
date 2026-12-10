@@ -1610,7 +1610,7 @@ const PullRequestHeadBatch = 200
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
 // limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
 // live result or ends an offer. Raising the rule offers every merged row of the
-// deployment once, which on a production-shaped table measured for INFRA-1522 is 12,000 rows,
+// deployment once; the measured production-shaped table holds 12,000 such rows:
 // about 12,000 GitHub reads and 2,400 an hour against an installation's 5,000 — half a
 // deployment's budget for five hours, for a backfill nothing live waits on. At 50 a pass, and at
 // most one pass in each 4.5-minute period of the reconcile's lease, it is about 600 to 670 an
@@ -2536,22 +2536,19 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // attribution's five sources and outrank the fifth; the fifth, the commit messages, is read only
 // when those four name no issue at all (attributeHead), and a merge that follows reuses what was
 // read rather than paging the same commits again (completePullRequest). A read the App refuses
-// attributes the row from the envelope alone and makes the write an incomplete one, which deletes
-// no attribution the row already carries and leaves the row unread (UpsertPullRequestHead), so the
-// reconcile's own read decides it, a merged row included (ListStalePullRequestHeads). A rate limit
-// is such a refusal too. The reconcile's refresh stops its batch on one; here the envelope is
-// acknowledged rather than handed back, since every redelivery would spend the limit over again,
-// and its write is not dropped, since a merged row would then keep the issue and the read time of
-// the read before it, and no pass would offer it again.
+// attributes the row from the envelope alone and leaves existing attribution in place. The
+// write records its incompleteness for a later full read (UpsertPullRequestHead, HeadStoredAt).
+// A rate limit is such a refusal too. The reconcile's refresh stops its batch on one; here the
+// envelope is acknowledged rather than handed back, since redelivery would spend the limit
+// again. Keeping the incomplete write lets later results reads request the missing sources.
 //
 // The envelope also carries the head's own repository (`head_repo`), which the attribution
 // holds the head to. An envelope that does not name it — one a publisher older than this field
 // made — attributes nobody, since a head that cannot be shown to be this repository's is a
 // fork's as far as Dispatch knows. That write is incomplete too: it leaves any attribution an
-// earlier, fuller read stored exactly where it is rather than clearing it on the way through, and
-// it leaves the row unread, so the reconcile's own read of GitHub, which says which repository
-// the head is in, a deleted fork's none, decides the row on its next pass, a merged row included
-// (ListStalePullRequestHeads, attributePayload).
+// earlier, fuller read stored intact, rather than clearing it based on a missing field.
+// A later read of GitHub names the head's repository, a deleted fork's none, so the full
+// attribution can decide the row (attributePayload).
 //
 // The envelope's own `repo` comes from outside — the topic a publisher built — so it is
 // canonicalised before anything is read or written (refs.Renames.Canonical), and no row is ever
