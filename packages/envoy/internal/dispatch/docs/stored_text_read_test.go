@@ -407,3 +407,112 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 		})
 	}
 }
+
+// A drain that classifies a browser's edit after a read found every commit classified raises the
+// room's unstored counts before that read checks them. Reading the counts first would miss the
+// edit in both checks and serve the version's text and token instead of the room's.
+func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name string
+		read func(context.Context, *Service, string) (markdown, token string, err error)
+	}{
+		{"TextWithToken", func(ctx context.Context, service *Service, artifactID string) (string, string, error) {
+			return service.TextWithToken(ctx, artifactID)
+		}},
+		{"TextWithAsks", func(ctx context.Context, service *Service, artifactID string) (string, string, error) {
+			text, err := service.TextWithAsks(ctx, artifactID, false)
+			return text.Markdown, text.Token, err
+		}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			classified := make(chan struct{})
+			persist := make(chan struct{})
+			releaseObserver := sync.OnceFunc(func() { close(persist) })
+			testcleanup.Add(t, releaseObserver)
+			var holding atomic.Bool
+			// Install this non-atomic observer hook before the room loads; arm it only for
+			// the browser edit, which must stay counted but not handed to persistence.
+			service.afterCreditUpdate = func(room string) {
+				if room == artifactID && holding.CompareAndSwap(true, false) {
+					close(classified)
+					<-persist
+				}
+			}
+			seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
+			ctx := context.Background()
+			_, versioned, err := service.TextWithToken(ctx, artifactID)
+			if err != nil {
+				t.Fatalf("read the settled document's token: %v", err)
+			}
+			room := service.srv.GetDoc(artifactID)
+			rendering := service.renderingOf(room)
+			if rendering == nil {
+				t.Fatal("the room keeps no rendering state, so no classification check can be held")
+			}
+
+			reached := make(chan struct{})
+			proceed := make(chan struct{})
+			releaseRead := sync.OnceFunc(func() { close(proceed) })
+			testcleanup.Add(t, releaseRead)
+			var reading atomic.Bool
+			reading.Store(true)
+			beforeCounts := func(room string) {
+				if room == artifactID && reading.CompareAndSwap(true, false) {
+					close(reached)
+					<-proceed
+				}
+			}
+			service.commitHooks.beforeStoredTextCounts.Store(&beforeCounts)
+			testcleanup.Add(t, func() { service.commitHooks.beforeStoredTextCounts.Store(nil) })
+			type answer struct {
+				markdown, token string
+				err             error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				markdown, token, err := form.read(ctx, service, artifactID)
+				done <- answer{markdown, token, err}
+			}()
+			testwait.Receive(t, "the text read to stop between classification and the unstored counts", reached)
+
+			_, update := peerEdit(t, room, replaceRun("fox.", "dog."))
+			holding.Store(true)
+			applied := commitAsPeer(room, update)
+			testwait.Receive(t, "the browser edit to be classified before persistence receives it", classified)
+			if !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID) {
+				t.Fatal("the room does not count the edit among the updates it has not stored, so nothing here is tested")
+			}
+			if !rendering.allClassified() {
+				t.Fatal("the drain has not classified every commit, so nothing here is tested")
+			}
+			tree, err := service.liveTree(room)
+			if err != nil {
+				t.Fatalf("read the room: %v", err)
+			}
+			live, err := nodeToken(tree)
+			if err != nil {
+				t.Fatalf("take the room's token: %v", err)
+			}
+			if live == versioned {
+				t.Fatalf("the room's token is still the version's, %s, so the edit is not in the room and nothing here is tested", versioned)
+			}
+
+			releaseRead()
+			read := testwait.Receive(t, "the held text read to finish", done)
+			const edited = "The quick brown dog.\n"
+			if read.err != nil {
+				t.Errorf("%s: read the document's text: %v", form.name, read.err)
+			} else if read.markdown != edited || read.token != live {
+				t.Errorf("%s answered %q with token %s, want the room's text %q and the room's token %s; the version's token is %s",
+					form.name, read.markdown, read.token, edited, live, versioned)
+			}
+			releaseObserver()
+			if err := testwait.Receive(t, "the held edit to finish applying", applied); err != nil {
+				t.Fatalf("apply the browser's edit to the room: %v", err)
+			}
+		})
+	}
+}

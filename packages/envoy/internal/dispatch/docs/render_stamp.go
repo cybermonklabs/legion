@@ -172,6 +172,9 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
 		return "", "", false, nil
 	}
+	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
+		(*hook)(artifactID)
+	}
 	// The counts are the room's state's, which outlives the room itself (roomState), so an
 	// update a room that has since been evicted or failed still owes keeps its document off this
 	// path.

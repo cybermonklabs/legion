@@ -432,6 +432,8 @@ type commitHooks struct {
 	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
 	// returned (with the snapshot taken) and before it installs its entry.
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
+	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
+	beforeStoredTextCounts atomic.Pointer[func(room string)]
 }
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
