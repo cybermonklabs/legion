@@ -6,7 +6,10 @@ import { decisionCases } from "./decisions";
 import { documentCases } from "./documents";
 import { frameCases } from "./frame";
 import { graphCases } from "./graph";
+import { graphEditingCases } from "./graph-editing";
 import { lensCases } from "./lenses";
+import { marginThreadCases } from "./margin-threads";
+import { nodeEditorCases } from "./node-editor";
 import { nodeStateCases } from "./node-states";
 import { outlineFoldCases } from "./outline-folds";
 import { outlineReadCases } from "./outline-reads";
@@ -24,7 +27,10 @@ export * from "./decisions";
 export * from "./documents";
 export * from "./frame";
 export * from "./graph";
+export * from "./graph-editing";
 export * from "./lenses";
+export * from "./margin-threads";
+export * from "./node-editor";
 export * from "./node-states";
 export * from "./outline-folds";
 export * from "./outline-reads";
@@ -51,15 +57,16 @@ export const scenarioGroups = [
   { code: "OF", title: "Rows open unfolded and the reader moves through them @tabs-redesign", cases: outlineFoldCases },
   { code: "NS", title: "Proposed overtaken and reserved nodes read as what they are @tabs-redesign", cases: nodeStateCases },
   { code: "DN", title: "Decisions come from decision nodes and each one stands once @tabs-redesign", cases: decisionNodeCases },
-  { code: "GE", title: "Graph edits the structure of a node-mode issue @tabs-redesign", cases: [] },
-  { code: "MT", title: "A comment on text stands beside the text it quotes @tabs-redesign", cases: [] },
-  { code: "NE", title: "An in-place editor holds and writes one node @tabs-redesign", cases: [] },
+  { code: "GE", title: "Graph edits the structure of a node-mode issue @tabs-redesign", cases: graphEditingCases },
+  { code: "MT", title: "A comment on text stands beside the text it quotes @tabs-redesign", cases: marginThreadCases },
+  { code: "NE", title: "An in-place editor holds and writes one node @tabs-redesign", cases: nodeEditorCases },
   { code: "BF", title: "Views and Contents use their allocated body frame @tabs-redesign", cases: frameCases },
   { code: "PR", title: "All redesigned views retain the shared sliced render @tabs-redesign", cases: renderCases },
 ] as const;
 
 /** The copied-preview driver supplies mapped canonical records, never frontend tree objects. */
 export interface ScenarioManifest {
+  mode?: ScenarioSource["mode"];
   fixtures: Record<FixtureName, ScenarioFixture>;
   capabilities: Readonly<Partial<Record<number, CapabilityEvidence>>>;
 }
@@ -71,6 +78,7 @@ export function manifestSource(
   record: ScenarioSource["record"]
 ): ScenarioSource {
   return {
+    mode: manifest.mode ?? "production",
     surface, capabilities: manifest.capabilities, record,
     async load(name) { return manifest.fixtures[name]; },
     async request<T>(method: string, path: string, body?: object): Promise<T> {

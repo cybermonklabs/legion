@@ -1,11 +1,25 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import type { Page, TestInfo } from "@playwright/test";
 import {
-  answerAsk, createAsk, createComment, createIssueArtifact, editArtifact,
-  getIssueResults, listComments, listIssueArtifacts, listIssueAsks, recordCheckResult,
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssueArtifact,
+  createMessage,
+  editArtifact,
+  editComment,
+  getCommentBlocks,
+  getIssueResults,
+  getMessageBlocks,
+  listComments,
+  listIssueArtifacts,
+  listIssueAsks,
+  recordCheckResult,
+  resolveComment,
 } from "../api";
 import { seedAddressBounds } from "../fixtures/redesign/address-bound";
 import { seedChildren } from "../fixtures/redesign/children";
+import { seedDeepThread } from "../fixtures/redesign/deep-thread";
 import { seedDocuments } from "../fixtures/redesign/documents";
 import { seedLensChain } from "../fixtures/redesign/lens-chain";
 import { seedLongExchange } from "../fixtures/redesign/long-exchange";
@@ -17,6 +31,7 @@ import {
   asFixtureAgent, fixtureRequest, requirement, seedOwner, wordsAtLength,
 } from "../fixtures/redesign/shape";
 import { seedTaskGraph } from "../fixtures/redesign/task-graph";
+import { seedThreads } from "../fixtures/redesign/threads";
 import { seedVersions } from "../fixtures/redesign/versions";
 import {
   type ExpectedLens, type ExpectedNode, type FixtureName, PendingCapability,
@@ -522,9 +537,141 @@ async function withOutline(fixture: ScenarioFixture): Promise<ScenarioFixture> {
   return { ...fixture, outlineTotals: { spec: 65, verification: 64, decisions: 67 } };
 }
 
+async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<ScenarioFixture> {
+  fixture = await withPlan(fixture);
+  const document = await seedThreads(fixture.key);
+  const deep = await seedDeepThread(fixture.key, fixture.spec.id, fixture.anchored.quote);
+  const deepWords = "Amber thread level 1. [Synthetic notes](/issues/" +
+    `${fixture.key}/documents).`;
+  await editComment(deep.root.id, { body: deepWords, expected_edited_at: deep.root.edited_at });
+  const asNode = (item: { id: string; body: string; created_at: string }): ExpectedNode => ({
+    id: item.id, kind: "comment", words: item.body, time: item.created_at,
+  });
+  const first = fixture.statements[0];
+  const post = fixture.comments[0];
+  const quoted = fixture.comments[1];
+  if (!first || !post || !quoted) throw new Error("thread fixture requires a statement and reply");
+  const blocks = await getCommentBlocks(post.id);
+  const block = blocks.blocks?.[0];
+  if (!block) throw new Error("quoted reply fixture has no real block");
+  const reply = await createComment(fixture.key, {
+    body: "Larch quoted reply thread.", reply_to: post.id, reply_to_block: block.id,
+    quote: post.words, occurrence: 0,
+  });
+  const replyBlocks = await getCommentBlocks(reply.id);
+  const replyBlock = replyBlocks.blocks?.[0];
+  if (!replyBlock) throw new Error("reply-rooted fixture has no real block");
+  const nested = await createComment(fixture.key, {
+    body: "Maple thread rooted in a reply.", reply_to: reply.id,
+    reply_to_block: replyBlock.id, quote: reply.body, occurrence: 0,
+  });
+  const message = await createMessage(fixture.key, {
+    body: "Oak message words with a quoted passage.",
+  }, asFixtureAgent);
+  const messageBlocks = await getMessageBlocks(message.id);
+  const messageBlock = messageBlocks.blocks?.[0];
+  if (!messageBlock) throw new Error("message-rooted fixture has no real block");
+  const messageReply = await createMessage(fixture.key, {
+    body: "Pine quoted message reply.", in_reply_to: message.id,
+    in_reply_to_block: messageBlock.id, quote: "quoted passage", occurrence: 0,
+  }, asFixtureAgent);
+  const agent = await createComment(fixture.key, {
+    anchor: { artifact: fixture.spec.id, quote: "Birch statement" },
+    body: "Quartz agent thread.",
+    mentions: [{ target: "session:synthetic-reviewer" }],
+  }, asFixtureAgent);
+  const resolved = await createComment(fixture.key, {
+    anchor: { artifact: fixture.spec.id, quote: "Amber statement tail." },
+    body: "Reed resolved statement thread.",
+  });
+  await resolveComment(resolved.id);
+  const suggestion = await createComment(fixture.key, {
+    anchor: { artifact: fixture.spec.id, quote: "Birch statement" },
+    body: "Sage proposed replacement.", suggestion: { replace_with: "Willow statement" },
+  });
+  const repeatedWords = "Yarrow repeats here.\n\nYarrow repeats here.";
+  await editArtifact(fixture.spec.id, { ops: [{
+    after: "end", op: "insert", markdown: requirement("thread-repeat", repeatedWords),
+  }] });
+  const repeated = {
+    node: { id: `${fixture.spec.slug}#b-thread-repeat`, kind: "requirement", words: repeatedWords },
+    quote: "Yarrow repeats here.", occurrence: 1,
+  };
+  const decision = fixture.decisions[0];
+  const task = fixture.plan?.tasks[0];
+  if (!decision || !task) throw new Error("six-view thread fixture lacks a decision or task");
+  const decisionThread = await createComment(fixture.key, {
+    anchor: { artifact: fixture.spec.id, quote: decision.words },
+    body: "Alder thread on a decision.",
+  });
+  const planThread = await createComment(fixture.key, {
+    anchor: { artifact: fixture.plan?.artifact.id ?? "", quote: task.words },
+    body: "Birch thread on a task.",
+  });
+  if (paging) {
+    const pages = await seedOutlinePaging(fixture.key, "TABS");
+    const late = pages.replies.at(-1);
+    if (!late) throw new Error("paged thread fixture has no later reply");
+    const lateBlocks = await getCommentBlocks(late.id);
+    const lateBlock = lateBlocks.blocks?.[0];
+    if (!lateBlock) throw new Error("later-page thread has no block");
+    await createComment(fixture.key, {
+      reply_to: late.id, reply_to_block: lateBlock.id, quote: late.body,
+      occurrence: 0, body: "Zinnia later-page quoted thread.",
+    });
+  }
+  const thread = {
+    root: { ...asNode(deep.root), words: "Amber thread level 1. Synthetic notes." },
+    replies: deep.entries.slice(1).map(asNode),
+    node: first.id, quote: deep.quote, state: "unresolved" as const,
+  };
+  return {
+    ...fixture,
+    statements: [...fixture.statements, repeated.node],
+    margin: {
+      deep: thread,
+      records: [
+        thread,
+        { root: asNode(resolved), replies: [], node: first.id,
+          quote: "Amber statement tail.", state: "resolved" },
+        ...document.roots.map((entry) => ({
+          root: asNode(entry.root), replies: [asNode(entry.reply)],
+          node: entry.root.anchor?.block_id ?? "", quote: entry.quote, state: entry.state,
+        })),
+      ],
+      views: {
+        conversation: { root: asNode(reply), replies: [], node: post.id,
+          quote: post.words, state: "unresolved" },
+        spec: thread,
+        verification: thread,
+        graph: thread,
+        decisions: { root: asNode(decisionThread), replies: [], node: decision.id,
+          quote: decision.words, state: "unresolved" },
+        plan: { root: asNode(planThread), replies: [], node: task.id,
+          quote: task.words, state: "unresolved" },
+      },
+      document: { id: document.artifact.id, slug: document.artifact.slug,
+        name: document.artifact.name },
+      repeated,
+      reply: { root: { ...asNode(reply), parent: post.id }, quoted: asNode(nested),
+        quote: reply.body, block: replyBlock.id },
+      message: {
+        root: { id: message.id, kind: "message", words: message.body },
+        reply: { id: messageReply.id, kind: "message", words: messageReply.body },
+        quote: "quoted passage", block: messageBlock.id,
+      },
+      agent: { root: asNode(agent), replies: [], node: fixture.statements[1]?.id ?? "",
+        quote: "Birch statement", state: "unresolved" },
+      suggestion: { root: asNode(suggestion), replies: [], node: fixture.statements[1]?.id ?? "",
+        quote: "Birch statement", state: "unresolved" },
+    },
+  };
+}
+
 export function publicSource(page: Page, info: TestInfo): ScenarioSource {
   const cache = new Map<FixtureName, Promise<ScenarioFixture>>();
   const source: ScenarioSource = {
+    mode: process.env.PLAYWRIGHT_BASE_URL ? "production" : "isolated",
     surface: info.project.name === "iphone" ? { width: 390, height: 844, hasTouch: true } : { width: 1440, height: 900, hasTouch: false },
     capabilities: {},
     async record(name, value) { await info.attach(name, { body: JSON.stringify(value, null, 2), contentType: "application/json" }); },
@@ -576,6 +723,9 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
               })),
             },
           };
+        }
+        if (name === "threads" || name === "thread-paging") {
+          fixture = await withThreads(fixture, name === "thread-paging");
         }
         if (name === "versions") await seedVersions(fixture.resource.id);
         if (name === "address") {

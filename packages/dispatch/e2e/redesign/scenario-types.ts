@@ -24,6 +24,8 @@ export type RedesignFixtureName =
   | "decision-nodes"
   | "decision-paging"
   | "outline"
+  | "threads"
+  | "thread-paging"
   | "native";
 
 export interface Readback {
@@ -60,6 +62,118 @@ export interface ProductWrite {
   body: object;
 }
 
+/** Native fixture paths come from the carrying provider, not a guessed endpoint in a row. */
+export interface ProductEndpoint {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+}
+
+/** Independent native records, real operation routes, and supported writes used to drive races. */
+export interface GraphEditingFixture {
+  target: ExpectedNode;
+  prose: ExpectedNode;
+  multiParagraph: ExpectedNode;
+  parent: ExpectedNode;
+  shared: ExpectedCheck;
+  foreign: ExpectedNode;
+  resultHolder: ExpectedNode;
+  container: ExpectedNode & { href: string };
+  paged: ExpectedNode;
+  retained: readonly ExpectedNode[];
+  menuNodes: readonly (ExpectedNode & { reason?: string; under: boolean })[];
+  create: ProductEndpoint;
+  move: ProductEndpoint;
+  remove: ProductEndpoint;
+  dryRun: ProductEndpoint;
+  pagedDryRun: ProductEndpoint;
+  pagedRemove: ProductEndpoint;
+  retypes: readonly {
+    node: ExpectedNode;
+    label: "Criterion" | "Statement" | "Check" | "Plan task";
+    kind: string;
+    attribute: { name: string; value: unknown };
+    endpoint: ProductEndpoint;
+    allowed: boolean;
+    reason?: string;
+  }[];
+  versioned: readonly { node: ExpectedNode; version: Readback; approval: Readback }[];
+  refusedMoves: readonly {
+    node: ExpectedNode;
+    endpoint: ProductEndpoint;
+    prepare: readonly ProductWrite[];
+    status: number;
+    code: string;
+  }[];
+  nodes: Readback;
+  placements: Readback;
+  version: Readback;
+  placement: Readback;
+  preparations: {
+    changedCount: ProductWrite;
+    changedPlacement: readonly ProductWrite[];
+    addResult: ProductWrite;
+    emptyContainer: ProductWrite;
+    gone: ProductWrite;
+    close: ProductWrite;
+  };
+  refusals: readonly {
+    code: string;
+    sentence: string;
+    prepare: readonly ProductWrite[];
+  }[];
+  history: {
+    read: string;
+    href: string;
+    hiddenNode: ExpectedNode;
+    hiddenRead: string;
+    hiddenHref: string;
+    hide: ProductWrite;
+  };
+}
+
+/** Content reads select the complete editor document JSON, including its marks and atoms. */
+export interface NodeEditorFixture {
+  target: ExpectedNode;
+  /** Full neighboring node heads, including revisions, detect a whole-document save. */
+  neighbors: readonly { node: ExpectedNode; read: Readback }[];
+  content: Readback;
+  revision: Readback;
+  transport:
+    | { kind: "http"; write: ProductEndpoint; revisionHeader: string }
+    | { kind: "websocket"; url: string };
+  refusedRead: { node: ExpectedNode; path: string; status: number; reason: string };
+  authorizeRead: ProductWrite;
+  readOnly: ExpectedNode;
+  protected: ExpectedNode;
+  refuseSave: ProductWrite;
+  saveReason: string;
+  conflict: ProductWrite;
+  conflictReason: string;
+  conflictAction: string;
+  atom: { selector: string; before: number; after: number };
+}
+
+export interface ExpectedThread {
+  root: ExpectedNode;
+  replies: readonly ExpectedNode[];
+  node: string;
+  quote: string;
+  state: "unresolved" | "resolved" | "orphaned";
+}
+
+export interface MarginFixture {
+  deep: ExpectedThread;
+  records: readonly ExpectedThread[];
+  views: Readonly<Record<Exclude<View, "documents">, ExpectedThread>>;
+  document: { id: string; slug: string; name: string };
+  repeated: { node: ExpectedNode; quote: string; occurrence: number };
+  reply: { root: ExpectedNode; quoted: ExpectedNode; quote: string; block: string };
+  message: { root: ExpectedNode; reply: ExpectedNode; quote: string; block: string };
+  agent: ExpectedThread;
+  suggestion: ExpectedThread;
+  nodeTargets?: readonly (ExpectedNode & { route: string })[];
+  excluded?: readonly ExpectedNode[];
+}
 export interface CanonicalFixture {
   members: readonly (ExpectedNode & { parents: readonly string[] })[];
   memo: ExpectedNode;
@@ -231,6 +345,9 @@ export interface ScenarioFixture {
     paged: readonly ExpectedNode[];
   };
   outlineTotals?: { spec: number; verification: number; decisions: number };
+  graphEditing?: GraphEditingFixture;
+  nodeEditor?: NodeEditorFixture;
+  margin?: MarginFixture;
 }
 
 /** A probe names a real product read and the independent ready-path evidence for this build. */
@@ -243,6 +360,8 @@ export interface CapabilityEvidence {
   testedHead: string;
 }
 export interface ScenarioSource {
+  /** Fault injection is allowed only when the caller explicitly identifies an isolated stack. */
+  mode?: "isolated" | "production";
   surface: { width: 1440 | 390; height: 900 | 844; hasTouch: boolean };
   load(name: FixtureName): Promise<ScenarioFixture>;
   request<T>(method: string, path: string, body?: object): Promise<T>;

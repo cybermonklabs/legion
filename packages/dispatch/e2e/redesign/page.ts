@@ -124,18 +124,20 @@ export async function expectInboxAsk(page: Page, fixture: ScenarioFixture, askId
   expect(asks.ok()).toBe(true);
 }
 
+export interface HeldRequest {
+  arrived: Promise<Request>;
+  release(): void;
+  dispose(): Promise<void>;
+  requests: Request[];
+}
+
 /** Hold a real request. An optional negative-path driver may abort or obtain a real refusal. */
 export async function holdRequest(
   page: Page,
   path: string | RegExp,
   method = "GET",
   refuse?: (route: Route) => Promise<void>
-): Promise<{
-  arrived: Promise<Request>;
-  release(): void;
-  dispose(): Promise<void>;
-  requests: Request[];
-}> {
+): Promise<HeldRequest> {
   const gate = Promise.withResolvers<void>();
   const first = Promise.withResolvers<Request>();
   const requests: Request[] = [];
@@ -281,4 +283,45 @@ export function decisionReadPattern(key: string): RegExp {
   return new RegExp(
     `/api/v[12]/issues/${escaped}/(?:decisions(?:\\?|$)|tree\\?(?=[^#]*view=decisions))`
   );
+}
+
+/** Select actual text runs; a quote may cross marks, but never the supplied node's boundary. */
+export async function selectNodeText(
+  target: Locator,
+  quote: string,
+  occurrence = 0
+): Promise<void> {
+  await expect(target).toBeVisible();
+  await target.evaluate((element, wanted) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const runs: { node: Node; start: number; end: number }[] = [];
+    let text = "";
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const start = text.length;
+      text += node.textContent ?? "";
+      runs.push({ node, start, end: text.length });
+    }
+    let at = -1;
+    for (let match = 0; match <= wanted.occurrence; match += 1) {
+      at = text.indexOf(wanted.quote, at + 1);
+      if (at < 0) throw new Error("selected quote is absent from this node");
+    }
+    const first = runs.find((run) => run.start <= at && at < run.end);
+    const end = at + wanted.quote.length;
+    const last = runs.find((run) => run.start < end && end <= run.end);
+    if (first === undefined || last === undefined) throw new Error("quote has no text range");
+    const range = document.createRange();
+    range.setStart(first.node, at - first.start);
+    range.setEnd(last.node, end - last.start);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, { quote, occurrence });
+}
+
+export function requireIsolatedStack(source: ScenarioSource): void {
+  if (source.mode !== "isolated") {
+    throw new Error("This scenario injects a fault. It requires an explicitly isolated test stack.");
+  }
 }
