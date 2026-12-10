@@ -186,7 +186,7 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	}
 }
 
-// TestAnOwnerSectionRunsAsTheOwnerOnlyWhereTheRequestRoleNeedsIt (plan D5): the statements of a
+// TestAnOwnerSectionRunsAsTheOwnerOnlyWhereTheRequestRoleNeedsIt: the statements of a
 // write phase's owner section (QueueAsOwner) run as the table owner on a transaction of the
 // request role whose viewer does not read every row, and the statements after it as dispatch_app
 // again; on a transaction that needs no switch - the system pool's, an open viewer's of a

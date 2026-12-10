@@ -9,10 +9,10 @@ import (
 )
 
 // searchCoverageProjectCountsVersion is the migration that keeps the search coverage counts by
-// project (20261128230939_search_coverage_project_counts, plan departure 16).
+// project (20261128230939_search_coverage_project_counts).
 const searchCoverageProjectCountsVersion = 20261128230939
 
-// TestTheCoverageMigrationGivesEachStateRowItsIssuesProject (plan D4, the search coverage
+// TestTheCoverageMigrationGivesEachStateRowItsIssuesProject (the search coverage
 // counters): a database at the version before the coverage migration holds an issue of PUB and
 // an issue of PRIV, whose state rows (search_coverage_issues) the triggers of
 // 20261124011834_search_coverage_counts wrote with no project, as production's rows are. After the

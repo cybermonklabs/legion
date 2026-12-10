@@ -73,7 +73,7 @@
 -- these tables, which no process folds, a few for each write statement, until this release runs
 -- again; the release before this one recounts main's tables at its start (search_coverage_filled
 -- holds its row), so its counts are current after its first recount. main's three tables are
--- dropped by a later release (comment 13cf7988 above), not by this one.
+-- dropped by a later release, not by this one.
 --
 -- What it locks. search_coverage_issues, ACCESS EXCLUSIVE for the added column and then its rows
 -- for the update, both first, so the update runs while search_coverage_issue_classes is still

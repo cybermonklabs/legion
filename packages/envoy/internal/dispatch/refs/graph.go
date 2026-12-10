@@ -130,11 +130,11 @@ func mentionHeldByABlock(alias, documentArm string) string {
 
 // blockHolds is true of a graph_edges row alias written by an item of fromKind when one of the
 // item's blocks holds a link of any kind to its target in table, whose uuid column keys the item.
-// The column is compared as itself with the row's from_id read as a canonical uuid (form F1, plan
-// D6): the item's own uuid cast to text calls uuid_out, which is not leakproof, so under row
+// The column is compared as itself with the row's from_id read as a canonical uuid (form F1):
+// the item's own uuid cast to text calls uuid_out, which is not leakproof, so under row
 // security no index would serve that test. The uuid is read by uuidParam, so the probe's three
 // conditions are each a column compared with a parameter, which the table's index of the target
-// and the item, (to_kind, to_id, <item>), serves (departure 19).
+// and the item, (to_kind, to_id, <item>), serves.
 func blockHolds(alias, fromKind, table, column string) string {
 	return `(` + alias + `.from_kind = '` + fromKind + `' and exists (
 		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
@@ -143,8 +143,8 @@ func blockHolds(alias, fromKind, table, column string) string {
 
 // documentBlockHolds is blockHolds of a document's mention, which asks block_refs. block_refs
 // keeps one index of targets, block_refs_to_source, which keys the document as text,
-// `(artifact_id)::text`, whose cast is not leakproof, so the probe takes form F2 (plan D6,
-// departure 19): dispatch_block_refs_by_source, which runs as its owner, reads the document's
+// `(artifact_id)::text`, whose cast is not leakproof, so the probe takes form F2:
+// dispatch_block_refs_by_source, which runs as its owner, reads the document's
 // links to the target through all three columns of that index, given the row's from_id, the
 // document's uuid as the edge writes it, as the probe on main compared it; and the probe reads
 // each link it answers by block_refs' primary key under row security, so the policy of block_refs
@@ -449,7 +449,7 @@ func notAskPartAddress(expr string) string {
 // or a component's project and id, joined by '/'. A filter on that end of graph_edges reaches the
 // arm as a condition on the view's expression - `reply_to::text = $1`, `project_key || '/' || id =
 // $1` - which calls a function that is not leakproof (uuid_out, textcat), so under row security no
-// index serves it and dispatch_app reads the arm's table whole (plan D6, groups C and F). A read
+// index serves it and dispatch_app reads the arm's table whole. A read
 // keyed on such an end reads the arm here instead, comparing the table's own columns with the key
 // (form F1), through the table's primary key or typed index (edgesAt).
 //
@@ -608,7 +608,7 @@ func typedEdgeArmsAt(side, kind string) []typedEdgeArm {
 // graph_edge_links - the view's arms whose kinds are columns, keyed by text on both ends - with
 // each typed arm keyed on that end by address, which together are every arm of graph_edges that can
 // end at the node (migration 20261129152640): the read keeps an index on every arm under row
-// security (form F1, plan D6).
+// security (form F1).
 func edgesAt(side, kind, address string) string {
 	typed := typedEdgeArmsAt(side, kind)
 	if len(typed) == 0 {
@@ -626,7 +626,7 @@ func edgesAt(side, kind, address string) string {
 // CanonicalUUIDs is the ids of ids that are uuids in their canonical spelling, the only one
 // uuid_out writes: a uuid column cast to text equals such an id alone, so a read that binds these
 // as uuid[] and compares the column itself answers what the comparison of the cast answered,
-// through the column's own index rather than none (form F1, plan D6), and an id that is no uuid
+// through the column's own index rather than none (form F1), and an id that is no uuid
 // cannot fail the read, as it would under a cast of the parameter.
 func CanonicalUUIDs(ids []string) []string {
 	kept := make([]string, 0, len(ids))
@@ -915,8 +915,8 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	}
 	if foldsAnswers(query) {
 		// The fold compares comments' uuid columns as themselves, with the ids read as canonical
-		// uuids, so its probe of a comment reaches the primary key under row security (form F1,
-		// plan D6); the in read's probe compares the comment's id with its row's other_id read
+		// uuids, so its probe of a comment reaches the primary key under row security (form F1);
+		// the in read's probe compares the comment's id with its row's other_id read
 		// as a parameter (uuidParam).
 		if query.Direction == "in" {
 			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from comments c where c.id = " + uuidParam("other_id") +
@@ -1686,7 +1686,7 @@ func anchorVersion(alias string) string {
 // the document therefore always come from one branch.
 //
 // The edit lookup reads the ids of the ask's ask.edited events from dispatch_ask_edit_events, an
-// owner lookup (form F2, plan D6, migration 20261129170856) given the ask's id, which reads them
+// owner lookup (form F2, migration 20261129170856) given the ask's id, which reads them
 // through events_ask_payload_id: the payload's ->> is not leakproof, so under row security no
 // index serves it, and the request role read that index whole for every ask. The lateral then
 // reads each of those events by events' primary key under row security, so an event the policy of
@@ -1908,7 +1908,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 // model holds it. The components are read by their project and id compared one by one, each
 // address split in Go (componentAddresses), through the primary key: the joined address
 // `project_key || '/' || id` calls textcat, which is not leakproof, so under row security no index
-// would serve a comparison of it (form F1, plan D6).
+// would serve a comparison of it (form F1).
 func loadComponentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	projects, componentIDs := componentAddresses(ids)
 	storedJoin, storedColumns := storedNode("component", "c.project_key || '/' || c.id")

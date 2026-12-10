@@ -154,7 +154,7 @@ func TextVersionSearch(alias string) string {
 // statement read by its key, held at the cut, as SQL tests it: it started at or before the cut,
 // and no later version of the same item started at or before it. The later version is read by
 // dispatch_text_version_later_at (20261203222830), as the table's owner, keyed by the row's
-// kind, id and event_seq (plan D6, form F2): the request role, whose policy on the table reads
+// kind, id and event_seq (form F2): the request role, whose policy on the table reads
 // project_key, reads that probe through the primary key and each later version's row, where the
 // owner reads search_text_versions_item_start alone. The test reads one bit of the lookup, whether
 // a later version exists, and that bit may come from a version of a project the viewer does not

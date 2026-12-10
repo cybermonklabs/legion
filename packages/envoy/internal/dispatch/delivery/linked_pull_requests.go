@@ -91,7 +91,7 @@ const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.rep
 // caller's row security passes: dispatch_pull_request_head_of reads it through
 // pull_request_heads_repo_head's leading column by the same comparison as linkedHeadJoin, as the
 // owner, and applies the table's policy, given a pull request the issue's external links name,
-// which the statement read under row security (plan D6, group G).
+// which the statement read under row security.
 const linkedHeads = `select found.repo, found.number from linked_pulls l
 		cross join lateral public.dispatch_pull_request_head_of(l.repo, l.number) found`
 

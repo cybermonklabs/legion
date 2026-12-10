@@ -1520,7 +1520,7 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 // getArtifactBlocks adds a table's descendant-cell counts before it serves the
 // table block. The anchors spell the block's document as text in their jsonb, which the partial
 // comments_/asks_anchor_block_id_idx indexes key and which no condition under row security keeps
-// an index for, so they are found by dispatch_document_block_anchors (plan D6, form F2, migration
+// an index for, so they are found by dispatch_document_block_anchors (form F2, migration
 // 20261129182417), given the id of the document the statement reads under row security, and each
 // is read by its id under row security.
 func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {

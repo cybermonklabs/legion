@@ -80,7 +80,7 @@ import (
 //     shadow, and tested the match last: on a copy of production's event log, every comment of a
 //     cut, and more than two minutes for a search at the newest cut. The words' match is
 //     dispatch_text_version_matches, the owner-run candidate function of migration
-//     20261129015910 (plan D6's form F3): row security takes the GIN index from the request role,
+//     20261129015910 (form F3): row security takes the GIN index from the request role,
 //     whose `@@` is not leakproof, so the function reads it as its owner, keeps the versions begun
 //     by the cut of the projects the viewer sees, and answers their primary keys. text_matched
 //     takes those keys once for the statement, in a materialized CTE of their own, as the present
@@ -985,7 +985,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 //
 // The inner level computes item, and item as text (item_text), in its own select list, so check
 // reads e.item and e.item_text as plain columns of the walk, which OFFSET 0 keeps from being
-// folded back into their expressions (plan D6, form F1). Under row security PostgreSQL uses no
+// folded back into their expressions (form F1). Under row security PostgreSQL uses no
 // index for a condition that calls a function that is not leakproof on a value of the walk (the
 // guarded cast of windowItemUUID) or on a column of the test's own rows (uuid_out in
 // `c.id::text`, compared with a version's id and a graph node's): so written, each test read
@@ -1457,7 +1457,7 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 // version at most. It is read by the seq and never by started_at: two edits whose transactions
 // overlap commit in seq order, and the later of them can have started first.
 // Compute the address behind offset 0 before comparing it with the indexed column: a post's
-// uuid cast to text is not leakproof under row security (plan D6, form F1).
+// uuid cast to text is not leakproof under row security (form F1).
 func searchAsOfVersionAt(kind, id, columns, cut string) string {
 	return `lateral (
                   select ` + columns + ` from (select ` + id + ` as id offset 0) version_address

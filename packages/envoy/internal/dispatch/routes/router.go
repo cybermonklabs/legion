@@ -288,7 +288,7 @@ type AppContextOptions struct {
 	// See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
 	// System is the system store (api.DepsInput.System): the owner's pool, which the work before
-	// the viewer and the API's own work run on, beside Store, the request store (plan D1).
+	// the viewer and the API's own work run on, beside Store, the request store.
 	// BuildAppContext passes it to api.DepsInput.System.
 	System *store.Store
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
@@ -570,7 +570,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
 	// dashboard's own files, served by staticHandler, write none. The /auth routes are no row of
 	// the API's table: they resolve their caller here (login) and read only the system store's
-	// sign-in records and the event log's head, never a project's row (plan D3).
+	// sign-in records and the event log's head, never a project's row.
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))

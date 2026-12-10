@@ -588,7 +588,7 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 //
 // The relay reads one page for every subscriber at once and resolves no credential, so it reads
 // as one that proves no author (refs' visibility registry), and it reads on the system store:
-// the whole log, which no one subscriber's viewer decides (plan D3).
+// the whole log, which no one subscriber's viewer decides.
 func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
@@ -643,7 +643,7 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // reader's feed, which only that reader can rebuild.
 //
 // It answers ok false for a check that failed, which it logs, so run reads again. It reads the
-// whole log's shape on the system store (plan D3).
+// whole log's shape on the system store.
 func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {
 	cursor, at := r.at(g)
 	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.System.Pool, cursor)
@@ -700,7 +700,7 @@ func (r *eventStreamRelay) window() time.Duration {
 // commits between the subscription's start and this read, a round trip apart, counts as committed
 // before it. read runs once the log has been read, before the wait. It reads the whole log on the
 // system store, though it runs on the first subscriber's context: a position in the log is no
-// row one viewer decides (plan D3).
+// row one viewer decides.
 func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
 	pool := s.deps.System.Pool
 	floor, err := s.firstRelayFloor(ctx)
@@ -831,7 +831,7 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 // event log on this server reads through it: one per process is what lets concurrent readers share
 // an observation, each of which consumes a transaction id, rather than each reader observing on
 // its own. Both pools are the system store's: the horizon is a fact of the whole log, which no
-// request's viewer decides (plan D3).
+// request's viewer decides.
 //
 // The horizon pool opens only on a store that is still open. A closed store's Horizon observes
 // through the system pool, which is closed too, so every observation fails with its error: that

@@ -600,7 +600,7 @@ func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 
 // xidPrivateProject is the private project the window rows measured while a project is private
 // seed (seedPrivateReach). While the deployment holds it, no statement of the request role takes
-// the policies' fast path, and each rule AsOwner runs switches to the owner and back (plan D5).
+// the policies' fast path, and each rule AsOwner runs switches to the owner and back.
 const xidPrivateProject = "PRIV"
 
 // The two viewers a write is measured as while xidPrivateProject is private: an open full member

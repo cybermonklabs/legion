@@ -885,8 +885,7 @@ func ReferencedBy(ctx context.Context, q store.Queryer, who model.Actor, refKey 
 // refs' primary key. The ref_key of the document each target is or belongs to is worked out in a
 // sub-select run with offset 0, so the join to artifacts compares artifacts_ref_key_key's column
 // with a plain column: under row security a join condition that calls split_part on another
-// table's column is held to be leaky, and the request role read artifacts whole (form F1, plan
-// D6).
+// table's column is held to be leaky, and the request role read artifacts whole (form F1).
 func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
 	rows, err := q.Query(ctx, `
 		select e.to_kind, e.to_id,

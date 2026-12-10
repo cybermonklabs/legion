@@ -11,8 +11,7 @@ import (
 	"testing"
 )
 
-// apiWorkClass is how a site of the API's own work runs under row security (plan D3, "The
-// inventory of the API's own work").
+// apiWorkClass is how a site of the API's own work runs under row security.
 type apiWorkClass string
 
 const (
@@ -26,10 +25,10 @@ const (
 	// it), so its statements run under the viewer the request resolved.
 	apiRequestWork apiWorkClass = "request work"
 	// apiViewerRead is a read that must run under a viewer, where a forgotten viewer would read as
-	// the owner or as system work: a read of D11 on a context taken from a lifetime, or a hedged
-	// search's two reads, which run beside the request that made the search and must never run as
-	// system work. Its function must call store.RequireViewer, which refuses a context with no
-	// viewer whatever its mark.
+	// the owner or as system work: a socket's read on a context taken from a lifetime
+	// (server.subscribeLive), or a hedged search's two reads, which run beside the request that made
+	// the search and must never run as system work. Its function must call store.RequireViewer, which
+	// refuses a context with no viewer whatever its mark.
 	apiViewerRead apiWorkClass = "a read under a viewer on a lifetime context (store.RequireViewer)"
 )
 
@@ -66,7 +65,7 @@ const (
 // this list, is the authority: a site it finds that the list does not hold fails, and so does an
 // entry it does not find.
 var apiOwnWork = map[string]apiWorkSite{
-	// The system store's sites of plan D3: credential resolution and access.Resolve before any
+	// The system store's sites: credential resolution and access.Resolve before any
 	// request-pool statement, the relay's reads of the whole log and its horizon, and the
 	// listener dials.
 	"server.go NewDeps System#1":                         {apiSystemWork, "whether the input names a system store, which the GitHub client's limits read and write on"},
@@ -261,7 +260,7 @@ func (site apiSite) key() string {
 	return fmt.Sprintf("%s %s %s#%d", site.file, site.function, site.kind, site.ordinal)
 }
 
-// TestTheAPIsSystemCallsAreTheListedOnes (plan D3, R3): a go/ast walk of the api package's
+// TestTheAPIsSystemCallsAreTheListedOnes: a go/ast walk of the api package's
 // non-test files, as go/build's default context selects them, lists every reference to the
 // system store (s.deps.System, and NewDeps' input.System), every goroutine start (a go statement,
 // a WaitGroup or errgroup Go, goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext(), every

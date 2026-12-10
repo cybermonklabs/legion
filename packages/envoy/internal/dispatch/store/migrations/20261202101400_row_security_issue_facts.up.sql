@@ -1,5 +1,5 @@
 -- 20261202101400_row_security_issue_facts.up.sql — row security on issue_facts, the stored
--- per-issue Legion facts (class P of plan D4).
+-- per-issue Legion facts (class P, store.RowSecurityProject).
 --
 -- Class P: issue_facts (20261117100000) holds each worked issue's stored Legion facts, keyed by
 -- (project_key, issue_key), written by legionfacts.Run on the system pool and read by the Legion
@@ -11,7 +11,7 @@
 --
 -- issue_facts gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose first two arms are the same: the statement does not run as the request role
--- (dispatch_request_role), or the viewer is open while no project is private (the R5 fast path).
+-- (dispatch_request_role), or the viewer is open while no project is private (the fast path).
 -- Only dispatch_app meets the third arm. The table's owner bypasses row security, which is not
 -- forced, so the migrations, the system pool, legionfacts.Run and the release before this one read
 -- and write every row as before, and every other role (the read login) passes the first arm. The
@@ -24,7 +24,7 @@
 -- EXCLUSIVE on issue_facts for the moment it runs, bounded by the runner's lock_timeout and tried
 -- again as every lock wait is, and reads no row, so the census admits the migration at any table
 -- size (pgmigrate's catalog-only kinds). The table has a migration of its own because each of these
--- migrations takes at most one lock of SHARE or stronger (plan v140, rd-merge condition 10): the
+-- migrations takes at most one lock of SHARE or stronger: the
 -- migration holds no table while it waits for another, so no request can close a lock cycle with
 -- it. No row is read, rewritten or refused, and the census answers 0. Rollback is an image
 -- rollback: the release before this one runs as the owner and meets no policy.

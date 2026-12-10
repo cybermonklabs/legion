@@ -1,8 +1,7 @@
 -- 20261202234015_limited_member_own_writes.up.sql — a limited member's own deployment-wide
 -- writes commit as on main: delivery_change_log, the function that writes one row of the delivery
 -- change log for the write that fired a trigger, runs as its owner, and a second policy of
--- projects admits the project a request creates for its own person as the list formula admits it
--- (plan D5).
+-- projects admits the project a request creates for its own person as the list formula admits it.
 --
 -- delivery_change_log (0100_delivery_changes) inserts one delivery_changes row, takes the change
 -- log's lock and notifies delivery_changes. The triggers of the Delivery tables call it for each
@@ -52,7 +51,7 @@
 -- viewer since ALTER POLICY is off the census's list of the statements that keep its catalog
 -- reads on (pgmigrate's listedKind), which would take the table-size exemption and the
 -- concurrent index exception from every pending migration after this one; CREATE POLICY is on
--- it. viewer stays the policy every class of plan D4 holds (store's
+-- it. viewer stays the policy every class holds (store's
 -- TestEveryTableIsClassedForRowSecurity).
 --
 -- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone. CREATE POLICY writes the

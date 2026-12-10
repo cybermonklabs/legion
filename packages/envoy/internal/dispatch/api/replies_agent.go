@@ -140,7 +140,7 @@ func myAgentRootNotATurn(row string) string {
 
 // myAgentFoundRoots is where the Inbox's own two states read the person's messages to a session
 // from, as m: the roots messages_direct_roots holds, keyed on the lower-cased login, which no
-// condition under row security keeps an index for, so dispatch_person_direct_roots (plan D6, form
+// condition under row security keeps an index for, so dispatch_person_direct_roots (form
 // F3, migration 20261129182417) reads that index as the owner and applies messages' own rule to
 // each root, and each is read by its id under row security.
 //

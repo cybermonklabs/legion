@@ -103,7 +103,7 @@ type Deps struct {
 	// policy, while Store is the request store, whose statements run as dispatch_app under the
 	// viewer the request's context carries (store.WithViewer). The work before the viewer
 	// (credential resolution and access.Resolve) and the API's own work run on System, and every
-	// read and write a request makes for its caller runs on Store (plan D1, D3). NewDeps builds the
+	// read and write a request makes for its caller runs on Store. NewDeps builds the
 	// objects a background loop also runs, the architecture importer and the GitHub client's
 	// limits, from System. register refuses a Deps whose Store is set while System is nil or
 	// Store's pool is no request pool (store.Pool.IsRequest).
@@ -583,7 +583,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
 	// the App and each installation, not this process. The limits are read and written on System,
 	// since the delivery intakes and the architecture importer's runs use the same client on no
-	// request's viewer (plan D1).
+	// request's viewer.
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
 	if input.System != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.System.Pool)))
@@ -669,7 +669,7 @@ type server struct {
 	// ever end the work it bounds; a test passes its own t.Context(). register marks it as the
 	// server's own work (store.WithSystemWork), so every context taken from it - the hub's, the
 	// relay's, the test hooks' and each readContext() among them - runs the request store's
-	// statements on the system pool where it carries no viewer (plan D3). A server a test builds
+	// statements on the system pool where it carries no viewer. A server a test builds
 	// directly has none unless the test sets it (directServer sets a marked context.Background()).
 	lifetime context.Context
 	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under,
@@ -813,7 +813,7 @@ type Background struct {
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep). It is the server's own work, so it marks the context it is
 	// given as such (store.WithSystemWork): the request store's statements under it run on the
-	// system pool whatever context its caller hands it (plan D3).
+	// system pool whatever context its caller hands it.
 	ResumeDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from. It
@@ -1063,9 +1063,9 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 //
 // It marks lifetime as the server's own work (store.WithSystemWork), once, so the hub, the relay,
 // the test hooks' fan-out and every context taken from lifetime run the request store's statements
-// on the system pool where they carry no viewer (plan D3). It panics on a Deps whose Store holds a
+// on the system pool where they carry no viewer. It panics on a Deps whose Store holds a
 // pool while System is nil or that pool is no request pool: the API would serve its requests on
-// the owner's pool, which no policy holds (plan D1).
+// the owner's pool, which no policy holds.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
@@ -1398,7 +1398,7 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 // the system-work mark (store.WithoutSystemWork), as routeContext does: a request is never the
 // server's own work, so a statement it sends on the request store with no viewer is refused
 // (store.ErrNoViewer) rather than run on the system pool as the owner, whatever base context the
-// request was served on (plan D3).
+// request was served on.
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(store.WithTransactionTracking(store.WithoutSystemWork(r.Context()))))
@@ -1421,8 +1421,7 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 // and serves handler on a context that carries the viewer (store.WithViewer), so every statement
 // the request store runs for the request runs as dispatch_app under it. routeHandler mounts it
 // inside decideBrokerToken and outside resolveIDPrefixes, on every row; register mounts it around
-// the live socket's upgrade; a test that serves a handler directly wraps it here too (viewed)
-// (plan D3).
+// the live socket's upgrade; a test that serves a handler directly wraps it here too (viewed).
 //
 // The caller is carried on the context (withResolvedCaller), its refusal included, so every
 // layer behind and the handler read that one resolution and a personal token is looked up once.

@@ -303,8 +303,8 @@ func pinOf(pin *string) string {
 // missing one where a person tied to it does not see the session, a limited member among them
 // (S5), and, for a session tied to nobody, where the session acted in a private project the
 // reader's token does not list, truly where it does (S6). One credential list decides which
-// sessions a reader may learn of, whether a person is tied to it or not (plan v120's
-// rd-session-sight-copies, deliverymask.Readers.ownSight), so S5's reader holds a token list
+// sessions a reader may learn of, whether a person is tied to it or not
+// (deliverymask.Readers.ownSight), so S5's reader holds a token list
 // that names PRIV in every arm: the credential limit then covers PRIV, and its persons alone
 // decide.
 func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T) {

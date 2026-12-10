@@ -19,19 +19,18 @@ import (
 )
 
 // RequestRole is the role the request pool runs as (OpenRequestPool): NOLOGIN, NOBYPASSRLS, no
-// superuser, owning nothing, granted to the migrating login with SET, so every policy holds it
-// (plan D1, D7).
+// superuser, owning nothing, granted to the migrating login with SET, so every policy holds it.
 const RequestRole = "dispatch_app"
 
 // ErrNoViewer is the request pool refusing a statement, before any SQL, under a context that
 // carries neither a viewer (WithViewer) nor the system-work mark (WithSystemWork), and
 // RequireViewer refusing a context with no viewer whatever its mark: a request path that lost its
-// viewer fails loudly rather than reading no row, or reading as the owner (plan D2, D3).
+// viewer fails loudly rather than reading no row, or reading as the owner.
 var ErrNoViewer = errors.New("store: the request pool runs a statement only under a viewer (store.WithViewer) or, for the server's own work, the system-work mark (store.WithSystemWork), and this context carries neither")
 
 // ErrRequestPoolRefuses is the request pool refusing a method that would send a statement outside
 // the viewer's settings: a connection it hands out (Acquire, AcquireFunc, AcquireAllIdle,
-// Listener, Dedicated), a copy (CopyFrom) and every side pool (plan D1, D2).
+// Listener, Dedicated), a copy (CopyFrom) and every side pool.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or side pool, since a statement sent on one would run outside the viewer's settings; take it from the system pool")
 
 // viewerKey is the context key WithViewer stores the viewer under, with its settings
@@ -42,8 +41,8 @@ type viewerKey struct{}
 type systemWorkKey struct{}
 
 // WithViewer returns ctx carrying viewer, as access.Resolve answers it for the request's caller:
-// each statement the request pool runs under ctx runs as dispatch_app with the viewer's settings
-// (plan D2). The settings' values are computed here, once (viewerContext), since the viewer a
+// each statement the request pool runs under ctx runs as dispatch_app with the viewer's settings.
+// The settings' values are computed here, once (viewerContext), since the viewer a
 // context carries never changes; a viewer whose settings cannot be sent (settingValues) is
 // refused at the first statement under ctx, before any SQL.
 func WithViewer(ctx context.Context, viewer model.Viewer) context.Context {
@@ -60,7 +59,7 @@ func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
 }
 
 // WithSystemWork marks ctx as the server's own work: under it, with no viewer, the request store's
-// pool runs a statement on the system pool it holds; a viewer wins over the mark (plan D3).
+// pool runs a statement on the system pool it holds; a viewer wins over the mark.
 func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, systemWorkKey{}, true)
 }
@@ -68,7 +67,7 @@ func WithSystemWork(ctx context.Context) context.Context {
 // WithoutSystemWork is ctx with the system-work mark (WithSystemWork) cleared, and ctx itself
 // where it carries none: the request context's wrappers clear it before the viewer is attached, so
 // a request path that lost its viewer is refused (ErrNoViewer) rather than run on the system pool
-// as the owner, whatever base context the request was served on (plan D3).
+// as the owner, whatever base context the request was served on.
 func WithoutSystemWork(ctx context.Context) context.Context {
 	if !isSystemWork(ctx) {
 		return ctx
@@ -84,7 +83,7 @@ func isSystemWork(ctx context.Context) bool {
 
 // RequireViewer refuses (ErrNoViewer) a context that carries no viewer, whatever its mark: a read
 // that must run under a viewer on a lifetime context, which the system-work mark would otherwise
-// send to the owner (plan D3).
+// send to the owner.
 func RequireViewer(ctx context.Context) error {
 	if _, ok := ViewerFrom(ctx); !ok {
 		return ErrNoViewer
@@ -99,17 +98,17 @@ func RequireViewer(ctx context.Context) error {
 const viewerSeesSetting = `set_config('dispatch.viewer_sees', `
 
 // viewerSettingsSelect is the viewer's part of the settings statement each transaction of a
-// request pool begins with (plan D2), each setting local to the transaction: the projects the
+// request pool begins with, each setting local to the transaction: the projects the
 // viewer sees, joined with commas; its person; whether it is open; its session; whether the
 // deployment holds a private project; and the request's caller as JSON (model.CallerCredential),
-// the empty string for a viewer that carries none. The D2 reader functions (dispatch_viewer_sees
+// the empty string for a viewer that carries none. The reader functions (dispatch_viewer_sees
 // and the rest) are the only readers of these names, and a transaction that set none of them reads
 // each one's fail-closed default.
 const viewerSettingsSelect = viewerSeesSetting + `$1, true), set_config('dispatch.viewer_person', $2, true), ` +
 	`set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true), ` +
 	`set_config('dispatch.viewer_private', $5, true), set_config('dispatch.viewer_credential', $6, true)`
 
-// ViewerSettingsStatement reports whether sql sends a viewer's settings (plan D2): the settings
+// ViewerSettingsStatement reports whether sql sends a viewer's settings: the settings
 // statement of a request pool in any of its forms (settingsSQL), as a pipeline carries it
 // (sendPipeline), or the begin of a transaction the pool opens under a viewer, which carries them
 // written in (beginWith). A test that reads what a request pool sent finds the viewer's settings
@@ -758,7 +757,7 @@ func (s *viewerSettings) runsAsRequestRole() bool {
 
 // readsEveryRow reports whether the policies of a transaction begun with s pass every row to its
 // role by their first two arms, `dispatch_viewer_open() and not dispatch_viewer_private()` in every
-// policy (the R5 fast path): whether its viewer reads every row (model.Viewer.ReadsEveryRow), which
+// policy (the fast path): whether its viewer reads every row (model.Viewer.ReadsEveryRow), which
 // newViewerContext asks once. The settings statement sends those two readers the same two fields
 // (settingOpen and settingPrivate, as strconv.FormatBool wrote them), which they parse as booleans,
 // so this and the database read one transaction alike, and no statement is sent to ask.
@@ -778,7 +777,7 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 
 // AsOwner runs fn on tx as the table owner where tx runs as dispatch_app, and puts dispatch_app
 // back before it returns, also when fn fails; on a transaction of any other role it runs fn and
-// changes no role (plan D5).
+// changes no role.
 //
 // A transaction the request pool began says what it runs as and what its policies pass in the
 // settings it began with (viewerSettings). One not run as RequestRole runs fn as it is, and so does
@@ -849,7 +848,7 @@ func switchesToOwner(ctx context.Context, tx pgx.Tx) (bool, error) {
 }
 
 // AsOwnerIn runs fn as the table owner on q, for a rule that reads through AsOwner and may be
-// handed a pool or a transaction (plan D5).
+// handed a pool or a transaction.
 //
 // On a transaction it is AsOwner: fn runs on q itself, so it sees that transaction's own
 // uncommitted writes and takes no second connection.

@@ -296,7 +296,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	// The joins the rule needs are counted by the one that makes them its own, the project reached
 	// through either owner: the other two left joins are ordinary beside any ask. Three spellings of
 	// that join count: ownerProjectJoin's own, the join built from ownerProjectKey, the case over
-	// null tests that key is (plan D6, form F1) written out, and the coalesce it wrote before, so a
+	// null tests that key is (form F1) written out, and the coalesce it wrote before, so a
 	// copy of the join, from before that rewrite or after it, counts too.
 	copies := []string{}
 	joins := []string{}

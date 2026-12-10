@@ -191,7 +191,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 // and the indexes that hold them by author (events_ask_answered_by_user,
 // comments_ask_replies_by_user) key an expression no condition under row security keeps. So each
 // half takes the ids of its rows from an owner-run function that applies the table's own rule
-// itself (plan D6, form F3, migration 20261129182417), dispatch_person_answer_events and
+// itself (form F3, migration 20261129182417), dispatch_person_answer_events and
 // dispatch_person_ask_replies, and reads each row by its id under row security.
 //
 // A row's project, its root issue (historyRoot) and the root filter's subtree are read from

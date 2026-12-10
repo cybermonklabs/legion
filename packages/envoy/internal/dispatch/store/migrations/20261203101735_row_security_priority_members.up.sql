@@ -12,7 +12,7 @@
 -- open viewer while no project is private, and walks the issues otherwise, as at a cut. The table
 -- gets row security, not forced, and one policy named viewer, for all commands and to public,
 -- whose USING and WITH CHECK are the same two arms: the statement does not run as the request role
--- (dispatch_request_role), or the viewer is open while no project is private (the R5 fast path).
+-- (dispatch_request_role), or the viewer is open while no project is private (the fast path).
 -- While a project is private, no request reads a row of it, so any reader nobody listed fails
 -- closed. The table's owner bypasses row security, which is not forced, so the migrations, the
 -- system pool, the boot fill (store.FillPriorityMembers) and the release before this one, which

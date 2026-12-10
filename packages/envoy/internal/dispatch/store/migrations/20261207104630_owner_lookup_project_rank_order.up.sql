@@ -1,5 +1,5 @@
 -- 20261207104630_owner_lookup_project_rank_order.up.sql — the present setting read of the
--- project_rank_orders shadow (plan D6, form F2).
+-- project_rank_orders shadow (form F2 of api's indexForm).
 --
 -- The shadow reads each project's row under the caller's row security and passes only its bare
 -- text key. This lookup reads at most that project's one current setting through

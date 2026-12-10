@@ -36,7 +36,7 @@ import (
 
 // indexForm is how a request read keeps an index whose expressions, predicate or operator class
 // call a function that is not leakproof, which PostgreSQL uses for no qual of a table under row
-// security (plan D6).
+// security.
 type indexForm string
 
 const (
@@ -53,10 +53,10 @@ const (
 	// indexFormKept: the read keeps the index under row security as it stands (the HNSW order, a
 	// unique index arbitrating ON CONFLICT); its EXPLAIN shows it.
 	indexFormKept indexForm = "kept as it stands"
-	// indexFormOwnerRead: a rule of a write that reads through store.AsOwner (plan D5), as the
+	// indexFormOwnerRead: a rule of a write that reads through store.AsOwner, as the
 	// owner, so it keeps the index as on main; it must be a rule TestOwnerReadsAreTheListedRules
 	// holds, and it needs no EXPLAIN under the request role.
-	indexFormOwnerRead indexForm = "an owner read of D5"
+	indexFormOwnerRead indexForm = "an owner read of ownerReadRules"
 	// indexFormSystem: the statement runs on the system store (the API's own work, a background
 	// loop, the docs package's store), never under a viewer; it needs no EXPLAIN.
 	indexFormSystem indexForm = "system work"
@@ -117,7 +117,7 @@ type indexExplain struct {
 	options string
 }
 
-// indexUse is what indexDisposition holds of one index: its group in plan D6's table and every
+// indexUse is what indexDisposition holds of one index: its group and every
 // request read that uses it, or why none does.
 type indexUse struct {
 	group   string
@@ -348,7 +348,7 @@ var (
 // groupCLinkReaders are the reads that keep an index of block links keyed on to_kind and to_id
 // first: graph_edge_links' arm over its table, keyed by those two columns, which a text filter
 // reaches as a leakproof texteq, at an item's uuid and graph_edges' arm over it at a text end, and
-// the count's mention arm over it. keptBy is the typed index of departure 19 that serves those
+// the count's mention arm over it. keptBy is the typed index that serves those
 // reads in place of the table's index, whose first two columns it shares and whose item column it
 // holds as the uuid itself, so the planner takes it; it is empty for block_refs, which keeps one
 // index of targets.
@@ -558,8 +558,8 @@ func groupDMyAnswers(filters historyFilters, candidates string) *indexExplain {
 // indexDisposition is the reviewed map of every index the catalog of a freshly migrated database
 // holds on a table of the classes P to R-repo (store.RowSecurityClasses) whose key expressions,
 // predicate or operator-class operators call a function with proleakproof false, read from the
-// catalog (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole lists it), by plan D6's
-// group (A to H; the indexes the catalog holds that D6's table does not name are in H).
+// catalog (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole lists it), by its
+// group (A to H, H holding every index no other group names).
 var indexDisposition = map[string]indexUse{
 	// A: text search, jsonb and array GIN, read by owner candidates under the viewer rule. The
 	// related-item check's probe of unknown words reads every kind's index, as its keyword stage
@@ -728,7 +728,7 @@ var indexDisposition = map[string]indexUse{
 		{at: "refs/backlink_counts.go backlinkArms, a message's blocks", form: indexFormLeakproof, keptBy: "message_blocks_pkey", explain: groupCCountMessage},
 	}},
 	// heldByABlock's probe of an item's block links (refs/graph.go blockHolds) compares the item's
-	// uuid column itself, through the typed index of departure 19 in place of the text one; its
+	// uuid column itself, through the typed index in place of the text one; its
 	// probe of a document's block links (documentBlockHolds) reads block_refs_to_source through the
 	// owner lookup dispatch_block_refs_by_source (F2), since block_refs keeps one index of targets.
 	"ask_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("ask_block_refs", "ask_block_refs_to_ask_id"),
@@ -910,7 +910,7 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"asks_anchor_artifact_id": {group: "E", readers: []indexReader{
 		{at: "docs/marks.go var asksAnchorTarget", form: indexFormSystem},
-		// The removal's reads of what points at a document (plan D5).
+		// The removal's reads of what points at a document.
 		{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead},
 	}},
 	"asks_open_approvals": {group: "E", systemOnly: "no read of this release keys it: asks_open_approval_documents serves the open request on a document (migration 20261102110100), and this index stays for the release before, which reads it"},
@@ -948,7 +948,7 @@ var indexDisposition = map[string]indexUse{
 
 	// F: project and id joined. Every read compares a component's project and id one by one
 	// (form F1), through the table's primary key or the typed index a migration of its own builds
-	// for it concurrently (departure 18): components_project_parent (20261129162727),
+	// for it concurrently: components_project_parent (20261129162727),
 	// component_depends_project_to (20261129162728) and issue_component_members_project_component
 	// (20261129162729).
 	"components_node": {group: "F", readers: []indexReader{
@@ -1024,7 +1024,7 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupGShippedRecorded, "dispatch_repository_first_deploy", groupGRepo)},
 	}},
 
-	// H: the rest, and every index the catalog holds that D6's table does not name.
+	// H: the rest, every index the catalog holds that no other group names.
 	// An owner's windows, found by dispatch_owner_windows (F2) given the document the read or the
 	// write holds.
 	"embeddings_window_owner": {group: "H", readers: []indexReader{
@@ -1676,7 +1676,7 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 		from issues i where i.project_key = '%s'`, groupCProject),
 	`analyze projects, issues, artifacts, artifact_versions, asks, comments, messages, search_text_versions, graph_nodes, embeddings, events`)
 
-// plainIndexConditions is plan D6's second list, group I: every statement of the request
+// plainIndexConditions is group I: every statement of the request
 // packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->>, a cast to text or a
 // concatenation of a column to a column a plain index of a table with a policy keys on, or compares
 // such a column with a function PostgreSQL holds leaky (split_part, lower, substr, concat, format
@@ -1842,14 +1842,14 @@ type sensitiveIndex struct {
 	table, calls string
 }
 
-// TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole (plan D6, R3): the catalog of a
+// TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole: the catalog of a
 // freshly migrated database lists every index of a table of the classes P to R-repo whose key
 // expressions, predicate or operator-class operators call a function with proleakproof false.
 // Each is held to indexDisposition, one subtest an index: an index the map does not hold fails,
 // and so does an entry the catalog does not list; each request read that uses the index runs its
 // EXPLAIN under dispatch_app with a viewer set, on its fixture, and must use the index, and a
 // reader with no EXPLAIN fails naming itself; an index no request read uses says why. A subtest
-// holds plan D6's second list, group I (plainIndexConditions), to a search of the request
+// holds group I (plainIndexConditions) to a search of the request
 // packages' SQL, one holds the owner lookup of a keyword version's later version at a cut to
 // search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
 // policy takes from the request role, since it holds no project_key, and one holds the check of a
@@ -1960,15 +1960,15 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 }
 
-// requireGraphEdgeLinksReadsKeyed holds each reader of graph_edge_links and the typed arms (plan
-// D6, groups C and F, departure 17) to an index on every arm it reads, under dispatch_app with
+// requireGraphEdgeLinksReadsKeyed holds each reader of graph_edge_links and the typed arms (groups
+// C and F) to an index on every arm it reads, under dispatch_app with
 // groupCViewer, over graphReadsFixture: refs.Edges, through refs.edgesAt, keyed at an item's uuid
 // (a comment), at a component and at a text end (an issue, whose read is graph_edges itself), out
 // of the node and into it, and refs.Outgoing, which reads graph_edge_links in a statement of its
 // own keyed at its document's uuid as text, the from end of the view's arms. Each plan reads no
 // table the fixture fills (graphReadsFilled) by a sequential scan, and each index scan of it carries
-// an Index Cond: the typed index or the primary key of each arm, the three component indexes of
-// departure 18 and graph_nodes' primary key of each visibility lookup among them. A table the
+// an Index Cond: the typed index or the primary key of each arm, the three component indexes
+// and graph_nodes' primary key of each visibility lookup among them. A table the
 // fixture writes one row of, or none (architecture_snapshots, issue_components), is read whole
 // as the planner should read a table of one page.
 func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
@@ -2022,7 +2022,7 @@ var searchAtACutKindFirst = []string{"graph_nodes", "search_text_versions"}
 // requireSearchAtACutWindowTestsKeyed holds each window test of search's meaning statement at a
 // cut (searchAsOfWindows) to a key on every table it reads, under dispatch_app with groupCViewer,
 // over groupISearchAtACutFixture, for a search that ranks each post kind first and for one that
-// reads them whole (plan D6, form F1). A window test is a non-hashed SubPlan of a Subquery Scan
+// reads them whole (form F1). A window test is a non-hashed SubPlan of a Subquery Scan
 // whose own subquery reads embeddings through no Subquery Scan of its own: five a statement.
 // Every per-window table read but projects must be keyed on the item, not its kind alone.
 // Shared hidden-node sets must be hashed, use graph_nodes_hidden and run at most once.
@@ -2259,7 +2259,7 @@ var privateGraphFixture = append(slices.Clone(groupCFixture[:len(groupCFixture)-
 // requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate holds a graph_edges read and a
 // graph_nodes read to their indexes while one project is private, so that the policies of
 // graph_tuples and graph_nodes do not take their fast path and call the per-kind rule functions,
-// dispatch_tuple_end_visible and dispatch_node_visible, behind it (plan departure 10): refs.Edges'
+// dispatch_tuple_end_visible and dispatch_node_visible, behind it: refs.Edges'
 // read of an issue's edges, whose tuple arm reads graph_tuples_as_of_in, and refs.Node's read of a
 // person, which reads graph_nodes_pkey. Each plan must name the index and the function.
 func requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t *testing.T, database *store.Store) {
@@ -2342,9 +2342,10 @@ func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[
 }
 
 // requireIndexKept fails t unless the read at keeps its index under the request role: an owner
-// read of D5 must be a rule that reads through store.AsOwner, system work needs nothing, and every
-// other read runs its EXPLAIN, which must name the index, or keptBy where a read of F1 names the
-// typed index that serves it in place of the inventory's; a read with none fails naming itself.
+// read (indexFormOwnerRead) must be a rule that reads through store.AsOwner, system work needs
+// nothing, and every other read runs its EXPLAIN, which must name the index, or keptBy where a
+// read of F1 names the typed index that serves it in place of the inventory's; a read with none
+// fails naming itself.
 // A read of F3, and a read of F2 that finds its rows through an owner-run lookup function, names
 // the index in that function's body, and its own plan must call that
 // function (indexExplain); a read whose explain sets keyedBy may take any index of it in that
@@ -2357,7 +2358,7 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		return
 	case indexFormOwnerRead:
 		if !ownerReadAt(at) {
-			t.Errorf("%s is recorded as an owner read of D5, and no rule of ownerReadRules is its function", at)
+			t.Errorf("%s is recorded as an owner read (indexFormOwnerRead), and no rule of ownerReadRules is its function", at)
 		}
 		return
 	}

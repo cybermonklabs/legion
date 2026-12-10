@@ -9,8 +9,8 @@ package store
 // content of a project.
 type RowSecurityClass string
 
-// The classes of plan D4, each named by its letters there. Each predicate starts with the R5
-// fast path (an open viewer while no project is private sees every row).
+// The classes, each named by its letters. Each predicate starts with the fast path (an open
+// viewer while no project is private sees every row).
 const (
 	// RowSecurityProject (P): the table's own project column, through dispatch_sees_project;
 	// projects reads its own key and visibility.
@@ -99,7 +99,7 @@ type RowSecurityTable struct {
 	Reason string
 }
 
-// The reasons the class list of plan D4 gives, shared by every table of a class whose row it
+// The reasons RowSecurityClasses gives, shared by every table of a class whose row it
 // states no more of.
 const (
 	reasonOwnProject    = "its own project column, through dispatch_sees_project"
@@ -121,21 +121,20 @@ const (
 	reasonMachinery       = "machinery or identity, no content of a project"
 	reasonCoverageProject = "its own project_key, through dispatch_sees_project; a row of project_key '' counts items of no project " +
 		"(a conversation's file, a message on no issue) and passes an open viewer alone, never a limited member's credential " +
-		"(plan departure 16, dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284)"
+		"(which dispatch_viewer_open never reads as open)"
 	reasonMainCoverage = "main's deployment-wide search coverage counts, which only the release before this one reads and writes, " +
 		"as the owner, while both builds run: dispatch_app holds no privilege on it (the role migration revokes it), so no request " +
-		"reads a total of every project (plan departure 16)"
+		"reads a total of every project"
 )
 
-// RowSecurityClasses is plan D4's class list: every table of schema public, each in exactly one
+// RowSecurityClasses is the class list: every table of schema public, each in exactly one
 // class, with its reason. TestEveryTableIsClassedForRowSecurity holds it against the catalog of a
 // freshly migrated database: each table the catalog holds is here and each name here is a table,
 // each class but RowSecurityNone has row security on, not forced, with its viewer policy, and
 // RowSecurityNone has row security off. A table a later migration adds fails that test until it
-// is classed here; a table moves to another class only with a comment on the plan's block a that
-// names the table and the reason. An entry whose reason starts with UNREVIEWED is a table the
-// catalog holds that D4 does not class, put under the class whose definition fits it best, and
-// the test fails on it until it is reviewed.
+// is classed here, with the reason it is in that class. An entry whose reason starts with
+// UNREVIEWED is a table the catalog holds that no review has classed yet, put under the class
+// whose definition fits it best, and the test fails on it until it is reviewed.
 var RowSecurityClasses = map[string]RowSecurityTable{
 	// P: own project column.
 	"projects":                       {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public; and, by its second policy own_project (20261202234015_limited_member_own_writes), a project whose owner is the viewer's person, where the project is public or the credential is the person's browser"},

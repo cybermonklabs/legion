@@ -79,7 +79,7 @@ func requireTimelineNames(t *testing.T, what string, answer sightTitleTimeline, 
 	}
 }
 
-// TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone (rd-session-sight (d), the
+// TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone (the
 // Delivery page's lookups): T, tied to HUSH, is the first session of acme/widgets#1, OPEN's pull
 // request, and stamped its title while every project was public. While every project is public,
 // bob's v2 timeline names T by its title, as alice's does. Once HUSH is
@@ -147,7 +147,7 @@ func TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone(t *test
 	}
 }
 
-// TestAGroupNameIsJudgedByTheTitlesItsWriterSees (rd-session-sight (d), the title rule of a
+// TestAGroupNameIsJudgedByTheTitlesItsWriterSees (the title rule of a
 // session group's name): T, tied to HUSH, is the first session of a pull request of OPEN's and
 // stamped its title while every project was public. While every project is public, bob's create of
 // a group of U named T's title is refused 409 SESSION_GROUP_NAME_IS_SESSION_TITLE naming T on
@@ -216,7 +216,7 @@ func TestAGroupNameIsJudgedByTheTitlesItsWriterSees(t *testing.T) {
 	}
 }
 
-// TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis (rd-session-sight (d), the session
+// TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis (the session
 // name of an Agent row): alice and bob each send T, tied to HUSH, a message of their own while
 // every project is public, and T, which stamped its title, answers each. While every project is
 // public, each reader's GET /api/v1/me/replies?kind=agent and GET /api/v2/me/threads?kind=agent

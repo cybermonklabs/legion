@@ -23,7 +23,7 @@
 -- graph_edges takes the same change, and dispatch_node_visible its arm for main's reasoning kinds,
 -- in the next version, 20261207104632_graph_edges_store_class_under_row_security. The view has a
 -- migration of its own because each of these migrations takes at most one lock of SHARE or
--- stronger (plan v140, rd-merge condition 10): a migration that restated both views held
+-- stronger: a migration that restated both views held
 -- graph_edge_links' ACCESS EXCLUSIVE while it waited for graph_edges', so it holds no relation
 -- while it waits for another.
 --

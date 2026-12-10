@@ -122,7 +122,7 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 // issueAnchorArtifactQuery is loadAnchorArtifact's read of the document of issue $1 that the anchor
 // names as $2: matched by its uuid column itself against $2 read as a canonical uuid, or by its
 // slug. Compared as text, the uuid's cast calls uuid_out, which is not leakproof, so under row
-// security that test could not be made as the index is read (form F1, plan D6).
+// security that test could not be made as the index is read (form F1).
 var issueAnchorArtifactQuery = `
 	select ` + docs.ArtifactColumns + `
 	from artifacts

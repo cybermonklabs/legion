@@ -9,7 +9,7 @@
 -- reads the text it was sent while it did. A message with no source project, every direct message
 -- among them, is judged as before.
 --
--- dispatch_message_source_visible is that second condition, keyed by the message's id: the R5 fast
+-- dispatch_message_source_visible is that second condition, keyed by the message's id: the fast
 -- path, else the project rule (dispatch_sees_project) over the source project the message row holds,
 -- read by messages' primary key as the owner, so no policy reads messages under row security to
 -- reach it and none recurses. A message with no source project passes, and so does an id no row

@@ -1,4 +1,4 @@
--- 20261209203104_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
+-- 20261209203104_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -22,7 +22,7 @@
 -- main's search coverage tables (search_coverage_counts, search_coverage_deltas and
 -- search_coverage_filled, 20261124011834) count the items of every project, private ones
 -- included, and only the release before this one reads and writes them, as the owner, while both
--- builds run (plan departure 16). So the request role holds no privilege on them, nor on the delta
+-- builds run. So the request role holds no privilege on them, nor on the delta
 -- table's identity sequence: no request of this release can read a deployment-wide total, and no
 -- counting trigger
 -- writes them any more (20261128230939). store's TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed

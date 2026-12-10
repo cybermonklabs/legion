@@ -649,7 +649,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
 // failed for all of it. It runs on a context of its own, marked as the server's own work
 // (store.WithSystemWork), since it renews the keyed layer's bookkeeping (request_keys) and reads
-// no row for the request's caller (plan D3).
+// no row for the request's caller.
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(store.WithSystemWork(context.Background())), keyedBookkeeping)
 	defer cancel()

@@ -239,7 +239,7 @@ func PersonClause(loginExpr, viewerParam string) string {
 // The server's viewer, the viewer's own session and an open viewer of a deployment that holds no
 // private project are answered in the statement's own SQL, so those rows call nothing and read
 // nothing (R9). Every other row asks session_clause_visible (the migration's function, which runs
-// as its owner with search_path pinned and names each table by its schema, plan D5, so a policy
+// as its owner with search_path pinned and names each table by its schema, so a policy
 // that binds this clause reads what it reads past row security). Postgres never inlines that
 // function, since its body reads tables, and runs it once per row it asks about; its declared cost
 // is what keeps the statements that bind this clause on their indexes, which the same decision
@@ -338,7 +338,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // function. The function runs as its owner (security definer), so a policy that binds
 // SessionContentClause reads the session's rows past row security, with search_path pinned to
 // pg_catalog, public, and every table it reads is named by its schema, as session_clause_visible
-// names its tables (plan D5).
+// names its tables.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).

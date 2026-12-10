@@ -1,5 +1,5 @@
 -- 20261207104620_owner_candidates_session_failed_deliveries.up.sql — the owner-run candidate
--- reads of the failed message deliveries a session reported (plan D6's form F3), for the index
+-- reads of the failed message deliveries a session reported (form F3 of api's indexForm), for the index
 -- main adds for them, events_session_failed_message_deliveries (20261203222218).
 --
 -- A session answers read that asks for command outcomes (sessionanswers' commandQuery and

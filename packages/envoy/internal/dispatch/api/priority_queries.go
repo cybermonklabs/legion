@@ -697,7 +697,7 @@ var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` +
 // listing's `?moved=true` (issueSummaryJoins) both splice, so the two answer the same cells for
 // one issue. An issue whose events do not reach back to the move answers both null.
 //
-// The move is read by dispatch_issue_backlog_move (plan D6, form F2, migration 20261129182417),
+// The move is read by dispatch_issue_backlog_move (form F2, migration 20261129182417),
 // given the key of the issue the statement read under row security: it walks the partial index
 // events_backlog_moves (migration 20261125131100), whose predicate is the move's own conditions
 // on the event and applies ->> and @>, which are not leakproof, so under row security only the

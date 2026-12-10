@@ -44,7 +44,7 @@
 -- keyed at a document's end (refs.Edges into a document, refs.ReferencedBy) reads the document by its
 -- ref_key under row security and the function finds the asks and comments anchored to it, by that
 -- document's id alone, through the expression index, which under row security no join condition
--- keeps (form F2, plan D6 group E); each ask and comment it answers is read by its id under row
+-- keeps (form F2); each ask and comment it answers is read by its id under row
 -- security, so the arm answers the rows it answered. A read keyed at the item's end reads the item
 -- by its id and its document by artifacts_pkey: the arm computes the anchor's document id behind
 -- `offset 0` (form F1), so the join compares two uuid columns, which no row security keeps from the

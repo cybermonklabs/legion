@@ -1,5 +1,5 @@
 -- 20261206113020_owner_lookups_document_retirements.up.sql — the owner-run event reads of the
--- artifacts and artifact_retirements shadows (plan D6, form F2).
+-- artifacts and artifact_retirements shadows (form F2 of api's indexForm).
 --
 -- Each shadow reads its document and retirement rows under the viewer's row security, and passes
 -- only the document's id and issue_key to these lookups. RetireDocument appends document.retired

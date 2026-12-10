@@ -232,8 +232,8 @@ func logRefusal() {
 // under the viewer the context carries (WithViewer): Query, QueryRow, Exec and SendBatch each
 // run in a transaction of their own, sent with its begin, the viewer's settings statement and its
 // commit as one pipelined round trip, and each transaction that Begin or BeginTx opens, at a cut
-// too, begins with the viewer's settings statement in the round trip of its begin (plan D2;
-// viewer.go). Under the system-work mark (WithSystemWork) with no viewer, a request pool runs the
+// too, begins with the viewer's settings statement in the round trip of its begin (viewer.go).
+// Under the system-work mark (WithSystemWork) with no viewer, a request pool runs the
 // statement on the system pool it was opened beside; with neither, it refuses the statement before
 // any SQL (ErrNoViewer). It hands out no connection, copy or separate pool
 // (ErrRequestPoolRefuses). The nested-acquire mark is one mark across both pools: a caller that

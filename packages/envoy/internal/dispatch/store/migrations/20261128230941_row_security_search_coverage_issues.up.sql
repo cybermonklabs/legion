@@ -6,7 +6,7 @@
 -- search_coverage_issues gets row security, not forced, and one policy named viewer, for all
 -- commands and to public, whose USING and WITH CHECK are the same three arms: the statement does
 -- not run as the request role (dispatch_request_role), or the viewer is open while no project is
--- private (the R5 fast path), or the class's predicate. Only dispatch_app meets the predicate. The
+-- private (the fast path), or the class's predicate. Only dispatch_app meets the predicate. The
 -- table's owner bypasses row security, which is not forced, so the migrations, the system pool, the
 -- counting functions that run as their owner and the release before this one, which runs as the
 -- owner, read and write every row as before, and every other role (the read login) passes the
@@ -19,8 +19,8 @@
 -- EXCLUSIVE on search_coverage_issues for the moment it runs, bounded by the runner's lock_timeout
 -- and tried again as every lock wait is, and reads no row, so the census admits the migration at
 -- any table size (pgmigrate's catalog-only kinds). The table has a migration of its own because
--- each of these migrations takes at most one lock of SHARE or stronger (plan v140, rd-merge
--- condition 10): the migration holds no table while it waits for another, so no request can close
+-- each of these migrations takes at most one lock of SHARE or stronger:
+-- the migration holds no table while it waits for another, so no request can close
 -- a lock cycle with it. The counting triggers take the search coverage tables in both orders
 -- inside other writes (a write of an issue refreshes its state row here and then writes a delta
 -- row; a write of embeddings writes its delta rows and then refreshes the issues it names), but

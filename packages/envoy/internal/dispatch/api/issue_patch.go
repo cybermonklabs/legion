@@ -1536,7 +1536,7 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 // request role may not append an event of an issue it does not see. Such an event holds only what
 // the caller's write puts there, nothing of the parent is read back from it, and queueParentEvent
 // answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
-// it from the log (plan D5).
+// it from the log.
 func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
 	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.SeesEveryProject() {
 		return s.queueEvent(ledger, event)

@@ -376,7 +376,7 @@ const attributionCandidateBound = 25
 // comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower serves; under row
 // security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
 // through that index, and applies issue_external_links' policy, and each source reads the links it
-// answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
+// answers by their URL, through issue_external_links_url, under row security.
 // The citations' term compares the same spellings the same way (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's

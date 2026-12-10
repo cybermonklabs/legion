@@ -46,7 +46,7 @@ func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 // leaves the body out. A deleted comment is not such a comment: its body is empty at all times
 // (decision 14). The statement reads each comment's row under the viewer's row security and its
 // events, as they are now under its own bound $2, through owner-run functions given the row's id
-// alone (plan D6, form F2). It names comments by its schema, so the store's binding at a cut does
+// alone (form F2). It names comments by its schema, so the store's binding at a cut does
 // not read a shadow in its place (Bind).
 //
 // No message is such a post. post_body_history began with the edit and the delete of a message
@@ -128,7 +128,7 @@ var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", "dis
 // anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
 // anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
 // events name it by its id in their payload), each through an owner-run function given the row's
-// id alone (plan D6, form F2), which reads the partial index of the item's state types as the
+// id alone (form F2), which reads the partial index of the item's state types as the
 // owner: stateAt, the item's newest state event at a cut, and stateAfter, its first state event
 // after a cut (dispatch_comment_state_at and dispatch_comment_state_after, or
 // dispatch_ask_state_at and dispatch_ask_state_after).
@@ -161,7 +161,7 @@ func anchorBlocksNotGiven(table, stateAt, stateAfter string) string {
 // as many as this number. An edit made before the history began wrote no row, and it does not
 // count. The post's row is read under the viewer's row security, and its events through an
 // owner-run function given the row's id alone (dispatch_comment_rewrites_at,
-// dispatch_message_rewrites_at; plan D6, form F2), which reads events_comment_state or
+// dispatch_message_rewrites_at; form F2), which reads events_comment_state or
 // events_message_state as the owner.
 func CommentHistoryRowsAtCut(cut string) string {
 	return postRewritesAt("dispatch_comment_rewrites_at", "p", cut)
@@ -205,7 +205,7 @@ func postRewritesAt(rewritesAt, post, cut string) string {
 //   - search: what the comments_search trigger computes, from the body at the cut.
 //
 // Each read of the comment's events is a lateral join of one row through an owner-run function
-// given the comment's id alone (plan D6, form F2: dispatch_comment_created_at,
+// given the comment's id alone (form F2: dispatch_comment_created_at,
 // dispatch_comment_state_at, dispatch_comment_rewrite_after), which reads events_comment_state for
 // that comment as the owner; the comment's row is read under the viewer's row security. Each
 // function names the comment's id and its types alone inside a subquery of its own, and tests the
@@ -278,7 +278,7 @@ func commentsShadow(cut string) string {
 // that column is the newest payload's (api's searchAsOfMeaningCommentEditedAt).
 //
 // The present row is read under the viewer's row security. Its events are read as the owner,
-// keyed by that row's id (plan D6, form F2), through events_comment_state.
+// keyed by that row's id (form F2), through events_comment_state.
 // dispatch_comment_unchanged_after answers unchanged in one probe. Where it holds, a creating
 // event is necessarily at or before cut too, so no second probe is needed. Otherwise the existing
 // dispatch_comment_created_at lookup decides created. Each aggregate returns one row even for
@@ -349,7 +349,7 @@ func messagesShadow(cut string) string {
 //
 // It reads the attempt's row and its comment's row under the viewer's row security, and the
 // receipt and the reply's creating event through owner-run functions given values of those rows
-// alone (plan D6, form F2: dispatch_comment_delivery_at, which reads the receipts by the comment's
+// alone (form F2: dispatch_comment_delivery_at, which reads the receipts by the comment's
 // owner as the receipt names it, and dispatch_comment_created_at).
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
@@ -400,7 +400,7 @@ func commentDeliveriesShadow(cut string) string {
 //
 // It reads the attempt's row, its message's row and its reply's row under the viewer's row
 // security, and the receipt through an owner-run function given values of those rows alone
-// (plan D6, form F2: dispatch_message_delivery_at).
+// (form F2: dispatch_message_delivery_at).
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,

@@ -122,7 +122,7 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 //
 // The key it joins by is the issue's project key when the row has an issue and the document's
 // otherwise, the key coalesce(i.project_key, ar.project_key) answers, spelled as a case over null
-// tests (plan D6, form F1). Under row security PostgreSQL keys projects_pkey only by a condition it
+// tests (form F1). Under row security PostgreSQL keys projects_pkey only by a condition it
 // can prove leakproof. It proves texteq, a case and a null test leakproof, and never a coalesce: with
 // coalesce the request role read every project and sorted the joined rows by that key to merge
 // them, where the owner read each row's project by its key (replies_plan_test.go).

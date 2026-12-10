@@ -2,8 +2,8 @@ package api
 
 // rls_hidden_parent_test.go holds the rows in which no field that names an issue the server
 // checked or derived names one its reader does not see, in any answer, and a write of such a
-// reader keeps the parent and the blockers it does not see. The world is the tester's
-// prioprobe.sh's, filed by alice while every project is public:
+// reader keeps the parent and the blockers it does not see. The world is filed by alice while
+// every project is public:
 //
 //   - PRIV-1 has priority 1 and the repository acme/secret;
 //   - PUBA-1 has priority 2 and an attachment that touches no component;
@@ -14,7 +14,7 @@ package api
 //   - PUBA-1 is then blocked by PRIV-1, and PRIV-2 filed under PUBA-1.
 //
 // Then PRIV turns private, alice its owner, and bob sees PUBA alone. An event bob writes records
-// what the owner reads (rd-event-record, rls_event_record_test.go), so alice's feeds give what the
+// what the owner reads (rls_event_record_test.go), so alice's feeds give what the
 // owner's read of each stored payload gives, the keys bob does not see included.
 
 import (
@@ -211,7 +211,7 @@ func priorityOf(value *int) string {
 	return fmt.Sprintf("P%d", *value)
 }
 
-// TestAHiddenParentAndBlockerAreNamedInNoAnswer is proof (1) of rd-hidden-parent. bob's v1 and v2
+// TestAHiddenParentAndBlockerAreNamedInNoAnswer: bob's v1 and v2
 // listings and single reads give PUBA-2's parent as null, and alice's as PRIV-1; bob's priority,
 // repository and component owner are what the walk under his viewer gives (PUBA-2 and PUBA-5
 // resolve no priority, PUBA-3 resolves 2 from PUBA-1 and inherits its attachment from PUBA-1); his
@@ -221,14 +221,14 @@ func priorityOf(value *int) string {
 // edges names no PRIV- key; and his status change of PUBA-5 with include_parent, which moves
 // PUBA-6 whose parent he does not see, answers no PRIV- key. alice's v1 and v2 feeds of PUBA-5 and
 // PUBA-6 then give each event's payload as the owner reads it stored, and the issue.updated that
-// bob's status change appended on each records the priority P1 from PRIV-1, which he does not see
-// (plan.md v77, rd-event-record).
+// bob's status change appended on each records the priority P1 from PRIV-1, which he does not see.
 //
-// Red at cd617a3d: bob's reads give PUBA-2 "parent":"PRIV-1", his feeds hold PRIV-1 in parent,
-// ancestors, priority_from, blocked_by, references_changed and child.added's child_key, his
-// ?parent=PRIV-1 lists PUBA-2 and PUBA-6, the graph read names PRIV-1 as PUBA-2's node parent,
-// and the status change's entry of PUBA-6 names parent PRIV-1. Without rd-event-record,
-// bob's status change records null priority fields on PUBA-5 and PUBA-6.
+// A server that names those keys fails it this way: bob's reads give PUBA-2 "parent":"PRIV-1",
+// his feeds hold PRIV-1 in parent, ancestors, priority_from, blocked_by, references_changed and
+// child.added's child_key, his ?parent=PRIV-1 lists PUBA-2 and PUBA-6, the graph read names
+// PRIV-1 as PUBA-2's node parent, and the status change's entry of PUBA-6 names parent PRIV-1.
+// Without server.ownerIssueRead, bob's status change records null priority fields on PUBA-5 and
+// PUBA-6.
 func TestAHiddenParentAndBlockerAreNamedInNoAnswer(t *testing.T) {
 	t.Parallel()
 	w := newHiddenParentWorld(t, true)
@@ -326,16 +326,17 @@ func TestAHiddenParentAndBlockerAreNamedInNoAnswer(t *testing.T) {
 	}
 }
 
-// TestAWriteOfAReaderWhoDoesNotSeeTheParentKeepsIt is proof (2) of rd-hidden-parent. bob's title
+// TestAWriteOfAReaderWhoDoesNotSeeTheParentKeepsIt: bob's title
 // edit of PUBA-2, his v1 PATCH that sends parent null and his v2 PATCH that sends it null each leave
 // the stored parent at PRIV-1, which alice still reads, and append no child.removed on PRIV-1 and no
 // event whose changed names parent; each answer gives the parent as null. His blocked_by writes of
 // [] (v1) and of [PUBA-1] (v2) on PUBA-4 each keep PRIV-1 in the stored list, which alice still
 // reads. His v2 PATCH that names PUBA-1, a parent he sees, sets it, as on an issue with no parent.
 //
-// Red at cd617a3d: the PATCH that sends parent null sets PUBA-2's stored parent to null and appends
-// child.removed on PRIV-1; the answers give "parent":"PRIV-1". The blocked_by rows hold at cd617a3d
-// already (the delete runs under row security), and fail on a build that deletes the hidden link.
+// A server that does not keep the parent fails it this way: the PATCH that sends parent null sets
+// PUBA-2's stored parent to null and appends child.removed on PRIV-1; the answers give
+// "parent":"PRIV-1". The blocked_by rows hold wherever the delete runs under row security, and fail
+// on a build that deletes the hidden link.
 func TestAWriteOfAReaderWhoDoesNotSeeTheParentKeepsIt(t *testing.T) {
 	t.Parallel()
 	w := newHiddenParentWorld(t, true)
@@ -389,7 +390,7 @@ func TestAWriteOfAReaderWhoDoesNotSeeTheParentKeepsIt(t *testing.T) {
 	}
 }
 
-// TestWithEveryProjectPublicAReaderReadsTheParent is proof (3) of rd-hidden-parent: with every
+// TestWithEveryProjectPublicAReaderReadsTheParent: with every
 // project public nothing is hidden, and bob reads and writes as on main. His reads give PUBA-2 the
 // parent PRIV-1 and its priority from PRIV-1, his feed of PUBA-2 is alice's byte for byte, his
 // ?parent=PRIV-1 lists PUBA-2, and his PATCH that sends PUBA-6's parent null clears it.
@@ -421,12 +422,13 @@ func TestWithEveryProjectPublicAReaderReadsTheParent(t *testing.T) {
 	}
 }
 
-// TestALiveEventFrameNamesNoHiddenParent is the socket row of rd-hidden-parent's proof (1): bob, who
+// TestALiveEventFrameNamesNoHiddenParent is the live socket's case of the same rule: bob, who
 // sees rlsOpen and not rlsHush, subscribes to the event feed, and alice moves rlsOpen's issue under
 // rlsHush's. The frame of that issue.updated reaches bob with no key of rlsHush's issue in its
 // payload, where alice's own read of the event names it.
 //
-// Red at cd617a3d: the frame's payload holds rlsHush's issue in parent and ancestors.
+// A server that names hidden keys fails it with a frame whose payload holds rlsHush's issue in
+// parent and ancestors.
 func TestALiveEventFrameNamesNoHiddenParent(t *testing.T) {
 	t.Parallel()
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -447,9 +449,9 @@ func TestALiveEventFrameNamesNoHiddenParent(t *testing.T) {
 	}
 }
 
-// TestANonOpenReadersFeedAndIssueReadAgreeOnAdvances is the check from rd-hidden-parent.
+// TestANonOpenReadersFeedAndIssueReadAgreeOnAdvances holds a non-open reader's feed to her issue read.
 // A limited member reads PUBA but no priority_nodes row. Compare her issue read with its event.
-// This check changes no production rule. The architect decides what to do if it fails.
+// This check changes no production rule.
 func TestANonOpenReadersFeedAndIssueReadAgreeOnAdvances(t *testing.T) {
 	t.Parallel()
 	w := newHiddenParentWorldThen(t, true, func(w hiddenParentWorld) {

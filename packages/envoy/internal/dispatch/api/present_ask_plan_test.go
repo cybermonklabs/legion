@@ -32,7 +32,7 @@ const askPayloadIndex = "events_ask_payload_id"
 // Each statement is planned as the request role runs it, under alice's viewer (the request
 // store's begin, storetest.Request, which sends the role and her settings), and under row
 // security it reads events by their primary key alone: an ask's events by its id are read by an
-// owner lookup the statement calls (plan D6, form F2 or F3), whose body is planned as its owner
+// owner lookup the statement calls (form F2 or F3), whose body is planned as its owner
 // runs it (setLocalRole), under its own plan_cache_mode (lookupBodyExplained), bound to the values
 // the routes read here give it (lookupArguments) where that plan is made for them, and held to the
 // same rules, since that plan is where the index is read now.

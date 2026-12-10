@@ -9,7 +9,7 @@
 --
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
+-- request role (dispatch_request_role), or the viewer is open while no project is private (the
 -- fast path), or the project rule. Only dispatch_app meets the predicate. The table's owner
 -- bypasses row security, which is not forced, so the migrations, the system pool and the release
 -- before this one, which run as the owner, read and write every row as before, and every other

@@ -12,7 +12,7 @@ import (
 // why none).
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3), so
+// statements under it run on the system pool whatever context its caller hands it, so
 // the fill reads every issue and writes the whole projection as the owner.
 func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.PriorityMembersFill)

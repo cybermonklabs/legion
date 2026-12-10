@@ -229,8 +229,8 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 // kept open while it is idle, copied from system's configuration, whose every connection scans
 // timestamptz in UTC and runs as RequestRole (set role), and which hands out no side pool
 // (ErrRequestPoolRefuses). Before it answers, it reads the role's facts on one of its connections
-// (readRequestRoleFacts) and refuses, closing the pool, unless checkRequestRole passes them
-// (plan D1). system closes it with itself and counts its connections in Use.
+// (readRequestRoleFacts) and refuses, closing the pool, unless checkRequestRole passes them.
+// system closes it with itself and counts its connections in Use.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, requestPoolSizeFor(system))
 }
@@ -247,7 +247,7 @@ func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
 // sends the same viewer settings, on connections that run as the login that owns the tables, so
 // the functions that read the settings read them while no policy is met. It is for the tests whose
 // baseline server answers as Dispatch did before row security
-// (storetest.RequestAsOwner, plan D1); nothing that serves calls it.
+// (storetest.RequestAsOwner); nothing that serves calls it.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asOwnerForTest, testRequestPoolSize(system))
 }
@@ -353,7 +353,7 @@ func readRequestRoleFacts(ctx context.Context, q interface {
 
 // checkRequestRole refuses, naming the fact, a request role that is not dispatch_app, is a
 // superuser, is BYPASSRLS or owns a table of schema public: under any of them row security would
-// not hold the request's statements (plan D1).
+// not hold the request's statements.
 func checkRequestRole(facts requestRoleFacts) error {
 	var refused []string
 	if facts.role != RequestRole {

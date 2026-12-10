@@ -47,7 +47,7 @@ const (
 	// rlsListed is a limited member rlsVeil's and rlsList's access lists name directly.
 	rlsListed = "liam"
 	// rlsUnlisted is a limited member no access list names, directly or through a group: he sees
-	// no project at all, a public one included (the architect's ruling on departure 6).
+	// no project at all, a public one included.
 	rlsUnlisted = "una"
 	// rlsGroup is the access group rlsHush's list names.
 	rlsGroup = "crew"
@@ -76,7 +76,7 @@ var rlsWord = map[string]string{rlsOpen: "pangolin", rlsHush: "quokka", rlsVeil:
 const rlsCommonWord = "lantern"
 
 // rlsPriorityName is the name of the priority seeded beside each project's content: a word no
-// project's content holds, since a priority belongs to no project (plan D4) and every open viewer
+// project's content holds, since a priority belongs to no project and every open viewer
 // reads it and its events whichever project's issue advances it.
 var rlsPriorityName = map[string]string{rlsOpen: "heron", rlsHush: "ibis", rlsVeil: "egret", rlsList: "stork"}
 

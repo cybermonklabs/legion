@@ -238,7 +238,7 @@ type backlinkTarget struct {
 // that is a text column of its own table: an arm with one is keyed on that column itself, since
 // the address the view writes for it - a uuid cast to text, a component's project and id joined by
 // '/' - calls a function that is not leakproof, so under row security no index would serve a test
-// of it (form F1, plan D6). An arm over an item's blocks is keyed on the item's uuid column and
+// of it (form F1). An arm over an item's blocks is keyed on the item's uuid column and
 // reaches the block by its node id, the two columns the blocks table is indexed on, so the pair is
 // one lookup each way whichever end the planner starts from; its test of the address is written
 // over the blocks table's own node id, the same value, which leaves the arm's other relation keyed
@@ -689,7 +689,7 @@ var backlinkArms = map[string][]backlinkArm{
 	// through the unique artifacts_ref_key_key and joins the table that points at it.
 	"artifact": {
 		// asks_anchor_artifact, on the coalesce graph_edges' arm joins on, read through the
-		// owner lookup that arm reads (dispatch_document_anchored_asks, plan D6, form F2), since
+		// owner lookup that arm reads (dispatch_document_anchored_asks, form F2), since
 		// under row security no join condition keeps an index of an expression of the anchor.
 		{kind: "anchored_to", from: `artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found join asks k on k.id = found.id`, toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "asks"},

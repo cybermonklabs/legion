@@ -130,7 +130,7 @@ const (
 // any other search reads, rather than a page of unfiltered ones with the rest struck out.
 //
 // Each arm takes its matches from an owner-run candidate function of its kind (migration
-// 20261129015910, plan D6's form F3): dispatch_issue_matches, dispatch_document_matches,
+// 20261129015910, form F3): dispatch_issue_matches, dispatch_document_matches,
 // dispatch_comment_matches, dispatch_ask_matches and dispatch_issue_message_matches. Under row
 // security PostgreSQL uses no index for a condition that is not leakproof, and `@@` is none, so an
 // arm testing `search @@ q.tsq` on its table as the request role would read the whole table. The

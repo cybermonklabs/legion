@@ -11,7 +11,7 @@
 -- ACCESS EXCLUSIVE on merge_window_queues for the moment it runs, bounded by the runner's
 -- lock_timeout and tried again as every lock wait is, and no row is read or rewritten while
 -- these catalog changes apply. The table has a migration of its own because each of these
--- migrations takes at most one lock of SHARE or stronger (plan v140, rd-merge condition 10): the
+-- migrations takes at most one lock of SHARE or stronger: the
 -- migration holds no table while it waits for another. The role migration still sorts last and
 -- grants this table. An image rollback needs no schema rollback.
 alter table public.merge_window_queues enable row level security;

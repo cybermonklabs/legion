@@ -369,7 +369,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 // Each statement of the read at a cut can use the same destination index as the present read, but
 // with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
 // the read of the items (cutQuery). Each takes the window's events from the candidate function of
-// a read at a cut (cutCandidateFunction, plan D6's form F3), which reads the index as its owner,
+// a read at a cut (cutCandidateFunction, form F3), which reads the index as its owner,
 // so its body is explained as the function runs it, bound to the window and the cut each
 // statement gives it, and each statement must take from it the one event of both bounds, once.
 // The evidence reads events alone, so where it leaves the items unknown, List answers

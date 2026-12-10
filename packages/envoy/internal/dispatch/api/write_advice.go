@@ -904,7 +904,7 @@ func movedApprovalArtifacts(
 	// refs.CanonicalUUIDs keeps only those, so a stored id in any other spelling, or one that is
 	// no uuid, reads no row, as in the graph's own artifact read (refs.loadArtifactNodes), rather
 	// than fail the cast and cost the whole report; and the column itself is compared, so
-	// artifacts' primary key serves the read under row security (plan D6, form F1), which a cast
+	// artifacts' primary key serves the read under row security (form F1), which a cast
 	// of the column to text, calling uuid_out, would not.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`

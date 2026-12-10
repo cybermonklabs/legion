@@ -412,7 +412,7 @@ func pullRequestShipJoin(alias string) string {
 // deploys_repository_deployed, whose first entry for the repository is the minimum. lower is not
 // leakproof, so under row security the request role would read deploys whole for the comparison;
 // every deploy of the repository passes the rule of the deploy the statement read, which the
-// repository rule judges in lower case (plan D6, form F2).
+// repository rule judges in lower case (form F2).
 const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 	merged_at >= (
 		select earliest.deployed_at from public.dispatch_repository_first_deploy(

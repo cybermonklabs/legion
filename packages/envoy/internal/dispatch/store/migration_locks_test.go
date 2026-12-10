@@ -26,7 +26,7 @@ import (
 // ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads hold, but an
 // admitted pair. The held list is this test's own rule. Each table of this branch's
 // row security has a migration of its own, so each of those migrations takes one lock of SHARE or
-// stronger and holds no table while it waits for another (plan v140, rd-merge condition 10). Each
+// stronger and holds no table while it waits for another. Each
 // admission is one exact pair, a migration and the one held table it locks (admittedHeldLocks),
 // with the reason a sample of the production database's locks measured for that table
 // (heldTableWaits), and the pair must be in the migration's exact list; a later migration that
@@ -782,8 +782,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 // projectsPrivateSince is the one migration whose update the lock test times apart from its file's
 // statements: its update of projects scans projects under the ACCESS EXCLUSIVE its first statement
-// takes, and the deploy section states how long that update alone holds the lock (rd-merge
-// condition 10).
+// takes, and the deploy section states how long that update alone holds the lock.
 const projectsPrivateSince = "20261202191856_projects_private_since"
 
 // execAroundUpdate runs sql in tx in three parts, each the file's own bytes, in their order: the
@@ -916,7 +915,7 @@ func lockInventory(ctx context.Context, q pgmigrate.Querier, pid int32, before m
 
 // strongLockModes are the lock modes of SHARE or stronger, each of which conflicts with ROW
 // EXCLUSIVE, a writer's lock, so a migration that holds one while it waits for another lock can
-// close a cycle with a request (rd-merge condition 10).
+// close a cycle with a request.
 var strongLockModes = map[string]bool{
 	"ShareLock":             true,
 	"ShareRowExclusiveLock": true,

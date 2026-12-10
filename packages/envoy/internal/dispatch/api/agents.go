@@ -29,7 +29,7 @@ type agentResponse struct {
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
 // asks are found by their author, a session the list answers the viewer, through
-// dispatch_session_asks (plan D6, form F2, migration 20261129182417), which reads
+// dispatch_session_asks (form F2, migration 20261129182417), which reads
 // asks_session_author_created_at_id_idx as the owner: under row security no index serves the
 // author's expression. Each ask it answers is read by its id under row security, so a count holds
 // only the asks the viewer reads. The count reads the ask's row's state, not its node's: the one
@@ -72,7 +72,7 @@ const agentOpenAskCountsQuery = `
 	`
 
 // agentLastActivityQuery reads one session's newest event, and does that once for each session
-// asked for. dispatch_session_last_event (plan D6, form F3, migration 20261129182417) reads it
+// asked for. dispatch_session_last_event (form F3, migration 20261129182417) reads it
 // through events_session_actor_created_at_idx, ((actor->>'id'), created_at desc) where the actor
 // is a session, as the owner, the newest event events' own rule passes: an ordered read that
 // stops at its first row, which under row security no index would serve, since the index keys an

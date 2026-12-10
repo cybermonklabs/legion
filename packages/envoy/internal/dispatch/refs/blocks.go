@@ -1122,8 +1122,8 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The owner's windows are found by dispatch_owner_windows (plan
-// D6, form F2, migration 20261129182417), given the kind and the owner's address, which reads
+// whose windows are not written yet. The owner's windows are found by dispatch_owner_windows (form
+// F2, migration 20261129182417), given the kind and the owner's address, which reads
 // embeddings_window_owner as the owner: split_part, which that index keys, is not leakproof, so
 // under row security no condition on it keeps the index. Its body names the window kinds as
 // literals beside the parameter, as every read and write of a window does (writeWindows), so the

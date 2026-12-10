@@ -16,7 +16,7 @@
 -- viewer otherwise, as at a cut. The table gets row security, not forced, and one policy named
 -- viewer, for all commands and to public, whose USING and WITH CHECK are the same two arms: the
 -- statement does not run as the request role (dispatch_request_role), or the viewer is open while
--- no project is private (the R5 fast path). While a project is private, no request reads a row of
+-- no project is private (the fast path). While a project is private, no request reads a row of
 -- it, so a reader routed to it by mistake reads no row rather than a hidden key. The table's owner
 -- bypasses row security, which is not forced, so the migrations, the system pool (the boot's fill,
 -- store.FillIssueResolved, and its record's read), the three functions below and the release before

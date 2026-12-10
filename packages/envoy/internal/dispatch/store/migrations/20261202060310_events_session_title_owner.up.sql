@@ -1,5 +1,5 @@
 -- 20261202060310_events_session_title_owner.up.sql — events_session_title, the trigger function
--- that keeps session_titles in step with events, runs as its owner (plan D5).
+-- that keeps session_titles in step with events, runs as its owner.
 --
 -- events_session_title (20261117100015) is the function of a constraint trigger on events, deferred
 -- to the commit: for each event of a session actor whose origin carries a session_title it upserts

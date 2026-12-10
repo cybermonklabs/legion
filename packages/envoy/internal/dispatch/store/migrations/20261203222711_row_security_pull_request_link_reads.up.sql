@@ -1,5 +1,5 @@
 -- 20261203222711_row_security_pull_request_link_reads.up.sql — row security on
--- pull_request_link_reads (class R-repo of plan D4).
+-- pull_request_link_reads (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_link_reads (20261202010918) holds one read of a pull request that a
 -- change of an issue's links, or an overtaken, incomplete or refused attribution, owes the merge
@@ -42,7 +42,7 @@
 --
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
+-- request role (dispatch_request_role), or the viewer is open while no project is private (the
 -- fast path), or the rule above. Only dispatch_app meets the third arm. The table's owner bypasses
 -- row security, which is not forced, so the migrations, the system pool and the release before
 -- this one, which run as the owner, read and write every row as before, and every other role (the

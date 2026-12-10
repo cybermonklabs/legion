@@ -24,7 +24,7 @@ package asof
 // part of its body (decision 14).
 //
 // It reads the document's row and its retirement row under the viewer's row security, and its
-// events through owner-run functions keyed by that document (plan D6, form F2):
+// events through owner-run functions keyed by that document (form F2):
 // dispatch_artifact_renamed_after, dispatch_artifact_last_seq_at and
 // dispatch_artifact_first_retirement. The retirement lookup also takes the row's issue_key,
 // since an issue's document's events belong to the issue, and a project document's to itself
@@ -61,7 +61,7 @@ func artifactsShadow(cut string) string {
 // cut: the events hold no update mark, and no past-time reader uses it. refs.DecisionsDocumentOf
 // reads versions_through at a cut.
 // It reads the retirement and its document under the viewer's row security and passes only that
-// document's id and issue_key, and the cut, to the owner lookup (plan D6, form F2).
+// document's id and issue_key, and the cut, to the owner lookup (form F2).
 // OFFSET 0 keeps the lateral guard above the function scan, so a retirement already at the cut
 // reads its row alone, with no event lookup.
 func artifactRetirementsShadow(cut string) string {

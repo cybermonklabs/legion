@@ -11,12 +11,12 @@ import (
 
 // tableRowSecurity is what the catalog holds of one table's row security: whether it is enabled
 // and forced, whether a policy named viewer is on it, and whether that policy is for all commands,
-// to public and permissive, as plan D4 writes every policy.
+// to public and permissive, as the row-security migrations write every policy.
 type tableRowSecurity struct {
 	enabled, forced, viewer, forAllToPublic bool
 }
 
-// TestEveryTableIsClassedForRowSecurity (plan D4, R2): every table of schema public in a freshly
+// TestEveryTableIsClassedForRowSecurity: every table of schema public in a freshly
 // migrated database is in exactly one class of RowSecurityClasses and every name there is a table;
 // each table of the classes P to R-repo has row security enabled and not forced (the owner, the
 // old build and the read login meet no policy), with its policy named viewer, for all commands and
@@ -150,9 +150,9 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		}
 	}
 
-	// Each view reads its base tables under its caller's row security: graph_edges (plan D4) and
+	// Each view reads its base tables under its caller's row security: graph_edges and
 	// graph_edge_links, the arms of graph_edges whose edge kind is a column, which the keyed edge
-	// reads take in its place (departure 17).
+	// reads take in its place.
 	for _, view := range []string{"graph_edges", "graph_edge_links"} {
 		t.Run(view+"_is_security_invoker", func(t *testing.T) {
 			var kind string
@@ -181,14 +181,14 @@ type functionSecurity struct {
 }
 
 // invoker is a function that runs as its caller: its reads and writes meet the caller's row
-// security, and a trigger's writes stay within the row the request wrote (plan D5).
+// security, and a trigger's writes stay within the row the request wrote.
 var invoker = functionSecurity{}
 
-// definer is a function that runs as its owner, for reason, with search_path pinned (plan D5).
+// definer is a function that runs as its owner, for reason, with search_path pinned.
 func definer(reason string) functionSecurity { return functionSecurity{definer: true, reason: reason} }
 
 // reviewedFunctionSecurity is each function of schema public, by name, and how it runs under the
-// request role, as a person reviewed it (plan D5): definer with the reason it must read or write
+// request role, as a person reviewed it: definer with the reason it must read or write
 // what the caller cannot, or invoker. A function a migration adds fails
 // TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole until it is reviewed here.
 var reviewedFunctionSecurity = map[string]functionSecurity{
@@ -227,7 +227,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_repository_first_deploy": definer("delivery's pullRequestShipColumns: the first deploy of the repository of a deploy its caller read under row security, through deploys_repository_deployed by lower(repo), which the request role cannot read by; every deploy of that repository passes the read deploy's rule, and it writes nothing and answers one time"),
 	"dispatch_issues_naming_parent":    definer("an issue's children at a cut (asof.IssuesNamingParent): reads events_issue_parent by ->> and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
 	"dispatch_issues_naming_blocker":   definer("the issues an issue blocks at a cut (asof.IssuesNamingBlocker): reads events_issue_blocked_by by -> containment and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
-	// Plan D5's owner-run functions: each is called by a policy, or is a trigger function that
+	// The owner-run functions: each is called by a policy, or is a trigger function that
 	// reads or writes rows of another scope.
 	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
 	"session_content_visible":               definer("SessionContentClause and PartyClause, which policies call, ask it: it reads a session's pairs, ties, reached projects and listener record, which the caller reads under row security"),
@@ -278,7 +278,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// settings alone.
 	"dispatch_search_record_maker_is_viewer": invoker,
 
-	// Plan D6's candidate functions (form F3, 20261129015910): each reads a GIN index that row
+	// The candidate functions (form F3, 20261129015910): each reads a GIN index that row
 	// security takes from the request role, a condition that is not leakproof, so it runs as its
 	// owner, applies its table's policy itself through the rule function that policy calls, and
 	// answers keys alone, which the statement reads under row security.
@@ -296,7 +296,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_session_failed_deliveries":        definer("a session's answers with command outcomes (sessionanswers' failedReceiptEvents): the actor's ->> and the predicate's ->> are not leakproof, so only the owner reads events_session_failed_message_deliveries by the session and the window's start; it answers the ids of the failed deliveries the session reported that events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 	"dispatch_session_failed_deliveries_at_cut": definer("a session's answers with command outcomes at a past time: dispatch_session_failed_deliveries' read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 
-	// Plan D6's owner lookups by visible keys (form F2, 20261129015910, 20261129152640,
+	// The owner lookups by visible keys (form F2, 20261129015910, 20261129152640,
 	// 20261129165558 and 20261129170856): each is given only keys of rows the caller read under row
 	// security, applies no rule, and answers keys alone, which the statement reads under row
 	// security.
@@ -311,7 +311,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// own events.
 	"dispatch_ask_opened_event_ids": definer("every read of an ask at the present resolves its opening event (events.OpenedEventIDs): the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the ids of the asks the caller read under row security, and answers the lowest id of each such ask's events of that index's types, the ask's opening event"),
 
-	// The api readers' lookups (plan D6 groups D and E, 20261129182417). Each F2 one is given a key
+	// The api readers' lookups (20261129182417). Each F2 one is given a key
 	// of a row the caller read under row security and answers the keys of that row's indexed rows;
 	// each F3 one applies the table's own rule function to every row it answers. The statement
 	// reads every row they answer by key under row security.
@@ -324,7 +324,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_person_ask_replies":     definer("a person's answers (api's readMyAnswers): it reads comments_ask_replies_by_user as the owner by the canonical login, and answers the replies that comments' own rule function passes (F3)"),
 	"dispatch_person_direct_roots":    definer("a person's Agent replies (api's unreadDirectRepliesCTE, myAgentRootFilter's reads): it reads messages_direct_roots as the owner by the lower-cased login, of one session or of every one, and answers the roots that messages' own rule function passes (F3)"),
 
-	// The results path's lookups (plan D6 group G, 20261129182417). Each reads its index by a
+	// The results path's lookups (20261129182417). Each reads its index by a
 	// comparison without case (lower, not leakproof) as the owner, applies the table's own policy
 	// to every row, and answers keys alone, which the statement reads again under row security; a
 	// read-only caller's read lays the heads its request learned from GitHub beside them.
@@ -333,7 +333,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_pull_request_heads_merged_from": definer("delivery's LandingOf: it is given a repository and a branch of a merge the caller read, reads pull_request_heads_merged_head_ref by the repository compared without case and the branch, and answers the keys of the merged heads pull_request_heads' policy passes"),
 	"dispatch_issue_links_at_url":             definer("delivery's attributionCandidates: it is given the spellings of a pull request's URL, or of a GitHub issue its text cites, reads issue_external_links_url_lower, and answers the URLs of the links issue_external_links' policy passes, which the statement reads by URL under row security"),
 
-	// The reads at a past time (plan D6, "Reads at a past time", 20261129182417): each shadow reads
+	// The reads at a past time (20261129182417): each shadow reads
 	// its present rows under row security and each row's events at the cut through a function
 	// given that row's values alone (form F2), which reads the event log as the owner: the
 	// payload's ->> keys of the partial indexes events_ask_state, events_comment_state,
@@ -373,8 +373,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_artifact_first_retirement":    definer("the artifacts shadow's role before its first retirement: it is given the id and issue_key of a document the caller read under row security and answers the role recorded by that document's first document.retired event on its owner"),
 	"dispatch_artifact_retirement_at":       definer("the artifact_retirements shadow: it is given the id and issue_key of a document and its retirement the caller read under row security and a cut, and answers the time and payload of that document's newest document.retired event at the cut on its owner"),
 
-	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
-	// departure 16). The refresh and the three that write delta rows run inside a request's write
+	// The search coverage counts' functions (20261124011834, replaced by 20261128230939).
+	// The refresh and the three that write delta rows run inside a request's write
 	// and write deployment-wide rows of every project, so they run as their owner.
 	"search_coverage_issue_refresh":    definer("an issue's coverage state is computed from every input of the issue (its title, its primary document's latest version, its embeddings row and recorded source) and written to search_coverage_issues whatever the writer sees: it runs inside a request's write of any of those inputs, as dispatch_app"),
 	"search_coverage_issue_classes":    definer("search_coverage_issues' trigger: it writes the old and the new class of an issue as delta rows of search_coverage_project_deltas under the issue's project, rows of a deployment-wide count whatever the writer's viewer passes"),
@@ -394,7 +394,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// invoker is the owner that truncates.
 	"search_coverage_truncated": invoker,
 
-	// Plan D2's readers of the viewer settings: each reads only its own setting.
+	// The readers of the viewer settings: each reads only its own setting.
 	"dispatch_viewer_sees":       invoker,
 	"dispatch_viewer_open":       invoker,
 	"dispatch_viewer_person":     invoker,
@@ -412,7 +412,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_canonical_login":        invoker,
 	"dispatch_caller_reads_every_row": invoker,
 
-	// Every other function on main, each run as its invoker (plan D5): a trigger function's writes
+	// Every other function on main, each run as its invoker: a trigger function's writes
 	// stay within the row the request wrote, and a helper reads what its caller may read.
 	"artifact_review_content_sha256_insert":   invoker,
 	"artifact_review_content_sha256_update":   invoker,
@@ -625,7 +625,7 @@ type heldFunction struct {
 	settings  []string
 }
 
-// TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole (plan D5): every function of
+// TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole: every function of
 // schema public a freshly migrated database holds (pg_proc, no extension's member) is on the
 // reviewed list, runs as the list says (prosecdef), and, where it runs as its owner, pins
 // search_path to pg_catalog, public (proconfig), so a caller's search_path cannot hand it another
@@ -742,8 +742,8 @@ func readsOnly(answers string) string {
 }
 
 // reviewedPublicCalls is each function of schema public that runs as its owner (security
-// definer), is no trigger function and that PUBLIC may call (EXECUTE), by name, with its reason
-// (plan rd-function-execute). Postgres gives PUBLIC EXECUTE on each function a migration makes, so
+// definer), is no trigger function and that PUBLIC may call (EXECUTE), by name, with its reason.
+// Postgres gives PUBLIC EXECUTE on each function a migration makes, so
 // every role may call such a function as its owner, the read login among them, which holds SELECT
 // alone. Each function here keeps that grant for two reasons:
 //   - It writes no table. It is not volatile (each is stable), which
@@ -764,7 +764,7 @@ func readsOnly(answers string) string {
 var reviewedPublicCalls = map[string]string{
 	"dispatch_delivery_frame_limits": readsOnly("whether any project is private and whether a private project or a limited member can require masking, or an explicit read failure; it reads only projects.visibility and people.member_kind"),
 
-	// The rules of the policies (plan D4, D5): each answers one boolean.
+	// The rules of the policies: each answers one boolean.
 	"session_clause_visible":             readsOnly("whether the viewer passes access.SessionClause for a session, from the session's pairs, its listener record and the private projects"),
 	"session_content_visible":            readsOnly("whether the viewer passes access.SessionContentClause for a session, from the session's pairs, ties, reached projects and listener record"),
 	"dispatch_sees_project":              readsOnly("whether the viewer sees a project, from that project's key and visibility"),
@@ -802,7 +802,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_search_record_visible":     readsOnly("whether the viewer passes a search record's rule, from the projects its filters name and the projects of the deployment"),
 	"dispatch_search_record_id_visible":  readsOnly("whether the viewer passes the rule of the search record of an id"),
 
-	// Plan D6's candidate functions (form F3): each answers keys of rows its table's policy passes.
+	// The candidate functions (form F3): each answers keys of rows its table's policy passes.
 	"dispatch_issue_matches":          readsOnly("the keys of the issues whose words match a query, of the projects the viewer sees"),
 	"dispatch_comment_matches":        readsOnly("the ids of the comments whose words match a query and that comments' policy passes"),
 	"dispatch_ask_matches":            readsOnly("the ids of the asks whose words match a query and that asks' policy passes"),
@@ -817,7 +817,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_session_failed_deliveries":        readsOnly("the ids of the failed message deliveries a session reported since a time that events' policy passes"),
 	"dispatch_session_failed_deliveries_at_cut": readsOnly("the ids of the failed message deliveries a session reported since a time and by a cut that events' policy passes"),
 
-	// Plan D6's owner lookups by visible keys (form F2): each answers keys of the rows that
+	// The owner lookups by visible keys (form F2): each answers keys of the rows that
 	// belong to the keys it is given.
 	"dispatch_ask_answered_events":        readsOnly("the ids of the ask.answered events of the asks it is given"),
 	"dispatch_ask_edit_events":            readsOnly("the ids of the ask.edited events of an ask"),
@@ -834,7 +834,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_issues_naming_parent":    readsOnly("the keys of the issues whose whole-issue events at or before a cut name a parent, each event passing events' policy"),
 	"dispatch_issues_naming_blocker":   readsOnly("the keys of the issues whose whole-issue events at or before a cut name a target in blocked_by, each event passing events' policy"),
 
-	// The api readers' lookups (plan D6 groups D and E).
+	// The api readers' lookups.
 	"dispatch_issue_backlog_move":     readsOnly("the time and actor of an issue's newest move into a parked status, from its events"),
 	"dispatch_document_block_anchors": readsOnly("the kind and id of each comment and ask anchored to a document's blocks"),
 	"dispatch_session_asks":           readsOnly("the ids of the asks of the sessions it is given that the viewer sees"),
@@ -844,13 +844,13 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_person_ask_replies":     readsOnly("the ids of a person's replies to asks that comments' policy passes"),
 	"dispatch_person_direct_roots":    readsOnly("the ids of the roots of a person's direct conversations that messages' policy passes"),
 
-	// The results path's lookups (plan D6 group G).
+	// The results path's lookups.
 	"dispatch_pull_request_heads_at_commit":   readsOnly("the repository and number of each stored head at a commit that pull_request_heads' policy passes"),
 	"dispatch_pull_request_head_of":           readsOnly("the repository and number of a pull request's stored head where pull_request_heads' policy passes it"),
 	"dispatch_pull_request_heads_merged_from": readsOnly("the repository and number of each merged head of a branch that pull_request_heads' policy passes"),
 	"dispatch_issue_links_at_url":             readsOnly("the URLs of the external links at the spellings it is given that issue_external_links' policy passes"),
 
-	// The reads at a past time (plan D6): each answers what a row's own events say of that row at
+	// The reads at a past time: each answers what a row's own events say of that row at
 	// a cut.
 	"dispatch_issue_state_at":               readsOnly("the seq, time and payload of an issue's newest whole-issue event at a cut"),
 	"dispatch_issue_claim_at":               readsOnly("the seq and claim of an issue's newest claim event at a cut"),
@@ -884,7 +884,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_artifact_retirement_at":       readsOnly("the time and payload of a document's newest retirement event at a cut on its owner"),
 }
 
-// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable (plan rd-function-execute): every
+// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable: every
 // function of schema public a freshly migrated database holds (pg_proc, no extension's member)
 // that runs as its owner (prosecdef), is no trigger function and that PUBLIC may call
 // (has_function_privilege) is on reviewedPublicCalls and is not volatile, so Postgres runs its
@@ -949,7 +949,7 @@ func TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable(t *testing.T) {
 	}
 }
 
-// TestTheConversationRulesFailClosedAndFoldTheStoredLogin (plan D2, D4): dispatch_party_visible
+// TestTheConversationRulesFailClosedAndFoldTheStoredLogin: dispatch_party_visible
 // answers false for a party list that holds a NULL party, as for any party the viewer does not
 // see, with no viewer setting at all (every reader at its fail-closed default) and for an open
 // viewer of a deployment that holds a private project; and dispatch_broadcast_visible folds the

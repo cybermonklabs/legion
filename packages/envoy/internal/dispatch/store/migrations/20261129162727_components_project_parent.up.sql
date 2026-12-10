@@ -4,8 +4,8 @@
 -- and refs/backlink_counts.go counts a component's parts the same way, comparing project_key and
 -- parent one by one with the address's two halves: under row security PostgreSQL uses no index for
 -- a condition that calls a function that is not leakproof, so components_parent_node, whose
--- expression `project_key || '/' || parent` calls textcat, serves no read of the request role
--- (plan D6, group F; departure 18). This index keys the two columns themselves, partial on the
+-- expression `project_key || '/' || parent` calls textcat, serves no read of the request role.
+-- This index keys the two columns themselves, partial on the
 -- arm's own `parent is not null` as components_parent_node is, so each such read is an index
 -- probe of one component's parts rather than a read of every component.
 -- It is built `concurrently`, outside the runner's transaction, because while a release rolls the

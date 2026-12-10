@@ -133,7 +133,7 @@ func eventTypesTheShadowsName(t *testing.T, w world) map[string]bool {
 var ownerLookupCall = regexp.MustCompile(`\bpublic\.(dispatch_[a-z_]+)\(`)
 
 // shadowSQL is the SQL of every shadow, followed by the body, as the catalog holds it, of each
-// owner-run function it calls (plan D6, form F2): a shadow reads its rows' events through them.
+// owner-run function it calls (form F2): a shadow reads its rows' events through them.
 func shadowSQL(t *testing.T, w world) string {
 	t.Helper()
 	sql := asof.Shadows(asof.CutAt(time.Now()), asof.ShadowedTables()...)

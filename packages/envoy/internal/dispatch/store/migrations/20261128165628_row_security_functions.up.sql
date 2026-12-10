@@ -34,7 +34,7 @@
 --
 -- Four more owner-run rules decide the rows whose rule reads another policy's table, so no
 -- policy reads such a table under row security (two policies that read each other's tables would
--- recurse) and no rule skips a row the viewer may not read. Each starts with the R5 fast path.
+-- recurse) and no rule skips a row the viewer may not read. Each starts with the fast path.
 -- dispatch_node_visible is a graph node's rule by its kind (refs' node scopes): an issue, a
 -- document, an ask, a comment, a message or a document's block by its project (the project rule),
 -- else its parties (access.PartyClause), else no viewer; an ask's, a comment's or a message's block
@@ -250,7 +250,7 @@ as $$
 				select 1 from chain c group by c.start having bool_and(c.repo is null)))), false)
 $$;
 
--- Owner-run slow-path helpers for child and polymorphic policies. Each policy tests the R5 fast
+-- Owner-run slow-path helpers for child and polymorphic policies. Each policy tests the fast
 -- path (not dispatch_request_role(), and dispatch_viewer_open() and not dispatch_viewer_private(),
 -- each an InitPlan Postgres decides once per statement) before it calls its helper, so a statement
 -- of an open viewer in a deployment that holds no private project calls none of them for any row.

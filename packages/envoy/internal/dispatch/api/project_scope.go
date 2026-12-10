@@ -353,7 +353,7 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 // to and whether that project is private, as the owner (store.AsOwnerIn, in q's transaction or in
 // one of its own on a pool), and answers a project that the request's viewer does not see
 // (viewerSees) as no project: every resolver tells a hidden target from a missing one only to
-// answer both alike (spec v7 R3, plan D5). A target that does not resolve (no such row, or a
+// answer both alike. A target that does not resolve (no such row, or a
 // value Postgres will not read as a uuid, unaddressed, which it reports as it binds the parameter)
 // is no project either, rather than an error: those are the ids a handler answers 404 or 400 for,
 // and withinProjectScope refuses them to a project-scoped caller rather than letting that answer

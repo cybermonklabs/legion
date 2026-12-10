@@ -30,12 +30,12 @@ func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 //
 // It reads the row of each ask by its id under the viewer's row security (asks_pkey), so an id
 // that is no uuid, or that names no ask the viewer reads, names no event, and that row's events
-// through dispatch_ask_events_at, an owner-run function given the row's id alone (plan D6, form
+// through dispatch_ask_events_at, an owner-run function given the row's id alone (form
 // F2): the payload's ->> is not leakproof, so row security would leave the request role no index
 // for it, and the function reads events_ask_state as the owner, keyed by the ask's id at every
 // cut. The id is cast in a lateral subquery of its own, which `offset 0` keeps a column, so the
 // join of asks on it is a uuid_eq over a value already computed, which is leakproof and keeps
-// asks_pkey (plan D6, form F1). The function reads the ask's state events in a subquery of its own
+// asks_pkey (form F1). The function reads the ask's state events in a subquery of its own
 // that names the ask's id and its state types alone, and tests the cut outside that subquery:
 // beside the ask's id, a test of the time can be planned near the start of the log through
 // events_created_at, every event before the cut, or through another index by created_at. The from
@@ -73,7 +73,7 @@ func AskEventsAtCut(ids, cut string) string {
 // carry each option's part id, and the row's options and an edit's previous options do not.
 //
 // It reads each ask's row by its id under the viewer's row security (asks_pkey), and that row's
-// events through owner-run functions given the row's id alone (plan D6, form F2):
+// events through owner-run functions given the row's id alone (form F2):
 // dispatch_ask_state_at and dispatch_ask_state_after read events_ask_state as the owner, since the
 // payload's ->> is not leakproof and row security would leave the request role no index for it. An
 // id that is no uuid, or names no ask the viewer reads, names no row. It names public.asks by its
@@ -177,8 +177,8 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", "dispatch_as
 //     row holds it at the present, and so the payload's are given whole.
 //
 // It reads the ask's row, and its replies' rows for the hand-back, under the viewer's row
-// security, and their events through owner-run functions given those rows' ids alone (plan D6,
-// form F2): the ask's newest state event (dispatch_ask_state_at), its newest hand-back
+// security, and their events through owner-run functions given those rows' ids alone
+// (form F2): the ask's newest state event (dispatch_ask_state_at), its newest hand-back
 // (dispatch_ask_handed_back_at) and each reply's creating event (dispatch_comment_created_at).
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
@@ -235,7 +235,7 @@ func asksShadow(cut string) string {
 // cut reads a tuple.
 //
 // It reads the ask's row and its replies' rows under the viewer's row security, and their events
-// through owner-run functions given those rows' ids alone (plan D6, form F2): the ask's opening
+// through owner-run functions given those rows' ids alone (form F2): the ask's opening
 // by a session (dispatch_ask_opened_by_session_at), each reply's creating event
 // (dispatch_comment_created_at) and the ask's follows and unfollows (dispatch_ask_follows_at).
 func askFollowersShadow(cut string) string {

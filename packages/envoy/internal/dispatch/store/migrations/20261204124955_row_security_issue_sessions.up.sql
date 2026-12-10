@@ -9,7 +9,7 @@
 -- 20261128165703) does.
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
+-- request role (dispatch_request_role), or the viewer is open while no project is private (the
 -- fast path), or the issue the row names passes dispatch_issue_visible. Only dispatch_app meets
 -- the third arm. An event of an issue holds no project and no document (events_one_owner), so
 -- events' policy judges each one by the same dispatch_issue_visible: a request reads the pairs of

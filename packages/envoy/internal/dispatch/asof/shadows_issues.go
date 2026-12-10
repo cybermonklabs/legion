@@ -13,7 +13,7 @@ import (
 // not exist at the cut and is in no shadow.
 //
 // Each shadow reads the issue's present row under the viewer's row security and finds the row's
-// events at the cut through an owner-run function given the issue's key alone (plan D6, form F2,
+// events at the cut through an owner-run function given the issue's key alone (form F2,
 // migration 20261129182417): the events of an issue the viewer reads are that issue's own, so the
 // key reveals nothing hidden, and the read of the event log meets no policy of its own, which
 // would run the events rule for each event it read.
@@ -215,7 +215,7 @@ func IssueUnchangedAfter(issue, cut string) string {
 // Events is unqualified so Bind reads its shadow at cut, under the viewer's row security.
 // The event types imply events_issue_state's predicate; its included created_at answers the cut.
 // The key is computed behind offset 0 before either lookup, keeping both comparisons leakproof
-// even when the caller passes a JSON member of a post window's map entry (plan D6, form F1).
+// even when the caller passes a JSON member of a post window's map entry (form F1).
 func IssueAtCut(key, cut string) string {
 	return `(select
                     exists (select 1 from events state_event
@@ -230,7 +230,7 @@ func IssueAtCut(key, cut string) string {
 // several of them name reads once for each. parent is a SQL expression, such as $1 or a column of
 // the statement around it (i.key, s.key), and cut one of the cut, such as a parameter
 // ($2::timestamptz). It reads them through dispatch_issues_naming_parent (migration
-// 20261206113010, plan D6 form F3), which reads events_issue_parent (migration 20261205233000) as
+// 20261206113010, form F3), which reads events_issue_parent (migration 20261205233000) as
 // the owner, keyed by the parent and by created_at at or before the cut: the payload's ->> is not
 // leakproof, so under row security the request role would read no index for it. The function
 // applies events' own policy to each event and answers keys alone, which the statement reads under
@@ -259,7 +259,7 @@ func IssuesNamingParent(parent, cut string) string {
 // each such event, so an issue that several of them name reads once for each. target is a SQL
 // expression, such as $1, which the select casts to text, and cut one of the cut, as
 // IssuesNamingParent takes it. It reads them through dispatch_issues_naming_blocker (migration
-// 20261206113010, plan D6 form F3), which reads the GIN index events_issue_blocked_by (migration
+// 20261206113010, form F3), which reads the GIN index events_issue_blocked_by (migration
 // 20261205233001) as the owner by the containment test, since the payload's -> is not leakproof,
 // applies events' own policy to each event and answers keys alone, which the statement reads
 // under row security. The function's type test is the index's whole predicate, so it tests the

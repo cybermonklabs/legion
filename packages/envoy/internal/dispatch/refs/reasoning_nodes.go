@@ -147,7 +147,7 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string 
 // The address's probe reads the address behind `offset 0` and joins artifacts on ref_key to it, as
 // documentIssueSQL does: under row security PostgreSQL holds split_part leaky in the lookup's own
 // condition, so the key would be tested in a filter after artifacts' policy over every document,
-// while two columns compared keep the unique index (form F1, plan D6).
+// while two columns compared keep the unique index (form F1).
 // Every read of the lens, finding, risk and constraint kinds binds it through the kind's predicate
 // (VisibleKind, VisibleKindRow, VisibleEnd, VisibleNode, VisibleRow), beside the state those reads
 // hold to not gone, so a stale node answers as a gone one does: 404 NOT_FOUND by its address, as an
@@ -226,7 +226,7 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 // read by its primary key, its uuid read off the id behind `offset 0` in its canonical spelling
 // (store.CanonicalUUID), the one spelling id::text has, so the same row answers and an id that is
 // no uuid answers null; the comparison is uuid with uuid, which row security keeps on the key,
-// where a cast of the column in the lookup's own condition is held leaky (form F1, plan D6).
+// where a cast of the column in the lookup's own condition is held leaky (form F1).
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder

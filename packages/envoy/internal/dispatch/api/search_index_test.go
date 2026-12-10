@@ -132,7 +132,7 @@ func meaningPlanOf(
 }
 
 // planTreeOf is the plan Postgres builds for statement bound to arguments, under settings, as the
-// request role runs it (plan D6): in a transaction of the database's request store
+// request role runs it: in a transaction of the database's request store
 // (storetest.Request) under searchPlanViewer, which has taken dispatch_app and the viewer's
 // settings before settings, rolled back when the test ends. It answers the plan's root node and
 // the EXPLAIN output itself, which a failing test prints.
@@ -601,7 +601,7 @@ const issuesSearchIndex = "issues_search"
 // reads does not move with the viewer, whose settings the policies read as the statement runs.
 var searchPlanViewer = model.Viewer{Open: true, AnyPrivate: true}
 
-// searchRequestRole is plan D2's settings statement for searchPlanViewer, written out whole, for a
+// searchRequestRole is the settings statement for searchPlanViewer, written out whole, for a
 // plan read on a connection of the system pool's (a prepared statement's generic plan, which the
 // request pool, handing out no connection, cannot prepare): it takes dispatch_app and the
 // viewer's settings for the rest of the transaction, as the request pool's own statement does,
@@ -631,8 +631,8 @@ func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement s
 	return explaintest.OnePlan(t, raw)
 }
 
-// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run function of plan
-// D6's form F2 or F3, as the function runs it: as its owner and under its own plan_cache_mode
+// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run function of
+// form F2 or F3, as the function runs it: as its owner and under its own plan_cache_mode
 // (lookupBodyExplained), bound to arguments where that plan is made for them, with sequential
 // scans off. A statement's own plan shows the function as a Function Scan and nothing of what it
 // reads, so a test of the index a read keeps reads it here; the body is read from pg_proc, so it
@@ -681,8 +681,8 @@ func planCallsFunction(t *testing.T, plan json.RawMessage, function string) bool
 // index answers it; the issues the query names by key are a second arm, read through the
 // primary key.
 //
-// Under row security the match is the arm's candidate function's (dispatch_issue_matches, plan
-// D6's form F3), since `@@` is not leakproof and no index serves it for the request role. Three
+// Under row security the match is the arm's candidate function's (dispatch_issue_matches,
+// form F3), since `@@` is not leakproof and no index serves it for the request role. Three
 // things are held. The statement, planned as the request role runs it, calls the function; the
 // function's body reads issues_search under a condition naming nothing but the match; and no
 // condition of either plan tests the vector and the key together, which is the shape that cost
@@ -741,7 +741,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 
 // searchPlanSettings is what the plans of the search statements below are read under. The
 // request role and searchPlanViewer's settings come first (searchRequestRole), so each plan is the
-// one a request runs under row security (plan D6). Sequential scans off alone is not enough, for
+// one a request runs under row security. Sequential scans off alone is not enough, for
 // the reason refs' planSettings gives: the planner can still hash or merge a whole relation into a
 // join, reading it under a node that carries no index condition, so both are off as well, and
 // what is left is the nested loop over an index each arm is written for. Sorts are off for the

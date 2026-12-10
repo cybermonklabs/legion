@@ -229,7 +229,7 @@ func socketRoom(r *http.Request) string {
 // (admitDocument).
 //
 // The document's issue is read under the viewer of the person the caller signed in as, on the
-// request store (readAdmittedIssue, plan D11), so row security decides what the read finds, as it
+// request store (readAdmittedIssue), so row security decides what the read finds, as it
 // does for every route: a document the person does not see reads as a room nobody holds, 404, and
 // a viewer that cannot be read is refused 503. A service built with no request store
 // (Deps.Request) refuses every socket 500 there, since the system store would read the issue as

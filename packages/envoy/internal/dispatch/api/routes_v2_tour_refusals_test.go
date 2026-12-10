@@ -585,7 +585,7 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 
 // madePrivateForTheRow makes the tour's project key private, owned by alice, and public again once
 // the row t runs ends. A deployment that holds a private project reads every row under its policy
-// (the R5 fast path is an open viewer's only while no project is private), so a later row run while
+// (the fast path is an open viewer's only while no project is private), so a later row run while
 // this one's project stayed private would meet row security the tour does not drive: the opened hit
 // another person sends for alice's search would answer as one for a record no search has, not
 // SEARCH_RECORD_NOT_YOURS (TestDispatchRLSReadsWritesAndSearch holds that answer).

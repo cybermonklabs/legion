@@ -1,6 +1,6 @@
 -- 20261203094538_events_session_title_claimed.up.sql — events_session_title, the trigger function
 -- that keeps session_titles in step with events, leaves the title of a claimed session that the
--- request's viewer does not see as it is (plan D5).
+-- request's viewer does not see as it is.
 --
 -- events_session_title runs as its owner (20261202060310) and upserts, at the commit of every
 -- write that appends an event of a session actor whose origin carries a session_title, that

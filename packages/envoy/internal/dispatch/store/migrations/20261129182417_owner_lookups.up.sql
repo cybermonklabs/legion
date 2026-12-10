@@ -370,7 +370,7 @@ as $$
 	order by e.seq desc limit 1
 $$;
 
--- The request reads of plan D6's groups D and E.
+-- The request reads of groups D and E.
 
 -- The newest issue.updated of the issue that moved its status into a parked status, icebox or
 -- backlog, and who moved it (events_backlog_moves, whose predicate names the same conditions):
@@ -437,7 +437,7 @@ as $$
 		and split_part(e.id, '#', 1) = $2
 $$;
 
--- The results path's reads of plan D6's group G. Each compares a repository or a URL without case
+-- The results path's reads of group G. Each compares a repository or a URL without case
 -- (lower, not leakproof), so the request role reads its table whole through the comparison; each
 -- of these reads its index by that comparison as the owner and answers keys alone: the primary key
 -- (repo, number) of a stored pull request head, or the URL of an issue's external link, which the

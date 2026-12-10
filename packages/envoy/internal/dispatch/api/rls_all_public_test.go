@@ -83,7 +83,7 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 	return allPublicPair{baseline: baseline, request: build(testDeps(t, world.raw).Store)}
 }
 
-// TestAllPublicDeploymentUnchanged (plan R5): in a deployment with no private project and no
+// TestAllPublicDeploymentUnchanged: in a deployment with no private project and no
 // limited member, the server on the request store answers what main answers. The state is the read
 // drive's seeded store (newDriveWorld), every kind of state a GET row reads; each row compares the
 // server production builds with a baseline server on the same database whose request store meets
@@ -262,7 +262,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		// A read-only caller's results read of a result at the head of a pull request no row
 		// holds: the read learns the head from GitHub, stores it nowhere, and lays it beside the
 		// stored rows (delivery's answeredHeadsRelation), whose stored arm reads only the keys
-		// group G's owner lookups find (plan D6). The server on the request store answers that
+		// the results path's owner lookups find. The server on the request store answers that
 		// head as the baseline does, on one database, with one GitHub, each read made at a moment of
 		// the fixture's results clock (standingResultsClock), which both servers read.
 		fixture := readOnlyResultsRig(t)

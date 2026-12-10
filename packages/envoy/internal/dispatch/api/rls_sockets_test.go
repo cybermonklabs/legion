@@ -168,8 +168,8 @@ func (w *socketWorld) sessionActsIn(t *testing.T, session, project string) {
 	}
 }
 
-// viewerStatements counts the statements recorder saw that set a viewer's settings (plan D2,
-// store.ViewerSettingsStatement): the first statement of every read and write the request
+// viewerStatements counts the statements recorder saw that set a viewer's settings
+// (store.ViewerSettingsStatement): the first statement of every read and write the request
 // pool runs under a viewer.
 func viewerStatements(recorder *storetest.StatementRecorder) int {
 	count := 0
@@ -269,9 +269,9 @@ func (w *socketWorld) upsertIssuePR(t *testing.T, n int, project string, merged 
 	upsertPR(t, w.database, pr)
 }
 
-// TestSocketsSendWhatMainSendsWithNoPrivateProject (spec R5): with no private project and no
-// limited member every socket behaves as on main: the live socket's event feed (L7), the document
-// socket (D7), the agent view (A3) and the delivery view (V3).
+// TestSocketsSendWhatMainSendsWithNoPrivateProject: with no private project and no
+// limited member every socket behaves as on main: the live socket's event feed (socketRowL7), the
+// document socket (socketRowD7), the agent view (socketRowA3) and the delivery view (socketRowV3).
 func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -287,7 +287,7 @@ func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	}
 }
 
-// L7: with no private project and no limited member, bob's feed on the server production builds
+// socketRowL7: with no private project and no limited member, bob's feed on the server production builds
 // sends, frame for frame, what the baseline server (main's behaviour, storetest.RequestAsOwner)
 // sends, and relays every event with no read of the request store under his viewer: the events
 // are written straight to the log, so the request store runs nothing else meanwhile, and the
@@ -347,7 +347,7 @@ func requireAgentView(t *testing.T, client *socketClient, sub, session string) {
 	}
 }
 
-// D7: with no private project and no limited member, bob is admitted to the room of rlsOpen's
+// socketRowD7: with no private project and no limited member, bob is admitted to the room of rlsOpen's
 // spec; access changes are announced and heartbeats pass. His socket stays open, and the request
 // store reads nothing under a viewer meanwhile: no room is read again.
 func socketRowD7(t *testing.T) {
@@ -365,7 +365,7 @@ func socketRowD7(t *testing.T) {
 	}
 }
 
-// A3: with no private project, bob watches a session that acted in rlsOpen: the responder, the
+// socketRowA3: with no private project, bob watches a session that acted in rlsOpen: the responder, the
 // replay and the next frame it publishes, as on main; and from his subscribe to that frame the
 // request store reads nothing under his viewer, as main reads nothing there: no check of the
 // session before its replay or before a batch of its frames.
@@ -387,7 +387,7 @@ func socketRowA3(t *testing.T) {
 	}
 }
 
-// V3: with no private project and no limited member, alice and bob subscribe the same timeline:
+// socketRowV3: with no private project and no limited member, alice and bob subscribe the same timeline:
 // the hub holds one view for both, and each is sent the GET route's body.
 func socketRowV3(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{public: true})

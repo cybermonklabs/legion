@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-// ownerReadRule is one rule of plan D5's list: a read or write that must see what the request's
+// ownerReadRule is one rule of ownerReadRules: a read or write that must see what the request's
 // caller cannot, so it reads through store.AsOwner on the request's own transaction, or through
 // store.AsOwnerIn on what it is handed, or queues its writes in an owner section of the request's
 // write phase (store.QueueAsOwner). functions are the functions ("<package directory under the
@@ -27,7 +27,7 @@ type ownerReadRule struct {
 	functions []string
 }
 
-// ownerReadRules is plan D5's list of every caller of store.AsOwner, store.AsOwnerIn and
+// ownerReadRules is the list of every caller of store.AsOwner, store.AsOwnerIn and
 // store.QueueAsOwner.
 var ownerReadRules = []ownerReadRule{
 	{"the cycle and depth rules: the issue's ancestors", []string{"internal/dispatch/refs IssueAncestors"}},
@@ -59,9 +59,9 @@ var ownerReadRules = []ownerReadRule{
 	{"the project a proven session acted in, recorded by the append of its event (session_projects): an event can carry a proven session other than the request's own (a restored plan version's carried plan review), whose rows the writer may not see, so the not-exists read and the insert run as the owner inside the write phase; the statement returns no row the request reads", []string{"internal/dispatch/events queueSessionProject"}},
 	{"the document removal's refusal over citations and what points at the document", []string{"internal/dispatch/api artifactIsUntouched", "internal/dispatch/refs DocumentIsCited"}},
 	{"a child's event on a parent the caller does not see (child.status on its parent, child.removed on its old parent; a hidden new parent is refused as a missing key, so child.added never reaches one): the hidden parent's bookkeeping of the caller's own write, appended as the owner, answered and published nowhere", []string{"internal/dispatch/api server.queueParentEvent", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
-	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/refs readIssueDescendantRows"}},
-	{"the issue.updated a priority move appends on each issue under the written one that takes its priority from it: each such issue read as the owner, keyed by the descent from the written issue, since its payload is the record of the write (rd-event-record, dispatch://INFRA-6168/comment/9029a992-dc30-4f0c-85c1-66d050705a5c), with one read under the viewer of which of them it sees; and the event of a descendant the caller does not see appended as the owner, the hidden issue's bookkeeping of the caller's own write, answered and published nowhere (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/api server.queueInheritedPriorityEvents", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
-	{"the record of an issue write (rd-event-record, dispatch://INFRA-6168/comment/9029a992-dc30-4f0c-85c1-66d050705a5c): " +
+	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not", []string{"internal/dispatch/refs readIssueDescendantRows"}},
+	{"the issue.updated a priority move appends on each issue under the written one that takes its priority from it: each such issue read as the owner, keyed by the descent from the written issue, since its payload is the record of the write (server.ownerIssueRead), with one read under the viewer of which of them it sees; and the event of a descendant the caller does not see appended as the owner, the hidden issue's bookkeeping of the caller's own write, answered and published nowhere", []string{"internal/dispatch/api server.queueInheritedPriorityEvents", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
+	{"the record of an issue write: " +
 		"the request's transaction reads its issue by key as the owner before and after the write. " +
 		"It also counts the issue's changed edges and its new spec's reference changes as the owner. " +
 		"The spec's source comes from the pending document of the issue this transaction creates. " +
@@ -70,7 +70,7 @@ var ownerReadRules = []ownerReadRule{
 		"An open viewer with no private project reuses its own reads and adds no statement", []string{
 		"internal/dispatch/api server.ownerIssueRead", "internal/dispatch/api issueEdgeChanges", "internal/dispatch/docs countVersionChanges",
 	}},
-	{"the p0 checks' read of the priority an issue resolves to (J2 of dispatch://INFRA-5793): the walk reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new child under a public child of a private P0 root still needs p0; a key whose project the caller does not see answers as a missing one, and a refusal names no more than it names on main", []string{"internal/dispatch/api readIssuePriorityStanding"}},
+	{"the p0 checks' read of the priority an issue resolves to: the walk reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new child under a public child of a private P0 root still needs p0; a key whose project the caller does not see answers as a missing one, and a refusal names no more than it names on main", []string{"internal/dispatch/api readIssuePriorityStanding"}},
 	{"a session's sight of an issue's project, judged in a message's transaction where the session is known only there, a person's reply inheriting its thread's session target: the session's ties and the listener record, read as the server and never under the writer's row security (403 SESSION_OUTSIDE_PROJECT)", []string{"internal/dispatch/api server.refuseSessionOutsideProjectIn"}},
 	{"the graph node of a session the caller's own write names (a follower, a message's or a mention's recipient), which the caller may not see while a project is private: bookkeeping of the caller's write, answered and published nowhere", []string{
 		"internal/dispatch/asks Follow",
@@ -129,7 +129,7 @@ var ownerReadRules = []ownerReadRule{
 	}},
 }
 
-// TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or
+// TestOwnerReadsAreTheListedRules: every call of store.AsOwner, store.AsOwnerIn or
 // store.QueueAsOwner in the module's non-test Go files is made by a function a rule of
 // ownerReadRules names, and every rule of the list has one of its functions make it. A caller the
 // list does not name fails, since a read or write as the owner the list does not hold is one
@@ -146,7 +146,7 @@ func TestOwnerReadsAreTheListedRules(t *testing.T) {
 	}
 	for _, caller := range slices.Sorted(maps.Keys(callers)) {
 		if !named[caller] {
-			t.Errorf("%s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (%s), and no rule of plan D5's list names it", caller, strings.Join(callers[caller], ", "))
+			t.Errorf("%s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (%s), and no rule of ownerReadRules names it", caller, strings.Join(callers[caller], ", "))
 		}
 	}
 	for _, rule := range ownerReadRules {

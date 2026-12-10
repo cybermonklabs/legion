@@ -598,7 +598,7 @@ func issueCandidateChildren(parent, columns, alias string) string {
 // parameter (issueRowStatementAtCut, issueChildrenStatementAtCut, issueBlocksStatementAtCut), after
 // the issue's key: the candidate reads (asof.IssuesNamingParent, asof.IssuesNamingBlocker) pass it
 // to their owner lookups, which read their index as the owner by the key and the cut, as the
-// shadows read theirs (plan D6, form F3). issueReadArguments binds it.
+// shadows read theirs (form F3). issueReadArguments binds it.
 const issueCutParameter = `$2::timestamptz`
 
 // issueReadArguments are the arguments of an issue's statement that issueRowStatementAt,

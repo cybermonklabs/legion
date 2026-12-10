@@ -313,7 +313,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 // (ResolvePrefixes). Each read binds the ranges as uuid[], cast on the parameter, so its lateral
 // probe compares the item's uuid column with plain uuid columns of the ranges: a cast of a range
 // column inside the probe calls uuid_in on an outer column, which under row security is held to
-// be leaky, and the request role read the item's table whole for each id (form F1, plan D6).
+// be leaky, and the request role read the item's table whole for each id (form F1).
 func shortIDRanges(ids []ShortID) (lows, highs, issues []string) {
 	lows, highs, issues = make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for index, id := range ids {

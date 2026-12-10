@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The three statement forms of plan D7's row-security migrations, each on the catalog-only
+// The three statement forms of the row-security migrations, each on the catalog-only
 // fixture's big (above the one-byte limit) or its view big_view over big.
 const (
 	enableRowSecurity  = "alter table big enable row level security"
@@ -23,7 +23,7 @@ const (
 	viewAsInvoker      = "alter view big_view set (security_invoker = on)"
 )
 
-// TestTheCensusAdmitsRowSecurityOnALargeTable (plan D7, R2): ALTER TABLE … ENABLE ROW LEVEL
+// TestTheCensusAdmitsRowSecurityOnALargeTable: ALTER TABLE … ENABLE ROW LEVEL
 // SECURITY, CREATE POLICY … ON and ALTER VIEW … SET (security_invoker = …) change the catalog
 // alone, so a migration of them on a table above the limit is admitted with no refusal, the
 // census still sizing the table; a policy is read as touching its table, a view is no table the
@@ -153,7 +153,7 @@ func anotherOwner(t *testing.T, ctx context.Context) string {
 	return role
 }
 
-// TestABoundedWriteIntoAnOwnersRowSecurityTableIsAdmitted (plan D7, R2): a bounded write into a
+// TestABoundedWriteIntoAnOwnersRowSecurityTableIsAdmitted: a bounded write into a
 // table above the limit that has row security is admitted when the migrating login owns the table
 // and the table does not force row security, since the owner's write meets no policy; the
 // migration then runs on the fixture as the owner, past a policy no row passes. The same write is

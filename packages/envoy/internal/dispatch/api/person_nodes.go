@@ -204,7 +204,7 @@ var personPageShownQuery = personNodeTies + `
 // A comment is read by its primary key, as the uuid its node's text id names in its canonical
 // spelling (related's from_uuid), the one spelling c.id::text has, so the same comments join. The
 // uuid is made where related groups the ties, so the join compares two uuids alone (uuid_eq,
-// leakproof) and comments' primary key serves it under row security (plan D6, form F1), where a
+// leakproof) and comments' primary key serves it under row security (form F1), where a
 // cast in the join's own condition, of the column to text or of the text to a uuid, calls a
 // function that is not leakproof and leaves comments to a scan.
 var personNodesQuery = personNodesHeld + `, items as (

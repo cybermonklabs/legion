@@ -1,7 +1,7 @@
 -- 20261203200909_events_session_title_tied.up.sql — events_session_title, the trigger function
 -- that keeps session_titles in step with events, leaves the title of a claimed session as it is
 -- wherever the session rule hides that session from the request's viewer by a tie, or because
--- the tie cannot be known yet (plan D5).
+-- the tie cannot be known yet.
 --
 -- The function 20261203094538 installs asks store.ClaimedSessionHiddenSQL of the event's actor as
 -- that text stood then, which hides a claimed session only where one of its session_projects

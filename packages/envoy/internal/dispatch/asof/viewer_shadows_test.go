@@ -16,7 +16,7 @@ import (
 
 // shadowKeyTables are, for each shadowed table, the tables with row security whose rows its shadow
 // reads in its own statement, under the viewer's row security: the present rows that give the
-// shadow its rows and its keys (plan D6, "Reads at a past time"). Any other table with row
+// shadow its rows and its keys. Any other table with row
 // security, the event log above all, holds rows of other scopes, and a shadow reads it only
 // through an owner-run function keyed by a row it read here (F2), so the planner keeps the event
 // log's indexes and no row of another scope reaches the answer. A shadow added later fails
@@ -73,7 +73,7 @@ func planRelations(t *testing.T, explained []byte) []string {
 	return slices.Sorted(maps.Keys(found))
 }
 
-// TestEveryShadowKeepsTheViewer (plan D6, "Reads at a past time"; R3): a read at a cut keeps the
+// TestEveryShadowKeepsTheViewer: a read at a cut keeps the
 // request's viewer. Each shadow reads, in its own statement and under the viewer's row security,
 // only the present rows that give it its keys (shadowKeyTables) and tables that hold no project's
 // content (no row security); the rows of other scopes, the event log's above all, it finds through

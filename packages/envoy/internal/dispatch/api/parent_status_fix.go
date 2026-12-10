@@ -57,7 +57,7 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // the next time and writes only the record. A context that ends answers its error.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
 	if !on {
 		return ParentStatusRule{}, nil

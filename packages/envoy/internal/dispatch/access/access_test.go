@@ -22,7 +22,7 @@ func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 // The people and projects of verification v15's seed, plus the group case R2 adds. PUB is public
 // and PRIV private; OTHER is private and lists only the group crew, whose members are dave, a
 // full member, and bob, the restricted (limited) member PRIV names directly, whom the group
-// admits to OTHER as a direct listing would (plan D8).
+// admits to OTHER as a direct listing would.
 const (
 	alice  = "alice@example.com"  // a full member no access list names
 	bob    = "bob@other.example"  // a restricted member PRIV names
@@ -80,7 +80,7 @@ func personalToken(login string, projects ...string) model.Actor {
 // PRIV. bob, a limited member, sees PRIV, which names him, and OTHER, through the group crew, and
 // no public project, since none names him; his token naming PRIV sees PRIV alone, OTHER being
 // private and unlisted. A credential of no person sees each public project and the private
-// projects it lists (R3).
+// projects it lists.
 func seededCallers() []seededCaller {
 	return []seededCaller{
 		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
@@ -249,7 +249,7 @@ func viewerArg(t *testing.T, viewer model.Viewer) []byte {
 // seededCallers: alice, carol's token that lists no project and the shared token, three open
 // viewers that do not see PRIV; carol in the browser and carol's token that lists PRIV, open
 // viewers that see PRIV, since a full member's list decides only which private projects it sees;
-// bob, the limited member PRIV names, who sees OTHER too through the group crew (plan D8); and
+// bob, the limited member PRIV names, who sees OTHER too through the group crew; and
 // bob's token that lists PRIV, which sees PRIV alone, OTHER being private and unlisted.
 const (
 	byAlice         = "alice"

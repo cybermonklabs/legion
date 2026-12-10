@@ -14,7 +14,7 @@ import (
 // projects table's trigger, is projectMadePrivateFunctionBody as it renders now, word for word
 // (whitespace aside), so what it records at a switch is written once, in Go; it runs as its owner
 // (security definer), since it records reached projects of sessions the writer does not see, with
-// search_path pinned to pg_catalog, public (plan D5); and its trigger,
+// search_path pinned to pg_catalog, public; and its trigger,
 // projects_made_private_reached, is a constraint trigger deferred to commit, so it reads the
 // listener record as the switch's transaction leaves it.
 //

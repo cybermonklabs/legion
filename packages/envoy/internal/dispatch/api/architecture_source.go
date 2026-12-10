@@ -442,7 +442,7 @@ func (s *server) importProjectSources(w http.ResponseWriter, r *http.Request, se
 }
 
 // projectSeen reads, under the request's viewer, whether a project the caller sees has the key. The
-// importer runs as the owner (plan D1), so a sync route asks this first and answers a project the
+// importer runs as the owner, so a sync route asks this first and answers a project the
 // caller does not see as the importer answers a key no project has.
 func (s *server) projectSeen(ctx context.Context, key string) (bool, error) {
 	var seen bool
