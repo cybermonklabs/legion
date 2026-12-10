@@ -21,8 +21,7 @@
  *  which `reap` must leave alone; the stand-in Dispatch's port and readiness under a squat, which
  *  takes over any port a listener of this process closed; and the tailnet leg against stand-ins of
  *  what it drives, reading the rows it judges by its own controls PASS where those controls answer
- *  and not PASS where they do not. The public leg's own judgments are
- *  `outside-agent-public.test.ts`'s.
+ *  and not PASS where they do not.
  */
 
 import { describe, expect, test } from "bun:test";

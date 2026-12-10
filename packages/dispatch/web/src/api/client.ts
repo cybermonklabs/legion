@@ -630,10 +630,10 @@ export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
 
-/** Whether `error` is the page's own word that no build that answered offers what it asked
- *  (`notOfferedYetError`): no handler ran on that try, which says nothing of an earlier one that
- *  a newer build may have answered, and a read again would reach an older build as likely as not
- *  while the release rolls out. */
+/** Whether `error` says the requested route or paged format was unavailable on that try
+ *  (`notOfferedYetError`). This says nothing of an earlier try that a newer build may have
+ *  answered, and a read again would reach an older build as likely as not while the release
+ *  rolls out. */
 export function isNotOfferedYet(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -2024,19 +2024,23 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, and the read rejects
+   *  A build from before the page answers the bare list.
+   *  A caller that reads every thread, with no filter, gives `whole`, and the read
+   *  answers the page `whole` makes of that list; for any other caller the read rejects
    *  (`notOfferedYetError`). */
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
+    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    if (!Array.isArray(answer)) return answer;
+    if (whole === undefined) throw notOfferedYetError();
+    return whole(answer);
   }
 
   createComment(

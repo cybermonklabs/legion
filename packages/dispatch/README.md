@@ -32,6 +32,10 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
+Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
+After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
+
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
 
@@ -420,6 +424,12 @@ The reader widens each cohort's reading by whole UTC days, up to seven. A row wi
 than 20 events gives its count only.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
+On the Inbox it times the first visible paint of the list or the open row's owner line.
+The credential requests heading supplies the target only when requests are the sole settled content, including beside a refused-thread line.
+It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
+A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
+The 15-second bound still applies while a load is pending.
+Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.

@@ -176,6 +176,18 @@ type Deps struct {
 	// with none, the admission refuses every socket (errNoRequestStore). A service that serves
 	// none, the backfill command's, leaves it nil.
 	Request *store.Store
+	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
+	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
+	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
+	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
+	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
+	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
+	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
+	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
+	// document it writes from the store (coldFork).
+	// kept for one release: decisions-step
+	NoCompactionQueue bool
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -679,8 +691,9 @@ type Service struct {
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
-	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
-	// notes its room there; noteStoredUpdates names them.
+	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
+	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
+	// noteStoredUpdates names them.
 	compactions *compactionQueue
 	// processID names this process to the other envoy-dispatch processes on its database: it is
 	// minted once, when the service is built at boot, and is what the room-sync listener's
@@ -1189,6 +1202,12 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
+	// returns at its next take, and every note after finds the queue shut.
+	// kept for one release: decisions-step
+	if deps.NoCompactionQueue {
+		service.compactions.shutDown()
+	}
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
 	// it wraps.
@@ -1984,7 +2003,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 		// below.
 		s.log().Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
 	default:
-		s.log().Error("dispatch: settle document", "room", room, "error", err)
+		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
 	if !counted {
 		return
@@ -3666,7 +3685,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
-	s.log().Warn("dispatch: a document room failed", "room", room, "error", cause)
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
@@ -3730,7 +3749,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 		// reach no server log at all: the refusal is what the server knows about the
 		// failure, so it names the room and the cause it refused for.
 		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
-			"room", room, "error", failure)
+			"room", room, "error", LoggedError(failure))
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
 	if ctx.Value(withoutRecoveryWait{}) != nil {

@@ -71,6 +71,12 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	guideApproval := decodeBody[approvalRequestResponse](t, w.writeT(t, http.MethodPost, guideOwner+"/approval-requests", nil, http.StatusCreated)).Ask.ID
 	w.seedGETAskThread(t, guideOwner, guideApproval)
 	both("/asks/{id}", "/asks/"+guideApproval+"?include=thread")
+	// GET /api/v1/me/reviews lists a person's own reviews given with no approval ask: alice's
+	// reviews of the guide and the spec through T are hers, and bob's of the review ledger, through
+	// T too, is his, so each person's list holds a review whose act names T.
+	ledger := w.document(t, owner, "review-ledger.md", "# Review ledger\n\nA document bob reviews through T.\n")
+	awaitSettled(t, w.database, ledger.Artifact.ID)
+	w.personT(t, rlsMember, http.MethodPost, "/api/v1/artifacts/"+ledger.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 
 	for _, askOwner := range []string{owner, guideOwner} {
 		for _, state := range []string{"open", "answered", "resolved"} {

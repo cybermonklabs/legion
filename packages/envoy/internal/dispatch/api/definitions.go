@@ -785,7 +785,7 @@ func (s *server) blockWordingAt(ctx context.Context, askID string, subject revie
 		var unreadable *docs.ErrAskBlockUnrepresentable
 		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
 			slog.Warn("dispatch: read a decision block's wording at a past version",
-				"block", subject.BlockID, "version", version, "error", err)
+				"block", subject.BlockID, "version", version, "error", docs.LoggedError(err))
 		}
 		return &model.TextWording{}, nil
 	}

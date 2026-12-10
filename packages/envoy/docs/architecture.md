@@ -736,24 +736,35 @@ for the role's holder as it resolves it each time, until the lane is empty, a wa
 holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
 that failed is waited out on a widening cadence while the holder is live. The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
-so two listeners walking one lane do not forward a copy twice. A handover this process lost - a
+so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
+write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
+before its publish - carries an `end_id` of the walk's own in that write (`bus.KeptRoleCursor`).
+When the stream stores the write and its answer is lost, the walk reads back the one write stored
+after the cursor it wrote against, and reports the copy only when that write carries its own
+`end_id`; another walk's write there means that walk reports it. A handover this process lost - a
 restart, a rolling deploy - is picked up by a sweep every five minutes, which hands over every lane
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
-pass walks the kept copies of every role from where its last completed pass left off, in the
-public form and in the private form `private.*.` of the kept lanes, each on its own. It uses
-filtered stream info and each form's newest kept copy's sequence to bound that form's walk. It
-reads each copy through that sequence and the head and cursor of each lane it finds there. The
-walk makes no stored-message read for a form with no kept copy. Only the stream leader answers these reads. Each
-read loads the file-store block that holds its message. Reading the head of every lane across the
-stream's 72 hours would load about the whole stream into the leader's memory. The next pass
+pass walks the kept copies of every role from where its last completed pass left off. It reads
+the stream's newest sequence as a common bound, then reads the default and keep-time copy
+families through that bound with separate filters, each in the public form and in the private
+form `private.*.` of the kept lanes, and the head and cursor of each lane it finds, in both forms.
+An empty copy family or form costs no stored-message read. Only the stream leader answers these
+reads. Each read loads the file-store block that holds its message. Reading the head of every
+lane across the stream's 72 hours would load about the whole stream into the leader's memory. The
+next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
-read. If there is none, the next pass starts after the last copy it walked. A copy waiting inside
-its hour keeps the walk about an hour and one interval behind the stream's end. The first pass
-of a listener process walks every kept copy the stream holds. So does a pass that reads a stream
-identity other than the last
+read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
+the walk and its lane's head read and then read as past its lane's cursor, so a pass in which a
+lane holds the walk reads the stream's first sequence once, after its last lane-head read; no copy
+below it holds the walk, whatever its lane's cursor says, since it left at its age, no handover can
+end it, and a walk held at it would start again at the stream's oldest kept copies. If no copy
+holds the walk, the next pass starts after the last copy it walked. A copy waiting inside
+its keep window keeps the walk about that window and one interval behind the stream's end. The
+first pass of a listener process walks every kept copy the stream holds. So does a pass that reads
+a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; and a pass that reads back the newest message any completed pass since the last reset
 rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
@@ -767,7 +778,10 @@ restore during the pass can still leave a copy the loop does not walk again.
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy an hour past the end of its keep, and never under two hours
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
-copy two hours old or older`, with the copy's `keep_window`). A walk that
+copy two hours old or older`, with the copy's `keep_window`).
+`envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk read
+through its bound and whose context did not end, so copies walked with no pass counted are walks
+that failed or were cut off. A walk that
 finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
@@ -816,7 +830,7 @@ hour when the role's live holder does not take its delivery mode, the walk tells
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
 that the publish route kept: at the same two ends, the walk stores the same expiry notice for
 Dispatch, naming the post. An expired one counts under `kept_by="listener"`. While a lane holds a
-copy the listener kept with at least twenty minutes of its hour left, and no live session holds
+copy the listener kept with at least twenty minutes of its keep window left, and no live session holds
 the role, each sweep raises the role's wake report again, at most once for a role in each
 five-minute interval across every listener. A sweep's report the bus refuses before it sends
 anything, while the deployed stream does not capture `notifications.legion.wake`, as a read of its

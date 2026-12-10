@@ -539,9 +539,21 @@ var (
 var (
 	groupDInDocument    = &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "from graph_edges g", record: groupCEdgesHolding("from graph_edges g", "in", "artifact", groupDDocument).record}
 	groupDCountDocument = &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "count(*)::int", record: groupCCounts("artifact", groupDDocument).record}
-	groupDMyAnswers     = []any{groupDPerson, myAnswersDefaultLimit, 0}
 	groupDBlockAnchors  = withLookup(groupDStatement(blockReferencesQuery, groupCArtifact), "dispatch_document_block_anchors", groupCArtifact)
+
+	// groupDHistoryFilters is every filter of a person's history at once (historyFilters.where):
+	// the project and the root issue of the fixture, the person's own writes, and from the start of
+	// the century through groupACut.
+	groupDHistorySince   = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	groupDHistoryFilters = historyFilters{projects: []string{groupCProject}, root: groupCIssue, token: "no", since: &groupDHistorySince, until: &groupACut}
 )
+
+// groupDMyAnswers is the EXPLAIN of readMyAnswers' read of groupDPerson's first page under filters
+// (myAnswersStatement), whose candidate function candidates the read binds to the person.
+func groupDMyAnswers(filters historyFilters, candidates string) *indexExplain {
+	statement, arguments := myAnswersStatement(groupDPerson, myAnswersDefaultLimit, 0, filters)
+	return groupDOwnWords(statement, arguments, candidates, groupDPerson)
+}
 
 // indexDisposition is the reviewed map of every index the catalog of a freshly migrated database
 // holds on a table of the classes P to R-repo (store.RowSecurityClasses) whose key expressions,
@@ -849,8 +861,10 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"events_ask_answered_by_user": {group: "D", readers: []indexReader{
 		// A person's reads of their own words.
-		{at: "api/answers.go var myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
-			explain: groupDOwnWords(myAnswersStatement, groupDMyAnswers, "dispatch_person_answer_events", groupDPerson)},
+		{at: "api/answers.go func myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
+			explain: groupDMyAnswers(historyFilters{}, "dispatch_person_answer_events")},
+		{at: "api/answers.go func myAnswersStatement under every history filter (readMyAnswers)", form: indexFormOwnerCandidates,
+			explain: groupDMyAnswers(groupDHistoryFilters, "dispatch_person_answer_events")},
 	}},
 	"events_session_actor_created_at_idx": {group: "D", readers: []indexReader{
 		{at: "api/agents.go const agentLastActivityQuery", form: indexFormOwnerCandidates,
@@ -915,8 +929,10 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"comments_ask_replies_by_user": {group: "E", readers: []indexReader{
 		// A person's reads of their own words.
-		{at: "api/answers.go var myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
-			explain: groupDOwnWords(myAnswersStatement, groupDMyAnswers, "dispatch_person_ask_replies", groupDPerson)},
+		{at: "api/answers.go func myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
+			explain: groupDMyAnswers(historyFilters{}, "dispatch_person_ask_replies")},
+		{at: "api/answers.go func myAnswersStatement under every history filter (readMyAnswers)", form: indexFormOwnerCandidates,
+			explain: groupDMyAnswers(groupDHistoryFilters, "dispatch_person_ask_replies")},
 	}},
 	"messages_direct_roots": {group: "E", readers: []indexReader{
 		// A person's reads of their own words: the Inbox's own two states and the Agents page's

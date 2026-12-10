@@ -26,8 +26,9 @@ import (
 // The columns are every one the migrations give the repository an issue or its work is on now:
 // issues.repo and issues.github_repo (0047, 0048), pull_requests.repo (0004),
 // cleared_pull_requests.repo (20261120144241), production_checks.repo (0049),
-// repo_notes.resolved_repo (0047) and the merge snapshot's issues.merge_repo (20261201223437). No
-// other column holds one the pass writes. The claims' and
+// repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
+// repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656).
+// No other column holds one the pass writes. The claims' and
 // claim capabilities' locators name a tmux pane or a Sandbox, the outbox's payloads carry no
 // repository, and processed_events.event_id only embeds one in a dedupe key. Four more columns hold
 // a name the pass leaves as it is: issues.repo_before, the repository a correction moved the issue
@@ -54,16 +55,27 @@ const (
 	RenameTableClearedPullRequests RenameTable = "cleared_pull_requests"
 	RenameTableProductionChecks    RenameTable = "production_checks"
 	RenameTableRepoNotes           RenameTable = "repo_notes"
-	// RenameTableMergeSnapshot is the issue's merge snapshot, issues.merge_repo: a column of the
-	// issues table, counted apart from the record's repository since a snapshot is written of its
-	// own (PutMergeSnapshot).
-	RenameTableMergeSnapshot RenameTable = "merge_snapshot"
+	// RenameTableMergeSnapshot is the issue's merge snapshot, issues.merge_repo, with the
+	// repository of the merge its newest next change follows beside it,
+	// issues.next_change_follows_repo, which StartNextChange takes from the snapshot: columns of
+	// the issues table, counted apart from the record's repository since a snapshot is written of
+	// its own (PutMergeSnapshot), one row for an issue whose either column names the old name.
+	RenameTableMergeSnapshot    RenameTable = "merge_snapshot"
+	RenameTablePullRequestLinks RenameTable = "pull_request_links"
+	RenameTableOutbox           RenameTable = "outbox"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot}
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox}
+
+// renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
+// (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
+// name: a row of a kind of the release before names none, and means its issue's repository.
+var renamedPayloadKinds = "'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
+	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'"
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -100,10 +112,17 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTableRepoNotes, `select n.issue, n.resolved_repo, ''::text from repo_notes n
 			where lower(n.resolved_repo) = lower($2) and ($3::text[] is null or n.issue = any($3))
 			and (starts_with(n.issue, $1 || '-') or n.issue in (select key from issues where project = $1))`},
-		// A merge snapshot's repository is the merge fact's spelling, which names no workspace
-		// directory, so it adds no spelling.
+		// A merge snapshot's repository, and the repository of the merge a next change follows,
+		// which is a snapshot's, are the merge fact's spelling, which names no workspace
+		// directory, so they add no spelling.
 		{RenameTableMergeSnapshot, `select key, ''::text, ''::text from issues
-			where project = $1 and lower(merge_repo) = lower($2) and ($3::text[] is null or key = any($3))`},
+			where project = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))
+			and ($3::text[] is null or key = any($3))`},
+		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
+			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
+		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
+			where i.project = $1 and o.kind in (` + renamedPayloadKinds + `) and lower(o.payload->>'repo') = lower($2)
+			and ($3::text[] is null or o.issue = any($3))`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -166,20 +185,20 @@ type RenameCollision struct {
 // RenameIssueRepository writes to over from, compared without case, on each column of issue's
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
 // requests, the pull requests a new generation of it cleared, its production check, its
-// repository note and its merge snapshot. It runs in the caller's transaction, so the rows of one
+// repository note and its merge snapshot, with the repository of the merge its next change follows.
+// It runs in the caller's transaction, so the rows of one
 // issue are written together or not at all, and a write of rows that name to already changes
 // nothing.
 //
 // A pull request row of it is deleted instead where the new name would make it a second row of one
-// repository and branch: pull_requests_repo_branch (0004) is unique on (repo, branch), and the
-// reads that key the table on its repository compare the name without case (PullRequestByBranch),
-// so another issue's row on the new name in any spelling and on the same branch already holds that
-// key. The issue keeps a row for each branch of its tasks (pull_requests is keyed by the issue and
-// the branch), so only the row of each branch that collides is deleted, and every other row of the
-// issue is written the new name. The row under the new name stays, and each deletion is returned
-// for the pass to log, naming both issues.
+// pull request: pull_requests is keyed by its repository and number, with a unique index on
+// (lower(repo), number) (20261204192929_pull_requests_by_repository_and_number), so another
+// issue's row of the same number on the new name, in any spelling, already holds that pull
+// request. Only the row of each number that collides is deleted, and every other row of the issue
+// is written the new name. The row under the new name stays, and each deletion is returned for the
+// pass to log, naming both issues.
 //
-// Each deletion is the one clear writer's, of the issue's row on the old name and that branch
+// Each deletion is the one clear writer's, of the issue's row on the old name and that number
 // alone, in whatever state the row is (clearPullRequests): a merged row's merge is saved as the
 // issue's snapshot, unless it went into another issue's branch, and the row's clock is kept, so the
 // evidence of the issue's merge outlives the row (MergeHistoryOf). The writes below then move both
@@ -201,11 +220,11 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableIssues] = int(tag.RowsAffected())
 
-	rows, err := tx.Query(ctx, `select distinct on (mine.branch) other.issue, other.repo, mine.repo, mine.branch, mine.number
+	rows, err := tx.Query(ctx, `select distinct on (mine.number) other.issue, other.repo, mine.repo, mine.branch, mine.number
 		from pull_requests mine join pull_requests other
-		on other.branch = mine.branch and lower(other.repo) = lower($3) and other.issue <> mine.issue
+		on other.number = mine.number and lower(other.repo) = lower($3)
 		where mine.issue = $1 and lower(mine.repo) = lower($2)
-		order by mine.branch, other.issue`, issue, from, to)
+		order by mine.number, other.issue`, issue, from, to)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("read whether a pull request of %s would hold %s twice: %w", issue, to, err)
 	}
@@ -223,20 +242,24 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			// The clear keeps the deleted row's merge as its issue's snapshot and its clock, at the
 			// moment of this transaction, as every clear does (clearPullRequests). It deletes one
 			// row of the issue, so it has no merge to choose and names no generation.
-			describe := fmt.Sprintf("delete the pull request of %s on %s, which %s holds on %s", issue, collision.Branch, collision.Holder, to)
-			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and branch = $3", describe, "", 0,
-				issue, from, collision.Branch); err != nil {
+			describe := fmt.Sprintf("delete pull request #%d of %s, which %s holds on %s", collision.Number, issue, collision.Holder, to)
+			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and number = $3", describe, "", 0,
+				issue, from, collision.Number); err != nil {
 				return RenameWrite{}, err
 			}
 		}
 		written.Deleted = collisions
+	}
+	if _, err := tx.Exec(ctx, `delete from pull_request_links mine using pull_request_links other
+		where mine.issue = $1 and lower(mine.repo) = lower($2) and lower(other.repo) = lower($3) and other.number = mine.number`,
+		issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("delete the links of %s that %s holds twice: %w", issue, to, err)
 	}
 	tag, err = tx.Exec(ctx, "update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2)", issue, from, to)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
-
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
 			delete from cleared_pull_requests where issue = $1 and lower(repo) = lower($2)
@@ -258,7 +281,13 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}{
 		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)"},
-		{RenameTableMergeSnapshot, "update issues set merge_repo = $3 where key = $1 and lower(merge_repo) = lower($2)"},
+		{RenameTableMergeSnapshot, `update issues set
+			merge_repo = case when lower(merge_repo) = lower($2) then $3 else merge_repo end,
+			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
+			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`},
+		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
+			where issue = $1 and kind in (` + renamedPayloadKinds + `) and lower(payload->>'repo') = lower($2)`},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, issue, from, to)
 		if err != nil {

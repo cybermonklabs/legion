@@ -2272,8 +2272,20 @@ const REVIEWED_WAIT_SITES: readonly {
     text: 'fetchImpl(input, { ...init, redirect: "manual" })',
     count: 1,
     bound:
-      "the fetch behind the client's #fetch, whose every request is made in #sendOnce or #attempt with a " +
-      "signal this scan traces to AbortSignal.timeout; `init` is that request's own",
+      "the fetch behind the client's #fetch, whose every request is made in #sendOnce with a signal " +
+      "this scan traces to AbortSignal.timeout, or in #attempt, reviewed below; `init` is that " +
+      "request's own",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "this.#fetch(url, { method, signal: AbortSignal.any([limit, cut.signal])",
+    count: 1,
+    bound:
+      "#attempt's fetch of one write attempt, under the `limit` #sendWrite passes it: the client's " +
+      "#signal (requestSignal's AbortSignal.timeout of the client's deadline), taken again after " +
+      "#extendOnce, so a `let` this scan does not trace. #extendOnce returns at once for a client " +
+      "whose maker named a deadline, and the hook's DispatchClient names OPEN_ASKS_TIMEOUT_MS, so " +
+      "#signal stays AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS); openAsks makes no write in any case",
   },
   {
     file: "packages/envoy-client/src/process-group.ts",
@@ -2334,7 +2346,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce or #attempt under a signal this scan traces to AbortSignal.timeout",
+      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
   },
   {
     file: "packages/envoy-client/src/dispatch-http.ts",
