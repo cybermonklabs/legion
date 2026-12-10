@@ -211,9 +211,16 @@ function engineTree(markdown: string): EngineTree {
 
 /** Go's reading of stored Markdown, taken as `goReadBack` (read-back.ts) takes it - written as a
  *  new issue's spec, which Go parses and renders again - with that issue's key, so a row can open
- *  the tree Go read in the editor. */
+ *  the tree Go read in the editor. A row reads two Markdowns back, and the server refuses a second
+ *  issue whose title is a near copy of one it holds (409 POSSIBLE_DUPLICATE), so the issue is
+ *  created with `force`. */
 async function goReading(markdown: string): Promise<{ key: string; markdown: string }> {
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
+  const issue = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: markdown,
+    title: "Read back",
+  });
   return { key: issue.key, markdown: (await getArtifactText(issue.primary_artifact_id)).markdown };
 }
 
