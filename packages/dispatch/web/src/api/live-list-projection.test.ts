@@ -73,7 +73,10 @@ async function held(list: LiveList<"pending", CredentialRead>): Promise<{
   const view = new QueryObserver(client, listViewQuery(list));
   const read = new QueryObserver(client, projectedReadQuery(list));
   const letGo = view.subscribe(() => {});
-  stops.push(letGo, read.subscribe(() => {}));
+  stops.push(
+    letGo,
+    read.subscribe(() => {})
+  );
   await settle();
   const socket = sockets.latest();
   socket.open();
