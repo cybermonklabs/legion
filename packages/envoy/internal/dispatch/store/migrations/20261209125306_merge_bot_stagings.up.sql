@@ -1,5 +1,10 @@
 -- census: 20261209125306_merge_bot_stagings.census.sql
--- New state only: no existing table is read, locked or rewritten.
+-- replaces: 20261209125306_merge_bot_stagings.up.sql sha256:921830fd1cf6d77b5634dbf1075d0c726d85ab37d539c8ea18a4440e70d4b6cd
+-- Persist each staging's members, build, retry context and terminal verdict so a
+-- replacement process resumes the same group. The partial unique index permits
+-- only one in-flight staging per repository.
+-- Rollout: create bot-only state and indexes; older builds ignore them. Apply
+-- before stage/land activation and keep production off/print until cutover approval.
 create table merge_bot_stagings (
     repo text not null,
     id uuid not null,
