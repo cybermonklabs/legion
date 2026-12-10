@@ -28,6 +28,7 @@ go_test(
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "ci_events_users_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
@@ -88,6 +89,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
+        "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",

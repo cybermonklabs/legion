@@ -253,7 +253,10 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 // static user lacks that entry because its probe publishes under the legacy inbox alone (the hub's
 // hubMeasureProbeSubject). The fixture holds the leader read of a session's selection record
 // ($JS.API.STREAM.MSG.GET.KV_envoy_session_consumers), which the job needs once sessions run on
-// fresh names. The static user goes when the job moves to the auth service, and this test with it.
+// fresh names. Its publish deny of the CI events stream's info is not the deployed user's either
+// (Measure's comment): requireSet compares the allow lists alone, and
+// TestEachGrantDeniesTheLanesItDoesNotPublish reads the deny. The static user goes when the job
+// moves to the auth service, and this test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
 	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set

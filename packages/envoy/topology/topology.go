@@ -88,6 +88,16 @@ const (
 	CIRevisionsSubjectPrefix = "envoy.ci.revisions."
 	// DispatchCIRevisionsDurable is Dispatch's pull durable on CIRevisionsStream.
 	DispatchCIRevisionsDurable = "dispatch-ci-revisions"
+	// CIEventsStream is the CI events stream: each CI event of a pull request's checks and
+	// workflows, on its subject under CIEventsSubjectPrefix
+	// (notifications.ci.<owner>.<repository>.<kind>), none of which Stream carries. The table holds
+	// no row of it yet: its row, with the byte limit its measured population sets, is the CI events
+	// stream's own plan step (s-ci-stream, step 1). natsgrant's inventory of the grants that reach
+	// the stream (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream) reads its name and
+	// subjects from here.
+	CIEventsStream = "ENVOY_CI_EVENTS"
+	// CIEventsSubjectPrefix begins the subject of every event CIEventsStream stores.
+	CIEventsSubjectPrefix = "notifications.ci."
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
