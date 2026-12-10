@@ -123,35 +123,36 @@ not apply at `main`'s head, since later pull requests changed both files.
 
 - The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
   `54b78b717b125eea4baecd7876105187d706df1c`.
-- `main` when read: `0fb9ad305da072b310c2d6045783fb47d449bc6e`.
-- The command, in a checkout that holds both commits:
+- `main` when read: `ce5e30e7989318c62570aae89e738927e355656e`.
+- The command, in a checkout that holds both commits (the parent and `main`; the commit that added
+  the line itself need not be there):
 
   ```bash
   git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    5dfd9cdbb0a^ 0fb9ad305da072b310c2d6045783fb47d449bc6e \
+    54b78b717b125eea4baecd7876105187d706df1c ce5e30e7989318c62570aae89e738927e355656e \
     -- packages/daemon/internal/prompts/go/architect-common.md \
     packages/daemon/internal/prompts/go/worker-common.md
   ```
 
-- `git apply --numstat` of the patch reads `105 28` for `architect-common.md` and `56 16` for
+- `git apply --numstat` of the patch reads `107 28` for `architect-common.md` and `56 16` for
   `worker-common.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
   the command gives the same bytes in any checkout; without it, git shortens those ids to a length
   that grows with the number of objects the checkout holds. Its sha256 is
-  `64accd0ea2d0831aa533301b781ac25f6855ef21df4398927895f1e04b96d172`.
+  `940743c74363dd8a4e9137e3972afb6ac7ddb3efae5a04b9fd04f67065adeb8e`.
 - The two files at `5dfd9cdbb0a^`: blobs `7f86d9fa1043c093ccfae515f0251478c2757401` and
   `bb96747f39007e898faabc6e8082b0abb800bb87`, sha256
   `00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4` and
   `7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f`. `git apply -R --check` of
-  the patch on the two files at `main` passes; `git apply -R` gives these bytes, each checked with
-  `cmp` against `git show 5dfd9cdbb0a^:<path>`.
+  the patch on the two files at `main` passes; `git apply -R` gives these bytes: `git hash-object`
+  of each result names the blob above, and `sha256sum` prints the sha256 above.
 - The two files at `main` when read, copied to `controls/separate-pod-head/`: blobs
-  `b89f9d0bc45f7a96cb93bea89a4c63b5abf221ee` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
-  `86f226b0aaa0a9b7b7aa3f205f876b25b1962ab6c6fd137f1b464ff954677a00` and
+  `f3b2b94ed06c8fb0449da435474c4353c8315c22` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
+  `48f46e49059e7dd57af9c143e1d862c39abf7dfc67cd7ca9eb7876f4b999a02b` and
   `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
 (scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
-patch's lines alone. A change of either file on `main` after `0fb9ad305da0` stops that tree until
+patch's lines alone. A change of either file on `main` after `ce5e30e79893` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
 
 ## The change's head's two files (`controls/pr-4902-head/`)
