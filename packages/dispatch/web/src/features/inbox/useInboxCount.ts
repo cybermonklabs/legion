@@ -45,7 +45,7 @@ export function useUnreadThreadCount(): number | undefined {
 /** The read of each session's counts of the open asks it wrote that the Inbox lists, and their
  *  issue keys (`GET /api/v1/me/asks/by-session`): a count read with no ask row, asked only for a
  *  person, whose sign-in holds the scope it needs. Its data is undefined until it answers and
- *  after a first read that failed. `notifyOnChangeProps` is passed on to the read. */
+ *  after a first read that failed. */
 export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
   return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }

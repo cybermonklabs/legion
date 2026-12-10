@@ -435,6 +435,16 @@ function renderAgents({
   };
 }
 
+/** Records every commit of the app (`recordCommits`) by what it drew: the page's loading state,
+ *  or not. */
+function loadingStateCommits(): Commits<null> {
+  return recordCommits<null>(() =>
+    document.querySelector('[role="status"][aria-label="Loading agents"]') === null
+      ? "no loading state"
+      : "Loading agents"
+  );
+}
+
 /** Dispatch sends the next answer to each roster view the page holds. */
 async function deliverAgents(): Promise<void> {
   await serveListViews().agents.send();
@@ -4830,12 +4840,7 @@ test("a listener-failure frame keeps every row and its draft, and says so", asyn
 // and the composer until the route read lands. The route's rows land in the same page.
 test("a refusal of the roster's view after its rows drew keeps the page and the broadcast begun while the route read is out", async () => {
   const user = userEvent.setup();
-  // What each commit of the app drew: the page's loading state, or not.
-  const commits = recordCommits<null>(() =>
-    document.querySelector('[role="status"][aria-label="Loading agents"]') === null
-      ? "no loading state"
-      : "Loading agents"
-  );
+  const commits = loadingStateCommits();
   const page = renderAgents({ commits });
   const route = Promise.withResolvers<Agent[]>();
   page.listAgents.mockReturnValue(route.promise);
@@ -6528,12 +6533,7 @@ test("a first agent-list read that finds the listener refilling says so while it
 // The loading state in the page's place as the agent joined would unmount the header and every
 // part of the page the reader had in hand.
 test("an agent that arrives after an empty answer while the grouping count read is held keeps the page drawn", async () => {
-  // What each commit of the app drew: the page's loading state, or not.
-  const commits = recordCommits<null>(() =>
-    document.querySelector('[role="status"][aria-label="Loading agents"]') === null
-      ? "no loading state"
-      : "Loading agents"
-  );
+  const commits = loadingStateCommits();
   // The roster's first frame lists no session, so the first read of the list answers with none.
   await whileCountReadHeld({ commits, listedAgents: [] }, async (page, askedAt) => {
     const region = screen.getByRole("region", { name: "Agents" });

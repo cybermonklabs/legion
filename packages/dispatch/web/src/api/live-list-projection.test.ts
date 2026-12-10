@@ -327,7 +327,10 @@ test("a hold its view answered stays answered through a refusal, for a reader dr
     return hook.result;
   };
   const stopView = new QueryObserver(client, listViewQuery(list)).subscribe(() => {});
-  stops.push(stopView, new QueryObserver(client, projectedReadQuery(list)).subscribe(() => {}));
+  stops.push(
+    stopView,
+    new QueryObserver(client, projectedReadQuery(list)).subscribe(() => {})
+  );
   try {
     const first = reader();
     await settle();

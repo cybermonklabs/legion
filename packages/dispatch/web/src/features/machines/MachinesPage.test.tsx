@@ -187,11 +187,7 @@ test("a refused agents view keeps its machines while the route read is out, and 
     await waitFor(() =>
       expect(screen.queryByRole("alert"), "the line after the view's next frame").toBeNull()
     );
-    expect(
-      screen
-        .getAllByTestId("machine-row")
-        .map((row) => [row.getAttribute("data-machine"), row.getAttribute("data-in-tmux")])
-    ).toEqual([["sand-devbox", "1"]]);
+    expect(machines()).toEqual([["sand-devbox", "1"]]);
   } finally {
     view.unmount();
     registry.listAgents.mockRestore();

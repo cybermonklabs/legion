@@ -1357,6 +1357,10 @@ const NO_NEEDS_YOU: NeedsYouBySession = new Map();
  *  list, so the page is told of every field the hold reads. */
 const HOLD_PROPS = ["data", "isFetchedAfterMount", "isFetching"] satisfies (keyof UseQueryResult)[];
 
+/** What each read that places a row in its group tells the page once their hold has ended: its
+ *  answer alone. */
+const DATA_PROPS = ["data"] satisfies (keyof UseQueryResult)[];
+
 /** Whether `read`, one of the reads that place a row in its group, has its first fetch since the
  *  page mounted out, retries included: a fetch is running (`isFetching`), and the read has neither
  *  answered nor failed for good on this mount (`isFetchedAfterMount`). That fetch is the read's
@@ -1419,7 +1423,7 @@ function useGrouping(isPending: boolean, hasRows: boolean): Grouping {
   // The reads take `ended`, so it cannot start from what they say: a render that finds nothing to
   // hold ends the hold below, before that render commits.
   const [ended, setEnded] = useState(false);
-  const notifyOnChangeProps: NotifyOnChangeProps = ended ? ["data"] : HOLD_PROPS;
+  const notifyOnChangeProps: NotifyOnChangeProps = ended ? DATA_PROPS : HOLD_PROPS;
   const counts = useSessionAskCounts(notifyOnChangeProps);
   const agentState = useQuery({ ...userAgentStateQuery(), notifyOnChangeProps });
   const out = (firstFetchOut(counts) || firstFetchOut(agentState)) && (isPending || hasRows);

@@ -154,7 +154,7 @@ class AnsweredReads {
   readonly #reads = new Set<string>();
   /** Each of `#reads`, and each read a refusal has taken out of it since its view, as held now,
    *  answered it. */
-  readonly #held = new Set<string>();
+  readonly #holdAnswered = new Set<string>();
   readonly #listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -169,14 +169,14 @@ class AnsweredReads {
     return this.#reads.has(readHash);
   }
 
-  heldAnswered(readHash: string): boolean {
-    return this.#held.has(readHash);
+  holdAnswered(readHash: string): boolean {
+    return this.#holdAnswered.has(readHash);
   }
 
   /** Notes whether the read's last settled answer is of its view as held now. One that is not - a
    *  refusal's - leaves standing that the view answered it this hold, until `release`. */
   set(readHash: string, answered: boolean): void {
-    this.#note(readHash, answered, answered || this.#held.has(readHash));
+    this.#note(readHash, answered, answered || this.#holdAnswered.has(readHash));
   }
 
   /** Notes that no answer the read holds is of its view as held now: the view was let go, or the
@@ -185,12 +185,13 @@ class AnsweredReads {
     this.#note(readHash, false, false);
   }
 
-  #note(readHash: string, answered: boolean, held: boolean): void {
-    if (this.#reads.has(readHash) === answered && this.#held.has(readHash) === held) return;
+  #note(readHash: string, answered: boolean, holdAnswered: boolean): void {
+    if (this.#reads.has(readHash) === answered && this.#holdAnswered.has(readHash) === holdAnswered)
+      return;
     if (answered) this.#reads.add(readHash);
     else this.#reads.delete(readHash);
-    if (held) this.#held.add(readHash);
-    else this.#held.delete(readHash);
+    if (holdAnswered) this.#holdAnswered.add(readHash);
+    else this.#holdAnswered.delete(readHash);
     for (const listener of this.#listeners) listener();
   }
 }
@@ -231,13 +232,14 @@ export function useLiveAnswered(
 
 /** Whether the view of the read `queryKey`, still held, has answered it since it was last
  *  subscribed: as `useLiveAnswered`, but true still once a refusal has made that answer not
- *  current. The read then fails with the refusal, keeping the rows the answer brought, until the
- *  route read in the view's place lands (`onRefused`), so a reader keeps drawing those rows under
- *  that failure. A hold its view has not answered - its first load refused, until that route read
- *  lands - reads false, so the rows a view let go left in its read stay no answer of it. False
- *  with no key, which adds no listener. */
+ *  current. The read then fails with the refusal until the view's next frame, keeping the rows
+ *  the answer brought until the route read in the view's place replaces them (`onRefused`,
+ *  `answer`), so a reader keeps drawing rows under that failure. A hold its view has not
+ *  answered - its first load refused, until that route read lands - reads false, so the rows a
+ *  view let go left in its read stay no answer of it. False with no key, which adds no
+ *  listener. */
 export function useLiveHoldAnswered(queryKey: QueryKey | undefined): boolean {
-  return useAnsweredFact(queryKey, true, "heldAnswered");
+  return useAnsweredFact(queryKey, true, "holdAnswered");
 }
 
 /** One fact `AnsweredReads` keeps of the read `queryKey`, followed while `subscribed`
@@ -245,7 +247,7 @@ export function useLiveHoldAnswered(queryKey: QueryKey | undefined): boolean {
 function useAnsweredFact(
   queryKey: QueryKey | undefined,
   subscribed: boolean,
-  fact: "has" | "heldAnswered"
+  fact: "has" | "holdAnswered"
 ): boolean {
   const reads = answeredOf(useQueryClient());
   const readHash = queryKey === undefined ? undefined : hashKey(queryKey);
@@ -478,11 +480,12 @@ function projectionOf<L extends LiveListName, R>(
         projection.refusedWith = failure;
         projection.refusal.resolve();
         projection.refusal = Promise.withResolvers<void>();
-        // The rows the read holds are not current from here: it fails with the refusal, keeping
-        // them, and its last answer is no answer of the view as held now until the route read
-        // lands (`useLiveAnswered`). A hold the view answered before stays answered
-        // (`useLiveHoldAnswered`), so a reader keeps those rows under the refusal; a hold it has
-        // not answered has no answer until the route read lands.
+        // The rows the read holds are not current from here: it fails with the refusal until the
+        // view's next frame, keeping them until the route read replaces them, and its last answer
+        // is no answer of the view as held now until that route read lands (`useLiveAnswered`). A
+        // hold the view answered before stays answered (`useLiveHoldAnswered`), so a reader keeps
+        // drawing rows under the refusal; a hold it has not answered has no answer until the route
+        // read lands.
         refusals.add(failure);
         answeredOf(client).set(readHash, false);
         const read = client

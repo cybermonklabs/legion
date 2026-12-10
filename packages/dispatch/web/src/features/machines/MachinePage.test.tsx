@@ -99,6 +99,11 @@ function renderMachine(
   };
 }
 
+/** The tmux window the page draws (`data-window`), or undefined while it draws none. */
+function drawnWindow(): string | null | undefined {
+  return screen.queryByTestId("window-drawing")?.getAttribute("data-window");
+}
+
 test("a machine draws one part per tmux server, each with its windows and one drawn", async () => {
   const machine = renderMachine([
     session(id("a"), PLACE),
@@ -466,7 +471,6 @@ test("an empty list that goes to refilling says only that it is refilling, and t
 // answers.
 test("a drawn machine keeps its drawing through a refresh that failed or a refilling list", async () => {
   const machine = renderMachine([session(id("a"), PLACE)]);
-  const drawn = () => screen.queryByTestId("window-drawing")?.getAttribute("data-window");
   try {
     await screen.findByTestId("window-drawing");
 
@@ -474,7 +478,7 @@ test("a drawn machine keeps its drawing through a refresh that failed or a refil
     await machine.views.agents.send();
     await screen.findByTestId("agent-list-refilling");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(drawn()).toBe("@1");
+    expect(drawnWindow()).toBe("@1");
 
     machine.views.agents.listener("unreachable");
     await machine.views.agents.send();
@@ -482,13 +486,13 @@ test("a drawn machine keeps its drawing through a refresh that failed or a refil
       "Could not refresh agents: Envoy listener unreachable"
     );
     expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
-    expect(drawn()).toBe("@1");
+    expect(drawnWindow()).toBe("@1");
 
     machine.views.agents.listener("answered");
     await machine.views.agents.send();
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
-    expect(drawn()).toBe("@1");
+    expect(drawnWindow()).toBe("@1");
     expect(machine.listAgents).not.toHaveBeenCalled();
   } finally {
     machine.close();
@@ -503,10 +507,9 @@ test("a refused agents view keeps the machine drawn while the route read is out"
   const machine = renderMachine([session(id("a"), PLACE)]);
   const route = Promise.withResolvers<Agent[]>();
   machine.listAgents.mockReturnValue(route.promise);
-  const drawn = () => screen.queryByTestId("window-drawing")?.getAttribute("data-window");
   try {
     const server = await screen.findByTestId("machine-server");
-    expect(drawn()).toBe("@1");
+    expect(drawnWindow()).toBe("@1");
     expect(screen.queryByRole("alert"), "the line over a current list").toBeNull();
 
     const socket = machine.views.sockets.latest();
@@ -519,7 +522,7 @@ test("a refused agents view keeps the machine drawn while the route read is out"
     // The route read is out: the server the view's rows hold stays, in the page it was drawn in.
     expect(screen.queryByRole("status", { name: "Loading machine" })).toBeNull();
     expect(screen.getByTestId("machine-server")).toBe(server);
-    expect(drawn()).toBe("@1");
+    expect(drawnWindow()).toBe("@1");
     expect(screen.getByRole("alert").textContent).toBe(
       "Could not refresh agents: view kind agents is unknown"
     );
@@ -537,7 +540,7 @@ test("a refused agents view keeps the machine drawn while the route read is out"
         }),
       ])
     );
-    await waitFor(() => expect(drawn()).toBe("@2"));
+    await waitFor(() => expect(drawnWindow()).toBe("@2"));
     expect(screen.getByTestId("machine-server")).toBe(server);
     expect(screen.getByRole("alert").textContent).toBe(
       "Could not refresh agents: view kind agents is unknown"
