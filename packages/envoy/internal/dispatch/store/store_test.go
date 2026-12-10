@@ -237,7 +237,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 	if err == nil {
 		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
 	}
-	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), strconv.Itoa(int(scaled.Shared))) {
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
 		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
 	}
 

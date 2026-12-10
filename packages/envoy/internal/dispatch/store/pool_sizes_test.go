@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +78,20 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
 		}
 	}
-	databaseURL := withPoolTestSettings(testDatabaseURL(t), "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
+	testURL := testDatabaseURL(t)
+	parsed, err := url.Parse(testURL)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
+	}
+	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
+	// so it is given the one pgx connects to, which such a pair names over the path.
+	connConfig, err := pgx.ParseConfig(testURL)
+	if err != nil {
+		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
+		t.Fatal("pgx does not parse the test database URL")
+	}
+	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	database, err := Open(context.Background(), databaseURL, WithPoolBudget(budget))
 	if err != nil {
 		t.Fatalf("open with budget %d: %v", budget, err)
@@ -157,7 +173,20 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	databaseURL := withPoolTestSettings(testDatabaseURL(t), "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
+	testURL := testDatabaseURL(t)
+	parsed, err := url.Parse(testURL)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
+	}
+	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
+	// so it is given the one pgx connects to, which such a pair names over the path.
+	connConfig, err := pgx.ParseConfig(testURL)
+	if err != nil {
+		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
+		t.Fatal("pgx does not parse the test database URL")
+	}
+	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
 
 	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
@@ -254,7 +283,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatal(err)
 	}
 	// This store must retire to zero even when the input DSN asks to retain idle connections.
-	retirementURL := withPoolTestSettings(databaseURL, "pool_min_conns=0", "pool_min_idle_conns=0")
+	retirementURL := testdb.DatabaseURL(*parsed, connConfig.Database,
+		"pool_max_conn_idle_time=7m", "pool_health_check_period=13s", "pool_min_conns=0", "pool_min_idle_conns=0")
 	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))
 	if err != nil {
 		t.Fatalf("open with budget %d and idle %v: %v", budget, shortIdle, err)
@@ -335,23 +365,4 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 			roomsAfterRetire, rooms.Stat().NewConnsCount(),
 			outboxAfterRetire, outbox.Stat().NewConnsCount())
 	}
-}
-
-// withPoolTestSettings appends raw settings, which pgx reads after any existing values of the same
-// keys. Like testdb's raw query-pair mutations, it leaves other settings and their escapes intact;
-// keyword DSNs keep their form too.
-func withPoolTestSettings(databaseURL string, settings ...string) string {
-	if strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://") {
-		// Open accepts a literal '@' only in userinfo, whose password may also hold '?'.
-		afterUserinfo := databaseURL[strings.LastIndexByte(databaseURL, '@')+1:]
-		separator := "?"
-		if _, query, hasQuery := strings.Cut(afterUserinfo, "?"); hasQuery {
-			separator = "&"
-			if query == "" || strings.HasSuffix(query, "&") {
-				separator = ""
-			}
-		}
-		return databaseURL + separator + strings.Join(settings, "&")
-	}
-	return databaseURL + " " + strings.Join(settings, " ")
 }
