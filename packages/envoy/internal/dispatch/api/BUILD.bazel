@@ -1242,6 +1242,7 @@ go_test(
         "item_blocks_test.go",
         "item_row_owner_lock_test.go",
         "item_writer_census_test.go",
+        "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
         "keyed_write_guard_test.go",
