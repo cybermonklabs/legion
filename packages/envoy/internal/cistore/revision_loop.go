@@ -96,6 +96,9 @@ type RevisionLoopConfig struct {
 	// Clock times the loop's own waits (a failed send's, the probe's, the rate's, the lease's and
 	// the stream's acknowledgement) and stamps its moments; the store's clock when nil.
 	Clock clock.Clock
+	// sendDoneHook, nil outside tests, runs after sendNext returns and before sendHead clears its
+	// in-flight marker. A test holds the sender there while the watch applies a new change.
+	sendDoneHook func(context.Context, cievidence.Head, int, time.Duration)
 }
 
 // RevisionLoop publishes each revision the heads of a store's evidence bucket owe, on the head's
@@ -122,16 +125,17 @@ type RevisionLoopConfig struct {
 // one line for each repository, "ci revisions hour", and one line for each receipt its watch applies,
 // "ci revision expired" (D11, D15).
 type RevisionLoop struct {
-	store     *Store
-	revisions jetstream.JetStream
-	send      bool
-	clock     clock.Clock
-	holder    string
-	log       *slog.Logger
-	watcher   *kvwatch.Watcher
-	wake      chan struct{}
-	done      chan struct{}
-	sends     sync.WaitGroup
+	store        *Store
+	revisions    jetstream.JetStream
+	send         bool
+	clock        clock.Clock
+	holder       string
+	log          *slog.Logger
+	watcher      *kvwatch.Watcher
+	wake         chan struct{}
+	done         chan struct{}
+	sends        sync.WaitGroup
+	sendDoneHook func(context.Context, cievidence.Head, int, time.Duration)
 	// cutWake has the accounting write the process's checkpoint once its baseline is taken, and
 	// accountsDone is closed once the accounting's loop has returned (keepAccounts).
 	cutWake      chan struct{}
@@ -152,6 +156,9 @@ type RevisionLoop struct {
 	queued  map[string]bool
 	sending map[string]bool
 	retries map[string]clock.Timer
+	// requeue keeps enqueues received during a send until sendHead clears its in-flight marker.
+	// The row alone cannot do that: its watch may still owe a revision ackSend already marked.
+	requeue map[string]int
 	// leased says the loop holds the lease, at leaseRevision.
 	leased        bool
 	leaseRevision uint64
@@ -235,10 +242,12 @@ func StartRevisionLoop(ctx context.Context, store *Store, config RevisionLoopCon
 		done:         make(chan struct{}),
 		cutWake:      make(chan struct{}, 1),
 		accountsDone: make(chan struct{}),
+		sendDoneHook: config.sendDoneHook,
 		rows:         make(map[string]*revisionRow),
 		acct:         accounts{repos: make(map[string]*repoAccount)},
 		queued:       make(map[string]bool),
 		sending:      make(map[string]bool),
+		requeue:      make(map[string]int),
 		retries:      make(map[string]clock.Timer),
 		tokens:       revisionsPerSecond,
 		tokensAt:     c.Now(),
@@ -337,6 +346,7 @@ func (l *RevisionLoop) dispatchLocked(ctx context.Context) {
 		}
 		l.popLocked()
 		l.sending[next.key] = true
+		delete(l.requeue, next.key)
 		if l.refusing {
 			l.probeAt = now.Add(revisionProbeEvery)
 		}
@@ -388,9 +398,16 @@ func (l *RevisionLoop) popLocked() {
 }
 
 // enqueueLocked puts head in the queue, ahead of every head owing one where it owes two, unless it
-// waits there already, has a send in flight or waits out a failed send.
+// waits there already or waits out a failed send. An enqueue during a send is kept until it returns.
 func (l *RevisionLoop) enqueueLocked(key string, head cievidence.Head, owes int) {
-	if owes == 0 || l.queued[key] || l.sending[key] || l.retries[key] != nil {
+	if owes == 0 {
+		return
+	}
+	if l.sending[key] {
+		l.requeue[key] = max(l.requeue[key], owes)
+		return
+	}
+	if l.queued[key] || l.retries[key] != nil {
 		return
 	}
 	priority := 1
@@ -406,15 +423,20 @@ func (l *RevisionLoop) enqueueLocked(key string, head cievidence.Head, owes int)
 func (l *RevisionLoop) sendHead(ctx context.Context, next revisionHead) {
 	defer l.sends.Done()
 	owes, wait := l.sendNext(ctx, next.head)
+	if l.sendDoneHook != nil {
+		l.sendDoneHook(ctx, next.head, owes, wait)
+	}
 	l.mu.Lock()
 	delete(l.sending, next.key)
+	pending := l.requeue[next.key]
+	delete(l.requeue, next.key)
 	switch {
 	case ctx.Err() != nil:
 	case wait > 0:
 		head := next.head
 		l.retries[next.key] = l.clock.AfterFunc(wait, func() { l.retry(next.key, head) })
 	default:
-		l.enqueueLocked(next.key, next.head, owes)
+		l.enqueueLocked(next.key, next.head, max(owes, pending))
 	}
 	l.mu.Unlock()
 	l.signal()
@@ -426,7 +448,11 @@ func (l *RevisionLoop) sendHead(ctx context.Context, next revisionHead) {
 func (l *RevisionLoop) retry(key string, head cievidence.Head) {
 	l.mu.Lock()
 	delete(l.retries, key)
-	l.enqueueLocked(key, head, 1)
+	owes := 1
+	if row := l.rows[key]; row != nil {
+		owes = max(owes, int(row.count))
+	}
+	l.enqueueLocked(key, head, owes)
 	l.mu.Unlock()
 	l.signal()
 }
@@ -615,6 +641,9 @@ func (l *RevisionLoop) setLease(held bool, revision uint64) {
 		l.log.Info("ci revision loop let the lease go", "holder", l.holder)
 	}
 	l.leased, l.leaseRevision = held, revision
+	if !held {
+		clear(l.requeue)
+	}
 	if gained {
 		l.log.Info("ci revision loop holds the lease", "holder", l.holder)
 		for key, row := range l.rows {
@@ -854,8 +883,9 @@ func (x revisionIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 func (x revisionIndex) CompleteRead(read kvwatch.Read) {
 	l := x.l
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.completeReadLocked(read)
+	l.mu.Unlock()
+	l.signal()
 }
 
 // settleLocked queues a head whose row owes. The row of a head that owes nothing stays while its

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,9 +15,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -66,6 +69,208 @@ func TestARestartBeforeASettlementFindsItsOwedRevision(t *testing.T) {
 		t.Fatalf("the restarted process published %d to %d, want the owed revision %d to %d", got.LowestSeq, got.Seq, owed[0].LowestSeq, owed[0].Seq)
 	}
 	testwait.Eventually(t, "the restarted process to publish the settlement", func() bool { return pub.count() == 1 })
+}
+
+// A change the watch applies after a send found nothing owed, but before that send clears its
+// in-flight marker, still wakes another send. The watch must not lose that change to the marker.
+func TestAChangeDeliveredWhileAHeadFinishesSendingIsNotLost(t *testing.T) {
+	// This regression also runs with -timeout 10s. The shared rig's waits reserve 30s, so use the
+	// test's deadline less a second for setup and waiting pulls instead.
+	ctx := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Second))
+		defer cancel()
+	}
+	conn, closeConn := connectNATS(t)
+	t.Cleanup(closeConn)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(ctx, evidenceBucketConfig()); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := bus.OpenKeyValue(ctx, conn, legacy, cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithEvidenceBucket(handle))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { forgetTestSummarizer(store) })
+	if err := store.WaitForCacheReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := &revisionRig{conn: conn, js: js, store: store}
+	r.makeStream(t, nil)
+	durable := r.durable(t)
+	receive := func() cievidence.Revision {
+		t.Helper()
+		batch, err := durable.Fetch(1, jetstream.FetchContext(ctx))
+		if err != nil {
+			t.Fatalf("pull the durable: %v", err)
+		}
+		for msg := range batch.Messages() {
+			revision, err := cievidence.DecodeRevision(msg.Subject(), msg.Data())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := msg.DoubleAck(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return revision
+		}
+		t.Fatalf("the durable received no revision: %v", batch.Error())
+		return cievidence.Revision{}
+	}
+	o := capturedRunAt(t, "queued")
+	head := evidenceHead(o)
+	idle := make(chan struct{}, 1)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	running, stop := context.WithCancel(ctx)
+	loop, err := StartRevisionLoop(running, store, RevisionLoopConfig{
+		Revisions: js, Send: true,
+		sendDoneHook: func(ctx context.Context, sent cievidence.Head, owes int, wait time.Duration) {
+			if sent != head || owes != 0 || wait != 0 {
+				return
+			}
+			select {
+			case idle <- struct{}{}:
+			default:
+			}
+			select {
+			case <-released:
+			case <-ctx.Done():
+			}
+		},
+	})
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		release()
+		stop()
+		testwait.Eventually(t, "the revision loop to stop", func() bool {
+			select {
+			case <-loop.Done():
+				return true
+			default:
+				return false
+			}
+		})
+	})
+	observeEvidence(t, store, o)
+	first := receive()
+	testwait.Eventually(t, "the sender to find no revision owed before clearing its in-flight marker", func() bool {
+		return len(idle) > 0
+	})
+
+	observeEvidence(t, store, capturedRunAt(t, "in_progress"))
+	snap, err := store.readHead(ctx, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := snap.source.Seq
+	if seq <= first.Seq {
+		t.Fatalf("the new change has sequence %d, want greater than the published %d", seq, first.Seq)
+	}
+	key := indexKey(head)
+	testwait.Eventually(t, "the watch to apply the new change while the empty send is still in flight", func() bool {
+		loop.mu.Lock()
+		defer loop.mu.Unlock()
+		row := loop.rows[key]
+		return row != nil && row.count == 1 && row.owed[0].Seq == seq &&
+			loop.sending[key] && !loop.queued[key] && loop.retries[key] == nil
+	})
+	t.Logf("the watch applied revision %d while the sender that found owes=0 still holds its in-flight marker", seq)
+	release()
+	got := receive()
+	if got.Head() != head || got.LowestSeq != seq || got.Seq != seq {
+		t.Fatalf("published %+v, want head %s revision %d", got, head, seq)
+	}
+	testwait.Eventually(t, "the new revision's acknowledgement to commit before stopping the sender", func() bool {
+		snap, err := store.readHead(ctx, head)
+		return err == nil && len(snap.owed()) == 0
+	})
+}
+
+// A complete reread repairs a stranded owed row even when every delivered revision was already
+// applied. Its completion must also wake dispatch; Apply has no newer value to enqueue.
+func TestACompleteReadRequeuesAnOwedHeadWithoutANewerValue(t *testing.T) {
+	head := evidenceHead(capturedRunAt(t, "queued"))
+	key := indexKey(head)
+	row := &revisionRow{head: head, sourceRev: 2, count: 1}
+	loop := &RevisionLoop{
+		rows:   map[string]*revisionRow{key: row},
+		queued: make(map[string]bool),
+		leased: true,
+		acct:   accounts{counting: true},
+		wake:   make(chan struct{}, 1),
+	}
+	index := revisionIndex{loop}
+	index.BeginRead(kvwatch.Read{})
+	loop.applyHeadLocked(kvwatch.Entry{Revision: row.sourceRev}, key, true, head)
+	if loop.queued[key] {
+		t.Fatal("a previously applied value unexpectedly queued the head before the read completed")
+	}
+	index.CompleteRead(kvwatch.Read{})
+	if !loop.queued[key] || len(loop.queue[1]) != 1 || loop.queue[1][0].head != head {
+		t.Fatal("the complete reread did not queue the owed head")
+	}
+	select {
+	case <-loop.wake:
+	default:
+		t.Fatal("the complete reread queued the head without waking dispatch")
+	}
+}
+
+// A retry probes a head even if its row is missing or owes nothing in the watch's copy, but a row
+// owing two must keep its place ahead of heads owing one.
+func TestARetryKeepsTheHeadsOwedPriority(t *testing.T) {
+	head := evidenceHead(capturedRunAt(t, "queued"))
+	key := indexKey(head)
+	for _, tc := range []struct {
+		name     string
+		row      *revisionRow
+		priority int
+	}{
+		{name: "an evicted row", priority: 1},
+		{name: "a row owing nothing", row: &revisionRow{}, priority: 1},
+		{name: "a row owing one", row: &revisionRow{count: 1}, priority: 1},
+		{name: "a row owing two", row: &revisionRow{count: 2}, priority: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := &RevisionLoop{rows: make(map[string]*revisionRow), queued: make(map[string]bool)}
+			if tc.row != nil {
+				loop.rows[key] = tc.row
+			}
+			loop.retry(key, head)
+			if len(loop.queue[tc.priority]) != 1 || loop.queue[tc.priority][0].head != head || !loop.queued[key] {
+				t.Fatalf("the retry queued %+v, want the head at priority %d", loop.queue, tc.priority)
+			}
+		})
+	}
+}
+
+// Pending wakeups belong to the held lease, not to a later acquisition of it.
+func TestLosingTheRevisionLeaseClearsPendingEnqueues(t *testing.T) {
+	loop := &RevisionLoop{
+		leased:  true,
+		requeue: map[string]int{"head": 2},
+		log:     logging.New("test").Slog(),
+	}
+	loop.setLease(false, 0)
+	if loop.leased || len(loop.requeue) != 0 {
+		t.Fatalf("the lost lease kept held=%t and pending=%v", loop.leased, loop.requeue)
+	}
 }
 
 // A head whose row the loop's index drops before its failed send's wait is over is still sent at the

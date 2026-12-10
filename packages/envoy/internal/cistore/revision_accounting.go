@@ -451,12 +451,15 @@ func (l *RevisionLoop) beginReadLocked(read kvwatch.Read) {
 }
 
 // completeReadLocked ends a read that delivered every value of the bucket: the row of each head it
-// found nothing of is lost (loseLocked). The first complete read takes the accounting's baseline,
+// found nothing of is lost (loseLocked), and every live head that owes is queued again, even where
+// the read delivered no newer value. The first complete read takes the accounting's baseline,
 // starts its first segment and has the loop write its checkpoint (writeCut).
 func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 	for key, row := range l.rows {
 		if row.read != l.read {
 			l.loseLocked(key, row)
+		} else if row.count > 0 {
+			l.settleLocked(key, row)
 		}
 	}
 	if l.acct.counting {
