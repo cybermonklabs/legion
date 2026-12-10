@@ -457,6 +457,17 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
+// (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
+// issue's exact key, read from the pod's own provisioning command, not from its issue label,
+// which past 63 characters is shortened and hashed; the controller's pod is the controller's; a
+// pod of neither kind, such as a repository cache, names no claim.
+type CallerPod struct {
+	UID        string
+	Issue      string
+	Controller bool
+}
+
 // ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
 // slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
 // that slot, or none of that role's own resources, and a launch that replaced it would end every

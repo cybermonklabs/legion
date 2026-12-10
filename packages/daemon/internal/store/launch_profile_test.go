@@ -26,18 +26,17 @@ const (
 	launchProfileRelease = "the release that records each launch's role profile"
 )
 
-// readBackClaim is the claim of token as Claims reads it back.
+// readBackClaim is the claim of token as ReadClaim reads it back.
 func readBackClaim(t *testing.T, store *Store, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := store.Claims(context.Background())
+	c, found, err := store.ReadClaim(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if i < 0 {
-		t.Fatalf("no stored claim of %s among %d", token, len(claims))
+	if !found {
+		t.Fatalf("no stored claim of %s", token)
 	}
-	return claims[i]
+	return c
 }
 
 // launchRows is each claim_launches row of token as `(generation,profile,confirmed)`, the profile

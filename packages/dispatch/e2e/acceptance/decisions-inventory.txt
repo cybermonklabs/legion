@@ -2084,3 +2084,5 @@ docs/rollbacks/20261208143936_step_commits.md	no
 docs/rollbacks/20261209121943_production_close_notice.md	no
 packages/daemon/internal/dispatch/testdata/links/README.md	no
 packages/envoy/internal/dispatch/envoy/testdata/README.md	no
+docs/rollbacks/20261205105245_claims_reads.md	no
+packages/envoy/consumernames/README.md	no

@@ -301,7 +301,7 @@ func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T
 		Session: "ses_other", SessionFile: "/sessions/other.jsonl", Locator: podUpdateLocator(token, other, otherPod)}); err != nil {
 		t.Fatalf("seed the operator's spawn of %s: %v", other, err)
 	}
-	stored, err := rig.sup.Claims(rig.ctx)
+	stored, err := rig.sup.IssueClaims(rig.ctx, other)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

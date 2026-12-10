@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -220,19 +221,7 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 // the stuck clocks start at each launch's let-out (decision 14 and departure 2 of
 // dispatch://INFRA-3759).
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
-	floor, paused, err := a.readStallFloor(ctx, tx)
-	if err != nil || paused {
-		return nil, err
-	}
-	issues, slots, facts, err := a.reread(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
-	if err != nil {
-		return nil, err
-	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.readArchitectStalls(ctx, tx, "")
 	if err != nil || len(stalls) == 0 {
 		return nil, err
 	}
@@ -241,6 +230,54 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 		arms[stall.root.Key] = append(arms[stall.root.Key], stall.arm)
 	}
 	return arms, nil
+}
+
+// ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
+// issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
+// (internal/daemon's source.Record). Its reading is cut to that root's own architect
+// (readSlotHolders' architectOf): its phases rows and plan and the run of its architect's token
+// alone, so the record reads no claim of another slot holder. A root's arms come from its own
+// architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
+func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
+	stalls, err := a.readArchitectStalls(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	var arms []record.ArchitectStallArm
+	for _, stall := range stalls {
+		if stall.root.Key == key {
+			arms = append(arms, stall.arm)
+		}
+	}
+	return arms, nil
+}
+
+// readArchitectStalls is the stall reading of ArchitectStallArms and ArchitectStallArmsOf: the
+// pause and its floor first (readStallFloor), and none while the project is paused, then the
+// project's records (reread), the slot holders (readSlotHolders) and the arms (architectStalls),
+// with no mark read. root, where it is not "", cuts the reading to that one root's architect, and
+// answers none, reading no holder, where the records hold no root of that key; "" reads every
+// root.
+func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root string) ([]architectStall, error) {
+	floor, paused, err := a.readStallFloor(ctx, tx)
+	if err != nil || paused {
+		return nil, err
+	}
+	issues, slots, facts, err := a.reread(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if root != "" {
+		at := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == root })
+		if at < 0 || !claim.IsTreeRoot(root, issues[at].Tree) {
+			return nil, nil
+		}
+	}
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, root)
+	if err != nil {
+		return nil, err
+	}
+	return a.architectStalls(ctx, tx, read, facts, floor, nil)
 }
 
 // wakeStalledArchitects wakes the project's controller once for each of stalls no mark has told

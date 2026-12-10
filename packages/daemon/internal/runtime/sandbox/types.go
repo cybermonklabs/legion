@@ -186,9 +186,18 @@ type Store interface {
 	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
 	// the controller's pod turn, since the known set it was handed was read before it listed.
 	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
-	// Claims is every stored claim, including retired claims whose session files can
-	// remain on a Sandbox-owned volume until its cleanup reaps it.
-	Claims(ctx context.Context) ([]supervise.Claim, error)
+	// IssueClaims is every stored claim of issue in project, in any state: retired claims whose
+	// session files can remain on a Sandbox-owned volume until its cleanup reaps it included
+	// (guardSessionVolumeReap).
+	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
+	// IssuesClaims is every stored claim of the named issues in project, in any state: the slot
+	// holders of the issue pods a GitHub credential refresh reads (slotHolders), whose retired
+	// holder's stored role and generation still decide its slot's credential.
+	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
+	// ReadClaim is the stored claim of token in any state, and false where no claim holds it: the
+	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
+	// session guards the controller's volume.
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with the role of its first step: every step of the issue's generation but the owner's,
 	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
