@@ -246,10 +246,12 @@ func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 // 20261128062654 makes one statement that inserts many versions of an issue's primary document
 // enqueue the issue's embedding text once, where 0140's trigger enqueued it for each version, every
 // time over the same latest version. The test opens two databases, one at the schema before the
-// migration and one at the latest, and its subtests run in order on them, so the template of the
-// schema before, which whichever test asks for it first builds, is paid in this setup and in no
-// subtest. The two databases are the test's own and it touches nothing another test shares, so it
-// runs in parallel with the package's other tests.
+// migration and one immediately after it, and its subtests run in order on them, so the template
+// of the schema before, which whichever test asks for it first builds, is paid in this setup and
+// in no subtest. The two databases are the test's own and it touches nothing another test shares,
+// so it runs in parallel with the package's other tests. The later owed-issue migration moves
+// this work to the queue; embedqueue's TestTheQueueEmbedsAnOwedIssueWithOneWriteOfItsRow holds
+// multi-version inserts to one owed entry and one embed/write at the latest schema.
 //
 // Each insert case then writes an issue of its own in both databases, and counts the calls of
 // embeddings_enqueue its insert makes for that issue (countEmbeddingsEnqueues). The issue's
@@ -264,7 +266,7 @@ func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	before := openMigratedTestStore(t, embeddingsEnqueueLatest-1)
-	after := openMigratedTestStore(t, latestVersion)
+	after := openMigratedTestStore(t, embeddingsEnqueueLatest)
 	for _, store := range []*Store{before, after} {
 		seedCoreWithADefaultAssignee(t, store)
 		countEmbeddingsEnqueues(t, ctx, store)

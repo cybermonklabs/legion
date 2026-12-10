@@ -17,6 +17,7 @@ import (
 // It opens its database through the package's own template (OpenLatestMigratedTestStore), since
 // this package's TestMain is not storetest.Main.
 func TestALegacyOwnerRowWaitAndItsHeldWriteHaveDifferentTransactions(t *testing.T) {
+	// Not parallel: HoldPastTries and RequireOutside bound transaction ages over a 5.5 s owner-row hold.
 	for _, share := range []bool{false, true} {
 		name := "writer"
 		if share {

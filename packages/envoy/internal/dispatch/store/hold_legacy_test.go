@@ -94,6 +94,7 @@ func heldOwnerWriteOnce(ctx context.Context, s *Store, owner Owner, shared bool)
 // transaction for an owner row an earlier build's writer holds answers its context's end, and
 // leaves no backend waiting, no advisory lock held and every connection of the pool given back.
 func TestAHeldTransactionWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
 	s, owners := openFleetStore(t)
 	fleetStateNamed(t, "a live process of an earlier build").seed(t, s)
 	holdRowWith(t, s, owners.issueA, "for no key update")
@@ -132,6 +133,7 @@ func TestAHeldTransactionWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T
 // transaction's takeover reads the fleet in its one round trip and sends no row statement, so a
 // hold costs what it cost before any earlier build was ever accounted for.
 func TestAHeldTransactionBesideThisBuildAloneTriesNoRow(t *testing.T) {
+	t.Parallel()
 	s, owners := openFleetStore(t)
 	var rowStatements, batches atomic.Int64
 	traced := tracedFleetPool(t, s, func(sql string) {
@@ -292,6 +294,7 @@ func holdRowWith(t *testing.T, s *Store, owner Owner, clause string) interface {
 // a busy legacy row without waiting. Rolling back only that savepoint is not enough to permit
 // readiness: Wait refuses until the outer transaction has given back the held connection.
 func TestAKeyOnlyHoldMarksItsSavepointsAndRequiresFullRollback(t *testing.T) {
+	t.Parallel()
 	s, owners := openFleetStore(t)
 	fleetStateNamed(t, "a live process of an earlier build").seed(t, s)
 	holder := holdRowWith(t, s, owners.issueA, "for no key update")

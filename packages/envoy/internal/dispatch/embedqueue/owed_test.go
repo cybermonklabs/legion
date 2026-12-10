@@ -196,35 +196,55 @@ func TestASpecVersionWritesNoEmbeddingsRowAndOwesTheIssue(t *testing.T) {
 
 // The queue embeds an owed issue: one ProcessBatch builds the issue's title and spec, embeds that
 // text, and writes the issue's row once, with that text, its hash, the vector and the configured
-// identity, and clears the owed row.
+// identity, and clears the owed row. A single-version insert and one statement inserting eight
+// versions each leave one owed entry and no immediate embedding write; the queue embeds only the
+// newest text once, not once per version.
 func TestTheQueueEmbedsAnOwedIssueWithOneWriteOfItsRow(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	const key, title, second = "ONCE-1", "An issue the queue owes", "## Summary\n\nThe second version.\n"
-	seedIssue(t, database, "ONCE", key, title)
-	spec := seedSpec(t, database.Pool, "ONCE", key, "## Summary\n\nThe first version.\n")
-	embedder := newPlaceEmbedder(configuredIdentity)
-	deps := Deps{Store: database, Embedder: embedder}
-	drain(t, deps)
-	writes := countEmbeddingsWrites(t, database)
-	addVersion(t, database.Pool, spec, 2, second)
-	calls := len(embedder.calls)
+	for _, versions := range []int{1, 8} {
+		t.Run(fmt.Sprintf("%d versions in one statement", versions), func(t *testing.T) {
+			database := storetest.Open(t)
+			const key, title, latest = "ONCE-1", "An issue the queue owes", "## Summary\n\nThe latest version.\n"
+			seedIssue(t, database, "ONCE", key, title)
+			spec := seedSpec(t, database.Pool, "ONCE", key, "## Summary\n\nThe first version.\n")
+			embedder := newPlaceEmbedder(configuredIdentity)
+			deps := Deps{Store: database, Embedder: embedder}
+			drain(t, deps)
+			writes := countEmbeddingsWrites(t, database)
+			calls := len(embedder.calls)
+			mustExec(t, database.Pool, `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				select $1, n, case when n = $2::int then $3 else 'Draft ' || n end, '[]'
+				from generate_series(2, $2::int) n`, spec, versions+1, latest)
+			var owed int
+			if err := database.Pool.QueryRow(t.Context(),
+				`select count(*) from embeddings_issue_owed where issue_key = $1`, key).Scan(&owed); err != nil || owed != 1 {
+				t.Fatalf("the insert left %d owed entries (%v), want one for its %d versions", owed, err, versions)
+			}
+			if got := writes(key); got != 0 {
+				t.Fatalf("the version insert wrote the issue's embeddings row %d times, want none before the drain", got)
+			}
+			if got := len(embedder.calls) - calls; got != 0 {
+				t.Fatalf("the version insert called the embedder %d times, want none before the drain", got)
+			}
 
-	processOnce(t, deps, 1)
-	want := title + "\n\n" + second
-	if got := embedder.calls[calls:]; len(got) != 1 || !slices.Equal(got[0], []string{want}) {
-		t.Errorf("the embedder was called with %q, want one call of the issue's title and new spec", got)
-	}
-	if row := readCommittedIssueRow(t, database, key); row != (committedIssueRow{
-		text: want, hashOfText: true, embeddedAtIt: true, model: configuredIdentity, vector: true, project: "ONCE", settled: true,
-	}) {
-		t.Errorf("the issue's row holds %+v, want the new text embedded at its hash by %s", row, configuredIdentity)
-	}
-	if issueOwed(t, database, key) {
-		t.Error("the issue is still owed its text once the queue wrote it")
-	}
-	if got := writes(key); got != 1 {
-		t.Errorf("the queue wrote the issue's row %d times, want once", got)
+			processOnce(t, deps, 1)
+			want := title + "\n\n" + latest
+			if got := embedder.calls[calls:]; len(got) != 1 || !slices.Equal(got[0], []string{want}) {
+				t.Errorf("the embedder was called with %q, want one call of the issue's title and newest spec", got)
+			}
+			if row := readCommittedIssueRow(t, database, key); row != (committedIssueRow{
+				text: want, hashOfText: true, embeddedAtIt: true, model: configuredIdentity, vector: true, project: "ONCE", settled: true,
+			}) {
+				t.Errorf("the issue's row holds %+v, want the newest text embedded at its hash by %s", row, configuredIdentity)
+			}
+			if issueOwed(t, database, key) {
+				t.Error("the issue is still owed its text once the queue wrote it")
+			}
+			if got := writes(key); got != 1 {
+				t.Errorf("the queue wrote the issue's row %d times, want once", got)
+			}
+		})
 	}
 }
 

@@ -195,6 +195,7 @@ func tryOwnersOnce(t *testing.T, s *Store, owners ...Owner) OwnerTry {
 // and W1 keeps the row for three more seconds. The same SELECT can then wait for W1's xid:
 // lock_timeout alone would restart its timer. statement_timeout bounds that entire try instead.
 func TestAnOwnerRowReadinessTryBoundsSuccessiveLockWaits(t *testing.T) {
+	// Not parallel: watchRowWait bounds transaction ages during successive 1 s and 3 s row waits.
 	s, owners := openFleetStore(t)
 	ctx := context.Background()
 	h := holdRowWith(t, s, owners.issueA, "for no key update")
