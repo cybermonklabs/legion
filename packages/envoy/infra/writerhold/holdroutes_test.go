@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -578,7 +579,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 	unknown("a bad sig")
 }
 
-// holdKeyRecord is the last record of key hold in KV_envoy_session_consumers, as
+// holdKeyRecord is the last record of key hold in the Legion task bucket (legiontasks.Stream), as
 // STREAM.MSG.GET answers it: its sequence and its stored headers and data.
 type holdKeyRecord struct {
 	Sequence uint64 `json:"seq"`
@@ -586,25 +587,32 @@ type holdKeyRecord struct {
 	Data     []byte `json:"data"`
 }
 
-// readHoldKey reads that record on nc, the operator's connection.
+// readHoldKey reads that record on nc, a listener's connection, whose grant reads the bucket
+// (natsgrant.KVRead of legiontasks.Bucket): the zero record while the key holds none.
 func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 	t.Helper()
 	var answer struct {
 		Message holdKeyRecord `json:"message"`
 	}
-	stream := kvStreamPrefix + bus.SessionConsumersBucket
-	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, stream), map[string]string{"last_by_subj": subject}, &answer), "read %s", subject)
+	err := streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, legiontasks.Stream), map[string]string{"last_by_subj": subject}, &answer)
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
+		return holdKeyRecord{}
+	}
+	require.NoError(t, err, "read %s", subject)
 	return answer.Message
 }
 
 // TestHoldNothingTrustedIsInNATS shows that nothing the hold trusts is in NATS, where the server
 // writes answers for a client: a client aims the server's own answers at a reply subject of its
-// choosing, $KV.envoy_session_consumers.hold, a bucket its grant cannot publish to — a JetStream
+// choosing, $KV.legion_tasks.hold, a key of the Legion task bucket, which its grant reads and
+// cannot publish to (the daemon is that bucket's one writer, natsgrant.Listener) — a JetStream
 // API answer (STREAM.INFO), a direct get's copy of a record, a pull request's status reply and a
 // publish acknowledgement — once while the row is prepare and once after its release, and none of
 // them changes the hold row or any record, read through the operator's client and directly in
-// Postgres. Control: each attack writes the key hold of that bucket, where the retired design kept
-// the hold: had the hold been in NATS, each would have overwritten it. The attacker the hold guards
+// Postgres. Control: each attack writes the key hold of that bucket, which no client of the stack
+// has a grant to write: had the hold been kept in NATS, even in a bucket no client but its one
+// writer may publish to, each would have overwritten it. The attacker the hold guards
 // against is a session user; here it is a listener: the stack admits no session (its auth service
 // has no broker to introspect a session's token), and the reply subject the attacks aim is checked
 // against no user's grant, a session's or a listener's, while a listener's grant holds every
@@ -613,12 +621,13 @@ func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	ctx := t.Context()
 	s := startHoldStack(t, holdtest.Options{})
-	target := "$KV." + bus.SessionConsumersBucket + ".hold"
+	target := "$KV." + legiontasks.Bucket + ".hold"
 
 	// The first hold: the operator, under held, makes what the attacks read, the notification
 	// stream and the session bucket (no answer but the held operator's holds a stream create,
-	// natsgrant.ForCallout), and makes the bucket of key hold and writes it as the retired design
-	// kept the hold; and the hold's records in Postgres.
+	// natsgrant.ForCallout), and the bucket of key hold, the Legion task bucket, whose keys the held
+	// grant does not write either, so key hold starts with no record; and the hold's records in
+	// Postgres.
 	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-nats")
 	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-nats")
 	op, err := connectOperator(s)
@@ -629,9 +638,7 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	require.NoError(t, err)
 	_, err = opJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.SessionBucket, Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
-	bucket, err := opJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.SessionConsumersBucket, Storage: jetstream.MemoryStorage})
-	require.NoError(t, err)
-	_, err = bucket.PutString(ctx, "hold", `{"phase":"held","hold_id":"h-nats"}`)
+	_, err = opJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: legiontasks.Bucket, Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
 	op.Close()
 	_, err = s.Records.PutRecord(ctx, "h-nats", "done", "hold", 0, json.RawMessage(`{"workflow":"cutover","ops":[],"complete":false,"hold_gen":0}`))
@@ -682,7 +689,7 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 		attacker, err := connectListener(s)
 		require.NoError(t, err, "a listener %s", phase)
 		defer attacker.Close()
-		reader, err := connectOperator(s)
+		reader, err := connectToHold(s, s.ListenerCredential(holdtest.ListenerMachines[1]))
 		require.NoError(t, err)
 		defer reader.Close()
 		before := readTrusted()
@@ -710,8 +717,8 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 				return written.Sequence > last.Sequence
 			})
 			last = written
-			t.Logf("control, %s, %s: the server wrote key hold of KV_%s at sequence %d: headers %q, data %.60q",
-				phase, a.name, bus.SessionConsumersBucket, written.Sequence, written.Header, written.Data)
+			t.Logf("control, %s, %s: the server wrote key hold of %s at sequence %d: headers %q, data %.60q",
+				phase, a.name, legiontasks.Stream, written.Sequence, written.Header, written.Data)
 		}
 		require.Equal(t, before, readTrusted(), "%s: the attacks changed the hold's row or records", phase)
 		t.Logf("%s: after the four attacks the hold row (gen %d, %s %s), its records and the cutover rows are unchanged, in Postgres and through the operator's client",
