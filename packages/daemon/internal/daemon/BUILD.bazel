@@ -200,6 +200,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
+    "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
@@ -420,6 +421,7 @@ go_test(
         "held_catch_ups_boot_budget_test.go",
         "held_role_publisher_test.go",
         "held_root_todo_status_test.go",
+        "held_set_back_scratch_dispatch_test.go",
         "held_task_handover_test.go",
         "hold_place_test.go",
         "hold_release_second_hold_test.go",
@@ -624,6 +626,7 @@ go_test(
         "pause_stop_test.go",
         "pause_test.go",
         "pause_unowned_release_test.go",
+        "pending_seed_order_scratch_dispatch_test.go",
         "person_handover_prepare_test.go",
         "person_handover_scratch_dispatch_test.go",
         "phase_ended_test.go",
@@ -803,6 +806,7 @@ go_test(
         "session_conflicts_test.go",
         "session_lost_prompt_test.go",
         "session_timing_test.go",
+        "set_back_seed_test.go",
         "settle_statement_test.go",
         "share_volumes_kind_test.go",
         "share_volumes_live_test.go",
