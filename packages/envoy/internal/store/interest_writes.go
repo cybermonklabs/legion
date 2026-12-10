@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -118,9 +119,9 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 // chunks, past the fence.
 func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64, deleted bool) {
 	// A history that does not answer falls back to the fence below: the delete itself answered.
-	// ReadHistory ends with ctx; bus.RequestTimeout bounds it for a caller that answers no request
-	// and so passes a context that never ends.
-	historyCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	// ReadHistory ends with ctx; bus.RequestTimeout on the registry's timer clock bounds it for a
+	// caller that answers no request and so passes a context that never ends.
+	historyCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
 	entries, err := kv.ReadHistory(historyCtx, sessionID)
 	cancel()
 	if err != nil && !deleted {
