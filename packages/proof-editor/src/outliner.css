@@ -1,0 +1,81 @@
+.proof-outline-controls {
+  --proof-outline-size: 24px;
+  --proof-outline-height: 24px;
+  position: fixed;
+  z-index: 190;
+  display: flex;
+  width: var(--proof-outline-size);
+  transform: translate(-100%, -50%);
+  user-select: none;
+}
+
+.proof-outline-controls[hidden],
+.proof-outline-controls button[hidden] {
+  display: none;
+}
+
+.proof-outline-controls button {
+  width: var(--proof-outline-size);
+  min-width: var(--proof-outline-size);
+  height: var(--proof-outline-height);
+  min-height: var(--proof-outline-height);
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--blockquote-color, #666);
+  line-height: var(--proof-outline-height);
+  cursor: pointer;
+}
+
+.proof-outline-controls button:hover,
+.proof-outline-controls button:focus-visible {
+  background: var(--code-bg, #f5f5f5);
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.proof-outline-controls button[draggable="true"] {
+  cursor: grab;
+}
+
+.proof-outline-controls button::before {
+  content: "⠿";
+}
+
+.proof-outline-controls button[aria-expanded]::before {
+  content: "▾";
+}
+
+.proof-outline-controls button[aria-expanded="false"]::before {
+  content: "▸";
+}
+
+/* A floating selection bar must not intercept a block's native drop target. */
+.proof-editor .ProseMirror[data-outline-dragging="true"] ~ .dispatch-action-bar {
+  visibility: hidden;
+}
+
+/* Keep browser Find's hidden-until-found contract. Never replace this with display:none. */
+.proof-editor [data-outline-hidden][hidden="until-found"] {
+  margin-block: 0;
+  padding-block: 0;
+  border-block-width: 0;
+  content-visibility: hidden;
+}
+
+.proof-outline-drop-line {
+  position: fixed;
+  z-index: 1000;
+  height: 2px;
+  background: #2563eb;
+  pointer-events: none;
+}
+
+/* The single control fits the existing 24px margin without changing the text column.
+   Coarse pointers increase only its height; its center stays on the first rendered line. */
+@media (any-pointer: coarse) {
+  .proof-outline-controls {
+    --proof-outline-height: 44px;
+  }
+}

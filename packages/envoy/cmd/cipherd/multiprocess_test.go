@@ -494,8 +494,10 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 // countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var n int
-	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
@@ -575,14 +577,17 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 // mustRequest GETs path at addr over a connection of its own and answers the status and the body.
 // A transport per call, never a client's idle keep-alive connection: what a drain is about is
 // whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
-// load slows is waited for, and one that never answers fails the row when the test gives up, with
-// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
-// never reached it at all is the row's failure rather than its observation.
+// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
+// broker the machine's load slows is waited for, and one that never answers fails the row when
+// the test gives up, with the error naming the request. Every caller asserts what the broker
+// ANSWERED, so a request that never reached it at all is the row's failure rather than its
+// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("GET %s: %v", target, err)
 	}
@@ -1074,12 +1079,16 @@ func TestTwoBrokers(t *testing.T) {
 		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
 		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
-		defer func() { _ = holder.Rollback(ctx) }()
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			defer cancel()
+			_ = holder.Rollback(cleanup)
+		}()
 		// Exactly one row, which is the only one there is to block on: the ask above made this
 		// session's single grant, and a lock that found none would leave the release below
 		// running straight through instead of waiting.
