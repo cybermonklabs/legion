@@ -55,6 +55,34 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
         loading: string | null;
         targetDrawn: boolean;
       };
+      // A long animation frame (`long-animation-frame`, over 50 ms) with the scripts it ran: read
+      // for the press's window and the second before the click, so a task the click waited
+      // behind is named by its source - its file, function and character position, which the
+      // build's source map turns into a line of source. Null where the browser records none of
+      // them, or before the click.
+      type LongFrameScript = {
+        duration: number;
+        executionStart: number;
+        forcedStyleAndLayoutDuration: number;
+        invoker: string;
+        invokerType: string;
+        sourceCharPosition: number;
+        sourceFunctionName: string;
+        sourceURL: string;
+        startTime: number;
+      };
+      type LongFrame = {
+        blockingDuration: number;
+        duration: number;
+        renderStart: number;
+        scripts: LongFrameScript[];
+        startTime: number;
+        styleAndLayoutStart: number;
+      };
+      type NativeLongFrame = PerformanceEntry &
+        Omit<LongFrame, "scripts" | "startTime"> & {
+          scripts: (PerformanceEntry & Omit<LongFrameScript, "startTime">)[];
+        };
       const loadingSelector = `[data-view-loading="${target}"]`;
       const targetSelector = `[data-${target}-body]`;
       const events: EventReading[] = [];
@@ -65,6 +93,36 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
       let stopped = false;
       let frame: number;
       const listening = new AbortController();
+      const longFramesRecorded =
+        PerformanceObserver.supportedEntryTypes.includes("long-animation-frame");
+      // The native entries alone, copied in `read` for the press's window only, so the callback
+      // does almost no work on the page it measures.
+      const longFrames: NativeLongFrame[] = [];
+      const copyLongFrame = (native: NativeLongFrame): LongFrame => ({
+        blockingDuration: native.blockingDuration,
+        duration: native.duration,
+        renderStart: native.renderStart,
+        scripts: native.scripts.map((script) => ({
+          duration: script.duration,
+          executionStart: script.executionStart,
+          forcedStyleAndLayoutDuration: script.forcedStyleAndLayoutDuration,
+          invoker: script.invoker,
+          invokerType: script.invokerType,
+          sourceCharPosition: script.sourceCharPosition,
+          sourceFunctionName: script.sourceFunctionName,
+          sourceURL: script.sourceURL,
+          startTime: script.startTime,
+        })),
+        startTime: native.startTime,
+        styleAndLayoutStart: native.styleAndLayoutStart,
+      });
+      const takeLongFrames = (entries: PerformanceEntry[]) => {
+        longFrames.push(...(entries as NativeLongFrame[]));
+      };
+      const longFrameObserver = longFramesRecorded
+        ? new PerformanceObserver((list) => takeLongFrames(list.getEntries()))
+        : undefined;
+      longFrameObserver?.observe({ type: "long-animation-frame", buffered: true });
       const matching = () => {
         const matched = events.filter(
           (entry) =>
@@ -187,6 +245,11 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
             at === undefined
               ? afterClick[0]
               : afterClick.filter((entry) => entry.at <= at + 8).at(-1);
+          if (longFrameObserver !== undefined) takeLongFrames(longFrameObserver.takeRecords());
+          // The press's window, from the second before the click to the destination's mount, or
+          // to this read where it has not mounted.
+          const windowStart = click === undefined ? undefined : click.timeStamp - 1000;
+          const windowEnd = mounted ?? performance.now();
           return {
             acknowledgment,
             acknowledgmentAt: at ?? null,
@@ -196,6 +259,16 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
             events,
             frames,
             interaction,
+            longFrames:
+              longFrameObserver === undefined || windowStart === undefined
+                ? null
+                : longFrames
+                    .filter(
+                      (entry) =>
+                        entry.startTime + entry.duration >= windowStart &&
+                        entry.startTime <= windowEnd
+                    )
+                    .map(copyLongFrame),
             mounted: mounted ?? null,
             name,
           };
@@ -206,6 +279,7 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
           listening.abort();
           changed.disconnect();
           eventObserver.disconnect();
+          longFrameObserver?.disconnect();
           cancelAnimationFrame(frame);
         },
       };

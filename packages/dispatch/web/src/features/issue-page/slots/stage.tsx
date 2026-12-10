@@ -15,6 +15,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import { takeRoutePress } from "../../../lib/browser-timings";
+import { keyedListeners } from "../../../lib/keyed-listeners";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
@@ -290,7 +291,7 @@ function useViewMount(
  * they then time as one made in the press's handler. It holds for that following alone: the
  * address followed anew - by the press's own move, a chord, a link, Back - ends it.
  */
-export interface ViewPress {
+interface ViewPress {
   readonly from: string;
   readonly handBack: () => void;
   readonly preset: Preset;
@@ -300,28 +301,20 @@ export interface ViewPress {
 /** The press each issue's stage took and has not followed yet, by the issue's key. */
 const viewPresses = new Map<string, ViewPress>();
 
-/** What hears each change of `viewPresses` (`useViewPress`). */
-const viewPressWatchers = new Set<() => void>();
+/** Who hears each change of an issue's entry in `viewPresses` (`useViewPress`), by its key. */
+const viewPressListeners = keyedListeners();
 
 /** What the stage drawn for each issue does with a press of one of its view controls, by the
  *  issue's key (`useTakeViewPresses`). */
 const viewPressTakers = new Map<string, (preset: Preset, to: string) => boolean>();
 
 /** Sets `issue`'s press to `press`, or to none where it is undefined, and tells every reader of
- *  the presses (`useViewPress`). */
+ *  that issue's press (`useViewPress`). */
 function setViewPress(issue: string, press: ViewPress | undefined): void {
   if (viewPresses.get(issue) === press) return;
   if (press === undefined) viewPresses.delete(issue);
   else viewPresses.set(issue, press);
-  for (const watcher of viewPressWatchers) watcher();
-}
-
-/** Adds `watcher` to what hears a change of the presses, and answers what takes it away. */
-function watchViewPresses(watcher: () => void): () => void {
-  viewPressWatchers.add(watcher);
-  return () => {
-    viewPressWatchers.delete(watcher);
-  };
+  viewPressListeners.tell(issue);
 }
 
 /**
@@ -331,7 +324,11 @@ function watchViewPresses(watcher: () => void): () => void {
  * it turns on as the one on (`slots/view-row.tsx`) and the stage draws that view's loading line.
  */
 export function useViewPress(issue: string, following: string): ViewPress | undefined {
-  const press = useSyncExternalStore(watchViewPresses, () => viewPresses.get(issue));
+  const subscribe = useCallback(
+    (listener: () => void) => viewPressListeners.subscribe(issue, listener),
+    [issue]
+  );
+  const press = useSyncExternalStore(subscribe, () => viewPresses.get(issue));
   return press?.from === following ? press : undefined;
 }
 

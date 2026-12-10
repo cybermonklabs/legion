@@ -521,6 +521,25 @@ function ViewRowAndStage({
   );
 }
 
+/** The reads, the replies read and the desktop viewport the view row and the stage draw from at
+ *  Spec, stubbed; answers what puts each back, in the reverse order. */
+function stubViewRowReads(): () => void {
+  const reads = stubReads();
+  const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  return () => {
+    restoreViewport();
+    replies.mockRestore();
+    for (const read of reads) read.mockRestore();
+  };
+}
+
 /** Draws the page's view row and stage at Spec's address (`ViewRowAndStage`) at 1440 px, where
  *  the row draws its seven toggles, over reads that answer nothing, with the frames held by hand
  *  (`framesByHand`); `body` runs against them, and each is taken away after it. */
@@ -531,15 +550,7 @@ async function atSpecWithFramesHeld(
     readonly view: RenderResult;
   }) => Promise<void>
 ): Promise<void> {
-  const reads = stubReads();
-  const replies = spyOn(api, "listMyReplies").mockResolvedValue({
-    as_of: "2026-10-12T00:00:00Z",
-    limit: 0,
-    offset: 0,
-    rows: [],
-    total: 0,
-  });
-  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const restoreReads = stubViewRowReads();
   const frames = framesByHand();
   const located: string[] = [];
   const view = render(
@@ -554,9 +565,7 @@ async function atSpecWithFramesHeld(
   } finally {
     view.unmount();
     frames.restore();
-    restoreViewport();
-    replies.mockRestore();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 }
 
@@ -660,15 +669,7 @@ function TimedView(): ReactNode {
 // in the task after the press and drops it, Plan's visit times nothing, and the case fails at its
 // mark.
 test("a press of a view control the stage takes times its view's first screen from the press, though the address moves a frame and a task later", async () => {
-  const reads = stubReads();
-  const replies = spyOn(api, "listMyReplies").mockResolvedValue({
-    as_of: "2026-10-12T00:00:00Z",
-    limit: 0,
-    offset: 0,
-    rows: [],
-    total: 0,
-  });
-  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const restoreReads = stubViewRowReads();
   const rumSpies = spyOnRum("changed");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
@@ -741,9 +742,7 @@ test("a press of a view control the stage takes times its view's first screen fr
     rumSpies.mockRestore();
     elementTiming.restore();
     history.replaceState(null, "", originalURL);
-    restoreViewport();
-    replies.mockRestore();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 

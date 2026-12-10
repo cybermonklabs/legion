@@ -72,7 +72,10 @@ interface EventPaint extends PerformanceEntry {
 let visit: RouteVisit | undefined;
 let initialPath: string;
 let firstVisit = true;
-let navigationPress: { readonly at: number; path: string } | undefined;
+/** A press that may open a navigation: when, and the address it was made at, or moved to. */
+type RoutePress = { readonly at: number; path: string };
+
+let navigationPress: RoutePress | undefined;
 let eventObserver: PerformanceObserver | undefined;
 const draws = new BrowserDraws();
 const recentPresses: EventPaint[] = [];
@@ -125,16 +128,15 @@ function trackRoutePress(event: Event): void {
   ) {
     return;
   }
-  const candidate = { at: event.timeStamp, path: location.pathname };
-  navigationPress = candidate;
-  settleRoutePress(candidate);
+  holdRoutePress({ at: event.timeStamp, path: location.pathname });
 }
 
-/** Keeps `press` as the start of the navigation it opens only where the address has moved by the
+/** Holds `press` as the start of the navigation it opens only where the address has moved by the
  *  next task. React Router changes history in the handler, before the next task, even when React
  *  commits the route later. An unrelated click/key must not time a navigation a later task
  *  initiates. */
-function settleRoutePress(press: { readonly at: number; path: string }): void {
+function holdRoutePress(press: RoutePress): void {
+  navigationPress = press;
   const from = press.path;
   window.setTimeout(() => {
     if (navigationPress !== press) return;
@@ -150,7 +152,7 @@ function settleRoutePress(press: { readonly at: number; path: string }): void {
  * which the page calls just before its own navigation: that navigation's visit is then timed from
  * the press (`visitStart`), as a navigation made in the press's handler is, and the press handed
  * back is dropped by the next task where the address has not moved by then, as a press is
- * (`settleRoutePress`). A press the page makes no navigation for is never handed back and times
+ * (`holdRoutePress`). A press the page makes no navigation for is never handed back and times
  * nothing. The new issue page's stage takes a press of a view control so, and makes its
  * navigation a frame and a task later, or at the reader's next act (`slots/stage.tsx`'s
  * `takeViewPress`).
@@ -160,9 +162,7 @@ export function takeRoutePress(): () => void {
   navigationPress = undefined;
   return () => {
     if (press === undefined) return;
-    const handed = { at: press.at, path: location.pathname };
-    navigationPress = handed;
-    settleRoutePress(handed);
+    holdRoutePress({ at: press.at, path: location.pathname });
   };
 }
 
