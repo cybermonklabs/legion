@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The forward count reads Dispatch with a Legion worker's read-only broker credential and a DPoP proof on each request, without copying a bearer to a file or argv.
+  Operator bearer credentials keep their same-server rule, and the hosted control keeps its explicit `--dispatch-url` and `--token-file` override.
+  A missing credential or a refused broker trade prints `UNKNOWN` and exits 2 before collection.
+time: 2026-12-10T21:20:37Z
+custom:
+  Issue: forward-count-broker
