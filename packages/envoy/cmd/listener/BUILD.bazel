@@ -316,6 +316,7 @@ go_test(
         "role_late_forward_retry_test.go",
         "role_late_forward_unread_test.go",
         "role_live_holder_handoff_test.go",
+        "role_markers_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
         "role_renewal_set_test.go",

@@ -190,6 +190,25 @@ horizon. A Legion role whose agent process exits is `gone` at once rather than a
 live window, so its successor's soft claim takes the role without waiting the window out; a soft
 claim replaces the holder, it does not release the claim.
 
+The same role reaper scan also returns each key whose newest record is a delete or purge marker.
+It fills no role copy and starts no second scan.
+One asynchronous marker batch at a time consumes completed scans; a busy batch skips the next
+handoff, not the reap, and shutdown waits for its final cleanup before draining NATS.
+The collector keeps markers younger than `roleMarkerPurgeAge` (100 seconds), measured from their
+stored timestamp to the fresh server timestamp in `STREAM.INFO`, even when the bucket is quiet.
+For a one-message-per-subject stream, it first purges below the lowest live revision, the lowest
+revision among markers younger than the purge age, or the pre-scan last sequence plus one,
+whichever is lowest.
+It then purges each remaining old marker by subject, only below that marker's revision plus one;
+a skipped floor covers nothing.
+Every destructive request follows a fresh stream-info check of creation time, Raft group and
+nondecreasing first and last sequences, plus the floor's history limit or the subject's age.
+A failed or unanswered purge ends the batch, and a failed purge is reported once while the listener
+serves; an unanswered call alone establishes no permission refusal.
+The collector forgets no cache entry or fence.
+NATS offers no expected-stream condition on a purge, so replacement between its last check and
+send remains a one-request race, never permission to continue an old batch against a replacement.
+
 Dispatch reads `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` too and judges a role
 route's holder by them (`roles.Windows`, `cmd/dispatch`'s `roleHolderWindows`), so a deployment
 gives its listeners and its Dispatch server the same two values.

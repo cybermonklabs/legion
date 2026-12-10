@@ -274,7 +274,9 @@ type markerPurgeRow struct {
 func requireMarkerPurgeInventory(t *testing.T) {
 	t.Helper()
 	rows := []markerPurgeRow{
-		{"internal/store/interest_markers.go interestMarkerCollector.pass PurgeStream", bus.InterestBucket, "internal/store", "interestMarkerPurgeAge"},
+		{"internal/store/interest_markers.go markerCollector.pass PurgeStream", bus.InterestBucket, "internal/store", "interestMarkerPurgeAge"},
+		// One send site implements both the role floor and sequence-bounded subject forms.
+		{"internal/store/role_markers.go markerCollector.purgeRoleMarkers PurgeStream", bus.RoleClaimBucket, "internal/store", "roleMarkerPurgeAge"},
 		{"internal/kvchunk/markers.go PurgeMarkers Purge", bus.KnownSessionBucket, "internal/kvchunk", "MarkerGrace"},
 		{"internal/session/known_chunks.go KnownSessions.purgeChunkMarkers PurgeMarkers", bus.KnownSessionBucket, "internal/kvchunk", "MarkerGrace"},
 		{"internal/bus/stream.go purgeLegacyRoleMessages PurgeStream", "", "", ""},

@@ -1,0 +1,146 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Only the server timestamp is advanced: the actual reaper scan, bounded purge request,
+// permission refusal and HTTP routes are the listener's own paths on a real NATS server.
+type roleMarkerServerTime struct {
+	jetstream.JetStream
+	now   func() time.Time
+	reads atomic.Int32
+}
+
+type roleMarkerStreamInfo struct {
+	jetstream.Stream
+	info *jetstream.StreamInfo
+}
+
+func (s roleMarkerStreamInfo) CachedInfo() *jetstream.StreamInfo { return s.info }
+
+func (s *roleMarkerServerTime) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := s.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	info := *stream.CachedInfo()
+	info.TimeStamp = s.now()
+	s.reads.Add(1)
+	return roleMarkerStreamInfo{stream, &info}, nil
+}
+
+func TestARolePurgeTheServerRefusesIsLoggedOnceAndTheListenerServesOn(t *testing.T) {
+	t.Parallel()
+	const purge = "$JS.API.STREAM.PURGE.KV_envoy_roles"
+	server, uri := testnats.StartConfig(t, fmt.Sprintf(`trace: true
+jetstream {}
+authorization { users: [ { user: listener, password: listener, permissions: {
+ publish: { allow: [">"], deny: [%q] }, subscribe: { allow: [">"] }
+} } ] }
+`, purge), []string{"-DV", "-js"}, false)
+	client := setupPublishTestClientOn(t, asUser(t, uri, "listener"))
+	timers := clocktest.New(time.Now())
+	logs := &logtest.Buffer{}
+	harness := newListenerDeliveryHarnessWith(t, client, []store.OpenOption{
+		store.WithTimerClock(timers), store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
+		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)),
+	})
+	t.Cleanup(harness.registry.StopWatch)
+	t.Cleanup(harness.sessions.StopWatch)
+	roles := registryRoleKV(t, harness.registry)
+	if _, err := roles.Put("floor", []byte(`{"holder_session_id":"ses_kept"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"released_a", "released_b"} {
+		if err := roles.Delete(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := harness.sessions.Put("ses_kept", session.SessionEntry{MachineID: "test-machine"}); err != nil {
+		t.Fatal(err)
+	}
+	serverTime := clocktest.New(time.Now().Add(20 * bus.RequestTimeout))
+	var streams *roleMarkerServerTime
+	swapRegistryRoleHandle(t, harness.registry, func(kv bus.KeyValue) bus.KeyValue {
+		streams = &roleMarkerServerTime{JetStream: kv.Streams(), now: serverTime.Now}
+		return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams)
+	})
+	creates := testnats.FollowConsumerCreates(t, client.Conn, "KV_envoy_roles")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := harness.registry.StartRoleClaimReaper(ctx, func(string) bool { return true }, time.Minute, 0, 0)
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the role reaper and purge batch to end", done) })
+	started := timers.Now()
+	for pass := range 3 {
+		due := started.Add(time.Duration(pass+1) * time.Minute)
+		timers.AwaitArmedAt(t, "the next role reap", due)
+		timers.Set(due)
+		timers.AwaitArmedAt(t, "the unanswered purge's request bound", due.Add(bus.RequestTimeout))
+		testwait.Until(t, "the server's purge refusal", func() (string, bool) {
+			trace := server.Log()
+			return trace, strings.Count(trace, fmt.Sprintf("Publish Violation - Subject %q", purge)) >= pass+1
+		})
+		timers.Advance(bus.RequestTimeout)
+		testwait.Until(t, "this batch's result line", func() (string, bool) {
+			lines := logs.String()
+			return lines, strings.Count(lines, `"msg":"role markers collected"`) == pass+1
+		})
+	}
+	cancel()
+	testwait.Receive(t, "the role reaper and purge batch to end", done)
+	if streams.reads.Load() != 6 {
+		t.Fatalf("three passes made %d stream reads, want read 1 and one pre-purge check each", streams.reads.Load())
+	}
+	if scanned := creates.Take(t); len(scanned) != 3 {
+		t.Fatalf("three passes created %d consumers, want one reaper scan each", len(scanned))
+	}
+	if strings.Count(logs.String(), `"msg":"role marker collection could not purge the bucket"`) != 1 {
+		t.Fatal(logs.String())
+	}
+	if strings.Contains(logs.String(), "permission denied") {
+		t.Fatal("an unanswered purge was called proof of denied permission")
+	}
+	if err := harness.registry.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	state := withRoleClaimDrain(t, &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, clock: timers})
+	logger := logging.New("test")
+	get := httptest.NewRecorder()
+	roleGetHandler(state, logger).ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/v1/roles/floor", nil))
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"holder":"ses_kept"`) {
+		t.Fatalf("role lookup after refusal: %d %s", get.Code, get.Body.String())
+	}
+	set := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_kept","role":"after-purge"}`))
+	request.Header.Set("Content-Type", "application/json")
+	roleSetHandler(state, "test-machine", logger).ServeHTTP(set, request)
+	if set.Code != http.StatusOK {
+		t.Fatalf("role claim after refusal: %d %s", set.Code, set.Body.String())
+	}
+	for _, key := range []string{"released_a", "released_b"} {
+		message, err := client.JS().GetLastMsg("KV_envoy_roles", "$KV.envoy_roles."+key)
+		if err != nil || message.Header.Get("KV-Operation") != "DEL" {
+			t.Fatalf("refused purge changed %s: %v, %v", key, message, err)
+		}
+	}
+}

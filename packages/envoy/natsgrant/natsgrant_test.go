@@ -983,6 +983,8 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
 		grants["WebhookListener("+id+")"] = natsgrant.WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = natsgrant.WebhookListenerHost(id)
+		grants["AdmittedListener("+id+")"] = natsgrant.AdmittedListener(id)
+		grants["AdmittedWebhookListener("+id+")"] = natsgrant.AdmittedWebhookListener(id)
 		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
 		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
 		grants["Host("+id+")"] = natsgrant.Host(id)
@@ -1193,5 +1195,50 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 	for _, pattern := range []string{"_INBOX.>", "notifications.>", "$KV", "KV.envoy_roles.>"} {
 		require.False(t, natsserver.SubjectsCollide(pattern, keys), "the rule refuses %q, which no key subject matches", pattern)
+	}
+}
+
+// Static grants feed rendered authorization and must not change when the auth service
+// grants its two admitted listener kinds the role marker collector's purge.
+func TestNoRenderedGrantHoldsTheRoleBucketPurge(t *testing.T) {
+	const purge = "$JS.API.STREAM.PURGE.KV_envoy_roles"
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener("example-hub"),
+		"ListenerHost":        natsgrant.ListenerHost("example-hub"),
+		"WebhookListener":     natsgrant.WebhookListener("example-hub"),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("example-hub"),
+		"Host":                natsgrant.Host("example-host"),
+		"Dispatch":            natsgrant.Dispatch("example-dispatch"),
+		"Edge":                edge(t, "example-edge", "ACME"),
+	} {
+		for _, allow := range grant.Publish {
+			if !natsserver.SubjectMatchesFilter(purge, allow) {
+				continue
+			}
+			require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool {
+				return natsserver.SubjectMatchesFilter(purge, deny)
+			}), "%s grants the role bucket purge through %q", name, allow)
+		}
+	}
+}
+
+func TestTheAuthServicesListenerGrantsAddOnlyTheRoleBucketPurge(t *testing.T) {
+	const purge = "$JS.API.STREAM.PURGE.KV_envoy_roles"
+	for _, row := range []struct {
+		base, admitted func(string) natsgrant.Permissions
+	}{
+		{natsgrant.Listener, natsgrant.AdmittedListener},
+		{natsgrant.WebhookListener, natsgrant.AdmittedWebhookListener},
+	} {
+		for _, machine := range []string{"example-hub", "host.example.internal"} {
+			base := row.base(machine)
+			want := row.base(machine)
+			want.Publish = append(want.Publish, purge)
+			got := row.admitted(machine)
+			require.Equal(t, want, got)
+			require.Equal(t, base, row.base(machine), "building an admitted grant changed its rendered base")
+			got.Publish[0] = "changed"
+			require.Equal(t, base, row.base(machine), "the admitted grant aliases its rendered base")
+		}
 	}
 }

@@ -30,8 +30,9 @@ type NATSServiceKind string
 // answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
 // lists (natsgrant.Edge). The webhook listener is the listener that receives GitHub's webhook (its
 // ENVOY_WEBHOOKS names github): its grant is a listener's with GitHub's lane off its publish deny
-// (natsgrant.WebhookListener), so it publishes every GitHub event, which a listener's grant
-// refuses. An edge listener's grant keeps a listener's deny of Dispatch's lane and GitHub's lane.
+// (natsgrant.AdmittedWebhookListener), so it publishes every GitHub event, which a listener's
+// grant refuses. Both admitted listener kinds, and no other kind, also hold the role bucket's
+// marker purge; their rendered base grants do not. An edge listener keeps both lane denies.
 // An edge listener's entry is also read for its projects (NATSCallout.EdgeListeners), whether or
 // not the broker runs the auth service. The JetStream reader reads every stream's and consumer's
 // names and infos and no message; a deployment lists one jsread entry for each account its Legion

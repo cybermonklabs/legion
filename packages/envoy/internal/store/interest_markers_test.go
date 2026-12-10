@@ -48,8 +48,8 @@ func captureJSONLogs(t *testing.T) func() []map[string]any {
 // collectorOf is the collector StartInterestMarkerCollector runs, without its ticker, so a test
 // drives its passes one at a time, and without its purge age (interestMarkerPurgeAge), so the
 // markers a test seeds, seconds old, are collected at once. A row on the purge age sets one.
-func collectorOf(registry *Registry) *interestMarkerCollector {
-	return &interestMarkerCollector{registry: registry, log: registry.logger(), scanIdle: kvwatch.ScanIdleTimeout}
+func collectorOf(registry *Registry) *markerCollector {
+	return &markerCollector{bucket: registry.interests, name: "interest", forms: markerPurgeForms{floor: true}, log: registry.logger(), scanIdle: kvwatch.ScanIdleTimeout}
 }
 
 // jsonRecord returns the one record whose msg is msg, failing when there is none or more than one.

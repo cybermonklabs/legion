@@ -58,7 +58,7 @@ func putHandedBackRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder, inst
 
 // The seam the forward merge creates between the pass over the whole role bucket and the claim's
 // own renewal, held as one rule: a claim its holder still renews is kept, whatever else the pass
-// weighs. The pass reads both claims from its one scan of the bucket (roleClaimsUntil), so the
+// weighs. The pass reads both claims from its one scan of the bucket (roleRecordsUntil), so the
 // renewal it weighs is the record's own and costs it no read of its own. Both claims here are a
 // holder the session bucket has lost - isAlive answers false for every session - and the pass
 // frees exactly the one nobody has answered for inside the live window. The kept one is the
@@ -482,7 +482,7 @@ func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRelease(t *testing.T) {
 
 // endedContextRoleKeyValue is the role bucket's legacy handle with every release's delete
 // failing, the first of them ending the context the pass was given. The delete is the only call
-// a pass makes per role now that every claim comes from the one scan (roleClaimsUntil), so it is
+// a pass makes per role now that every claim comes from the one scan (roleRecordsUntil), so it is
 // where the two outages that reach a pass after that scan answered land: the listener's
 // shutdown, which ends the reaper loop's context under the pass, and a bus that stops answering
 // mid-pass under a request-scoped deadline. Both leave a pass holding every claim the bucket

@@ -1095,9 +1095,9 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 
 // StreamState is what one STREAM.INFO read says about the stream behind a KV bucket: its name, the
 // sequence space it holds, how many messages are in it, when it was created, how long it keeps a
-// message (its MaxAge, the bucket's TTL; 0 keeps them for good) and the Raft group of a replicated
-// stream. A KV revision is a stream sequence, so a caller comparing revisions against the bucket's
-// sequence space reads them from here.
+// message (its MaxAge, the bucket's TTL; 0 keeps them for good), its per-subject limit, the
+// server's collection time and the Raft group of a replicated stream. A KV revision is a stream
+// sequence, so a caller comparing revisions against the bucket's sequence space reads them here.
 type StreamState struct {
 	Name     string
 	FirstSeq uint64
@@ -1105,6 +1105,10 @@ type StreamState struct {
 	Msgs     uint64
 	Created  time.Time
 	MaxAge   time.Duration
+	// TimeStamp is when this fresh info was gathered by the server, even in a quiet stream.
+	// It is not LastTime (the newest stored message) or the listener's clock.
+	TimeStamp         time.Time
+	MaxMsgsPerSubject int64
 	// RaftGroup is the name of the Raft group that replicates the stream
 	// (jetstream.ClusterInfo.RaftGroup), empty for a stream the server answers with no group: a
 	// standalone server's, and some single-replica streams'. A restore through the cluster
@@ -1117,7 +1121,7 @@ type StreamState struct {
 // within RequestTimeout (WithBucketReadTimeout's bound where the owning client set one) and ctx,
 // fetching the stream afresh so no read shares state with another
 // (KeyValue.streams): the read before every watcher a kvwatch.Watcher installs, its stream probe,
-// gate, completion check and Check, and each read of the interest marker collector. The legacy
+// gate, completion check and Check, and each read of a marker collector. The legacy
 // handle's Status would wait out that handle's JetStream MaxWait, which its opener chose for its
 // own reads, however short, so this read bounds itself. A stream that is gone is
 // nats.ErrStreamNotFound, however the jetstream package names it.
@@ -1135,12 +1139,14 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	}
 	info := stream.CachedInfo()
 	state := StreamState{
-		Name:     info.Config.Name,
-		FirstSeq: info.State.FirstSeq,
-		LastSeq:  info.State.LastSeq,
-		Msgs:     info.State.Msgs,
-		Created:  info.Created,
-		MaxAge:   info.Config.MaxAge,
+		Name:              info.Config.Name,
+		FirstSeq:          info.State.FirstSeq,
+		LastSeq:           info.State.LastSeq,
+		Msgs:              info.State.Msgs,
+		Created:           info.Created,
+		MaxAge:            info.Config.MaxAge,
+		TimeStamp:         info.TimeStamp,
+		MaxMsgsPerSubject: info.Config.MaxMsgsPerSubject,
 	}
 	if info.Cluster != nil {
 		state.RaftGroup = info.Cluster.RaftGroup

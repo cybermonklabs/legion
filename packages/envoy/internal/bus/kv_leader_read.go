@@ -78,9 +78,9 @@
 // putInterestAt) are judged on a copy too, but the bucket decides each: the delete, or the write,
 // is a compare-and-swap at the revision the judgement read, which the bucket refuses once another
 // write has landed since, and the chunks it leaves unnamed are deleted only once it has landed.
-// The interest marker collector's purge is decided from the stream itself, its own scan of the
-// bucket and two reads of the stream's state, not from a store's cache (store's
-// interestMarkerCollector).
+// The marker collector's purges are decided from the stream itself, not a store's cache:
+// its own interest scan or the role reaper's scan, followed by a fresh stream-state check
+// immediately before each destructive request (store's markerCollector).
 
 package bus
 

@@ -59,7 +59,7 @@ func TestNoOneButTheOperatorGetsTheOperatorGrant(t *testing.T) {
 	r.makeStreams(t, 1, 16, 0)
 	listener := connectService(t, r.cluster.URL(), hourLong(listenerAccount), "")
 	decided := r.decisions.after(t, listenerName, 0)
-	require.Equal(t, natsgrant.Listener("example-hub"), decided.Grant, "the listener %s was not decided with its own grant", listenerAccount)
+	require.Equal(t, natsgrant.AdmittedListener("example-hub"), decided.Grant, "the listener %s was not decided with its own grant", listenerAccount)
 	listener.refused(t, "$JS.API.STREAM.DELETE."+kvBucket(bus.SessionBucket), nil)
 
 	_, err := connectSession(t, r.cluster.URL(), a, nil)
@@ -109,7 +109,7 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 	return []tE3Row{
 		{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: time.Unix(a.answer.ExpiresAt, 0)}, ""},
 		{"dispatch", serviceRequest("dispatch-token"), Decision{Name: "dispatch/example-dispatch", Grant: natsgrant.Dispatch("example-dispatch"), Expires: now.Add(time.Hour)}, ""},
-		{"a listener", serviceRequest("listener-token"), Decision{Name: listenerName, Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)}, ""},
+		{"a listener", serviceRequest("listener-token"), Decision{Name: listenerName, Grant: natsgrant.AdmittedListener("example-hub"), Expires: now.Add(time.Hour)}, ""},
 		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)}, ""},
 		{"measure", serviceRequest("measure-token"), Decision{Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)}, ""},
 		{"jsread", serviceRequest("jsread-token"), Decision{Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, ""},

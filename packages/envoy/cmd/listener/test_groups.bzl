@@ -202,6 +202,7 @@ GROUPS = [
         "TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken",
         "TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine",
         "TestARoleNamedInTheOldFormIsCountedWhereverItIsRead",
+        "TestARolePurgeTheServerRefusesIsLoggedOnceAndTheListenerServesOn",
         "TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward",
         "TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward",
         "TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget",

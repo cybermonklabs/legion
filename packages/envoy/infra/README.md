@@ -4984,9 +4984,16 @@ and `Subscribe`, each an allow list and a deny list. The grants themselves are `
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/legiontasks`), and `core` wraps each. The
 NATS auth service answers each connection it admits with a grant of the same table
-([The auth service](docs/nats-hub.md#the-auth-service)),
-so a hub's static user and an admitted connection of the same kind hold the same lists, deny
-lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
+([The auth service](docs/nats-hub.md#the-auth-service)), deny lists included.
+For `listener` and `webhook-listener` admissions only, it uses `natsgrant.AdmittedListener` and
+`natsgrant.AdmittedWebhookListener`: their rendered base grants plus exactly
+`$JS.API.STREAM.PURGE.KV_envoy_roles`.
+That purge is granted by stream, not by the subject or sequence in its request.
+The reaper's marker collector uses it for old role markers; a refused or unanswered purge stops
+the batch, logs its failure once while the listener serves, and leaves the next pass to retry.
+No rendered grant gains it: `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`,
+`Host`, `Dispatch` and `Edge` keep their existing lists.
+Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below

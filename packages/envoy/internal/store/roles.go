@@ -712,6 +712,64 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 	return slices.SortedFunc(maps.Values(claims), func(a, b scannedRoleClaim) int { return strings.Compare(a.Role, b.Role) }), nil
 }
 
+// roleMarker is a key whose newest scanned record removes it. Stored time belongs to the
+// server, as does the timestamp the collector ages it against; no listener-clock age is used.
+type roleMarker struct {
+	key      string
+	revision uint64
+	created  time.Time
+}
+
+// roleRecords is the reaper's completed newest-per-key snapshot. Claims include live records
+// this build cannot decode: those revisions still protect live data from a floor purge.
+// Keeping this private leaves the public RoleClaimSweep comparable.
+type roleRecords struct {
+	claims  []scannedRoleClaim
+	markers []roleMarker
+}
+
+// roleRecordsUntil is the reaper's one all-record scan. Deregistration and renewal retain
+// roleClaimsUntil's live-only listing. A marker or put delivered again replaces an older
+// record of either operation, and nothing read here is installed in the role copy.
+func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleRecords, error) {
+	type record struct {
+		claim  scannedRoleClaim
+		marker roleMarker
+		op     kvwatch.Op
+	}
+	records := map[string]record{}
+	_, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if previous, ok := records[entry.Key]; ok && previous.marker.revision >= entry.Revision {
+			return nil
+		}
+		scanned := record{marker: roleMarker{key: entry.Key, revision: entry.Revision, created: entry.Created}, op: entry.Op}
+		if entry.Op == kvwatch.OpPut {
+			claim, decodeErr := DecodeRoleClaim(entry.Value)
+			claim.Revision = entry.Revision
+			scanned.claim = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
+		}
+		records[entry.Key] = scanned
+		return nil
+	})
+	if err != nil {
+		return roleRecords{}, err
+	}
+	var result roleRecords
+	for _, scanned := range records {
+		if scanned.op == kvwatch.OpPut {
+			result.claims = append(result.claims, scanned.claim)
+		} else {
+			result.markers = append(result.markers, scanned.marker)
+		}
+	}
+	slices.SortFunc(result.claims, func(a, b scannedRoleClaim) int { return strings.Compare(a.Role, b.Role) })
+	slices.SortFunc(result.markers, func(a, b roleMarker) int { return strings.Compare(a.key, b.key) })
+	return result, nil
+}
+
 // ErrMalformedRoleClaim is a role claim record the bucket holds and this build cannot read: one
 // that names no holder, or JSON that is not a claim. The bus answered it, so it is not a read that
 // failed, and reading it again returns the same record; each error wrapping it names which.
