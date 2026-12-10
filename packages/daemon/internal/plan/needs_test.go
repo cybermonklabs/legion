@@ -2,6 +2,7 @@ package plan
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -216,5 +217,23 @@ func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
 		if strings.Contains(refusal.Reason, "no task needs") {
 			t.Fatalf("Supported(the plan of tasks a to e) = %+v, want no refusal of tasks that no task needs: e alone is one", got)
 		}
+	}
+}
+
+// A part is no sink of its plan: the task it is a part of merges its work, and a task outside that
+// task needs the whole task, never a part of it (dispatch://INFRA-3570/spec#b-w-nested). So task f,
+// with a sub-owner and the parts f1 and f2, and task h, which needs f, end the plan at one task, h,
+// though no task needs f1 or f2. The fault is a part counted as a sink, which makes every plan with
+// parts one whose work merges in several places; the control is a Sinks that counts a part too,
+// whose answer is the three tasks f1, f2 and h.
+func TestAPartIsNoSinkOfThePlan(t *testing.T) {
+	read := planOf(t, 1, under("f", "", "architect"), under("f1", "f", ""), under("f2", "f", ""), taskNeeding("h", needWord("f")))
+	for _, part := range []string{"f1", "f2"} {
+		if at := slices.IndexFunc(read.Tasks, func(task Task) bool { return task.ID == part }); at < 0 || read.Tasks[at].PartOf != "f" {
+			t.Fatalf("the plan reads %+v, want %s a part of f: the case's own premise", read.Tasks, part)
+		}
+	}
+	if got := Sinks(read.Tasks); !reflect.DeepEqual(got, []string{"h"}) {
+		t.Fatalf("Sinks(f with the parts f1 and f2, and h, which needs f) = %q, want [h]: a part is no sink", got)
 	}
 }
