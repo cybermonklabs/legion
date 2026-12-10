@@ -239,6 +239,16 @@ var (
 	errFilterOlderRow    = errors.New("the filter left on the consumer is an older interest row's than the bucket holds")
 )
 
+// fenceFilterWrite records local unconfirmed ends beside the common fence. A late mark also
+// invalidates a full registration whose lock has already been released.
+func (m *sessionDelivery) fenceFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string, write func() (uint64, filterWriteOutcome)) error {
+	err := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, write)
+	if errors.Is(err, errFilterUnjudged) || errors.Is(err, errFilterOlderRow) {
+		m.registrations.mark(sessionID, causeFilterUnconfirmed)
+	}
+	return err
+}
+
 // rowMovedUnder reports whether the interest row the bucket answered at revision newest was
 // stored after the row a filter write was built from, at revision wrote, so that a pass planned
 // from the newest row is a correction and not a step back: a bucket's revisions only rise, so a
@@ -347,13 +357,14 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	defer cancel()
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {
+		m.registrations.mark(sessionID, causeFilterUnconfirmed)
 		m.logger.Warn("session consumer filter left unchanged: the session's lock was not free within the filter write's budget; the session's next heartbeat sets it",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return fmt.Errorf("the session's lock was not free within the filter write's budget: %w", err)
 	}
 	defer unlock()
 	var last error
-	end := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+	end := m.fenceFilterWrite(ctx, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
 		var revision uint64
 		var outcome filterWriteOutcome
 		revision, outcome, last = m.storedFilterStep(ctx, registry, sessionID, after)
@@ -413,6 +424,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 	}
 	if err != nil {
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			m.registrations.mark(sessionID, causeConsumerMissingOffRelay)
 			return 0, filterWriteSettled, nil
 		}
 		m.logger.Warn("session consumer filter update failed",
@@ -420,6 +432,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		if consumerCallAnswered(err) {
 			return 0, filterWriteNotMade, err
 		}
+		m.registrations.mark(sessionID, causeFilterUnconfirmed)
 		return revision, filterWriteLanded, err
 	}
 	return revision, filterWriteLanded, nil

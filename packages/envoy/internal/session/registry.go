@@ -1088,6 +1088,14 @@ func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEn
 	return cs.entry, revision, true
 }
 
+// CachedWithRevision returns the current cached writer's entry and its bucket revision without
+// a read. A caller retaining its own write checks the revision before keeping the entry's
+// immutable unknown fields and gap mark.
+func (r *SessionRegistry) CachedWithRevision(sessionID string) (SessionEntry, uint64, bool) {
+	_, epoch := r.watcher.Handle()
+	return r.cachedEntry(epoch, sessionID)
+}
+
 // readStored reads sessionID's registration from the bucket, within ctx (readLatest, from the
 // bucket stream's leader where fromLeader asks it), and applies it to the cache as a delivered
 // record is applied (kvwatch.Copy.Apply: the read answers only a stored value, never a delete
@@ -1222,16 +1230,21 @@ func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoc
 // which leaves the entry as that writer wrote it and is no error: the caller registers the session
 // in full. Any other failure is the error, a write whose answer did not come among them, which may
 // still land: it is fenced on revision, so it replaces only the entry the caller kept.
-func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64) (written uint64, lost bool, err error) {
+// The optional counter counts each sent attempt, including refusals and lost answers.
+func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, counters ...bus.Sent) (written uint64, lost bool, err error) {
 	entry.SessionID = sessionID
 	if entry.MachineID == "" {
 		return 0, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
 	entry.UpdatedAt = r.now().UnixMilli()
 	kv, epoch := r.watcher.Handle()
-	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, nil)
+	var sent bus.Sent
+	if len(counters) != 0 {
+		sent = counters[0]
+	}
+	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, sent)
 	if err != nil {
-		return 0, false, fmt.Errorf("write session %s to the bucket at revision %d: %w", sessionID, revision, err)
+		return 0, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 	}
 	return written, lost, nil
 }

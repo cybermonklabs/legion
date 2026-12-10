@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/session"
@@ -13,23 +14,25 @@ import (
 // consumer for it, consumer delivery, the plugin's epoch and the sequence that consumer starts
 // at. The entry's Port is left 0: a registration naming one is refused before it reaches here
 // (subscribeHandler).
-func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID string, delivery sessionDeliveryOutcome, projects []string) session.SessionEntry {
+// An optional retained entry supplies only the unknown JSON keys and repository gap mark; all
+// registration fields are built from the current body and delivery.
+func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID string, delivery sessionDeliveryOutcome, projects []string, retained ...session.SessionEntry) session.SessionEntry {
 	if projects == nil {
 		projects = []string{}
 	}
-	entry := session.SessionEntry{
-		MachineID:        machineID,
-		Dir:              body.Dir,
-		Title:            body.Title,
-		Capabilities:     append([]string{}, body.Capabilities...),
-		SelfSubscribed:   body.SelfSubscribed,
-		Host:             body.Host,
-		TmuxPlace:        body.TmuxPlace,
-		Plugin:           strings.TrimSpace(body.Plugin),
-		PluginVersion:    strings.TrimSpace(body.PluginVersion),
-		ClientInstanceID: strings.TrimSpace(body.ClientInstanceID),
-		Projects:         projects,
+	var entry session.SessionEntry
+	if len(retained) != 0 {
+		entry = retained[0]
 	}
+	entry.Port, entry.MachineID = 0, machineID
+	entry.Dir, entry.Title = body.Dir, body.Title
+	if entry.Capabilities == nil || !slices.Equal(entry.Capabilities, body.Capabilities) {
+		entry.Capabilities = append([]string{}, body.Capabilities...)
+	}
+	entry.SelfSubscribed, entry.Host, entry.TmuxPlace = body.SelfSubscribed, body.Host, body.TmuxPlace
+	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
+	entry.ClientInstanceID, entry.Projects = strings.TrimSpace(body.ClientInstanceID), projects
+	entry.Delivery, entry.Epoch, entry.ConsumerStart = "", "", 0
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch

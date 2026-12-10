@@ -181,12 +181,13 @@ type sessionRelay interface {
 // connection fails, and only a test builds a listener without one.
 type sessionDelivery struct {
 	consumers *bus.SessionConsumers
-	// checkCounters holds this listener's production-check series for consumer repairs. No
-	// repair write counts on it yet.
+	// checkCounters holds the caller-scoped series for consumer repairs.
 	checkCounters productionCheckCounters
 	// rewrites keeps entry rewrites independent of the request that found their cause; nil
 	// means this delivery has no rewrite queue.
-	rewrites *sessionRewrites
+	rewrites          *sessionRewrites
+	registrations     registrationMemory
+	registrationWatch sync.Once
 	// stream is the client whose read of the deployed stream's subjects decides which topics
 	// /v1/interests/subscribe names in its warning that no stream subject captures them yet
 	// (uncapturedTopics). It decides neither the topics a registration stores nor those a
@@ -490,11 +491,11 @@ func (m *sessionDelivery) clk() clock.Clock {
 // for that budget's two gaps (subscribeHandler): each read of the connection's state made once ctx
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
-func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) {
+func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) repairResult {
 	if m == nil || m.consumers == nil {
-		return
+		return repairResult{}
 	}
-	m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+	return m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
 }
 
 // registrationCallBudgetOr is the bound on a registration's own consumer call
@@ -534,20 +535,26 @@ const (
 // answers filterWriteSessionGone and the fence reports the one case that leaves something
 // behind - a pass of this repair that wrote a filter before that delete - in a line of its own.
 //
-// A failure is logged, not returned: the caller's answer does not change, the record is deleted
+// The result records the last target revision, whether its consumer call was confirmed, whether
+// any pass created a consumer, and the fence's end. Callers answer as before, but cannot retain
+// an unconfirmed registration.
+//
+// A failure is logged and returned: the caller's answer does not change, the record is deleted
 // or not whatever this call did, and the session's next registration repairs the consumer again.
-// The line names the session, which is what an operator reading a pause in its delivery has to go
-// on.
-func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) {
-	fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) repairResult {
+	var result repairResult
+	result.err = m.fenceFilterWrite(ctx, d.registry, sessionID, after, func() (uint64, filterWriteOutcome) {
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}
 		want, found := m.registeredTarget(ctx, d, sessionID, ackFloor)
+		result.confirmed = false
+		result.revision = want.revision
 		// Only registeredTargetBuilt goes on to the write below; each of the three findings
 		// that build no target leaves the fence something different (registeredFinding).
 		switch found {
 		case registeredRecordGone:
+			m.registrations.mark(sessionID, causeDeleteRepairReadFailed)
 			// The session is gone: the bucket holds no record of it, so no heartbeat of it
 			// registers again and nothing sets a filter this repair leaves. Whether a pass of
 			// it left one is the fence's own to know and to report (filterWriteSessionGone).
@@ -559,6 +566,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			// is a window in.
 			return 0, filterWriteSettled
 		case registeredReadFailed:
+			m.registrations.mark(sessionID, causeDeleteRepairReadFailed)
 			// What the bucket holds went unread, so this pass plans nothing and puts no filter
 			// anywhere; what stands is what the pass before it left (registeredTarget).
 			return 0, filterWriteNotMade
@@ -567,8 +575,11 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.afterRepairPlan()
 		}
 		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
+		result.confirmed = err == nil
+		result.created = result.created || start.Created
 		switch {
 		case err != nil:
+			m.registrations.mark(sessionID, causeConsumerUnconfirmed)
 			m.logger.Warn("listener could not repair the consumer of a session the bucket holds a record for",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.String("error", err.Error()))
@@ -579,6 +590,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 				return 0, filterWriteNotMade
 			}
 		case start.Created:
+			m.registrations.mark(sessionID, causeConsumerRecreated)
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
@@ -594,6 +606,16 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		}
 		return want.revision, filterWriteLanded
 	})
+	return result
+}
+
+// repairResult is what a repair established, not merely whether its fence returned nil: a
+// missing record also ends a fence, but confirms no registration.
+type repairResult struct {
+	revision  uint64
+	confirmed bool
+	created   bool
+	err       error
 }
 
 // registeredConsumer is what the bucket's newest record and interest row of a session ask of its

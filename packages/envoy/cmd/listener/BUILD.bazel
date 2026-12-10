@@ -32,6 +32,7 @@ go_library(
         "recipients.go",
         "registration_memory.go",
         "registration_mentions.go",
+        "registration_path.go",
         "relay_socket.go",
         "relay_socket_caller.go",
         "relay_socket_queue.go",

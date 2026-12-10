@@ -227,9 +227,10 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 // beside this one's entry, until its client registers again.
 //
 // A clear calls the store's beforeClear hook (WithKnownSessionBeforeClear) before it sends its
-// first bucket write. sent is the series the caller counts the clear's bucket writes on, nil for
-// none: each one counted as it is sent, whether or not the clear lands (clearPrincipal).
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent) (Admission, error) {
+// first bucket write. An optional per-call beforeClear replaces that hook, so a caller can count
+// attempts without changing the shared store. sent counts each clear's bucket write as it is
+// sent, whether or not it lands (clearPrincipal); nil counts nothing.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear ...func()) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -246,7 +247,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if !recorded || held == principal {
 		return Admission{revision: stored.Revision, holds: recorded}, nil
 	}
-	if s.beforeClear != nil {
+	if len(beforeClear) != 0 && beforeClear[0] != nil {
+		beforeClear[0]()
+	} else if s.beforeClear != nil {
 		s.beforeClear()
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)

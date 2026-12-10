@@ -1432,7 +1432,7 @@ type termWeightRig struct {
 	writes *termBucketWrites
 }
 
-func newTermWeightRig(t *testing.T) *termWeightRig {
+func newTermWeightRig(t *testing.T, owns bool) *termWeightRig {
 	t.Helper()
 	r := &termWeightRig{productionCounterRig: newProductionCounterRig(t)}
 	r.deps = r.registrationDeps(t)
@@ -1440,6 +1440,9 @@ func newTermWeightRig(t *testing.T) *termWeightRig {
 	r.deps.consumers.checkCounters = r.counters
 	r.routes = http.NewServeMux()
 	registerV1Routes(r.routes, r.deps, "test-machine", logging.NewWithWriter("test", io.Discard))
+	if owns {
+		ownTermWeightRig(t, r)
+	}
 	r.writes = observeTermBucketWrites(t)
 	return r
 }
@@ -1517,7 +1520,7 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 
 func runTermWeight(t *testing.T, path string) {
 	t.Helper()
-	r := newTermWeightRig(t)
+	r := newTermWeightRig(t, path == "unchanged registration")
 	ctx := testwait.Context(t)
 	switch path {
 	case "unchanged registration":

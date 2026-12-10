@@ -19,9 +19,8 @@ import (
 // RecordWrites by term ("clean_stop", "unsubscribe", "interest_admin_delete", "role_claim",
 // "edge_prune"), EdgeSessionWrites by kind ("renewal", "gap_mark_set", "gap_mark_clear"), and
 // KnownSessionReapWrites and SessionConsumerRepairRewrites with no label. A write path is handed
-// one series of them (sentSeries, or the counter itself where it carries no label): the session
-// reaper's write of a gone session's last heartbeat is handed KnownSessionReapWrites, and no other
-// path is handed one yet, so the other five do not move.
+// one series of them (sentSeries, or the counter itself where it carries no label), so each sent
+// attempt belongs to exactly one path.
 type productionCheckCounters struct {
 	InterestReaperStopped       *metrics.Counter
 	InterestReaperDeleted       *metrics.Counter

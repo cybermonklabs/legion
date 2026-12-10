@@ -1217,6 +1217,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 	b.hooks.beforeConsumerDelete.set(func(sessionID string) {
 		if sessionID == s.id {
 			c.register(t, s, "the registration that lands between the second listener's read of the deleted entry and its delete of the consumer", wantFullPath)
+			awaitPulled(t, c.a.consumers, []string{s.id})
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 		}
 	})

@@ -845,18 +845,25 @@ func newCounterTermRig(t *testing.T, owns ...bool) *termWeightRig {
 	r.routes = http.NewServeMux()
 	registerV1Routes(r.routes, r.deps, "test-machine", logging.NewWithWriter("test", io.Discard))
 	if len(owns) > 0 && owns[0] {
-		relays, err := startSessionRelays(r.deps.consumers, r.harness.config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		relays.clock = clocktest.New(r.start)
-		relays.checkCounters = r.counters
-		t.Cleanup(func() {
-			testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
-		})
-		relays.setOwned(true)
+		ownTermWeightRig(t, r)
 	}
 	return r
+}
+
+// ownTermWeightRig gives an existing rig its machine's durable binding without changing the
+// server its bucket observers read.
+func ownTermWeightRig(t *testing.T, r *termWeightRig) {
+	t.Helper()
+	relays, err := startSessionRelays(r.deps.consumers, r.harness.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relays.clock = clocktest.New(r.start)
+	relays.checkCounters = r.counters
+	t.Cleanup(func() {
+		testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
+	})
+	relays.setOwned(true)
 }
 
 func heartbeatCounterSamples(t *testing.T, met *metrics.Registry) map[string]int64 {
@@ -1116,7 +1123,7 @@ func runRegistrationCounterRows(t *testing.T) {
 			}
 			answer := counterRegister(t, r, id, topics)
 			wantStatus := http.StatusOK
-			if path == "clear refused after chunks" || path == "clear answer lost" {
+			if path == "clear refused after chunks" || path == "clear answer lost" || path == "unchanged fence fails last" {
 				wantStatus = http.StatusServiceUnavailable
 			}
 			if answer.Code != wantStatus {

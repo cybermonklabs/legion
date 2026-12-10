@@ -375,7 +375,7 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 	if !controller {
 		return
 	}
-	recordFollowedTopics(ctx, d, former, nil, logger)
+	recordFollowedTopics(ctx, d, former, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), logger)
 	narrowCtx := context.WithoutCancel(ctx)
 	if deadline, bounded := ctx.Deadline(); bounded {
 		var cancel context.CancelFunc

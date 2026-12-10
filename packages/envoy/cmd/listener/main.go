@@ -46,8 +46,7 @@ type listenerDeps struct {
 	client   *bus.Client
 	registry *store.Registry
 	sessions *session.SessionRegistry
-	// checkCounters holds this listener's production-check series. No route passes one of the new
-	// path series yet; the session reaper's known write counts on KnownSessionReapWrites (main).
+	// checkCounters holds the caller-scoped series of each registration and record-writing path.
 	checkCounters productionCheckCounters
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
@@ -1857,6 +1856,7 @@ func main() {
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
+		session.WithKnownSessionBeforeClear(func() { checkCounters.Registrations.Inc([2]string{"path", "full"}) }),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",

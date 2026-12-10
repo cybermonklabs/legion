@@ -550,6 +550,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 	}
 	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
 	released := release.Released
+	h.scanCause = release.ScanCause
 	for _, role := range released {
 		h.logger.Warn("edge listener released a role claim of a project the session's token does not list",
 			slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
@@ -586,9 +587,9 @@ type edgeTopicHold struct {
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
-	// checkCounters holds this listener's production-check series for an outage renewal. No
-	// renewal write counts on it yet.
+	// checkCounters holds this listener's production-check series for an outage renewal.
 	checkCounters productionCheckCounters
+	scanCause     error
 }
 
 // newEdgeTopicHold is the hold of r's registration of sessionID, nil for a request no edge
@@ -796,7 +797,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 	owns := func(entry session.SessionEntry) bool {
 		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
-	if err := sessions.RenewWithin(ctx, h.sessionID, owns, nil); err != nil {
+	if err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal")); err != nil {
 		h.logger.Warn("edge listener could not renew the session's entry through the repository outage",
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
 	}
@@ -1092,7 +1093,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			continue
 		}
 		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
-		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, nil)
+		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"))
 		if err != nil {
 			cancel()
 			unremoved[item.SessionID] = true
@@ -1102,7 +1103,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		recordFollowedTopics(removeCtx, d, item.SessionID, nil, logger)
+		recordFollowedTopics(removeCtx, d, item.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"), logger)
 		cancel()
 		d.consumers.refollow(ctx, d, item.SessionID)
 		logger.Info("edge listener removed the interests of a repository that left the session's projects",

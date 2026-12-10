@@ -1,5 +1,13 @@
 package main
 
+import (
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
 // registrationCause is one cause that sends a session's registration to the full path: a change
 // of what the session asks, or a repair a full registration makes, which the registration this
 // listener keeps of the session no longer holds. Each is a member of registrationCauses.
@@ -147,6 +155,125 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 // holds: each session whose registration it keeps, and each session for which a full registration
 // left a cause generation behind, counted once, whether or not that registration is still running.
 // It is what bounds that memory by the sessions still registered with this listener.
-//
-// This build keeps no registration and no generation: it answers 0.
-func (d *listenerDeps) registrationMemorySize() int { return 0 }
+func (d *listenerDeps) registrationMemorySize() int {
+	if d.consumers == nil {
+		return 0
+	}
+	m := &d.consumers.registrations
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions)
+}
+
+// keptRegistration is the last complete registration, with the two revisions its heartbeat
+// compares. Its entry carries the stored gap mark and the immutable unknown JSON fields.
+type keptRegistration struct {
+	body       listenerwire.SubscribeRequest
+	principal  string
+	projects   []string
+	machineID  string
+	registered registeredSession
+	uncaptured map[string]struct{}
+}
+
+type registrationState struct {
+	generation uint64
+	kept       *keptRegistration
+}
+
+// registrationMemory holds one state per session, including registrations still in flight.
+// Marks invalidate an in-flight generation without allocating state for an unremembered session.
+type registrationMemory struct {
+	mu       sync.Mutex
+	sessions map[string]registrationState
+}
+
+var registrationGeneration atomic.Uint64
+
+func (m *registrationMemory) begin(sessionID string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]registrationState)
+	}
+	generation := registrationGeneration.Add(1)
+	m.sessions[sessionID] = registrationState{generation: generation}
+	return generation
+}
+
+func (m *registrationMemory) get(sessionID string) (*keptRegistration, uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := m.sessions[sessionID]
+	return state.kept, state.generation
+}
+
+// mark drops the retained registration and invalidates a full registration still in flight.
+func (m *registrationMemory) mark(sessionID string, _ registrationCause) {
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	m.mu.Unlock()
+}
+
+// forgetGeneration drops only the state the request first saw, never a later overlapping
+// registration's result.
+func (m *registrationMemory) forgetGeneration(sessionID string, generation uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[sessionID].generation == generation {
+		delete(m.sessions, sessionID)
+	}
+}
+
+func (m *registrationMemory) clear() {
+	m.mu.Lock()
+	clear(m.sessions)
+	m.mu.Unlock()
+}
+
+func (m *registrationMemory) finish(sessionID string, generation uint64, kept *keptRegistration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[sessionID].generation != generation {
+		return
+	}
+	if kept == nil {
+		if m.sessions[sessionID].kept == nil {
+			delete(m.sessions, sessionID)
+		}
+		return
+	}
+	m.sessions[sessionID] = registrationState{generation: generation, kept: kept}
+}
+
+func (m *registrationMemory) written(sessionID string, generation, revision uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := m.sessions[sessionID]
+	if state.generation != generation || state.kept == nil {
+		return
+	}
+	kept := *state.kept
+	kept.registered.entryRevision = revision
+	state.kept = &kept
+	m.sessions[sessionID] = state
+}
+
+// sameRequest compares only fields whose changes need a full registration. The entry-only
+// fields and resume point ride the heartbeat; plugin identity also decides unasked delivery.
+func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
+	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
+	return slices.Equal(k.body.Topics, body.Topics) &&
+		k.body.Dir == body.Dir && k.body.Title == body.Title &&
+		slices.Equal(k.body.Capabilities, body.Capabilities) &&
+		k.body.ClientInstanceID == body.ClientInstanceID &&
+		before.Consumer == now.Consumer && before.Epoch == now.Epoch &&
+		(now.Consumer || k.body.Plugin == body.Plugin && k.body.PluginVersion == body.PluginVersion)
+}
+
+func subscribeDelivery(body listenerwire.SubscribeRequest) listenerwire.SubscribeDelivery {
+	if body.Delivery == nil {
+		return listenerwire.SubscribeDelivery{}
+	}
+	return *body.Delivery
+}
