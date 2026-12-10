@@ -1,0 +1,122 @@
+name: Row 1423 arm64 acquisition (never merges)
+
+# One arm64 acquisition of internal/cipher/natscallout for row 1423 of dispatch://INFRA-8088
+# (TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup, which failed once in CI with
+# `nats: Authorization Violation` for ses_after_3 after the hub restart). It runs on a draft pull
+# request that never merges, and that pull request's head branch is the only one it runs for.
+#
+# The job runs the whole package, not the named test alone, with the capture overlay and the
+# debug hub of the 12 earlier diagnostic Jobs (.github/row1423-acq/overlay/, main's files plus
+# exactly those Jobs' diagnostic hunks). The recorder writes no file: it prints its records into
+# the test output (`diag-fr1423-summary` and `diag-fr1423-event` lines), which go-test.json keeps.
+#
+# The command is the 12 Jobs' command with the same -timeout 100m. Without it, go test's default
+# 10-minute deadline would hold all 10 iterations together, and testwait bounds every wait to that
+# deadline. In the 12 Jobs, -count=10 of this package took 556 to 881 s, and 7 of 10 runs took
+# more than 600 s.
+# The Postgres service is the one ci-job-envoy-go-race.yaml's legs use. Without it, the four
+# tests of the package that use storetest would skip.
+# GOMAXPROCS is not set: the race leg sets none.
+#
+# timeout-minutes: the go test binary's 100 minutes, plus up to 10 minutes to download the modules
+# and compile the race binary with no cache, plus 10 minutes for checkout, Go setup, the service
+# and the upload: 120. The race leg ran this package in 219 s at -count=1
+# (.github/go-legs.yaml), so -count=10 is expected to take about 37 minutes or less.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  row1423-arm64-acq:
+    name: row1423 arm64 acquisition
+    if: github.head_ref == 'infra-8088/row1423-arm64-acq'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Record the runner
+        run: |
+          OUT="$RUNNER_TEMP/row1423-acq"
+          mkdir -p "$OUT"
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+          {
+            echo "commit and parents: $(git log -1 --format='%H %P')"
+            echo "uname -m: $(uname -m)"
+            echo "nproc: $(nproc)"
+            echo "go version: $(go version)"
+            echo "go env GOARCH GOMAXPROCS:"
+            go env GOARCH GOMAXPROCS
+          } | tee "$OUT/runner.txt"
+      - name: Write the overlay
+        run: |
+          pkg="$GITHUB_WORKSPACE/packages/envoy/internal/cipher/natscallout"
+          ovl="$GITHUB_WORKSPACE/.github/row1423-acq/overlay"
+          jq -n --arg pkg "$pkg" --arg ovl "$ovl" '{Replace: {
+            ($pkg + "/callout.go"): ($ovl + "/callout.go"),
+            ($pkg + "/queue_test.go"): ($ovl + "/queue_test.go"),
+            ($pkg + "/zz_diag_fr1423_test.go"): ($ovl + "/zz_diag_fr1423_test.go")
+          }}' > "$OUT/overlay.json"
+          cat "$OUT/overlay.json"
+          echo "OVERLAY=$OUT/overlay.json" >> "$GITHUB_ENV"
+      - name: Race-test natscallout 10 times with the capture overlay
+        working-directory: packages/envoy
+        run: |
+          rc=0
+          go test -json -count=10 -race -timeout 100m -overlay "$OVERLAY" ./internal/cipher/natscallout/ > "$OUT/go-test.json" || rc=$?
+          echo "$rc" > "$OUT/go-test.exit"
+          echo "go test exit: $rc"
+      - name: Upload the acquisition
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row1423-arm64-acq-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/row1423-acq
+          if-no-files-found: error
+          retention-days: 30
+      - name: Fail the job unless go test exited 0
+        run: |
+          rc=$(cat "$OUT/go-test.exit")
+          echo "go test exit: $rc"
+          [ "$rc" = 0 ]
