@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,6 +55,13 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // post is deleted rather than showing an empty line. Each is nil on a post that stands unedited
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
+//
+// NamedDocument names, for the reader the candidates were read for, the document a `#id` in
+// FirstLine resolves against, as ScopeOf answers it for the text's holder: an ask's, a comment's
+// or a message's scope, read beside its row (ScopeColumn), and a document's own id for a document
+// and for a block of it, whose text is the document's. It is filled where the read answers the
+// candidates to its caller (Viewer.Documents) and absent on every other read of them, which shows
+// nobody their text.
 type Candidate struct {
 	Kind          string                   `json:"kind"`
 	ID            string                   `json:"id"`
@@ -65,6 +73,7 @@ type Candidate struct {
 	EditedAt      *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt     *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy     *model.Actor             `json:"deleted_by,omitempty"`
+	model.NamedDocument
 }
 
 type ErrPrefixAmbiguous struct {
@@ -91,10 +100,16 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // Origins are the server's origins the caller reads with, whose dashboard URLs a candidate's first
 // line is cut around as references (FirstLine); an index-time resolver, which keeps no first line,
 // has none.
+//
+// Documents is whether each candidate names the document its first line resolves against for the
+// reader (Candidate.NamedDocument), read in the statement that reads the candidates. An API route,
+// whose refusal lists the candidates (api.writeAmbiguousID), sets it; the index-time resolver,
+// which shows nobody a first line, leaves it false, and its statements select no scope column.
 type Viewer struct {
-	Human   bool
-	Session string
-	Origins text.Origins
+	Human     bool
+	Session   string
+	Origins   text.Origins
+	Documents bool
 }
 
 // Scope is where ResolvePrefix looks.
@@ -186,13 +201,13 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Origins)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer)
 	case "message":
 		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "artifact":
-		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins)
+		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "block":
-		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins)
+		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	}
 	return nil, nil
 }
@@ -237,8 +252,9 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them. Its errors name the table it reads, which kind chooses and does not spell
-// (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+// (ResolvePrefix). Where viewer.Documents is set, each row reads its scope for who beside it
+// (ScopeColumn).
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -248,8 +264,14 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		table, column = "comments", "body"
 	}
 	var args queryArgs
+	documents := ""
+	if viewer.Documents {
+		// The reader is the statement's first argument, so the column is the one built for $1.
+		args.reader(who)
+		documents = `, ` + candidateScopeColumns()[kind]
+	}
 	query := `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.` + column + `,
-		       ` + ItemKind(kind).postMarkColumns("item") + `
+		       ` + ItemKind(kind).postMarkColumns("item") + documents + `
 		from ` + table + ` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
@@ -269,14 +291,21 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	var found []Candidate
 	for rows.Next() {
 		var id, project, slug, body string
-		var issueKey *string
+		var issueKey, named *string
 		var marks postMarks
-		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
+		targets := append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)
+		if viewer.Documents {
+			targets = append(targets, &named)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
+		}
+		if viewer.Documents {
+			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
 		}
 		found = append(found, candidate)
 	}
@@ -298,6 +327,13 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		return nil, nil
 	}
 	var args queryArgs
+	documents := ""
+	if viewer.Documents {
+		// The reader is the statement's first argument, which the predicate below binds too, so
+		// the column is the one built for $1.
+		args.reader(who)
+		documents = `, ` + candidateScopeColumns()["message"]
+	}
 	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
 			where m.id >= ` + args.param(lower) + `::uuid and m.id <= ` + args.param(upper) + `::uuid`
@@ -329,7 +365,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		       )`
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+`
+		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+documents+`
 		from candidates c
 		left join issues i on i.key = c.issue_key
 		order by c.id`, args.values...)
@@ -340,10 +376,14 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	var found []Candidate
 	for rows.Next() {
 		var id, project, body string
-		var issueKey *string
+		var issueKey, named *string
 		var marks postMarks
 		var inThread bool
-		if err := rows.Scan(append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)...); err != nil {
+		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)
+		if viewer.Documents {
+			targets = append(targets, &named)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
 		}
 		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
@@ -353,10 +393,26 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		if issueKey == nil && !viewer.Human && !inThread {
 			candidate.FirstLine, candidate.FirstLineTree = "", nil
 		}
+		if viewer.Documents {
+			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
+		}
 		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }
+
+// candidateScopeColumns is the scope column of a candidate of each item kind, for the reader its
+// read binds first, at $1 (ScopeColumn), built once: an ask's or a comment's aliased item, as
+// itemPrefixCandidates reads them, and a message's aliased c, as messagePrefixCandidates does.
+// It is rendered at its first use, as linksOutQuery is: the predicates a scope column binds read
+// the registry, which init fills after every variable of the package (nodeRegistry).
+var candidateScopeColumns = sync.OnceValue(func() map[string]string {
+	return map[string]string{
+		"ask":     ScopeColumn("ask", "item.id", "$1"),
+		"comment": ScopeColumn("comment", "item.id", "$1"),
+		"message": ScopeColumn("message", "c.id", "$1"),
+	}
+})
 
 // itemCandidate is one ask, comment or message row as a candidate, addressed as the graph
 // addresses it (itemRef), owned by its issue, or by the project document it is written on, and
@@ -388,7 +444,7 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 // artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
 // is owned by an issue or by a project, never by a document, so a document scope names nothing.
 // A document who may not see is none of them.
-func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -413,7 +469,11 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 		if err := rows.Scan(append(document.targets(), &name)...); err != nil {
 			return nil, fmt.Errorf("scan the documents an id prefix names: %w", err)
 		}
-		found = append(found, artifactCandidate(document, name, origins))
+		candidate := artifactCandidate(document, name, viewer.Origins)
+		if viewer.Documents {
+			candidate.NamedDocument = documentParentNamed(candidate.ID)
+		}
+		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }
@@ -438,7 +498,7 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
 // id, whichever version names it.
-func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
@@ -477,7 +537,12 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		if err := rows.Scan(append([]any{&blockID, &body}, document.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the blocks an id prefix names in one document version: %w", err)
 		}
-		found = append(found, blockCandidate(blockID, body, document, origins))
+		candidate := blockCandidate(blockID, body, document, viewer.Origins)
+		if viewer.Documents {
+			// A block's text is its document's, so its first line resolves against that document.
+			candidate.NamedDocument = documentParentNamed(*document.id)
+		}
+		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }
@@ -507,7 +572,7 @@ func blockCandidate(blockID, body string, document documentParent, origins text.
 type queryArgs struct {
 	values []any
 	// seen is the placeholder the acting credential is bound at, once the query binds a
-	// predicate (andVisible), and "" until then.
+	// predicate (andVisible) or a scope column (reader), and "" until then.
 	seen string
 }
 
@@ -527,10 +592,17 @@ func (a *queryArgs) visible(who *model.Actor, kind, address string) string {
 	if who == nil {
 		return "true"
 	}
+	return VisibleKind(kind, address, a.reader(who))
+}
+
+// reader is the placeholder the acting credential of who is bound at, appended once among the
+// query's arguments (VisibilityArg) the first time a predicate or a scope column (ScopeColumn)
+// reads it, so both read the one value. who is not nil.
+func (a *queryArgs) reader(who *model.Actor) string {
 	if a.seen == "" {
 		a.seen = a.param(VisibilityArg(*who))
 	}
-	return VisibleKind(kind, address, a.seen)
+	return a.seen
 }
 
 func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {

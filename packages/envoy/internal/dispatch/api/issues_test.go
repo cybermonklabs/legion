@@ -773,14 +773,18 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // GET /issues/{key}/asks?state=open must also stay on an index of asks even after Postgres
 // switches the underlying prepared statement from a per-execution custom plan (built for that
 // call's actual bound values) to a cached generic plan, which it automatically considers
-// starting on a statement's 6th execution. The open list picks the issue's asks by their node's
-// state (asks.NodeStateOf, R3), which no index of asks holds, so it reaches them through the
-// issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
-// and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
-// which this read no longer tests. The test's name is from when it read asks_open; what it holds
-// is that no plan kind reads asks whole. queryOwnerAsks still writes the state into the query text
-// as a literal rather than a bound parameter, so the statement's text, and with it every plan
-// pgx caches for it, is one for each state.
+// starting on a statement's 6th execution. The open list (readerIssueAsksQueryOpen, which the
+// route, the issue detail's open asks and the hints of a refused ask id all run) picks the
+// issue's asks by their node's state (asks.NodeStateOf, R3), which no index of asks holds, so it
+// reaches them through the issue's own index, asks_issue_key (20261101182426), keyed on the issue
+// the statement binds, and filters each by its node: the partial index asks_open (0001) is keyed
+// on the row's state, which this read no longer tests. The statement also names each ask's
+// document for the reader bound at $2 (askReaderScopeColumn), which reads that one ask again by
+// its key; the plan is read for a reader who proves no author, a null credential. The test's name
+// is from when it read asks_open; what it holds is that no plan kind reads asks whole. The owner's
+// ask lists (readOwnerAsks) still write the state into the query text as a literal rather than a
+// bound parameter, so the statement's text, and with it every plan pgx caches for it, is one for
+// each state.
 //
 // plan_cache_mode = force_generic_plan pins every execution (including the first) to a
 // generic plan instead of relying on Postgres's cost-based custom/generic switch, which
@@ -805,17 +809,17 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plan mode: %v", err)
 	}
-	if _, err := tx.Exec(ctx, "prepare list_open_asks (text) as "+listIssueAsksQueryOpen); err != nil {
+	if _, err := tx.Exec(ctx, "prepare list_open_asks (text, jsonb) as "+readerIssueAsksQueryOpen); err != nil {
 		t.Fatalf("prepare open asks query: %v", err)
 	}
 	for i := range 6 {
-		if _, err := tx.Exec(ctx, "execute list_open_asks('nonexistent-issue')"); err != nil {
+		if _, err := tx.Exec(ctx, "execute list_open_asks('nonexistent-issue', null)"); err != nil {
 			t.Fatalf("execute open asks query %d: %v", i, err)
 		}
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) execute list_open_asks('nonexistent-issue')").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) execute list_open_asks('nonexistent-issue', null)").Scan(&planJSON); err != nil {
 		t.Fatalf("explain execute open asks query: %v", err)
 	}
 	var plans []struct {

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Page a project document's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. 404 ARTIFACT_NOT_FOUND for a document that does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED.",
+    "description": "Page a project document's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. An event of a comment's, an ask's or a message's text carries question_document: the id of the document a #id in that text resolves against for the caller, or null where it resolves against none for the caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, the ask's document for the caller. Neither member is stored or carried by the live feed. 404 ARTIFACT_NOT_FOUND for a document that does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED.",
     "operationId": "getApiV2ArtifactsByIdEvents",
     "parameters": [
       {
@@ -93,7 +93,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/PageOfEvent"
+              "$ref": "#/components/schemas/PageOfScopedEvent"
             }
           }
         }
@@ -109,6 +109,23 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"

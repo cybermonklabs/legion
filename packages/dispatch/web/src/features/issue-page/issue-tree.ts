@@ -432,7 +432,8 @@ export interface IssueTreeReads {
    *  node its `part_of` reaches (`addReadingParents`). */
   readonly decisions?: IssueDecisions;
   /** The issue's comments, each a node of the tree (`addTurns`), with each body's reading. */
-  readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
+  readonly comments?: readonly (Comment &
+    Pick<CommentWithTrees, "body_tree" | "question_document">)[];
   /** One entry per document of the issue whose blocks the page has read. */
   readonly documents?: readonly DocumentBlocks[];
   readonly issue: IssueDetails;

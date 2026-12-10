@@ -79,6 +79,9 @@ type MyReplyRow struct {
 	// still goes out. What a dismissal of an Agent row carries instead is the reply it drew and
 	// the ids it drew as unread (api/inbox_dismiss.go).
 	Version *int64 `json:"version,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in Subject resolves against:
+	// the scope of the thread's root, and null on an Agent row's direct message, which has none.
+	model.NamedDocument
 }
 
 // MyRepliesResponse is the caller's Inbox threads in one state's own order, and how many there are

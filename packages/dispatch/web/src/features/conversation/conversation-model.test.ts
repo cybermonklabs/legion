@@ -709,7 +709,7 @@ test("an answer that replaced an earlier one reads as a change in the activity l
   // mention in it reads as its target's name and never as the link's source (`SentenceParts`).
   const question = {
     prose: "Ship it?",
-    source: { id: "ask-1", issue: "CORE-1", kind: "ask" as const },
+    source: { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" as const },
     tree: undefined,
   };
   expect(activityDescription(answered)).toEqual(["answered “", question, "”"]);

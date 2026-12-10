@@ -2129,7 +2129,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	// TookMS counts the reads for the search's reader.
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, response.Results, parameters.trees)
+	err = s.readSearchDisplay(ctx, parameters.who, response.Results, parameters.trees)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
@@ -2142,19 +2142,21 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 // readSearchDisplay is what a route search reads for its reader once runSearch has answered
 // results: where each ask hit stands, and who wrote each comment, message and ask hit
 // (attachAskStates, attachItemAuthors), with the display trees of the texts they carry for a
-// caller that reads them (trees). It is read for the search routes alone: the write-time
-// suggestions (relatedSearch) rank the same bodies but never show either.
-func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
+// caller that reads them (trees), and the document each hit's snippet resolves against for who.
+// It is read for the search routes alone: the write-time suggestions (relatedSearch) rank the same
+// bodies but never show either.
+func (s *server) readSearchDisplay(ctx context.Context, who model.Actor, results []displaymodel.SearchResult, trees bool) error {
 	reader := s.readDisplayTrees(ctx, trees)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
 			return err
 		}
 	}
-	if err := s.attachAskStates(ctx, s.deps.Store.Pool, results, reader); err != nil {
+	nameSearchHitDocuments(results)
+	if err := s.attachAskStates(ctx, s.deps.Store.Pool, who, results, reader); err != nil {
 		return err
 	}
-	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
+	if err := attachItemAuthors(ctx, s.deps.Store.Pool, who, results); err != nil {
 		return err
 	}
 	reader.resolve()

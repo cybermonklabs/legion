@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -24,11 +25,12 @@ import (
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
 // applies to the root so the page keeps its replies.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	s.answerCommentList(
-		w, r,
+		w, r, who,
 		issueOwner(r.PathValue("key")),
 		strings.TrimSpace(r.URL.Query().Get("artifact")),
 		r.PathValue("key"),
@@ -70,6 +72,15 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // hashes the same stamp for the same reason (eventFeedETag). A document's list needs none, since
 // its owner is a uuid that never comes back.
 //
+// Each comment names the document its body's `#id`s resolve against for who, the reader
+// (question_document, hydrateCommentReads), so the answer is who's own: its validator hashes
+// who's credential (refs.VisibilityArg) and the scopes the basis reads (commentListBasis.scopes),
+// and so does the key the answer is kept under, which carries the validator. A validator one
+// reader was given is no other reader's, so it is never answered 304 nor written the bytes kept
+// for another reader. The rest of the answer - each reply's block, the mentions and the delivery
+// attempts - is still read as everyReader, as every reader was answered it before. A page of
+// threads reads the scopes of its own threads' comments alone (readCommentThreadPageBasis).
+//
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
 //
@@ -78,7 +89,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // it goes out under an ETag over the cut and its own bytes, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
-func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
+func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {
 		// Only the issue route accepts paging parameters, and only at the present.
@@ -97,12 +108,18 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	var key listAnswerKey
 	ownerHeld := false
 	if !atCut {
-		basis, err := s.readCommentListBasis(r.Context(), owner)
+		var basis commentListBasis
+		var err error
+		if page == nil {
+			basis, err = s.readCommentListBasis(r.Context(), owner)
+		} else {
+			basis, err = s.readCommentThreadPageBasis(r.Context(), *owner.IssueKey, artifactFilter, *page)
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.commentListETag(owner, artifactFilter, basis, trees, page)
+		etag := s.commentListETag(who, owner, artifactFilter, basis, trees, page)
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -112,14 +129,14 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		}
 		ownerHeld = basis.ownerHeld
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
-	// author must never be the answer kept for the next.
+	// The answer is kept and handed to every request of who's whose request names this owner and
+	// ETag (listAnswers), so beside who's scopes it is read as everyReader: one reader's view of a
+	// block reserved for its author must never be the answer kept for the next.
 	var reads any
 	var err error
 	if page == nil {
 		var comments []model.Comment
-		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, owner, artifactFilter)
+		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, who, owner, artifactFilter)
 		if err == nil {
 			_, err = s.commentsAtTheCut(r.Context(), comments, elementsOf(""), trees)
 		}
@@ -129,7 +146,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			reader.resolve()
 		}
 	} else {
-		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
+		reads, err = s.readCommentThreadPage(r.Context(), who, *owner.IssueKey, artifactFilter, *page, trees)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -153,55 +170,147 @@ type commentListBasis struct {
 	watermark int64     // the list's own counter, which every write the list shows raises
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
+	// scopes is what the document of each comment the answer holds is decided from, for every
+	// reader (refs.CommentListScopeEvidence): each input of each comment's scope walk and the
+	// newest record of each visibility it tests, so a change to any of them - one no event and no
+	// comment write records, as a node's visibility written with no event is - moves the
+	// validator, whether the answer named that document or not. A whole list reads it for every
+	// comment of its owner (readCommentListBasis), and a page for the comments it answers alone
+	// (readCommentPageBasis, readCommentThreadPageBasis). Empty for an answer with no comment.
+	scopes    string
 	ownerHeld bool
 }
 
-// readCommentListBasis reads a comment list's basis in one statement. Each counter reads 0 and
-// the stamp the zero time where no row answers - an owner nothing has written carries no counter,
-// a document has no stamp, and a key no issue holds answers the empty list rather than a refusal,
-// as this route has always done - so a list never written and one whose owner does not exist are
-// one case in the answer. They are two for the server's own keeping: the empty list of an owner no
-// row holds is kept under no key, since that key is the path the caller spelled
-// (writeListAnswer). The issue's row is read once, joined to a one-row table so that a key no
-// issue holds still answers a row.
-func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
-	var query, value string
-	switch {
-	case owner.IssueKey != nil:
-		query, value = `
+// issueCommentListBasis is the basis statement of an issue's comment list, the issue's key bound at
+// $1: the list's watermark, the issue's last_seq and created_at, whether a row holds the issue, and
+// the scope evidence of the comments where names (refs.CommentListScopeEvidence), opened by with,
+// the common table expressions where reads, or nothing. artifactCommentListBasis is the same for a
+// document's list, the document's id bound at $1.
+func issueCommentListBasis(with, where string) string {
+	return with + `
 			select coalesce((select seq from comment_watermarks where issue_key = $1), 0),
-			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
+			       coalesce(i.last_seq, 0), i.created_at, i.key is not null,
+			       coalesce(` + refs.CommentListScopeEvidence(where) + `, '')
 			from (values (1)) as one(x) left join issues i on i.key = $1
-		`, *owner.IssueKey
-	case owner.ArtifactID != nil:
-		query, value = `
+		`
+}
+
+func artifactCommentListBasis(with, where string) string {
+	return with + `
 			select coalesce((select seq from comment_watermarks where artifact_id = $1), 0),
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
-			       exists(select 1 from artifacts where id = $1)
-		`, *owner.ArtifactID
-	default:
-		return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+			       exists(select 1 from artifacts where id = $1),
+			       coalesce(` + refs.CommentListScopeEvidence(where) + `, '')
+		`
+}
+
+// commentPageWith is the common table expression comment_page of a /api/v2 page of the comments
+// ownerIs holds (commentPageV2): their ids, narrowed by $2 to the comments anchored in one document
+// where it names one, oldest first, from offset $4 and at most $3 of them - a limit of 0 being
+// none - as readOwnerComments reads the list and pageOf cuts it.
+func commentPageWith(ownerIs string) string {
+	return `
+			with comment_page as (
+			  select id from comments
+			  where ` + ownerIs + ` and ($2 = '' or anchor->>'artifact_id' = $2)
+			  order by created_at, id
+			  limit nullif($3, 0) offset $4
+			)`
+}
+
+// issueCommentListBasisQuery and artifactCommentListBasisQuery are readCommentListBasis'
+// statements for an issue's whole list and a document's, each with the scope evidence of every
+// comment of the owner, all of which the list answers. The other three are those of a page, each
+// with the evidence of the comments the page answers alone, inside the same one statement; each
+// comment's evidence walks its whole chain of replies (refs.ScopeEvidence), so a chain above the
+// page still moves it:
+//
+//   - issueCommentPageBasisQuery and artifactCommentPageBasisQuery, readCommentPageBasis' for a
+//     /api/v2 page, bound as the owner, the artifact filter, the limit and the offset: the comments
+//     of comment_page (commentPageWith);
+//   - commentThreadPageBasisQuery, readCommentThreadPageBasis' for a page of an issue's comment
+//     threads, bound as commentThreadPageQuery is (threadPage.commentArgs): the threads that
+//     statement's own selection picks (commentThreadsWith, selectThreadPage), and each comment of
+//     them, its root and every reply, as readCommentThreadPage reads them.
+//
+// Each is built once rather than per read.
+var (
+	issueCommentListBasisQuery    = issueCommentListBasis(``, `c.issue_key = $1`)
+	artifactCommentListBasisQuery = artifactCommentListBasis(``, `c.artifact_id = $1::uuid`)
+	issueCommentPageBasisQuery    = issueCommentListBasis(commentPageWith(`issue_key = $1`), `c.id in (select id from comment_page)`)
+	artifactCommentPageBasisQuery = artifactCommentListBasis(commentPageWith(`artifact_id = $1::uuid`), `c.id in (select id from comment_page)`)
+	commentThreadPageBasisQuery   = issueCommentListBasis(commentThreadsWith+`,
+ thread_page (root, last_activity_at, total) as (`+selectThreadPage+`
+ )`, `c.issue_key = $1 and c.ask_id is null and (c.id = any(array(select root::uuid from thread_page))
+			or c.reply_to = any(array(select root::uuid from thread_page)))`)
+)
+
+// readCommentListBasis reads, in one statement, the basis of a list that answers every comment of
+// its owner. Each counter reads 0 and the stamp the zero time where no row answers - an owner
+// nothing has written carries no counter, a document has no stamp, and a key no issue holds
+// answers the empty list rather than a refusal, as this route has always done - so a list never
+// written and one whose owner does not exist are one case in the answer. They are two for the
+// server's own keeping: the empty list of an owner no row holds is kept under no key, since that
+// key is the path the caller spelled (writeListAnswer). The issue's row is read once, joined to a
+// one-row table so that a key no issue holds still answers a row. The scopes of the owner's
+// comments are read in the same statement (commentListBasis.scopes), so the validator costs no
+// statement more.
+func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
+	switch {
+	case owner.IssueKey != nil:
+		return s.queryCommentListBasis(ctx, issueCommentListBasisQuery, *owner.IssueKey)
+	case owner.ArtifactID != nil:
+		return s.queryCommentListBasis(ctx, artifactCommentListBasisQuery, *owner.ArtifactID)
 	}
+	return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+}
+
+// readCommentPageBasis is readCommentListBasis for the /api/v2 page query asks for of owner's
+// comments, artifactFilter keeping one document's where it names one (commentPageV2): the same
+// counters and stamp, and the scopes of the page's comments alone, in the same one statement.
+func (s *server) readCommentPageBasis(ctx context.Context, owner owner, artifactFilter string, query pageQuery) (commentListBasis, error) {
+	switch {
+	case owner.IssueKey != nil:
+		return s.queryCommentListBasis(ctx, issueCommentPageBasisQuery, *owner.IssueKey, artifactFilter, query.Limit, query.Offset)
+	case owner.ArtifactID != nil:
+		return s.queryCommentListBasis(ctx, artifactCommentPageBasisQuery, *owner.ArtifactID, artifactFilter, query.Limit, query.Offset)
+	}
+	return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+}
+
+// readCommentThreadPageBasis is readCommentListBasis for one page of the issue key's comment
+// threads, artifactFilter keeping the threads whose root is anchored in one document where it
+// names one (readCommentThreadPage): the same counters and stamp, and the scopes of the comments
+// of the page's threads alone, in the same one statement.
+func (s *server) readCommentThreadPageBasis(ctx context.Context, key, artifactFilter string, page threadPage) (commentListBasis, error) {
+	return s.queryCommentListBasis(ctx, commentThreadPageBasisQuery, page.commentArgs(key, artifactFilter)...)
+}
+
+// queryCommentListBasis runs query, one of the comment lists' basis statements, with args, and
+// reads its one row.
+func (s *server) queryCommentListBasis(ctx context.Context, query string, args ...any) (commentListBasis, error) {
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.scopes); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.createdAt = timeOrZero(createdAt)
 	return basis, nil
 }
 
-// commentListETag is a comment list answer's validator: the list it is of and its basis
-// (commentListBasis), closed with the lines both lists' ETags carry (listETag): one line per
-// part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
-// one count never share a validator. An issue's key alone does not name it, since a new issue
-// takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
-func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+// commentListETag is a comment list answer's validator for who: the list it is of and its basis
+// (commentListBasis), with who's credential and the basis's scopes (writeReaderScopes), closed
+// with the lines both lists' ETags carry (listETag): one line per part, then the hash of them.
+// Unlike the feed's, it names its owner, so two lists standing at one count never share a
+// validator. An issue's key alone does not
+// name it, since a new issue takes the key of one gone (answerCommentList), so its created_at is
+// written beside the key as eventFeedETag writes it.
+func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
+	writeReaderScopes(hash, who, basis.scopes)
 	if page != nil {
 		before := ""
 		if page.before != nil {
@@ -214,14 +323,15 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 }
 
 // loadOwnerComments is every comment of owner, oldest first, with what hydrateCommentSideTables
-// adds to each (mentions, delivery attempts, the block a reply answers) as who may see it, as
-// /api/v1's lists answer them whole.
-func (s *server) loadOwnerComments(ctx context.Context, q queryer, who model.Actor, owner owner, artifactFilter string) ([]model.Comment, error) {
+// adds to each (mentions, delivery attempts, the block a reply answers) as who may see it, and
+// the document each body resolves against for scopeFor (hydrateCommentReads), as /api/v1's lists
+// answer them whole.
+func (s *server) loadOwnerComments(ctx context.Context, q queryer, who, scopeFor model.Actor, owner owner, artifactFilter string) ([]model.Comment, error) {
 	comments, err := readOwnerComments(ctx, q, owner, artifactFilter)
 	if err != nil {
 		return nil, err
 	}
-	return s.hydrateCommentSideTables(ctx, q, who, comments)
+	return s.hydrateCommentReads(ctx, q, who, scopeFor, comments)
 }
 
 // readOwnerComments is every comment of owner, oldest first, its rows alone: a /api/v2 list
@@ -292,9 +402,9 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 }
 
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its
-// anchor's block position, and every comment replying to it, as who may see them, as GET
-// /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
+// anchor's block position, and every comment replying to it, as who may see them, each naming the
+// document its body resolves against for who (hydrateCommentReads), as GET /api/v1/comments/{id}
+// and GET /api/v2/comments/{id} both read it; a comment that does not exist is pgx.ErrNoRows.
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
 	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
 	if err != nil {
@@ -336,14 +446,15 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 }
 
 // readCommentThreadRows is the rows readCommentThread answers, read through q: the comment id
-// names with its side tables (hydrateCommentSideTables), and every comment replying to it with
-// theirs, oldest first; a comment that does not exist is pgx.ErrNoRows.
+// names with its side tables and the document its body resolves against for who
+// (hydrateCommentReads), and every comment replying to it with theirs, oldest first; a comment
+// that does not exist is pgx.ErrNoRows.
 func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model.Actor, id string) (model.Comment, []model.Comment, error) {
 	comment, err := s.loadComment(ctx, q, id)
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
-	comments, err := s.hydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
+	comments, err := s.hydrateCommentReads(ctx, q, who, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
@@ -351,7 +462,7 @@ func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model
 	if comment.ReplyTo == nil && comment.AskID == nil {
 		query = fmt.Sprintf(replyChainQuery, "reply_to")
 	}
-	replies, err := s.readReplyChain(ctx, q, who, query, comment.ID)
+	replies, err := s.readReplyChainFor(ctx, q, who, &who, query, comment.ID)
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
@@ -449,10 +560,13 @@ const inboxAskReplyChainsQuery = `
 // that replies to one of those via reply_to). seedColumn is caller-controlled
 // and never derived from request input.
 func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor, seedColumn, seedValue string) ([]model.Comment, error) {
-	return s.readReplyChain(ctx, q, who, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
+	return s.readReplyChainFor(ctx, q, who, nil, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
 }
 
-func (s *server) readReplyChain(ctx context.Context, q queryer, who model.Actor, query, seedValue string) ([]model.Comment, error) {
+// readReplyChainFor returns every comment query answers for seedValue, in its order, each reply's
+// block read for who, naming for scopeFor the document each reply's body resolves against
+// (hydrateCommentReads); nil names none, as a write's answer does.
+func (s *server) readReplyChainFor(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, query, seedValue string) ([]model.Comment, error) {
 	rows, err := q.Query(ctx, query, seedValue)
 	if err != nil {
 		return nil, err
@@ -469,7 +583,7 @@ func (s *server) readReplyChain(ctx context.Context, q queryer, who model.Actor,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.hydrateCommentSideTables(ctx, q, who, replies)
+	return s.hydrateComments(ctx, q, who, scopeFor, replies)
 }
 
 // withReply is replies, a chain loadReplyChain read, with reply, a reply to the chain's root this
@@ -568,9 +682,30 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	return comment, nil
 }
 
-// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement,
-// then loads the blocks its replies answer for who.
+// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement
+// (commentSideTablesQuery), then loads the blocks its replies answer for who. It names no
+// comment's document: a write's answer reads through it (hydrateWrittenComment, freshComment), and
+// a read that answers its reader reads through hydrateCommentReads instead.
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	return s.hydrateComments(ctx, q, who, nil, comments)
+}
+
+// hydrateCommentReads is hydrateCommentSideTables for a read that answers scopeFor: each comment
+// also names the document its body's `#id`s resolve against for that reader (model.TextScope,
+// refs.ScopeColumn), which the statement that reads the comments' mentions and delivery attempts
+// reads beside them (scopedCommentSideTablesQuery), so the read costs no statement and no round
+// trip more. who is the reader of each reply's block, which a kept list reads as everyReader while
+// it names the documents for its own reader.
+func (s *server) hydrateCommentReads(ctx context.Context, q queryer, who, scopeFor model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	return s.hydrateComments(ctx, q, who, &scopeFor, comments)
+}
+
+// hydrateComments is the hydration both of those make. One statement reads the comments'
+// mentions and delivery attempts, and where scopeFor is not nil each comment's scopes for that
+// reader (commentScopes) beside them (scopedCommentSideTablesQuery); then hydrateCommentReplyBlocks
+// loads the block each reply answers for who. A comment with no mention or attempt answers empty
+// lists, and its Scope and its block's are set only where scopeFor is not nil.
+func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	if len(comments) == 0 {
 		return comments, nil
 	}
@@ -580,7 +715,11 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
 	}
-	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
+	query, arguments := commentSideTablesQuery, []any{ids}
+	if scopeFor != nil {
+		query, arguments = scopedCommentSideTablesQuery, append(arguments, refs.VisibilityArg(*scopeFor))
+	}
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -601,6 +740,13 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 		}
 		if comment.Deliveries == nil {
 			comment.Deliveries = []model.CommentDelivery{}
+		}
+		if scopeFor == nil {
+			continue
+		}
+		comment.Scope = side.scopes.body
+		if comment.ReplyBlock != nil {
+			comment.ReplyBlock.Scope = side.scopes.block
 		}
 	}
 	return comments, nil
@@ -686,6 +832,13 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
+// commentScopes are the documents a read names for one comment for its reader (model.TextScope):
+// its body's, and the excerpt's of the block it answers, which is the scope of the item holding
+// that block.
+type commentScopes struct {
+	body, block model.TextScope
+}
+
 // commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
 // one statement. Both tables can have rows without a match in the other. Keep them separate so an
 // attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
@@ -703,24 +856,75 @@ const commentSideTablesQuery = `
 	order by comment_id, target, attempt
 `
 
+// commentScopeRowColumns is the select list of scopedCommentSideTablesQuery's arm of scopes, in
+// the places of commentDeliveryColumns: the id of the listed comment, aliased ids, and a typed null
+// in every other place. Like commentMentionColumns, it must list the same columns in the same
+// order and types as commentDeliveryColumns.
+const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+
+// scopedCommentSideTablesQuery is commentSideTablesQuery for a read that names each comment's
+// documents for the reader bound at $2: its two arms, each with a null body_scope and block_scope
+// after its kind, and one more arm with a row for each distinct comment of $1, which carries the
+// comment's id (commentScopeRowColumns), a null kind, and the scope of the comment's body
+// (refs.ScopeColumn) and of the block it answers (refs.ReplyBlockScopeColumn), each read once per
+// comment. A comment two Inbox threads hold is listed twice (loadInboxAskReplyChains), so the ids
+// are made distinct before each one's scopes are read. It is a var, not a const, because refs
+// builds the two scope columns.
+var scopedCommentSideTablesQuery = `
+	select ` + commentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope
+	from comment_deliveries
+	where comment_id = any($1::uuid[])
+	union all
+	select ` + commentMentionColumns + `, true, null::text, null::text
+	from comment_mentions
+	where comment_id = any($1::uuid[])
+	union all
+	select ` + commentScopeRowColumns + `, null::boolean,
+		` + refs.ScopeColumn("comment", "ids.id", "$2") + `,
+		` + refs.ReplyBlockScopeColumn("listed_comment.replies_to_block", "$2") + `
+	from (select distinct id from unnest($1::uuid[]) as listed_ids(id)) ids
+	left join comments listed_comment on listed_comment.id = ids.id
+	order by comment_id, target, attempt
+`
+
 type commentSideRows struct {
 	mentions   []model.Mention
 	deliveries []model.CommentDelivery
+	scopes     commentScopes
 }
 
-// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
-// delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
-// and then the row as that kind: a mention's comment id, target, delivery and resolved session id
-// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
-// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
-// is called and skips a nil destination, so one row is scanned twice.
+// scanCommentSideTables reads the rows of commentSideTablesQuery or scopedCommentSideTablesQuery
+// into each comment's mentions, delivery attempts and scopes. It reads each row's kind first, from
+// the column it finds by the name mention: true for a mention, false for an attempt, and null for
+// a comment's scopes, which only scopedCommentSideTablesQuery answers. Then it reads the row as
+// that kind: a mention's comment id, target, delivery and resolved session id from
+// commentMentionColumns, an attempt by scanCommentDelivery, or a comment's id and its two scopes,
+// from the columns it finds by the names body_scope and block_scope. For a mention and an attempt,
+// the nil destinations after commentDeliveryColumns' places skip the kind and every column after
+// it. pgx's Scan decodes the row Next read each time it is called and skips a nil destination, so
+// one row is scanned twice.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	fields := rows.FieldDescriptions()
-	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
-	var isMention bool
+	named := func(name string) int {
+		return slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == name })
+	}
+	kindColumn, bodyColumn, blockColumn := named("mention"), named("body_scope"), named("block_scope")
+	var isMention pgtype.Bool
 	kind := make([]any, len(fields))
+	var afterDelivery []any
 	if kindColumn >= 0 {
 		kind[kindColumn] = &isMention
+		afterDelivery = make([]any, len(fields)-kindColumn)
+	}
+	var commentID string
+	var mention model.Mention
+	mentioned := slices.Concat([]any{&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+		nil, nil, nil, nil, nil, nil, nil}, afterDelivery)
+	var body, block *string
+	var scoped []any
+	if bodyColumn >= 0 && blockColumn >= 0 {
+		scoped = make([]any, len(fields))
+		scoped[0], scoped[bodyColumn], scoped[blockColumn] = &commentID, &body, &block
 	}
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
@@ -730,25 +934,35 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 		if err := rows.Scan(kind...); err != nil {
 			return nil, err
 		}
-		if isMention {
-			var commentID string
-			var mention model.Mention
-			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+		switch {
+		case !isMention.Valid:
+			if scoped == nil {
+				return nil, errors.New("read comment side tables: a row of scopes, and no column is named body_scope or block_scope")
+			}
+			commentID, body, block = "", nil, nil
+			if err := rows.Scan(scoped...); err != nil {
+				return nil, err
+			}
+			side := sides[commentID]
+			side.scopes = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
+			sides[commentID] = side
+		case isMention.Bool:
+			commentID, mention = "", model.Mention{}
+			if err := rows.Scan(mentioned...); err != nil {
 				return nil, err
 			}
 			side := sides[commentID]
 			side.mentions = append(side.mentions, mention)
 			sides[commentID] = side
-			continue
+		default:
+			delivery, err := scanCommentDelivery(rows, afterDelivery...)
+			if err != nil {
+				return nil, err
+			}
+			side := sides[delivery.CommentID]
+			side.deliveries = append(side.deliveries, delivery)
+			sides[delivery.CommentID] = side
 		}
-		delivery, err := scanCommentDelivery(rows, nil)
-		if err != nil {
-			return nil, err
-		}
-		side := sides[delivery.CommentID]
-		side.deliveries = append(side.deliveries, delivery)
-		sides[delivery.CommentID] = side
 	}
 	return sides, rows.Err()
 }

@@ -201,7 +201,7 @@ function CollapsedRootPreview({
         deleted={deleted}
         lines={lines}
         markdown={comment.body}
-        source={textSourceOf("comment", comment.id, comment.issue_key)}
+        source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
         surface="margin-thread-preview"
         tree={comment.body_tree}
       />
@@ -231,6 +231,7 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  const source = textSourceOf("comment", comment.id, comment.issue_key, comment.question_document);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -271,7 +272,7 @@ function CommentBody({
         <PostBody
           deleted={deleted}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key)}
+          source={source}
           surface="margin-comment-body"
           tree={comment.body_tree}
         />
@@ -284,7 +285,7 @@ function CommentBody({
               <PostBody
                 deleted={deleted}
                 markdown={comment.body}
-                source={textSourceOf("comment", comment.id, comment.issue_key)}
+                source={source}
                 surface="margin-comment-body"
                 tree={comment.body_tree}
               />
@@ -544,7 +545,13 @@ export function ThreadCard({
           onSent={() => {}}
           owner={composerOwner(owner)}
           replyParent={root}
-          replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+          replyTo={{
+            actor: root.author,
+            excerpt: "",
+            id: root.id,
+            parentKind: "comment",
+            questionDocument: root.question_document,
+          }}
         />
       </div>
     ) : null;
@@ -773,7 +780,12 @@ export function ThreadCard({
                               deleted={postDeletion(quoted)}
                               edited={quoted?.edited_at}
                               excerpt=""
-                              source={textSourceOf("comment", quoted?.id, quoted?.issue_key)}
+                              source={textSourceOf(
+                                "comment",
+                                quoted?.id,
+                                quoted?.issue_key,
+                                quoted?.question_document
+                              )}
                             />
                           )}
                           <CommentBody

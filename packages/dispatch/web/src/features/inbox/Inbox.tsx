@@ -644,7 +644,7 @@ function AskShortRow({
       fullTitle
       lines={phone ? 2 : 1}
       markdown={ask.question}
-      source={textSourceOf("ask", ask.id, ask.issue_key)}
+      source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
       surface="inbox-ask-row"
       tree={ask.question_tree}
     />

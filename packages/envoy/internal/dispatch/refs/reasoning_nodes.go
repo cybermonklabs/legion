@@ -507,7 +507,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	named := p.document.parent()
 	switch {
 	case p.itemProject != nil && p.itemSlug != nil:
-		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID)
+		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID, model.NamedDocument{})
 	case named == nil:
 		return nil, 0
 	case p.block != nil:
@@ -539,6 +539,10 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 	parent, _ := pinned.parent(id)
 	return parent, nil
 }
+
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock())
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))
 
 // loadReasoningNodes resolves the nodes of kind - lenses, the findings of lenses (lens_block) or
 // risks - whose store ids are ids, for who, in one statement over graph_nodes, under the kind the
@@ -579,7 +583,7 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 // its kind, its store id and its address; any other is resolved through its own kind's loader, in
 // one more read for the whole batch (resolveNodes), so it carries the id and the address that
 // loader answers - an artifact's uuid, a block's node id.
-func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
@@ -668,7 +672,7 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	var parents map[[2]string]resolvedNode
 	if len(lookups) > 0 {
 		var err error
-		if parents, err = resolveNodes(ctx, q, who, true, lookups); err != nil {
+		if parents, err = resolveNodes(ctx, q, who, true, noScopes, lookups); err != nil {
 			return err
 		}
 	}

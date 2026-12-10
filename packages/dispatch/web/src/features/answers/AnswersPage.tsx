@@ -100,8 +100,8 @@ function AnswerRow({
   // Every text of the row is the ask's: its question, the labels of the options an answer chose,
   // the answer written on it, and a reply in its thread, which takes the ask's scope
   // (`refs.ScopeOf`). So a `#id` in any of them resolves against the document the server scopes
-  // the ask to, read once for the row.
-  const source = textSourceOf("ask", row.ask_id, row.owner.issue?.key);
+  // the ask to for this reader, which the row names (`question_document`), read once for the row.
+  const source = textSourceOf("ask", row.ask_id, row.owner.issue?.key, row.question_document);
   const unchangeable = row.kind === "answer" && row.current ? unchangeableReason(row) : undefined;
   const changeable = row.kind === "answer" && row.current && unchangeable === undefined;
   return (

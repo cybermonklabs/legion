@@ -9,6 +9,7 @@ import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -16,6 +17,7 @@ import type {
   CommentRead,
   IssueAskRow,
   IssueReferenceSummary,
+  MessageRead,
   ReferenceQuestions,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -467,7 +469,12 @@ test("Unfurl cards a reference that ends in the punctuation the grammar trims", 
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
   const address = renderUnfurl("dispatch://CORE-1.");
   const key = renderUnfurl("CORE-1,");
-  const question = renderUnfurl("#q1.", { id: "message-1", issue: "CORE-1", kind: "message" });
+  const question = renderUnfurl("#q1.", {
+    document: "artifact-1",
+    id: "message-1",
+    issue: "CORE-1",
+    kind: "message",
+  });
 
   try {
     expect(
@@ -505,20 +512,70 @@ test("Unfurl cards a dashboard address of this dashboard", async () => {
   }
 });
 
+// The body's record names the document its text belongs to, as the read that answered it did
+// (`question_document`), so the card reads that document's map and no read of the message's own.
 test("Unfurl cards a #id against the document the body's text belongs to", async () => {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     specQuestions
   );
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
-  const view = renderUnfurl("#q1", { id: "message-1", issue: "CORE-1", kind: "message" });
+  const view = renderUnfurl("#q1", {
+    document: "artifact-1",
+    id: "message-1",
+    issue: "CORE-1",
+    kind: "message",
+  });
 
   try {
     const card = await within(view.container).findByRole("link", {
       name: "Which region do we deploy to?",
     });
     expect(card.getAttribute("href")).toBe("/issues/CORE-1/asks/ask-1");
-    expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "artifact-1"]]);
   } finally {
+    getAsk.mockRestore();
+    getReferenceQuestions.mockRestore();
+    view.unmount();
+  }
+});
+
+// A message's card draws the message's own body under its title, as that message's record: a
+// `#id` in it names the question of the document the message's own read names for this reader
+// (`question_document`), so the card reads that document's map and no read of the message's
+// own binding.
+test("a message's card names the #id in its body from the document its read names", async () => {
+  await warmMarkdownRenderer();
+  const messageRead: MessageRead = {
+    message: {
+      ...messageCorrectionFields(),
+      author: { id: "alice", kind: "user" },
+      body: "Deploy where #q1 says.",
+      body_tree: displayTree("Deploy where #q1 says."),
+      broadcast_id: null,
+      created_at: "2026-09-09T00:00:00Z",
+      deliveries: [],
+      id: "message-7",
+      in_reply_to: null,
+      issue_key: "CORE-1",
+      question_document: "artifact-1",
+      reply_block: null,
+      target: null,
+    },
+    replies: [],
+  };
+  const getMessage = spyOn(api, "getMessage").mockResolvedValue(messageRead);
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
+    specQuestions
+  );
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
+  const view = renderUnfurl("dispatch://CORE-1/message/message-7");
+
+  try {
+    const card = await within(view.container).findByRole("link");
+    await waitFor(() => expect(card.textContent).toContain("Which region do we deploy to?"));
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "artifact-1"]]);
+  } finally {
+    getMessage.mockRestore();
     getAsk.mockRestore();
     getReferenceQuestions.mockRestore();
     view.unmount();

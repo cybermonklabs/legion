@@ -530,3 +530,12 @@ func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string
 		Error:      message,
 	})
 }
+
+// ambiguousIDError is the 409 ID_AMBIGUOUS body of an id written short that two items or more
+// carry, listing them for the caller to choose between (writeAmbiguousID). Every route that
+// resolves such an id answers it (apiRoute.answersAmbiguousID).
+type ambiguousIDError struct {
+	Candidates []refs.Candidate `json:"candidates"`
+	Code       string           `json:"code"`
+	Error      string           `json:"error"`
+}

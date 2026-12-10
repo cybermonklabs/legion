@@ -294,8 +294,14 @@ export function AskBody({
   } = form;
   const inBlock = frame === "block";
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
-  // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
-  const source = textSourceOf("ask", displayedAsk.id, displayedAsk.issue_key);
+  // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`) -
+  // which the read of the ask names for this reader (`question_document`).
+  const source = textSourceOf(
+    "ask",
+    displayedAsk.id,
+    displayedAsk.issue_key,
+    displayedAsk.question_document
+  );
   // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);

@@ -224,7 +224,9 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 }
 
 // loadInboxAskReplyChains groups inboxAskReplyChainsQuery's rows by the ask each belongs to,
-// preserving the query's order within a thread, each reply's block read for who.
+// preserving the query's order within a thread, each reply's block read for who and each reply
+// naming the document its body resolves against for who (hydrateCommentReads). The Inbox and an
+// issue's ask list with ?thread=1 read their threads through it.
 func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
@@ -255,7 +257,7 @@ func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who mod
 	for index := range comments {
 		unhydrated[index] = comments[index].comment
 	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, unhydrated)
+	hydrated, err := s.hydrateCommentReads(ctx, q, who, who, unhydrated)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate inbox ask replies: %w", err)
 	}

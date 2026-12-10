@@ -130,7 +130,7 @@ func TestPendingForApproverTerminalEventsLiteralMatchesTheList(t *testing.T) {
 // TestPendingForApproverAvoidsSequentialScans pins the query plans of both of PendingForApprover's
 // statements — pendingForApproverQuery for a list with no states, and
 // pendingOrExpiredForApproverQuery for one with both — the way Dispatch's
-// api.TestListIssueAsksOpenQueryUsesAsksOpenIndex pins queryOwnerAsks's: Postgres automatically
+// api.TestListIssueAsksOpenQueryUsesAsksOpenIndex pins readOwnerAsks's: Postgres automatically
 // switches a prepared statement from a per-execution custom plan (built for that call's actual
 // bound values) to a cached generic plan starting on its 6th execution, which an empty test table
 // cannot trigger organically, so force_generic_plan pins every execution (including the first) to

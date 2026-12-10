@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Every HTTP read that gives a page the text of a comment, an ask or a message names, beside
+  each text, the document a `#id` in it resolves against for the caller: `question_document`,
+  the document's id, or `null` where the text resolves against no document for the caller. An
+  event page names it on each event of a post, and a comment's event that quotes its ask's
+  question also carries `ask_question_document`; an event stored before this release is named
+  when it is read. These text reads omit the member only on older servers. Shared live frames
+  carry neither member. The batched names reads, `GET /api/v1/reference-targets` and
+  `GET /api/v2/reference-targets`, are also unchanged and carry neither member: a page draws their
+  names with no text source. A kept comment list and a kept event page are now kept per caller:
+  their ETag names the caller and moves when the document any of their texts resolves against
+  moves for that caller, so another reader's ETag is never answered `304` or another reader's
+  kept answer.
+time: 2026-12-05T21:22:12Z
+custom:
+    Issue: question-document-on-text-reads

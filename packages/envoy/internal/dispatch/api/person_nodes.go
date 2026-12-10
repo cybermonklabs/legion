@@ -70,6 +70,9 @@ type personNode struct {
 	// Both are absent on a comment that stands and on a row of every other kind.
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in the node's text resolves
+	// against (refs.ScopeColumnByKind), read by the page's own statement.
+	model.NamedDocument
 }
 
 // personNodes is one page of a person's nodes, newest first.
@@ -238,7 +241,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 		where h.from_kind = '` + graphstore.KindInteraction + `'
 	)
 	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
-	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by
+	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
+	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
 	from (
 		select count(*) over () as total, kind, id, relations, text, created_at, href, stored_state, stored_visibility, stored_kind,
 		       edited_at, deleted_at, deleted_by
@@ -357,8 +361,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		var stored refs.StoredNode
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
+		var scope *string
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
-			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy); err != nil {
+			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
@@ -370,6 +375,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return personNodes{}, false, err
+		}
+		if row.Kind == graphstore.KindComment {
+			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
 		response.Rows = append(response.Rows, row)
 	}

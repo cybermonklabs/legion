@@ -41,6 +41,7 @@ import {
   api,
   commentBodyRequest,
   REQUEST_DEADLINE_MS,
+  type ReferenceSourceKind,
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -552,7 +553,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
       >
         <MarkdownBody
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -585,47 +586,71 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
 
 // The record the write will have decides which question map a draft's `#id` reads, and nothing
 // else does (`draftSource`): a reply to a comment on an issue is in its parent's scope, so its
-// `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
-// source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
-test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
-  const user = userEvent.setup();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) =>
-      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
-        ? {
-            document: "notes-1",
-            questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-          }
-        : {
-            document: "spec-1",
-            questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
-          }
-  );
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
-  const { view } = renderComposer({
-    replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
-  });
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See #q2 here.");
-    const pills = await screen.findByRole("region", { name: "References" });
-    await waitFor(() =>
-      expect(pillsDrawn(pills)).toEqual([
-        { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
-      ])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
+// `#q2` gets the pill that scope declares, never the one the issue's spec would. Where the host's
+// read of the parent named its document (`ReplyTarget.questionDocument`), `notes-1`, the draft
+// reads that document's map alone; a parent no read named - a send kept before the field - is
+// first read for its own binding, which names the same document (`useQuestionMap`).
+for (const row of [
+  {
+    calls: [["artifact", "notes-1"]] as [ReferenceSourceKind, string][],
+    named: "notes-1" as string | undefined,
+    title: "a reply's #id gets the pill its named parent scope declares, not the spec's",
+  },
+  {
+    calls: [
       ["comment", "comment-9"],
       ["artifact", "notes-1"],
-    ]);
-  } finally {
-    view.unmount();
-    getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
-  }
-});
+    ] as [ReferenceSourceKind, string][],
+    named: undefined,
+    title: "a reply's #id under a parent no read named reads the parent's binding, then its map",
+  },
+]) {
+  test(row.title, async () => {
+    const user = userEvent.setup();
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async (kind, id) =>
+        (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
+          ? {
+              document: "notes-1",
+              questions: [
+                { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" },
+              ],
+            }
+          : {
+              document: "spec-1",
+              questions: [
+                { ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" },
+              ],
+            }
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+    const { view } = renderComposer({
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "Question",
+        id: "comment-9",
+        ...(row.named === undefined ? {} : { questionDocument: row.named }),
+      },
+    });
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See #q2 here.");
+      const pills = await screen.findByRole("region", { name: "References" });
+      await waitFor(() =>
+        expect(pillsDrawn(pills)).toEqual([
+          { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
+        ])
+      );
+      expect(getReferenceQuestions.mock.calls).toEqual(row.calls);
+    } finally {
+      view.unmount();
+      getReferenceQuestions.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 /** The links of this dashboard a rendered body draws, by what each reads as and the page it
  *  opens. A link whose words are partly formatted is drawn as one anchor for each stretch of
@@ -658,7 +683,7 @@ async function expectPillsAsStored(
       >
         <MarkdownBody
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>

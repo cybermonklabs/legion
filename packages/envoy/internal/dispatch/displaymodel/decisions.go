@@ -43,4 +43,9 @@ type Decision struct {
 	// carries them; a caller that asked for several decisions finds each one by them.
 	NodeKind string `json:"-"`
 	NodeID   string `json:"-"`
+	// NamedDocument names, for the reader, the document a `#id` in an answered ask's Text and
+	// Heading, its question, resolves against: the scope its entry of the Decisions read names
+	// (api's compatDecision). It is absent on a `decision` block's, whose text is a block of its
+	// document, and where no read named it (decisionread.Decisions names none).
+	model.NamedDocument
 }

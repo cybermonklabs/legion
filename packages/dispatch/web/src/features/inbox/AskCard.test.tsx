@@ -190,6 +190,52 @@ test("a read of the thread asked before a changed answer landed does not put bac
   }
 });
 
+// The ask's read named no document for this reader (`question_document: null`), while the thread
+// the card holds is of a read that named one. A change writes the ask's own read into the thread
+// it holds, the `null` included: only an ask whose read named none of the three - the field absent
+// - keeps the thread's (`TextSource.document`).
+test("a changed answer keeps the null document of the ask's read in the thread it holds", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk({ question_document: null });
+  const secondAnswer: AskAnswer = {
+    at: "2026-10-08T02:00:00Z",
+    selected: ["Hold"],
+    text: null,
+    user: "alice",
+  };
+  const after = answeredAsk({ answer: secondAnswer });
+  const refreshed = Promise.withResolvers<AskRead>();
+  answerAskAnswers().mockResolvedValue(after);
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={before}
+      getAskThread={() => refreshed.promise}
+      initialThread={thread({ ...before, question_document: "the-document" })}
+    />
+  );
+  try {
+    expect(
+      queryClient.getQueryData<AskRead>(["ask-thread", before.id])?.ask.question_document
+    ).toBe("the-document");
+    await user.click(await view.findByRole("button", { name: "Change answer" }));
+    await user.click(await view.findByRole("radio", { name: "Hold" }));
+    await user.clear(view.getByLabelText("Your answer"));
+    await user.click(view.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(view.getByText("Show 1 earlier answer")).toBeTruthy());
+    expect(
+      queryClient.getQueryData<AskRead>(["ask-thread", before.id])?.ask.question_document
+    ).toBeNull();
+
+    // The change's own read of the thread answers as Dispatch reads it now.
+    await act(async () => {
+      refreshed.resolve(thread({ ...after, question_document: null }, [firstAnswer, secondAnswer]));
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  } finally {
+    view.unmount();
+  }
+});
+
 /** Reads an ask's thread with no seed of its own, as the reading column's thread does
  *  (`ThreadPane`). */
 function UnseededThreadRead({ id }: { id: string }): ReactNode {

@@ -273,15 +273,10 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		for _, advice := range slices.Concat([]any{shape.Advice}, shape.OtherAdvice) {
 			reach(advice, response, nil)
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				reach(carried, response, nil)
 			}
-		}
-		if route.decoded() {
-			// The decoder's refusal of an undeclared query key, which every such route answers
-			// (responses).
-			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
 		}
 	}
 	// The default answer every refusal richer than it rides on (responses).
@@ -424,7 +419,10 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 // the handler's own refusals and no json tag states it: there a property is required only when
 // its Go field carries `required:"true"`, which jsonschema-go has read into the parent's required
 // before this runs. A field rawFieldSchemas names is left out of required by its json tag alone —
-// absent is one of its three states — and carries the schema that table gives it.
+// absent is one of its three states — and carries the schema that table gives it. So is an
+// omitted field whose Go type writes its own JSON and states its own schema
+// (openAPIStatesItsSchema, model.TextScope): absent is the tag's state, and null and the values
+// it writes are the type's, so its null stays.
 //
 // A name is added to required once however often it is reflected. A shaped read shadows a field
 // of the row it embeds - shapedAsk declares `options` in front of the model.Ask it embeds - and
@@ -474,10 +472,18 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil {
+	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
 		p.PropertySchema.RemoveType(jsonschema.Null)
 	}
 	return nil
+}
+
+// openAPIStatesItsSchema reports whether a field type writes its own JSON (json.Marshaler) and
+// states the schema of what it writes itself (jsonschema-go's RawExposer), by value: a type
+// whose MarshalJSON writes null as one of its values, which no json tag says.
+func openAPIStatesItsSchema(goType reflect.Type) bool {
+	return goType.Kind() != reflect.Pointer && goType.Implements(reflect.TypeFor[jsonschema.RawExposer]()) &&
+		goType.Implements(reflect.TypeFor[json.Marshaler]())
 }
 
 // openAPIThroughPointer reports whether parent holds field only through an embedded pointer to a
@@ -714,7 +720,7 @@ func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 				openAPIReach(reflect.TypeOf(value), reached, nil)
 			}
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				if carried != nil {
 					openAPIReach(reflect.TypeOf(carried), reached, nil)
@@ -933,7 +939,8 @@ var callerCodes = []apicode.Code{
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
-//   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - a route that resolves an id written short, in its path or in its query
+//     (apiRoute.answersAmbiguousID): ID_AMBIGUOUS, and for one in its path the prefix layer's 404s;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
@@ -1000,8 +1007,10 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if gated {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
-	if ids := route.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
+	if route.answersAmbiguousID() {
 		codes = append(codes, apicode.IDAmbiguous)
+	}
+	if ids := route.IDs; ids != nil && ids.resolves() {
 		for _, notFound := range []apicode.Code{ids.NotFound, ids.BlockNotFound} {
 			if !notFound.IsZero() {
 				codes = append(codes, notFound)
@@ -1556,9 +1565,11 @@ type openAPIAnswer struct {
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
 // row's other answers, each refusal richer than errorBody, and the default answer every other
 // refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, one more refusal
-// richer than errorBody. A status a row gives a richer refusal at (routeShape.Refusals, and that
-// 400) answers errorBody beside it in both documents, since its handler writes plain refusals at
+// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, and the
+// operation of a route that resolves an id written short (apiRoute.answersAmbiguousID) its 409
+// ID_AMBIGUOUS with the candidates (ambiguousIDError), each one more refusal richer than
+// errorBody. A status a row gives a richer refusal at (routeShape.Refusals, that 400 and that
+// 409) answers errorBody beside it in both documents, since its handler writes plain refusals at
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
@@ -1641,13 +1652,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	if err != nil {
 		return nil, err
 	}
-	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
-	// appended to a clipped copy so that the shape's own slice is never written.
-	refusals := shape.Refusals
-	if route.decoded() {
-		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
-	}
-	for _, refusal := range refusals {
+	for _, refusal := range route.richRefusals(shape) {
 		if err := add(refusal.Status, refusal.Body); err != nil {
 			return nil, err
 		}
@@ -1679,6 +1684,22 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
 		"not give a richer body writes (writeError).")})
 	return responses, nil
+}
+
+// richRefusals are the refusals richer than errorBody that the route answers (responses): its
+// shape's own (routeShape.Refusals), the decoder's refusal of an undeclared query key at 400 where
+// the decoder reads the route, and the 409 of an id written short that two items or more carry
+// where the route resolves such an id (answersAmbiguousID). The two are appended to a clipped copy
+// so that the shape's own slice is never written.
+func (route apiRoute) richRefusals(shape routeShape) []routeAnswer {
+	refusals := slices.Clip(shape.Refusals)
+	if route.decoded() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+	}
+	if route.answersAmbiguousID() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	}
+	return refusals
 }
 
 // advisedAnswer is the schema of an answer that carries body, and where it carries advice beside

@@ -1810,7 +1810,7 @@ type issueRead struct {
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
-// loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
+// loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, readOwnerAsks with
 // issueOpenAsksOf, issueChildrenStatementAt with scanIssueChildren, issueCommentCountStatement and
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
@@ -1894,7 +1894,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.openAsks {
-		first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
+		// Each open ask names the document its texts resolve against for who
+		// (askReaderScopeColumn), in the statement the batch already sends.
+		first.Queue(readerIssueAsksQueryOpen, key, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
 			read.asks, read.replies = scannedAsks, scannedReplies
 			return err

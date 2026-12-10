@@ -97,7 +97,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[3] }
   ),
   ...answers(
-    'ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}',
+    'ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment", questionDocument: root.question_document, }}',
     cells(`${HOST} · Cancel reply`),
     cells(`${HOST} · Escape in the field`),
     { reason: REASONS[1] }

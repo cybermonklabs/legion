@@ -792,9 +792,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 
 // openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
 // asks answers it (askV2), those whose block is in the document inDocument alone where it is not
-// "".
+// "", each naming the document its texts resolve against for the caller.
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
-	read := askV2Read{order: "a.created_at, a.id"}
+	who := s.requestReader(r)
+	read := askV2Read{order: "a.created_at, a.id", scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
 	if inDocument != "" {
@@ -804,7 +805,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil

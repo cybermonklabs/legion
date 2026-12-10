@@ -3068,7 +3068,7 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// INFRA-869: a message that is nothing but a reference shows the reference's card under it, as
+// A message that is nothing but a reference shows the reference's card under it, as
 // the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
@@ -3102,9 +3102,10 @@ test("a message that is nothing but a reference shows its card", async () => {
   }
 });
 
-// INFRA-869: a turn's text is its message's, so its `#id` resolves against the question map the
-// server answers for that message (its issue's spec) - the one map the reference graph stores
-// its edges from.
+// A turn's text is its message's, so its `#id` resolves against the question map of
+// the document the server scopes that message to (its issue's spec) - the one map the reference
+// graph stores its edges from - which the messages read names for its reader
+// (`question_document`), so the turn reads that document's map and no read of the message's own.
 test("a Conversation turn links the `#q2` the question map of its message names", async () => {
   const question: IssueAskRow = {
     ...baseAsk,
@@ -3131,9 +3132,12 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     route_status: null,
     route_status_reason: null,
   });
-  const stub = stubLists({
-    messages: [thread(message("message-1", { body: "See #q2 for the rollout." }))],
-  });
+  // The messages read names the message's document for this reader.
+  const root = {
+    ...message("message-1", { body: "See #q2 for the rollout." }),
+    question_document: "spec-1",
+  };
+  const stub = stubLists({ messages: [thread(root)] });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
@@ -3149,7 +3153,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     });
     expect(link.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1/ask/ask-2");
     expect(link.getAttribute("href")).toBe("/issues/CORE-1/asks/ask-2");
-    expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "spec-1"]]);
   } finally {
     view.unmount();
     stub.restore();

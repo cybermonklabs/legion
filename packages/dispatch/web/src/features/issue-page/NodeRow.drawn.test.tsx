@@ -1442,7 +1442,7 @@ test("before the page's read answers, a chip names another issue's spec as a doc
     node({
       chips: [other, own].map((ref): NodeChip => ({ answered: false, gone: false, ref })),
       id: "plan-md#b-t1",
-      source: { id: "artifact-plan", issue: KEY, kind: "artifact" },
+      source: { document: "artifact-plan", id: "artifact-plan", issue: KEY, kind: "artifact" },
       text: words,
       tree: readingOf(words),
       type: "plan_task",

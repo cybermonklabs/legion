@@ -2449,6 +2449,9 @@ type Ask struct {
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
+	// Scope is the document a reader-specific read named for the ask's texts (TextScope), set on
+	// those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
 	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
 	// payloads.
@@ -2977,6 +2980,9 @@ type MyReplyReply struct {
 	CreatedAt time.Time  `json:"created_at"`
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in FirstLine resolves against:
+	// the reply's own scope, or for an answer the ask's.
+	NamedDocument
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the
@@ -3639,6 +3645,78 @@ type CommentDeliveryEventPayload struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
+// TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
+// text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
+// by refs.ScopeOf's rules and that reader's visibility. It is metadata of one answer to one
+// reader, so no stored row, event payload or frame of the bus carries it (`json:"-"` wherever it
+// stands); a read shape writes it as its question_document member (NamedDocument).
+//
+// Written as a member it takes the three states a client reads: absent where no read named it
+// (IsZero, read by `omitzero`), JSON null where the read named none, and the document's id as a
+// string otherwise. It is a comparable value, so a read shape that embeds it compares as it did.
+type TextScope struct {
+	// Named says a read named the text's document, or named none: false on a text no read named
+	// one for, such as the answer of a write or an event payload as it is stored.
+	Named bool
+	// Document is the id of the document, "" where the read named none for its reader.
+	Document string
+}
+
+// ScopeNamed is the scope a read answered for one text: document, the value of a scope column,
+// nil where the column answered none.
+func ScopeNamed(document *string) TextScope {
+	if document == nil {
+		return TextScope{Named: true}
+	}
+	return TextScope{Named: true, Document: *document}
+}
+
+// IsZero reports that no read named the scope, which `omitzero` leaves out of the object.
+func (s TextScope) IsZero() bool {
+	return !s.Named
+}
+
+// MarshalJSON writes a named scope: the document's id, or null where the read named none.
+func (s TextScope) MarshalJSON() ([]byte, error) {
+	if s.Document == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(s.Document)
+}
+
+// UnmarshalJSON reads a member a read wrote as named: null is none, a string the document's id.
+// An absent member is never read, so it stays the zero value, not named.
+func (s *TextScope) UnmarshalJSON(data []byte) error {
+	var document *string
+	if err := json.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	*s = ScopeNamed(document)
+	return nil
+}
+
+// JSONSchemaBytes is the schema of the member (the OpenAPI reflector's RawExposer): the
+// document's id or null. Absence is the member's json tag's to say.
+func (TextScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+// NamedDocument is the question_document member of a read shape that carries the text of a
+// comment, an ask or a message: the id of the document a `#id` in that text resolves against for
+// the reader of the read (TextScope), JSON null where it resolves against none for that reader.
+// It is absent where no read named it - a write's answer, and an answer of a build before this
+// member - so its three states are the three a client reads: a document, none, or not named. A
+// read shape embeds it last, so the members before it keep their order.
+type NamedDocument struct {
+	QuestionDocument TextScope `json:"question_document,omitzero"`
+}
+
+// NamedDocumentOf is scope as a read shape writes it: absent where no read named it, null where
+// the read named none, and the document's id otherwise.
+func NamedDocumentOf(scope TextScope) NamedDocument {
+	return NamedDocument{QuestionDocument: scope}
+}
+
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
@@ -3680,6 +3758,9 @@ type Comment struct {
 	// RepliesToBlock is the node id comments.replies_to_block stores, null for a comment that
 	// names no block; ReplyBlock is read from it, and only for a comment that names one.
 	RepliesToBlock *string `json:"-"`
+	// Scope is the document a reader-specific read named for the comment's body (TextScope), set
+	// on those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -3720,6 +3801,10 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
+	// Scope is the document a reader-specific read named for Text: the scope of the item that
+	// holds the block (TextScope), set on those reads alone and never written to JSON, so no
+	// event payload that carries the block names it.
+	Scope TextScope `json:"-"`
 }
 
 // ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
@@ -4005,6 +4090,9 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
+	// Scope is the document a reader-specific read named for the message's body (TextScope), set
+	// on those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4541,6 +4629,12 @@ type GraphNode struct {
 	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
 	Pin            *BlockPin   `json:"pin,omitempty"`
+	// NamedDocument names, on a node of a comment, an ask or a message a read of the graph
+	// resolved for its reader, the document a `#id` in that item's text resolves against for that
+	// reader (refs' node loaders read it beside the node), null where it resolves against none;
+	// on a document's node, the document itself (refs.ScopeOf of a document). A node of any other
+	// kind is no reference source and leaves it out.
+	NamedDocument
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
 	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment
@@ -4563,10 +4657,17 @@ type GraphFrame struct {
 // NodeParent names the node a graph node belongs to: its kind and its node id (an artifact's
 // uuid, an issue's key, a component's `<project>/<id>`), and Ref, its dispatch:// address,
 // absent for a parent that has none (a session, a direct message, a document no project owns).
+// NamedDocument is the document a `#id` in the parent's own text resolves against for the read's
+// reader (refs.ScopeOf of the parent): the parent's id where it is a document, the scope of a
+// comment, an ask or a message parent, which the loader reads beside the node, for a block parent
+// its holder's, since a block's text is its holder's, and null for a parent whose text belongs to
+// no document. A block's excerpt is its parent's text, so a reader of a block node reads the
+// parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 	Ref  string `json:"ref,omitempty"`
+	NamedDocument
 }
 
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
@@ -4706,6 +4807,15 @@ type Event struct {
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+	// Scope is the document an HTTP read of an owner's event log named, for its reader, for the
+	// text of the comment, the ask or the message the payload is of (TextScope). It is set on
+	// that read alone and never written to JSON: neither the stored payload nor a frame of the
+	// live feed, which every subscriber shares, names it.
+	Scope TextScope `json:"-"`
+	// QuotedAskScope is, on the same read, the document the question of the ask a comment's event
+	// quotes (CommentEventPayload.AskQuestion) resolves against for that reader, which is the
+	// ask's own scope and may differ from the comment's. Never written to JSON either.
+	QuotedAskScope TextScope `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

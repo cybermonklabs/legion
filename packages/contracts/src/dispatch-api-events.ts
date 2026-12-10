@@ -117,6 +117,21 @@ interface DispatchEventBase {
    *  each payload keeps the shape its readers know. Absent unless the request sent
    *  `Dispatch-Trees: 1`; present on every `/ws/live` event frame. */
   readonly trees?: Readonly<Record<string, DisplayTree>>;
+  /** The document a `#id` in the comment, ask or message the event is about resolves against for
+   *  the reader the events read answered (`refs.ScopeOf` of `payload.id`, read as a comment for a
+   *  `comment.*` or `suggestion.*` event, a message for a `message.*` event and an ask for an
+   *  `ask.*` event): its id, or null where that text belongs to no document for this reader. It
+   *  rides beside the payload, as `trees` does, so each payload keeps the shape its readers know.
+   *  Only an events read writes it, for its own reader; it is absent from a `/ws/live` event
+   *  frame, which every reader shares, from the event the bus carries and from a Dispatch older
+   *  than the field, and a reader that finds it absent asks for the text's document itself. */
+  readonly question_document?: string | null;
+  /** The same, for the question of the ask a reply's `comment.created` quotes
+   *  (`payload.ask_question`, of `payload.ask_id`): the ask's own document for this reader, which
+   *  the reply's (`question_document`) need not be where one of the two is reserved to its
+   *  author. An events read writes it for such an event; it is absent from a live frame, from
+   *  the bus and from a Dispatch older than the field, as `question_document` is. */
+  readonly ask_question_document?: string | null;
 }
 
 export type DispatchEvent =

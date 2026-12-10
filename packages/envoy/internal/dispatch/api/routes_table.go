@@ -262,6 +262,16 @@ type routeDecl struct {
 	// (refs.Reader).
 	ID *idRoute
 
+	// ResolvesQueryIDPrefix marks a route whose handler resolves an id its query writes short,
+	// which the prefix layer never sees (it rewrites path values alone): the reference of
+	// GET /api/v1/references (?to=, wholeReference) and the source of
+	// GET /api/v1/references/questions (?id=, readQuestionMapWithTag). Such a handler answers a
+	// prefix two items or more carry 409 ID_AMBIGUOUS itself (writeIDPrefixError), so v1Route
+	// copies the mark into the column a routeRow declares that refusal in, its Refusals
+	// (refPrefixAmbiguousRefusal), and the OpenAPI document declares the refusal's body for the
+	// route (apiRoute.answersAmbiguousID).
+	ResolvesQueryIDPrefix bool
+
 	// OAuthScopes is the set the route needs of the credential that calls it, which
 	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
 	//

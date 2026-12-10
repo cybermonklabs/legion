@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Reference-node loaders declare their kinds and existing visibility rules beside each loader instead of editing a central map.
+  Final initialization validates the completed registry before deriving its SQL and admitting author-only kinds.
+  Duplicate declarations fail at startup.
+time: 2026-12-09T04:21:49.000000000Z
+custom:
+  Issue: pr7298

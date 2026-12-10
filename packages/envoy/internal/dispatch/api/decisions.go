@@ -141,9 +141,22 @@ func artifactMissing(err error) bool {
 	return apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.ArtifactReferenceAmbiguous
 }
 
+// specOpenQuestionsQuery is specOpenQuestions' statement: the asks of the issue $1 whose block is
+// in the document $2 and still held by its block index as a block of a type that waits on a
+// person ($4, pmdoc.WaitingTypes), oldest first, each with its scope for the reader bound at $3.
+var specOpenQuestionsQuery = `
+		select ` + askReadColumns + `, ` + askReaderScopeColumn(3) + ` ` + askReadFrom + `
+		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
+		  and exists (
+			select 1 from document_blocks d
+			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($4::text[]))
+		order by a.created_at, a.id
+	`
+
 // specOpenQuestions are the issue's open asks whose block is in its spec, oldest first, in the
-// shape every ask read has (askReadColumns, with the newest reply beside the row). An ask is open
-// as its node holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the
+// shape every ask read has (askReadColumns, with the newest reply beside the row), each naming
+// the document its texts resolve against for who (askReaderScopeColumn). An ask is open as its
+// node holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the
 // statement reads each of the spec's asks and the scan keeps the open ones. An ask's block is in
 // the spec where the spec's block index holds a block of a type that waits on a person
 // (pmdoc.WaitingTypes) under its block id (document_blocks): a
@@ -159,20 +172,14 @@ func artifactMissing(err error) bool {
 func (s *server) specOpenQuestions(
 	ctx context.Context, who model.Actor, key, specID string, reader *displayTreeReader,
 ) ([]issueAskRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+askReadColumns+` `+askReadFrom+`
-		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
-		  and exists (
-			select 1 from document_blocks d
-			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($3::text[]))
-		order by a.created_at, a.id
-	`, key, specID, pmdoc.WaitingTypes())
+	rows, err := s.deps.Store.Pool.Query(ctx, specOpenQuestionsQuery, key, specID, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, err
 	}
 	questions := []issueAskRow{}
+	var scope *string
 	for rows.Next() {
-		ask, reply, err := scanAskRead(rows)
+		ask, reply, err := scanAskRead(rows, &scope)
 		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
 			slog.Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
 				"ask", undecodable.AskID, "issue", key, "err", err)
@@ -185,6 +192,7 @@ func (s *server) specOpenQuestions(
 		if ask.State != "open" {
 			continue
 		}
+		ask.Scope = model.ScopeNamed(scope)
 		questions = append(questions, issueAskRow{Ask: ask, LastReply: reply})
 	}
 	rows.Close()

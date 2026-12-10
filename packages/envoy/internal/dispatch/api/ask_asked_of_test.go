@@ -3,16 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,32 +96,13 @@ func askEventPayloads(t *testing.T, database *store.Store, issueKey string) map[
 	return payloads
 }
 
-// askEventCensus is the census of ask events the check names: every `ask.` event type
-// api/events.go hydrates as an ask payload, which is what api/events_test.go's askEventTypes
-// mirrors. It is read out of that source rather than copied here, so an ask event type added
-// there is one this test demands the field of rather than one it quietly skips.
+// askEventCensus enumerates the events hydrated as whole ask payloads (askEventKinds).
+// Rewrite events carry model.AskRewriteEventPayload instead, so they are not in this set.
 func askEventCensus(t *testing.T) []string {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "events.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse api/events.go: %v", err)
-	}
-	census := []string{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			return true
-		}
-		text, err := strconv.Unquote(literal.Value)
-		if err != nil || !strings.HasPrefix(text, "ask.") || slices.Contains(census, text) {
-			return true
-		}
-		census = append(census, text)
-		return true
-	})
-	slices.Sort(census)
+	census := slices.Sorted(maps.Keys(askEventKinds))
 	if len(census) == 0 {
-		t.Fatal("api/events.go names no ask event type; the census this test reads is gone")
+		t.Fatal("api/events.go hydrates no ask event type; the census this test reads is gone")
 	}
 	return census
 }

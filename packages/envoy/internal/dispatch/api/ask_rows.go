@@ -206,6 +206,20 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
+// askReaderScopeColumn is the document the texts of the ask aliased a resolve against for the
+// reader whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks
+// that answers its reader selects last, after askReadColumns and the columns of its own, and scans
+// into the ask's Scope. Each placeholder is rendered once (askReaderScopeColumns), so a read
+// renders none of it. It is not askScopeColumn, the scope for no reader an ask.* event and a
+// /api/v2 ask row name as scope_artifact_id.
+func askReaderScopeColumn(n int) string {
+	return askReaderScopeColumns.at(n)
+}
+
+// askReaderScopeColumns is askReaderScopeColumn at each placeholder a read binds its reader at
+// (readerSQL).
+var askReaderScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
+
 // askOpenOf is how a statement that reads open asks across owners - the Inbox (listInbox), the
 // asks the Replies list leaves out for it (myRepliesOwner), a session's or a project's open asks
 // (listOpenAsks) and the open approval requests of a list of documents

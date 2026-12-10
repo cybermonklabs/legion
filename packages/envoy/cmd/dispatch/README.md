@@ -4733,7 +4733,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `ask
 the build waits out a write of a follower already open and holds off a new one for that moment, while reads are not held, and the table is small.
 One index on an existing column refuses no row and rewrites none.
 
-Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `listIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
+Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `readerIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
 No index served either: `asks_open` (`0001`) is partial on `state = 'open'`, which a read asking for every state cannot use, and every other index of `asks` is keyed on something else, so both scanned the table.
 The read orders by `created_at, id` within the issue, so `(issue_key, created_at, id)` would be strictly better
 — the index would answer the order too and leave the plan no sort
@@ -4751,7 +4751,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `mes
 message writes wait, reads do not, and on 2026-10-30 `messages` held 5,810 rows and 20 MiB.
 
 Migration `20261101182440_drop_asks_open_artifact` drops `asks_open_artifact`, `asks (artifact_id) where state = 'open' and artifact_id is not null` (`0009`).
-It was built for the one read that lists a document's open asks (`api/asks.go` `listArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
+It was built for the one read that lists a document's open asks (`api/asks.go` `readerArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
 the index audit of 2026-10-25 found `asks_open_artifact` unused from 2026-10-16 to 2026-10-25.
 An index nothing reads is write cost on every ask that opens, closes or changes its document, and one more plan for the planner to cost on every read of `asks`.
 The drop is a contracting change, and the expand-then-contract rule does not hold it to the next release:
@@ -6310,7 +6310,7 @@ A tab of an issue that is a view of the issue, as the dashboard's pages file (`p
 The name of a typed block's `block[]` attribute is an edge kind too:
 each block the attribute points at is an edge of that kind from the typed block (migration `20261101144855`, Database migrations above).
 `GET /api/v1/references?to=<ref>` lists everything that points at a node and `?from=<ref>` everything it points to, cross-project.
-A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
+A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (per-kind `declareNodeKind` declarations in `refs` name the kinds it knows; `refs/visibility.go` holds final initialization and lookup).
 The migration refuses to run when an ask or comment anchor carries a non-uuid `artifact_id`.
 
 Each block of a document is a node of the graph too (migration `0121`).
@@ -6402,13 +6402,30 @@ for an ask or comment written on a document the version its anchor names, for a 
 and `state` and `visibility`, the node's state (`live`, `gone`, `proposed`, `settled` or `overtaken`) and who reads it (`project`, or `author` for a node reserved for its author, which its author alone reads), as the node and tuple store holds them, and `live` and `project` for a node the store holds no row of.
 A reply that names a block is part of that block.
 A fact Dispatch never recorded is `[]` for an actor list and `null` for a time, a parent or a version, and `state` and `visibility` always hold a value:
-a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, which `nodeRegistry` in `refs/visibility.go` names, reads its sources).
+a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, named by its `declareNodeKind` declaration beside the loader in `refs`, reads its sources).
 A session's facts are the ones its row in the node and tuple store records: its maker and its making time, with `changed_by` and `changed_at` equal to them, since the store records no later change, and no parent (`loadStoreNodes`, `refs/graph.go`).
 A node's `kind` is one of the kinds a read of the graph answers, the kinds the server's read registry holds a loader for (`refs.ResolvableKinds`), and the OpenAPI document closes `GraphNode.kind` over them, so a reader that meets a kind it does not know, a newer build's, skips that node.
 The registry's `supertag` and `attribute`, the block schema's nodes, have a predicate and no loader, so no answer carries a node of either kind and the enum leaves them out.
 Migrations `0130`-`0134` (Database migrations above) add what the facts read:
 the version current when an unanchored comment or ask is written on a document, recorded at insert and filled for the rows already stored, and `component_facts`, which every import keeps.
 `dispatch read` prints the facts of the node it reads on a `Node:` line, before `Referenced by:`.
+
+### The document a text resolves against
+
+A `#id` in the text of a comment, an ask or a message names a question block of one document, which `refs.ScopeOf` decides for each reader: the document the text names itself, else up its reply chain, else its issue's spec, as far as that reader may see each step.
+Every HTTP read that gives a page such a text names that document beside it, for the caller, as `question_document`: the document's id, or `null` where the text resolves against no document for the caller.
+Each nested text carries its own: a reply, the block a reply answers (`reply_block.question_document`, the scope of the item that holds the block), a graph node's `parent`, a search hit, a person's node, and each candidate of an `ID_AMBIGUOUS` refusal.
+The batched names read, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets`, names no document: a page draws each member's name with no text source.
+An entry of `GET /api/v1/issues/{key}/decisions` names it for the ask its `node` names, whose question, options and answer it holds, and an answered ask's row of that read's `decisions` member and of the `items` of `GET /api/v2/issues/{key}/decisions`, whose `text` and `heading` are the ask's question, names its entry's; a decision's entry and its row, a block of the document it stands in (`document`), name none, as no reading under the entry does.
+An event of a post on `GET /api/v1/issues/{key}/events`, `GET /api/v1/artifacts/{id}/events` and their `/api/v2` forms carries the member at its top level for the post its payload's `id` names, and a comment's event that quotes the question of the ask it replies to carries `ask_question_document` for that ask, whose document may differ from the comment's;
+both are read at every read, so an event stored before this member existed is named as one stored after, and neither is stored in a payload or carried by the live feed, whose frames every subscriber shares.
+On these reader-specific text reads, an answer without the member is an older server's, from which a page falls back to asking the text's source.
+Each read names the document in a statement it already sends (`refs.ScopeColumn`, `refs.ScopeColumnByKind`), so no read sends a statement or makes a round trip more for it.
+
+A kept comment list (`GET /api/v1/issues/{key}/comments`, `GET /api/v1/artifacts/{id}/comments` and their `/api/v2` pages) and a kept page of an issue's events are each one caller's own:
+the ETag hashes the caller's credential (`refs.VisibilityArg`) and, read in the validator's own statement, the evidence of every input of each listed text's document (`refs.CommentListScopeEvidence`, `refs.ScopeEvidenceByKind`): each comment of its reply chain, an intermediate reply its caller may not see included, the document it names, the ask it replies to, its issue's spec, and the newest visibility record of each of those nodes.
+So an ETag one reader was given is answered neither `304` nor the bytes kept for that reader when another sends it, and a visibility change written with no event still moves the ETag.
+At a past time a page reads its rows as they stood and each document's visibility as it stands now (`asof.CutReadTables`).
 
 ## Search
 

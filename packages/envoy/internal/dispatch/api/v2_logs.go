@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The refusals a /api/v2 read of a list declares, one code per condition (R7): a query key the
@@ -307,9 +308,12 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 	}, nil
 }
 
-// readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
-// it and who may see it, and the count of every event its filters keep, the page's total.
-func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
+// ownerEventsPage is the where, the order, the limit and the offset that choose one page of owner's
+// event log, an issue's or a document's, as read names it, over events aliased e, with their
+// arguments, and where alone with the arguments it reads, which the page's total counts. The
+// owner is the first argument, as $1. readOwnerEventsV2 reads the page by it, and an issue feed's
+// validator reads the scopes of the same page by it (issueEventBasis).
+func ownerEventsPage(owner owner, read ownerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
 	var arguments []any
 	argument := func(value any) string {
 		arguments = append(arguments, value)
@@ -322,7 +326,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	case owner.ArtifactID != nil:
 		conditions = append(conditions, "e.artifact_id = "+argument(*owner.ArtifactID))
 	default:
-		return page[model.Event]{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return "", "", nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	if read.after != nil {
 		conditions = append(conditions, "e.seq > "+argument(*read.after))
@@ -333,14 +337,32 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
-	where := strings.Join(conditions, " and ")
+	where = ` where ` + strings.Join(conditions, " and ")
+	// The where's arguments are a prefix of the page's: the page appends its own after them, which
+	// leaves the prefix as it is, and the capacity cut keeps an append to the where's from writing
+	// over the page's.
+	whereArguments = arguments[:len(arguments):len(arguments)]
+	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
+		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
+	return page, where, arguments, whereArguments, nil
+}
+
+// readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
+// it and who may see it, and the count of every event its filters keep, the page's total. Each
+// event of a comment, an ask or a message names the document that post's text resolves against
+// for who (model.Event.Scope), and a comment's event quoting its ask's question that ask's
+// (model.Event.QuotedAskScope), read by the page's own statement (eventScopeColumns).
+func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
+	selection, where, arguments, counted, err := ownerEventsPage(owner, read)
+	if err != nil {
+		return page[model.Event]{}, err
+	}
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
-	statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
-		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	events, err := s.readEventRows(ctx, who, statement, arguments...)
+	arguments = append(arguments, refs.VisibilityArg(who))
+	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
 	if err != nil {
 		return page[model.Event]{}, err
 	}
@@ -351,10 +373,11 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 // /api/v1's feed (eventFeedRoute), whose bodies for the same issue and query differ.
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
-// the query that pages it, read as read names it, under a line naming the version, so no
-// validator one version gave matches the other's answer.
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+// eventFeedV2ETag is eventFeedETag for the /api/v2 feed for who: the issue, its newest event
+// sequence and the query that pages it, read as read names it, with who's credential and the
+// scopes of the page's posts (writeReaderScopes), under a line naming the version, so no validator
+// one version gave matches the other's answer.
+func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -363,37 +386,54 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
-		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
+	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
 }
 
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
-// (listIssueEvents), keyed apart from that feed's.
+// (listIssueEvents), keyed apart from that feed's, and like those the caller's own: each event of
+// a post names its document for the caller (scopedEvent).
+//
+// The page a query chooses does not depend on the issue's last seq, which only refuses an after
+// above it, so the validator's statement reads the scopes of that page before the seq is known
+// (issueEventBasis), and the query is read again against the seq it read, which refuses such an
+// after as before. A query that is no page at all reads no scopes, and is refused, after a missing
+// issue's 404, as it always was.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
+	query := v2Query[ownerEventsV2Query](r)
+	selection, arguments := "", []any{key}
+	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
+		if selection, _, arguments, _, err = ownerEventsPage(issueOwner(key), chosen); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !held {
+	if !basis.held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	read, err := ownerEventsReadOf(r, v2Query[ownerEventsV2Query](r), int64(lastSeq))
+	read, err := ownerEventsReadOf(r, query, int64(basis.lastSeq))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+	etag := s.eventFeedV2ETag(who, basis, read, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -409,7 +449,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(events)
+	encoded, err := encodeListAnswer(scopedEventPage(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -419,7 +459,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 
 // listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's
 // event log by seq, the document held to what GET /api/v1/artifacts/{id}/events holds it to
-// (documentOwnerFromRequest).
+// (documentOwnerFromRequest), each event of a post naming its document for the caller.
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -452,7 +492,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, events)
+	WriteJSON(w, http.StatusOK, scopedEventPage(events))
 }
 
 // listReferencesV2 answers GET /api/v2/references: the read GET /api/v1/references makes

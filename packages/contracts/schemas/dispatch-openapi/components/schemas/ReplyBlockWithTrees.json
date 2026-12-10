@@ -20,6 +20,12 @@
     "occurrence": {
       "type": "integer"
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "quote": {
       "type": "string"
     },

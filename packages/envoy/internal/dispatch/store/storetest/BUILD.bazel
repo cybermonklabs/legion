@@ -51,6 +51,7 @@ go_library(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -76,6 +77,7 @@ go_test(
         "past_end_test.go",
         "pool_hold_test.go",
         "sent_test.go",
+        "sent_wire_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
         "server_template_test.go",
@@ -106,6 +108,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [

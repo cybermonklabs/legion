@@ -432,7 +432,9 @@ type routeRow struct {
 	// OpenAPI emitter.
 	Shape routeShape
 	// Refusals are the refusals the route answers, each a condition and its code, one code per
-	// condition across the whole table (R7, TestOneConditionOneCode).
+	// condition across the whole table (R7, TestOneConditionOneCode). A route file's declaration
+	// states none but the 409 ID_AMBIGUOUS of a prefix its handler resolves, which v1Route writes
+	// here from routeDecl.ResolvesQueryIDPrefix.
 	Refusals []apicode.Refusal
 	// List is a list's limit bounds, zero for a list that takes 50 and 200 (listBounds.limits)
 	// and for a route that is no list: a route is a list when its Query takes a limit.
@@ -617,6 +619,9 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
+	}
 	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
 }
 

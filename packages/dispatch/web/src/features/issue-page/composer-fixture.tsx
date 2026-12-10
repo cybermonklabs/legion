@@ -67,7 +67,12 @@ export const STATEMENT_QUOTE = "The page draws one box. It sits at the foot.";
 export const STATEMENT_REWRITTEN = "The page draws **one** box, at the foot.";
 
 /** The record a statement's words are a block of: the issue's spec (`tree-drafts.ts`). */
-export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
+export const SPEC_SOURCE = {
+  document: "artifact-spec",
+  id: "artifact-spec",
+  issue: KEY,
+  kind: "artifact",
+} as const;
 
 /** The reads the box and the writer draw from, under the keys the outline reads them by: a
  *  test's own, and what the stubs of `answerBoxReads` answer when a write makes the page read one

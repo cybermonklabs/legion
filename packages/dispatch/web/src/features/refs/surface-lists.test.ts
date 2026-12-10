@@ -63,9 +63,9 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
  * contract whose type names a schema of its pair, a person's node under `rows`. A stored text
  * with no such tree in the generated contract is named by hand (`HAND_NAMED_TEXTS`), with where
  * its tree is or that the server sends none: one whose tree rides elsewhere - an event's under
- * its payload path, a hand-written shape's, the dashboard's own `excerptTree` - is held to a
- * call or an element of the dashboard that hands it beside that tree, and every one to staying a
- * text the contract's trees do not name.
+ * its payload path, the dashboard's own `excerptTree` - is held to a call or an element of the
+ * dashboard that hands it beside that tree, and every one to staying a text the contract's trees
+ * do not name.
  *
  * What it cannot see, since it reads each file's syntax and not its types:
  *
@@ -302,14 +302,6 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
     tree: {
       file: "packages/dispatch/web/src/features/conversation/ReplyTurn.tsx",
       written: "excerptTree",
-    },
-  },
-  {
-    field: "first_line",
-    what: "A candidate's first line, on the page that tells two items with one short id apart: the head of the stored text the candidate is, cut by the server, whose tree is `first_line_tree` in the refusal's hand-written shape (`IDCandidate`), for every candidate but a document's, whose first line is its file's name. The my-replies read sends a reply's `first_line` with no tree, and no page of the dashboard draws it.",
-    tree: {
-      file: "packages/dispatch/web/src/features/issue/ItemMatchList.tsx",
-      written: "first_line_tree",
     },
   },
   {

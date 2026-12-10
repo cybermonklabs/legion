@@ -172,7 +172,7 @@ function BroadcastRecipientRow({
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
             />

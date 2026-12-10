@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -36,10 +37,19 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+// eventColumns and eventFrom are eventSelect's select list and its from. An HTTP read of an
+// owner's event log (readEvents, readOwnerEventsV2) reads its reader's scope columns between them
+// (eventScopeColumns), while eventSelect, which the live feed's relay and replay read too
+// (readEventsAfterID, readEventsAfterIDOnLog), stays exactly the statement it was: no frame the
+// live feed shares between its subscribers names a document one of them may not see.
+const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+
+const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+const eventSelect = eventColumns + eventFrom
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
@@ -96,6 +106,13 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // It goes out under an ETag over the cut and its own bytes, and is kept under no key
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
+//
+// Each event of a comment, an ask or a message names the document that post's text resolves
+// against for who, the reader (scopedEvent), read at every read, so an event stored before the
+// member existed names it as one stored after does. That makes the page who's own: its validator
+// hashes who's credential and the scopes of the page's posts (issueEventBasis), which move with
+// every input of each post's scope, a node's visibility written with no event among them, and the
+// key the page is kept under carries that validator.
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -106,27 +123,33 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	key := r.PathValue("key")
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
-	var key listAnswerKey
+	var kept listAnswerKey
 	issueHeld := false
 	if !atCut {
-		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
+		page, arguments, err := eventPage(issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		basis, err := s.issueEventBasis(r.Context(), page, arguments)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		etag := s.eventFeedETag(who, basis, options, trees)
 		if answerNotModified(w, r, etag) {
 			return
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
-		if s.listAnswers.answer(w, key) {
+		kept = listAnswerKeyFor(r, eventFeedRoute, key, etag)
+		if s.listAnswers.answer(w, kept) {
 			return
 		}
-		issueHeld = held
+		issueHeld = basis.held
 	}
-	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
+	events, err := s.readEvents(r.Context(), who, issueOwner(key), options)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -140,7 +163,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(events)
+	encoded, err := encodeListAnswer(scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -149,12 +172,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, issueHeld)
+	s.writeListAnswer(w, kept, encoded, issueHeld)
 }
 
-// eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
-// it is, that issue's newest event sequence and the query that pages it, closed with the lines
-// both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
+// eventFeedETag hashes what one page of an issue's activity feed is made of for who: the issue
+// whose feed it is, that issue's newest event sequence and the query that pages it, with who's
+// credential and the scopes of the page's posts (writeReaderScopes), closed with the lines both
+// lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
 // key: a validator is compared against the one URL that gave it.
 //
 // The issue is named by its created_at rather than its key, because the key is the one part of it
@@ -169,39 +193,72 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options eventListOptions, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
-		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
+		basis.createdAt.UnixMicro(), basis.lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
 	for _, id := range options.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
 	for _, kind := range options.excludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
+	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
 }
 
-// issueEventSequence is the newest event sequence of the issue key names and the created_at that
-// tells that issue from the next one to take its key, with whether any issue holds that key at
-// all. A key no issue holds reads zero for both, and its feed is the empty page readEvents
-// answers rather than a refusal; the server keeps that page under no key, since the key is the
-// path the caller spelled (writeListAnswer). Every append to the issue advances the column in
-// the append's own transaction (events/broker.go), and nothing moves the stamp, so this one
-// statement is the whole of what the feed's validator reads.
-func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
-	var lastSeq int
-	var createdAt time.Time
-	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select last_seq, created_at from issues where key = $1`, key).Scan(&lastSeq, &createdAt)
+// eventFeedBasis is what the validator of one page of an issue's feed is built on
+// (issueEventBasis), with whether any issue holds the key at all.
+type eventFeedBasis struct {
+	lastSeq   int       // the issue's newest event sequence
+	createdAt time.Time // the issue's, which tells it from every other issue to hold its key
+	// scopes is what the document each of the page's posts resolves against is decided from, for
+	// every reader (refs.ScopeEvidenceByKind): each input of each post's scope and the newest
+	// record of each visibility it tests, an md5 over every row of the page. Empty for a page that
+	// holds no row and for a query that chooses no page.
+	scopes string
+	held   bool
+}
+
+// issueEventBasis reads the validator's basis of one page of an issue's feed in one statement:
+// the issue's newest event sequence and the created_at that tells it from the next issue to take
+// its key, with whether any issue holds that key at all, and the scopes of the page's posts
+// (eventFeedBasis.scopes). page is the where, order and limit that choose the page from events
+// aliased e (eventPage, ownerEventsPage) and arguments its arguments, the issue's key first; ""
+// for a query that chooses no page, which /api/v2 refuses once the basis is read
+// (listIssueEventsV2), reads no scopes and is passed the key alone. A key no issue holds reads
+// zero for both, and its feed is the empty page readEvents answers rather than a refusal; the
+// server keeps that page under no key, since the key is the path the caller spelled
+// (writeListAnswer). Every append to the issue advances the column in the append's own
+// transaction (events/broker.go), and nothing moves the stamp; what else decides a post's
+// document is the scopes, so this one statement is the whole of what the feed's validator reads.
+func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
+	query := issueEventBasisNoPage
+	if page != "" {
+		query = issueEventBasisHead + page + issueEventBasisTail
+	}
+	var basis eventFeedBasis
+	err := s.deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, time.Time{}, false, nil
+		return eventFeedBasis{}, nil
 	}
 	if err != nil {
-		return 0, time.Time{}, false, fmt.Errorf("read the issue's event sequence: %w", err)
+		return eventFeedBasis{}, fmt.Errorf("read the issue's event sequence: %w", err)
 	}
-	return lastSeq, createdAt, true, nil
+	basis.held = true
+	return basis, nil
 }
+
+// issueEventBasisHead and issueEventBasisTail are issueEventBasis' statement on either side of the
+// page it reads the scopes of: the md5 of each of the page's rows' scope evidence
+// (eventScopeEvidence), built once; issueEventBasisNoPage is the statement for a query that
+// chooses no page, which reads none.
+var (
+	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce((select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq))
+			from (select e.seq, e.type, e.payload from events e`
+	issueEventBasisTail   = `) p), '') from issues i where i.key = $1`
+	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text from issues i where i.key = $1`
+)
 
 // listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
 // a project or nothing. It answers the events after ?after= (default 0) in ascending id order,
@@ -327,7 +384,11 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
+// eventPage is the where, the order and the limit that choose one page of owner's event log as
+// options name it, over events aliased e, with their arguments: the owner first, as $1, then the
+// page's own. readEvents reads the page by it, and an issue feed's validator reads the scopes of
+// the same page by it (issueEventBasis), so the two cannot choose different events.
+func eventPage(owner owner, options eventListOptions) (string, []any, error) {
 	var predicate, ownerValue string
 	switch {
 	case owner.IssueKey != nil:
@@ -335,34 +396,48 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	case owner.ArtifactID != nil:
 		predicate, ownerValue = "e.artifact_id = $1", *owner.ArtifactID
 	default:
-		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return "", nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
-		return s.readEventRows(ctx, who, eventSelect+`
-			where `+predicate+` and e.id = any($2)`+exclude+`
+		return `
+			where ` + predicate + ` and e.id = any($2)` + exclude + `
 			order by e.seq asc
-		`, arguments...)
+		`, arguments, nil
 	}
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
-			return s.readEventRows(ctx, who, eventSelect+`
-				where `+predicate+` and e.seq < $2`+exclude+`
+			return `
+				where ` + predicate + ` and e.seq < $2` + exclude + `
 				order by e.seq desc limit $3
-			`, arguments...)
+			`, arguments, nil
 		}
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
-		return s.readEventRows(ctx, who, eventSelect+`
-			where `+predicate+exclude+`
+		return `
+			where ` + predicate + exclude + `
 			order by e.seq desc limit $2
-		`, arguments...)
+		`, arguments, nil
 	}
 	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
-	return s.readEventRows(ctx, who, eventSelect+`
-		where `+predicate+` and e.seq > $2`+exclude+`
+	return `
+		where ` + predicate + ` and e.seq > $2` + exclude + `
 		order by e.seq asc limit $3
-	`, arguments...)
+	`, arguments, nil
+}
+
+// readEvents reads one page of owner's event log as options name it (eventPage), each event of a
+// comment, an ask or a message naming the document that post's text resolves against for who
+// (model.Event.Scope), and a comment's event that quotes the question of the ask it replies to
+// that ask's document (model.Event.QuotedAskScope), each read by the page's own statement
+// (eventScopeColumns).
+func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
+	page, arguments, err := eventPage(owner, options)
+	if err != nil {
+		return nil, err
+	}
+	arguments = append(arguments, refs.VisibilityArg(who))
+	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
@@ -454,6 +529,15 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, who, false, query, arguments...)
+}
+
+// readEventPage is readEventRows over query, whose select list is eventSelect's, and where scoped
+// is true eventScopeColumns after it: each event whose payload is of a post (eventSourceKinds) then
+// carries the document those columns name for who as its Scope, and a comment's event that quotes
+// its ask's question that ask's as its QuotedAskScope; every other event carries neither. Only an
+// HTTP read of an owner's log reads scoped; the live feed's reads never do.
+func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -465,24 +549,38 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
 	actors := [][]byte{}
+	var event model.Event
+	var actor, payload []byte
+	var scope, askScope *string
+	var quotesAsk bool
+	destinations := []any{
+		&event.ID,
+		&event.IssueKey,
+		&event.ArtifactID,
+		&event.Project,
+		&event.Seq,
+		&event.Type,
+		&actor,
+		&event.Notify,
+		&event.CreatedAt,
+		&payload,
+	}
+	if scoped {
+		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	}
 	for rows.Next() {
-		var event model.Event
-		var actor, payload []byte
-		if err := rows.Scan(
-			&event.ID,
-			&event.IssueKey,
-			&event.ArtifactID,
-			&event.Project,
-			&event.Seq,
-			&event.Type,
-			&actor,
-			&event.Notify,
-			&event.CreatedAt,
-			&payload,
-		); err != nil {
+		// Scope and QuotedAskScope are set on some rows alone, so each row starts from a zero event.
+		event = model.Event{}
+		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
+		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
+			event.Scope = model.ScopeNamed(scope)
+		}
+		if quotesAsk {
+			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
 		events = append(events, event)
 		actors = append(actors, actor)
 	}
@@ -501,6 +599,115 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		return nil, err
 	}
 	return events, nil
+}
+
+// scopedEvent is one event as an HTTP read of an owner's event log answers it: the event as it is
+// stored and as the live feed carries it, and after it, for the read's reader, the document the
+// text of the post its payload is of resolves against (model.NamedDocument, from Event.Scope), and
+// on a comment's event that quotes the question of the ask it replies to, the document that
+// question resolves against (ask_question_document, from Event.QuotedAskScope), which is the ask's
+// and may differ from the comment's. An event of no comment's, ask's or message's text carries
+// neither member, and one that quotes no ask no ask_question_document. Neither is ever stored or
+// on the live feed: one frame of the feed goes to every subscriber, and a document reserved for
+// its author must reach no other reader.
+type scopedEvent struct {
+	model.Event
+	model.NamedDocument
+	AskQuestionDocument model.TextScope `json:"ask_question_document,omitzero"`
+}
+
+// scopedEvents is events as an HTTP read answers them (scopedEvent).
+func scopedEvents(events []model.Event) []scopedEvent {
+	reads := make([]scopedEvent, len(events))
+	for index := range events {
+		reads[index] = scopedEvent{
+			Event:               events[index],
+			NamedDocument:       model.NamedDocumentOf(events[index].Scope),
+			AskQuestionDocument: events[index].QuotedAskScope,
+		}
+	}
+	return reads
+}
+
+// scopedEventPage is a page of events as an HTTP read answers it (scopedEvent).
+func scopedEventPage(events page[model.Event]) page[scopedEvent] {
+	return page[scopedEvent]{Items: scopedEvents(events.Items), Total: events.Total, Limit: events.Limit, Offset: events.Offset}
+}
+
+// eventSourceKinds is the kind of the post each event type's payload is of where the payload
+// carries that post's text, by the id its `id` names: an ask's state events (askEventKinds), an
+// ask's rewrite events (ask.rewriting, ask.rewrite_failed), whose payload carries the ask's text
+// under rewrite.original (model.AskRewriteEventPayload), and the events of a comment or a message
+// that carry its body (postBodyEventKinds). The rewrite events are not in askEventKinds, since a
+// read adds an ask's fields to its state events alone (attachAskEventFields). A delete and a
+// receipt carry no text of their post, and no other event is of one.
+var eventSourceKinds = func() map[string]string {
+	kinds := map[string]string{
+		"ask.rewriting":      string(refs.ItemAsk),
+		"ask.rewrite_failed": string(refs.ItemAsk),
+	}
+	for kind := range askEventKinds {
+		kinds[kind] = string(refs.ItemAsk)
+	}
+	for kind, item := range postBodyEventKinds {
+		kinds[kind] = string(item)
+	}
+	return kinds
+}()
+
+// eventSourceKind is the SQL of the kind of post eventSourceKinds names for the type of the events
+// row aliased alias, null for an event of no post. Its arms are sorted, so every statement that
+// carries it is one text from one run to the next, as pgx caches a prepared statement by its text.
+func eventSourceKind(alias string) string {
+	var arms strings.Builder
+	for _, kind := range slices.Sorted(maps.Keys(eventSourceKinds)) {
+		arms.WriteString(` when '` + kind + `' then '` + eventSourceKinds[kind] + `'`)
+	}
+	return `(case ` + alias + `.type` + arms.String() + ` end)`
+}
+
+// eventScopeColumns are three columns of an events row aliased alias, for the reader whose
+// credential param binds: the document the text of the post the row is of resolves against
+// (refs.ScopeColumnByKind), the post its payload's `id` names; whether the row quotes the question
+// of the ask its comment replies to (eventQuotesAsk); and, where it does, that ask's document
+// (refs.ScopeColumn), the ask its payload's `ask_id` names. Each id is read through
+// store.CastableUUID, so a payload whose id is no uuid names none and fails no page.
+func eventScopeColumns(alias, param string) string {
+	quotesAsk := eventQuotesAsk(alias)
+	return refs.ScopeColumnByKind(eventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`), param) +
+		`, ` + quotesAsk +
+		`, case when ` + quotesAsk + ` then ` + refs.ScopeColumn("ask", store.CastableUUID(alias+`.payload->>'ask_id'`), param) + ` end`
+}
+
+// eventScopedSelect is eventSelect with the scope columns of the reader bound at a placeholder
+// between its select list and its from (eventScopeColumns), at each placeholder an HTTP read of an
+// owner's log binds its reader at (readerSQL): a read appends its page to the one at the
+// placeholder after its page's own arguments (readEvents, readOwnerEventsV2).
+var eventScopedSelect = newReaderSQL(func(param string) string {
+	return eventColumns + `, ` + eventScopeColumns("e", param) + eventFrom
+})
+
+// eventQuotesAsk is whether the events row aliased alias is a comment's event that quotes the
+// question of the ask the comment replies to (model.CommentEventPayload.AskQuestion), the text the
+// activity feed draws as the reply's subject.
+func eventQuotesAsk(alias string) string {
+	var types []string
+	for _, kind := range slices.Sorted(maps.Keys(eventSourceKinds)) {
+		if eventSourceKinds[kind] == string(refs.ItemComment) {
+			types = append(types, `'`+kind+`'`)
+		}
+	}
+	return `(` + alias + `.type in (` + strings.Join(types, ", ") + `) and coalesce(` + alias + `.payload->>'ask_question', '') <> '')`
+}
+
+// eventScopeEvidence is what the documents eventScopeColumns names for an events row aliased alias
+// are decided from, for every reader: each input of the scope of the post the row is of
+// (refs.ScopeEvidenceByKind), and where the row quotes its ask's question each input of that
+// ask's scope too (refs.ScopeEvidence). An issue feed's validator reads it over every row of the
+// page (issueEventBasis).
+func eventScopeEvidence(alias string) string {
+	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(eventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`)) +
+		`, case when ` + eventQuotesAsk(alias) + ` then ` + refs.ScopeEvidence("ask", store.CastableUUID(alias+`.payload->>'ask_id'`)) + ` end)`
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's

@@ -1758,7 +1758,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, ends)
+	nodes, err := resolveNodes(ctx, q, who, true, allScopes, ends)
 	if err != nil {
 		return nil, err
 	}
@@ -2032,7 +2032,7 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 		MadeAt:        madeAt,
 		ChangedBy:     changedBy,
 		ChangedAt:     removedAt,
-		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref},
+		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref, NamedDocument: documentParentNamed(documentID)},
 		ParentVersion: held,
 	}
 	setStored(&node, stored)

@@ -143,6 +143,9 @@ export interface PinnedConversationCard {
   readonly recordId: string;
   /** The issue that record is on. */
   readonly issue: string | null;
+  /** The document a `#id` in `body` resolves against for this reader, as the record's read
+   *  named it (`question_document`, `TextSource.document`). */
+  readonly questionDocument: string | null | undefined;
 }
 
 const NO_PINS: string[] = [];
@@ -449,6 +452,7 @@ export function useMarginItems(
           kind,
           recordId: id,
           issue: row.issue_key,
+          questionDocument: row.question_document,
         },
       ];
     });

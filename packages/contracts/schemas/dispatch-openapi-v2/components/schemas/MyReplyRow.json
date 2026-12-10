@@ -46,6 +46,12 @@
     "project": {
       "type": "string"
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "read_through": {
       "format": "date-time",
       "type": "string"

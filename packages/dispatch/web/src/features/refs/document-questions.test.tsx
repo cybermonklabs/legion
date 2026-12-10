@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,13 +11,19 @@ import { warmMarkdownRenderer } from "./markdown-engine";
 import type { TextSource } from "./text-references";
 
 /**
- * A `#id` resolves against the question map the server answers for the text's own source
- * (`GET /api/v1/references/questions`), which is the map the reference graph stores its edges
- * from: `refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap` for the
- * questions that document's latest version declares. The three tests below are the three ways
- * the dashboard's own map used to read `#id` differently from the server's - a copied block, a
- * block the latest version no longer declares, and a comment anchored to a document that is not
- * its issue's spec - and the last two tests are what the read costs.
+ * A `#id` resolves against the question map of the document the server says the text belongs
+ * to (`refs.ScopeOf`; `refs.QuestionMap` for the questions that document's latest version
+ * declares), which is the map the reference graph stores its edges from. The read that answered
+ * the text names that document for its reader (`question_document`, `TextSource.document`), in
+ * one of three states: a document, whose map alone is read; none, for which nothing is read;
+ * or not named - a text held only from a live frame, or an older Dispatch's answer - for which
+ * the source's own binding (`GET /api/v1/references/questions?kind=&id=`) is read first and the
+ * document it names after it.
+ *
+ * The first rows are the ways the dashboard's own map used to read `#id` differently from the
+ * server's - a copied block, a block the latest version no longer declares, and a comment
+ * anchored to a document that is not its issue's spec - and the rows after them are what each
+ * state reads.
  */
 
 beforeAll(async () => {
@@ -73,9 +79,35 @@ beforeEach(() => {
   restoreAskReads = () => getAsk.mockRestore();
 });
 
-/** The route spied, answering `questions` for every source, as the server answers it. */
-function spyQuestions(questions: ReferenceQuestions) {
+/** The spied route, answering `questions` for every source, as the server answers it. */
+function spyQuestions(questions: ReferenceQuestions): Mock<typeof api.getReferenceQuestions> {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(questions);
+  restore = () => getReferenceQuestions.mockRestore();
+  return getReferenceQuestions;
+}
+
+/** The spec of CORE-1 and a second document of it, each declaring its own `q2`, and the source
+ *  the server binds to the second: a read of the wrong document's map draws the spec's ask. */
+const SPEC_MAP: ReferenceQuestions = {
+  document: "spec-1",
+  questions: [{ ask: "ask-spec", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-spec" }],
+};
+const DESIGN_MAP: ReferenceQuestions = {
+  document: "design-1",
+  questions: [{ ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" }],
+};
+
+/** The spied route answering each document's own map, and for a source the map of the document
+ *  `bound` says its text belongs to, as the server answers both. */
+function spyDocuments(bound: Readonly<Record<string, string>>) {
+  const maps: Record<string, ReferenceQuestions> = { "design-1": DESIGN_MAP, "spec-1": SPEC_MAP };
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+    async (kind, id) => {
+      const map = maps[kind === "artifact" ? id : (bound[id] ?? "")];
+      if (map === undefined) throw new Error(`no map for ${kind} ${id}`);
+      return structuredClone(map);
+    }
+  );
   restore = () => getReferenceQuestions.mockRestore();
   return getReferenceQuestions;
 }
@@ -98,13 +130,18 @@ function linked(container: HTMLElement): string[] {
   );
 }
 
-const documentText: TextSource = { id: "doc-1", issue: "CORE-1", kind: "artifact" };
+const documentText: TextSource = {
+  document: "doc-1",
+  id: "doc-1",
+  issue: "CORE-1",
+  kind: "artifact",
+};
 
 test("a `#id` naming a copied question block names the ask it was copied from", async () => {
   // The server's map: `q2` is declared by this document as a copy, and the ask it carries is
   // the one it was copied from, which lives on another issue. The dashboard's own map had no
   // `copied_from` case, so it left this `#id` as plain text.
-  spyQuestions({
+  const getReferenceQuestions = spyQuestions({
     document: "doc-1",
     questions: [{ ask: "ask-9", block_id: "q2", reference: "dispatch://CORE-7/ask/ask-9" }],
   });
@@ -114,6 +151,8 @@ test("a `#id` naming a copied question block names the ask it was copied from", 
 
   try {
     await waitFor(() => expect(linked(view.container)).toEqual(["dispatch://CORE-7/ask/ask-9"]));
+    // A document's own text names itself: its map is read once, and nothing else.
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "doc-1"]]);
   } finally {
     view.unmount();
   }
@@ -139,17 +178,19 @@ test("a `#id` whose block the document's latest version no longer declares stays
   }
 });
 
-test("a comment's `#id` resolves against the document it is anchored to, not its issue's spec", async () => {
-  // The comment is anchored to `design.md`, so `refs.ScopeOf` scopes its text to that document
-  // and `#q2` names the ask of that document's question block. The dashboard's own map chose
-  // the issue's spec (`block_artifact.primary`) and named the spec's ask instead.
-  const getReferenceQuestions = spyQuestions({
+// The comment is anchored to `design.md`, the issue's second document, so `refs.ScopeOf` scopes
+// its text to that document, and the read that answered the comment names it: `#q2` names the
+// ask of that document's question block. The dashboard's own map chose the issue's spec
+// (`block_artifact.primary`) and named the spec's ask instead, and so would a read of the spec's
+// map: the named document's map is the one read, and the comment's own binding is not read.
+test("a comment's `#id` resolves against the document its read names, not its issue's spec", async () => {
+  const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
+  const source: TextSource = {
     document: "design-1",
-    questions: [
-      { ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" },
-    ],
-  });
-  const source: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
+    id: "comment-1",
+    issue: "CORE-1",
+    kind: "comment",
+  };
   const view = render(
     withQueries(<MarkdownBody markdown="Holding on #q2 for now." source={source} />)
   );
@@ -158,22 +199,33 @@ test("a comment's `#id` resolves against the document it is anchored to, not its
     await waitFor(() =>
       expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
     );
-    expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "comment-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "design-1"]]);
   } finally {
     view.unmount();
   }
 });
 
-test("two texts of one source read the question map once", async () => {
-  const getReferenceQuestions = spyQuestions({
-    document: "doc-1",
-    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-  });
+// Texts of different records the reads bind to one document - a comment and an issue message
+// on the spec - draw their `#id`s from that document's one read.
+test("two texts whose reads name one document read its map once", async () => {
+  const getReferenceQuestions = spyDocuments({});
+  const comment: TextSource = {
+    document: "spec-1",
+    id: "comment-1",
+    issue: "CORE-1",
+    kind: "comment",
+  };
+  const message: TextSource = {
+    document: "spec-1",
+    id: "message-1",
+    issue: "CORE-1",
+    kind: "message",
+  };
   const view = render(
     withQueries(
       <>
-        <MarkdownBody markdown="See #q2 for the rollout." source={documentText} />
-        <MarkdownBody markdown="And #q2 again." source={documentText} />
+        <MarkdownBody markdown="See #q2 for the rollout." source={comment} />
+        <MarkdownBody markdown="And #q2 again." source={message} />
       </>
     )
   );
@@ -181,11 +233,103 @@ test("two texts of one source read the question map once", async () => {
   try {
     await waitFor(() =>
       expect(linked(view.container)).toEqual([
-        "dispatch://CORE-1/ask/ask-2",
-        "dispatch://CORE-1/ask/ask-2",
+        "dispatch://CORE-1/ask/ask-spec",
+        "dispatch://CORE-1/ask/ask-spec",
       ])
     );
-    expect(getReferenceQuestions).toHaveBeenCalledTimes(1);
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "spec-1"]]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The read answered that the text belongs to no document for this reader - a document reserved
+// to its author, read by another reader, or a direct message - so nothing is read for it and
+// its `#id` stays the words written, as the stored record's graph holds no edge for it.
+test("a text whose read names no document reads no question map and links no `#id`", async () => {
+  const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
+  const source: TextSource = { document: null, id: "comment-1", issue: "CORE-1", kind: "comment" };
+  const view = render(
+    withQueries(<MarkdownBody markdown="Holding on #q2 for now." source={source} />)
+  );
+
+  try {
+    await waitFor(() => expect(view.container).toHaveTextContent("Holding on #q2 for now."));
+    expect(linked(view.container)).toEqual([]);
+    expect(getReferenceQuestions).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A text whose document no read named - held only from a live frame, which leaves it out, or
+// answered by a Dispatch older than the field - reads its source's binding, which names its
+// document, and then that document's map, which every text bound to it draws from. The link is
+// the one a named read draws.
+test("a text no read named reads its source's binding, then the document it names", async () => {
+  const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
+  const source: TextSource = {
+    document: undefined,
+    id: "comment-1",
+    issue: "CORE-1",
+    kind: "comment",
+  };
+  const view = render(
+    withQueries(<MarkdownBody markdown="Holding on #q2 for now." source={source} />)
+  );
+
+  try {
+    await waitFor(() =>
+      expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
+    );
+    expect(getReferenceQuestions.mock.calls).toEqual([
+      ["comment", "comment-1"],
+      ["artifact", "design-1"],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A text held only from a live frame is drawn wherever the page shows it - twice here - and
+// drawn again as the page renders: its source's binding is keyed by the source, so it is read
+// once however often the text is drawn, and so is the document's map.
+test("a live-only text drawn twice and drawn again reads its source's binding once", async () => {
+  const getReferenceQuestions = spyDocuments({ "message-1": "spec-1" });
+  const source: TextSource = {
+    document: undefined,
+    id: "message-1",
+    issue: "CORE-1",
+    kind: "message",
+  };
+  const page = (words: string) => (
+    <>
+      <MarkdownBody markdown={words} source={source} />
+      <MarkdownBody markdown={words} source={source} />
+    </>
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(withQueries(page("See #q2 for the rollout."), queryClient));
+
+  try {
+    await waitFor(() =>
+      expect(linked(view.container)).toEqual([
+        "dispatch://CORE-1/ask/ask-spec",
+        "dispatch://CORE-1/ask/ask-spec",
+      ])
+    );
+    view.rerender(withQueries(page("See #q2 for the rollout, again."), queryClient));
+    await waitFor(() => expect(view.container).toHaveTextContent("for the rollout, again."));
+    await waitFor(() =>
+      expect(linked(view.container)).toEqual([
+        "dispatch://CORE-1/ask/ask-spec",
+        "dispatch://CORE-1/ask/ask-spec",
+      ])
+    );
+    expect(getReferenceQuestions.mock.calls).toEqual([
+      ["message", "message-1"],
+      ["artifact", "spec-1"],
+    ]);
   } finally {
     view.unmount();
   }
@@ -205,12 +349,20 @@ test("a body that writes no `#id` reads no question map", async () => {
   }
 });
 
+// An older answer leaves the document unnamed, and the source's binding then answers that the
+// text belongs to no document: its `#id` stays plain text, the read is not retried, and no
+// document's map is read for it.
 test("a source whose text belongs to no document leaves its `#id` as plain text", async () => {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "the text of message m belongs to no document" })
   );
   restore = () => getReferenceQuestions.mockRestore();
-  const source: TextSource = { id: "message-1", issue: "CORE-1", kind: "message" };
+  const source: TextSource = {
+    document: undefined,
+    id: "message-1",
+    issue: "CORE-1",
+    kind: "message",
+  };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={source} />, queryClient)

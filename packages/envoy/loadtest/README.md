@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `route-cost`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -42,6 +42,8 @@ same step before and after its change, and compares the two rows.
 | `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, one per proposal, and the one driver session, their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
 | `backlog.go` | `loadgen backlog`: the publisher of a session backlog, for the listener restart (The listener restart, below) |
 | `restartreport.go` | `loadgen restart-report`: one restart run's backlog times and duplicate verdicts |
+| `routecost.go` | `loadgen route-cost`: the server elapsed-ms p95, request count, 304 count and other non-2xx count of seven reads (four required routes, the comment list and two warm conditional reads), from the step's `dispatch.log` and `meta.json` |
+| `conditionalreads.go` | The `GET-IF` route's conditional read (`sendRoute`): the ETag each reader and URL retained, sent as `If-None-Match` under `User-Agent: dispatch-loadgen-conditional`, and its unmeasured priming before the load, `conditional-prime.json` |
 | `events.go` | The five write kinds, the event mix and each write's plan |
 | `marker.go` | The write marker `lgm<nonce><counter>x`: its format, the run's nonce and the parse that keeps one run's markers |
 | `routes.go` | The route-mix file parser and the request paths |
@@ -106,6 +108,7 @@ same step before and after its change, and compares the two rows.
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
 | `refs-sample-2026-10-27.json` | The reference seed's input: for each of 160 production issues sampled on 2026-10-27, the version count of every member of its references answer. 160 arrays of numbers, no issue key and no name. |
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
+| `routes-conditional.txt` | The default route mix plus two `GET-IF` routes, the issue events and the comment list, for the warm conditional reads `route-cost` reports (Conditional reads, below) |
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
@@ -121,6 +124,7 @@ same step before and after its change, and compares the two rows.
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `*_test.go` | Unit tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | The captured, scrubbed fixtures of the open-documents commands' tests: Cloud Logging and Cloud Monitoring pages, Dispatch's own stderr text and an artifact answer. Its `README.md` gives the command that captured each file and what the scrub replaced. |
+| `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
 | `run-step.test.sh` | The test of the run lock, and of the refusals a step makes before its build: a `--replay` step's flags, CPU lists that overlap or that `taskset` refuses, a generator list too wide for the pod's CPU quota, and a `LOADTEST_GOMAXPROCS` (`--gomaxprocs`) other than the server list's CPU count; on a faked `stack.sh`, that a step beside the server list under a CPU quota runs `loadgen run` on the generator list `auto` gives, its list unset or `auto`, and on none without a quota; that a step `loadgen run` refused for a `GOMAXPROCS` other than that count closes on that refusal; that a step refused at a flag, at the lock another run holds, in its build, by its setup, at that refusal, or whose `loadgen run` ended before its window, leaves its not-run record, which never makes a later run of the step refuse it; that `wait_for_window` gives the start of the window a step opens, or the record within a second of the end of a step that opens none; and that the quiet-box gate, its readings faked through the faked `stack.sh`'s `loadgen box-busy`, starts a step on a quiet box at once, waits for a busy one and starts naming its readings, refuses one still busy past `LOADTEST_QUIET_WAIT` with every reading, the bar and the wait in its not-run record, and follows `LOADTEST_MAX_BUSY_BEFORE` and `LOADTEST_QUIET_WAIT`. It fakes `go` and `uv` and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
@@ -1368,6 +1372,62 @@ inside the step. With a seed made by the same build, eight 1x runs committed 0.7
 only this pod's CPU: other pods on the same node are not in `/proc/stat`. So a before and after
 compares several runs of each side (five or more), and their medians, not one run of each.
 
+### Server time by read (`route-cost`)
+
+After `run-step.sh` stops Dispatch, reduce its access log:
+
+```bash
+packages/envoy/loadtest/stack.sh loadgen route-cost --step "$LOADTEST_ROOT/runs/<name>" \
+  --out "$LOADTEST_ROOT/runs/<name>/route-cost.json"
+```
+
+`--step` is required; `--out` defaults to `<step>/route-cost.json`.
+The command writes the JSON report and prints it.
+It reports seven rows, each named by its method and templated `route`, not by an issue's concrete path: `GET /api/v1/issues/{key}/events`, `GET /api/v1/inbox`, `GET /api/v1/references?to=`, `GET /api/v1/search` (the search path the default route mix sends), `GET /api/v1/issues/{key}/comments`, and the warm conditional reads `GET-IF /api/v1/issues/{key}/events` and `GET-IF /api/v1/issues/{key}/comments`.
+The access line logs no query string, so the comment-list row holds the mix's comment reads with and without `?artifact=spec`.
+For the same reason the driver tags each references request's `user_agent` with `loadgen-route-cost/references-to` or `loadgen-route-cost/references-from`.
+The references-to row holds only the first, and an untagged references line is refused rather than guessed to be a backlinks read.
+A GET-IF row holds the reads of a GET-IF route (Conditional reads, below) that sent a retained ETag, whose `user_agent` is `dispatch-loadgen-conditional`.
+The plain GET row of the same route holds neither those reads nor the route's unvalidated ones.
+
+The measured window is `[window_start, window_end)` in the step's `meta.json`.
+A request starts at its access line's `time` minus `elapsed_ms`.
+Only starts in that window count, including requests that finish after the window.
+Each row gives `count`, `not_modified` (its 304s), `other_non_2xx` (every other status outside 200–299), `p95_ms`, `statuses` (each status's count), `ended_after_window` and `outside_window`.
+The p95 is over every status, 304s and failures included.
+A GET-IF row also gives `unvalidated`: its route's reads that carried no ETag, `in_window` and `outside_window`.
+None of them is in `count` or the p95.
+The p95 uses `pct` in `sample.go`: sort elapsed milliseconds and select index `floor(0.95 × (count − 1))`.
+These are server elapsed times, not the client's request latencies in `TABLES.md`.
+
+The command exits nonzero, naming what, for a missing `meta.json` or `dispatch.log`, an absent or invalid window, a row with no request that started in the window, a references line with no direction tag, or a cut or unparseable line of a row.
+A row with no request in the window is a missing measurement, never a pass: a GET-IF row whose window holds only unvalidated reads is missing, and no cold or combined p95 stands in for it.
+It adds no latency gate.
+
+#### Conditional reads (`GET-IF`)
+
+A route-mix line whose method is `GET-IF` is a conditional read (Route mix, below).
+Its name is `<caller> GET-IF <path template>`, so it stays apart from the plain `GET` route of the same template in `summary.json` and `TABLES.md`, and a route-mix file may hold both.
+For each reader (the person a person's route reads as, or the agent bearer) and rendered URL, a GET-IF route sends the ETag of its previous answer as `If-None-Match`, with `User-Agent: dispatch-loadgen-conditional`.
+With no ETag to send, as on the first read of a reader and URL, it sends no `If-None-Match` and `User-Agent: dispatch-loadgen-conditional-unvalidated`, which `route-cost` counts apart.
+A 2xx replaces the retained ETag with its own, or drops it when it carries none; a 304 keeps the ETag it confirmed, or takes the one it names; a transport error or any other status changes nothing.
+A GET-IF route's 304 is an answer, not a failure: `summary.json` counts it under the route's `tolerated`.
+A plain `GET` route never sends `If-None-Match`.
+
+`routes-conditional.txt` is the default mix plus two lines, `2 browser person GET-IF /api/v1/issues/{key}/events?after=0&limit=200` and `3 pod agent GET-IF /api/v1/issues/{key}/comments`.
+Pass it with `--route-mix` to every step of both sides of a comparison.
+
+So that the window's GET-IF reads carry validators, `loadgen run` primes them before the step's sessions register and before the load's clock starts, so nothing of the priming is measured.
+It draws again from the seed every reader and URL the step's GET-IF arrivals will read, and reads each twice through its route, at most eight reads at once: first with no ETag, then with the ETag the first read retained.
+No read is tried a third time.
+`conditional-prime.json` records each pass's start, end, statuses, transport errors and validated reads, each key's two statuses, and how many keys hold no ETag for the load.
+A key whose priming failed holds no ETag, and its first read after priming goes out unvalidated: in the window it counts in `unvalidated.in_window`, not in the warm row.
+Priming changes neither the route mix nor the seed, the rates or the arrival schedule, and both sides of a comparison run the same priming.
+A step whose route mix has no GET-IF route, and a replay step, prime nothing.
+
+For a before/after comparison, use the same driver, route mix and seed against both Dispatch checkouts, repeat five matched pairs, and report each pair's counts and p95 plus each side's median p95.
+Keep the commits and each step's set-aside status beside those measurements.
+
 ## The load
 
 ### Sessions
@@ -1610,13 +1670,14 @@ The request generator sends GET requests at `--requests` per second, picked from
 One route per line. Blank lines and lines that start with `#` are skipped.
 
 ```text
-<weight> <caller> <identity: person|agent> GET <path template>
+<weight> <caller> <identity: person|agent> <GET|GET-IF> <path template>
 22 browser person GET /api/v1/issues/{key}
 ```
 
 - The weights are relative and must be more than 0.
 - `person` sends `X-Dispatch-User: person-<0..6>`. `agent` sends the stack's bearer token.
-- A route's name in `summary.json` and `TABLES.md` is `<caller> GET <path template>`.
+- `GET-IF` is a conditional read: it sends its reader's last ETag for the rendered URL as `If-None-Match` (Conditional reads, above).
+- A route's name in `summary.json` and `TABLES.md` is `<caller> <method> <path template>`.
 - Placeholders:
   - `{key}`: the key of a random issue among the issues in use.
   - `{project}`: a random seeded project key.
@@ -1637,7 +1698,7 @@ One route per line. Blank lines and lines that start with `#` are skipped.
 - a field count other than 5,
 - a weight that is not a positive number,
 - an identity other than `person` or `agent`,
-- a method other than `GET` (writes belong to the event generator),
+- a method other than `GET` or `GET-IF` (writes belong to the event generator),
 - a path template that does not start with `/`, or has a `{` or `}` without its pair,
 - an unknown placeholder,
 - the same route as an earlier line.
@@ -3030,6 +3091,8 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `pg-statements.json` | Postgres's slowest statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the slowest by total time first, each with `query` (normalized by `pg_stat_statements`), `queryid`, `calls`, `total_ms`, `mean_ms`, `rows`, `shared_blks_read` and `shared_blks_hit`, a column the installed extension does not offer being null. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `reset` records the reset at the window's start — its `call`, `result_type`, `ok`, `at`, `returned` and `error` — so a step whose reset failed is not read as a step with few statements, and `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
 | `pg-size.json` | The database's size in bytes at the step's start and at its end (`start_bytes`, `end_bytes`, with `start_at` and `end_at`), which R6 asks for; the two phases of `loadgen pg-size` write it. `end_bytes` is null until the end phase has run. `loadgen step-check` takes both above 0 and the end at or above the start: a step adds rows and drops no table. |
 | `dispatch.log` | Dispatch's log for the step. |
+| `route-cost.json` | Written on request by `loadgen route-cost`: server elapsed-ms p95, request counts, 304 counts and other non-2xx counts of seven reads (Before and after across commits, above). |
+| `conditional-prime.json` | Only in a step whose route mix has a `GET-IF` route: the two unmeasured priming reads of each of its readers and URLs before the load, their statuses, and the keys left with no ETag (Conditional reads, above). |
 | `listener.log`, `nats.log` | The listener's and NATS's logs since their restart in the reset. |
 | `envoy-proxy.log` | Under `--envoy-rtt`: the log of the latency proxy in front of the listener. |
 | `restart.json`, `backlog.json`, `warm.json`, `restart-report.json` | Of a `restart-step.sh` step only: the restart's times and start attempts, the backlog runs' summaries, and the report (The listener restart, above). |

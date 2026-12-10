@@ -326,7 +326,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		return
 	}
 	ctx := r.Context()
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -751,7 +751,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -765,7 +765,11 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 
 // readBroadcast reads one broadcast with every recipient's state, as GET /api/v1/broadcasts/{id}
 // and GET /api/v2/broadcasts/{id} answer it to who (getBroadcast); an unknown id is pgx.ErrNoRows.
-func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool) (broadcastRead, error) {
+// Each reply's block is read for who. Where scopeFor is not nil, as those reads pass who, each
+// message also names the document its body resolves against for scopeFor
+// (loadMessageReplyChains); the answer of a keyed send's repeat (replayBroadcast) passes nil and
+// names none, as the send's own answer does.
+func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -781,7 +785,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	// rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
 	read.attachTrees(reader)
-	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader)
+	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader, scopeFor)
 	if err != nil {
 		return broadcastRead{}, err
 	}
@@ -791,11 +795,12 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 }
 
 // loadBroadcastRecipients reads every message the broadcast sent in the sender's requested
-// order, each reply's block read for who. Messages created before positions existed, or by an
-// old server during a rolling deploy, have no position; their request order was never stored, so
-// they retain the created_at and id fallback order. created_at cannot order one current broadcast
-// because all of its rows share the one transaction's now().
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
+// order, each reply's block read for who, and where scopeFor is not nil each message's documents
+// for scopeFor. Messages created before positions existed, or by an old server during a rolling
+// deploy, have no position; their request order was never stored, so they retain the created_at
+// and id fallback order. created_at cannot order one current broadcast because all of its rows
+// share the one transaction's now().
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+messageColumns+`
 		from messages
@@ -826,12 +831,15 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
+	replies, scopes, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, scopeFor)
 	if err != nil {
 		return nil, err
 	}
 	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
+	}
+	if scopeFor != nil {
+		nameMessageScopes(messages, replies, scopes)
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {

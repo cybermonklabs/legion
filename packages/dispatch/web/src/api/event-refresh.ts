@@ -1248,7 +1248,8 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
 
 /** Every question-map read, a document's own and each source's (`questionsQuery`, keyed
  *  `["references", "questions", <kind>, <id>]`), each answering the id of the document its
- *  source's text belongs to. */
+ *  source's text belongs to. A source's read is held only for a text whose document no read
+ *  named (`TextSource.document` undefined). */
 const QUESTION_MAPS = ["references", "questions"] as const;
 
 /** The read of every document's question map (`questionsQuery` of the document as a source,
@@ -1265,10 +1266,12 @@ const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
  * so its events read no document's map. Every ask event reads each document map that holds the
  * ask: a copied block carries its source's ask, so the map of each document that copied it is
  * among them. A change of access reads every question-map read, the read of each source among
- * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
- * nothing else reads it again but an event this build cannot read (`unknownEventTargets`) that
- * names that document, or names its issue where a read the page holds lists that document, and
- * the whole-cache refresh after a gap (`refreshQueries` with no targets).
+ * them: these targets are explicit, so each reaches a source's read, which the whole-cache
+ * refresh passes by. The read of a source (`questionsQuery`) says only which document its text
+ * belongs to, for a text whose document no read named, so nothing else reads it again but an
+ * event this build cannot read (`unknownEventTargets`) that names that document, or names its
+ * issue where a read the page holds lists that document. The whole-cache refresh after a gap
+ * passes a source's read by (`isSourceBindingQuery` in `api/query-refresh.ts` says why).
  */
 export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {
