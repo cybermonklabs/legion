@@ -1402,11 +1402,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
-	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
-	// reports background work running, or while this claim's own agent says it is in a turn
-	// (adoptionHeld).
-	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that one working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
@@ -2059,18 +2054,17 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 
 // RetireLookTask retires the pending task of look when the look fence rejects it, and answers
 // whether it retired one. It runs in every state of a claim (suspended, failed, idle included).
-// It answers ErrTaskSending while a send of that task is in flight, a prompt of it is held
-// (holdsPrompt), or its restored confirmation remains in doubt (restoredDoubtStands), whether a turn
-// confirmed the task tentatively or not, before it applies any effect of a report. Oh My Pi may
-// still run a held prompt, and the hold's end decides the task first. The result retires it as
-// served at its turn's end (settle), and the release takes the
+// It answers ErrTaskSending while a send of that task is in flight or a prompt of it is held
+// (holdsPrompt), whether a turn confirmed the task tentatively or not, before it applies any
+// effect of a report: Oh My Pi may still run that prompt, and the hold's end decides the task
+// first. The result retires it as served at its turn's end (settle), and the release takes the
 // confirmation back and retires it (releaseHold, dropTask), not sent, not served and with no
 // failed send counted; the outbox runs the row again, which then finds no task of look and applies
-// the report's effects. A let-go may take a doubtful restored confirmation back, so its turn's end
-// alone cannot promise cleanup. Other confirmed tasks with no hold settle at their turn's end.
-// An unconfirmed task with no send in flight and no held prompt is retired here: it disarms
-// TimerTurn, clears answeredBusy, answers the restart's question and gives a claim left holding
-// nothing its relaunch record.
+// the report's effects. A confirmed task with no hold is left to its turn's end, where settle
+// retires it, or retires it once a let-go or a death has taken its confirmation back (settle's
+// ended-look rule). An unconfirmed task with no send in flight and no held prompt is retired here:
+// it disarms TimerTurn, clears answeredBusy, answers the restart's question and gives a claim left
+// holding nothing its relaunch record.
 //
 // When reported is true, it also writes look as ServingCheckLook when newer than the one the
 // claim holds, retires look's unconfirmed task as served, and clears Budgets.PromptFailures and
@@ -2083,14 +2077,13 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 	m.section = "RetireLookTask"
 
 	retire := false
-	doubt := m.restoredDoubtStands()
-	if d := m.claim.Pending; d != nil && d.CheckLook.same(look) && (d.ConfirmedAt.IsZero() || m.holdsPrompt() || doubt) {
+	if d := m.claim.Pending; d != nil && d.CheckLook.same(look) && (d.ConfirmedAt.IsZero() || m.holdsPrompt()) {
 		holds, err := m.lookHolds(ctx, *d)
 		if err != nil {
 			return false, err
 		}
 		if !holds {
-			if m.send != nil || m.holdsPrompt() || doubt {
+			if m.send != nil || m.holdsPrompt() {
 				return false, ErrTaskSending
 			}
 			retire = true
@@ -2615,13 +2608,10 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
 }
 
-// issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose
-// prompt is on its way to one, when there is such a claim. The answer is the state those claims'
-// machines keep (Deps.IssueInTurn reads StateWorking, which a turn's start sets and its end
-// clears, and the send in flight those machines publish beside it) rather than a second record of
-// who is in a turn kept beside them: the machines' own state is the only account that moves with
-// everything that ends a turn — the agent's own end of it, a process found dead, a suspension, a
-// close — where a record of turn times would have to be told of each of those again.
+// issueInTurn names another claim whose turn or send holds this claim's adoption, if any.
+// Deps.IssueInTurn identifies the holding turns and sends from the machines' own state,
+// rather than a second record of who is in a turn. That state moves with everything that
+// ends a turn, including an agent's end, a process found dead, a suspension or a close.
 func (m *Machine) issueInTurn() (claim.Token, bool) {
 	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false
@@ -2971,12 +2961,13 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 	return err
 }
 
-// settle retires a delivery whose life is over, and runs around every decision, so that two things
+// settle retires a delivery whose life is over, and runs around every decision. The first two rules
 // hold however the claim got where it is — the turn ending, a suspension — and hold again at once
 // for a claim restored from a store a crash left in between: a confirmed delivery lives exactly as
-// long as its turn, and a suspended claim holds no task the suspension finished. A death is not
-// one of them: it takes the task whose turn it ended back first (interrupted), so settle finds
-// nothing of it to retire.
+// long as its turn, and a suspended claim holds no task the suspension finished. A death takes
+// the task whose turn it ended back first (interrupted), so the confirmed-turn rule finds nothing
+// to retire. A death that leaves the claim failed can still reach the conditional ended-look rule
+// below.
 //
 // Which turn was the delivery's is what the result of its outstanding prompt answers
 // (Machine.outstanding), and until it has, no turn that ends is taken for it (resultPending).
@@ -3017,6 +3008,16 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // result (promptResulted) — so the row would still mark it as no proof a restart or a rebuild
 // reads (takeBackStoredTentative). Such a delivery is unsaved, and the write below carries the
 // mark memory derives.
+//
+// A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
+// or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
+// leaves a confirmed task to its turn's end, but a let-go there takes a confirmation in doubt back
+// (letGo, sendUnproven), and a death takes its task back (interrupted), so a task RetireLookTask
+// left confirmed is unconfirmed after that end, on a claim that sends nothing. It is retired once
+// the look fence answers that its look ended (lookHolds), unless a send is in flight, as
+// RetireLookTask keeps a task then (ErrTaskSending). Only such a task in those two states is put
+// to the fence, so the decisions of a working, idle or ready claim read nothing more. A read that
+// fails retires nothing and fails the decision, and the next decision reads the fence again.
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -3038,7 +3039,17 @@ func (m *Machine) settle(ctx context.Context) error {
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
 	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
 	if !turnOver && !suspended {
-		return nil
+		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
+			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
+			return nil
+		}
+		holds, err := m.lookHolds(ctx, *p)
+		if err != nil {
+			return err
+		}
+		if holds {
+			return nil
+		}
 	}
 	return m.retirePending(ctx)
 }

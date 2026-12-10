@@ -96,6 +96,59 @@ test("a local edit is recorded, and an acknowledgement of its frame clears that 
   expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 2]]);
 });
 
+// What the document's indicator times the room's acknowledgement from (Dispatch's
+// `ConnectionDot`): the oldest edit still held, so the acknowledgement of that edit moves the time
+// on to the next one, though a newer edit is still held, and a report that holds none names no
+// time.
+test("a report names when its oldest held edit was recorded, and moves it on once that edit is acknowledged", async () => {
+  const { states, sync, type } = await scripted();
+  sync.socketOpened();
+  // The clock is held at a moment of each edit's own while it is recorded.
+  const typedAt = Date.UTC(2026, 10, 14, 15, 30, 12, 345);
+  let first: Uint8Array;
+  let second: Uint8Array;
+  try {
+    setSystemTime(typedAt);
+    first = type("first");
+    await eventually("the report of one held edit", () => expect(states.at(-1)?.count).toBe(1));
+    setSystemTime(typedAt + 1_000);
+    second = type(" second");
+    await eventually("the report of two held edits", () => expect(states.at(-1)?.count).toBe(2));
+  } finally {
+    setSystemTime();
+  }
+  expect(states.at(-1)).toEqual({
+    count: 2,
+    oldestAt: typedAt,
+    readOnly: false,
+    rebuiltAt: undefined,
+    stored: true,
+  });
+  sync.frameWritten(updateFrame(first));
+  sync.frameWritten(updateFrame(second));
+
+  await sync.frameReceived(syncStatusFrame(true));
+  await eventually("the report of the second edit alone", () =>
+    expect(states.at(-1)).toEqual({
+      count: 1,
+      oldestAt: typedAt + 1_000,
+      readOnly: false,
+      rebuiltAt: undefined,
+      stored: true,
+    })
+  );
+
+  await sync.frameReceived(syncStatusFrame(true));
+  await eventually("the report of no held edit", () =>
+    expect(states.at(-1)).toStrictEqual({
+      count: 0,
+      readOnly: false,
+      rebuiltAt: undefined,
+      stored: true,
+    })
+  );
+});
+
 test("an update that changes only attributes the editor derives is stored only ahead of a person's edit", async () => {
   const server = new Y.Doc();
   server.clientID = 100;
@@ -228,6 +281,7 @@ test("a read-only first sync applies nothing and keeps the saved edits", async (
   expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
     count: 1,
+    oldestAt: expect.any(Number),
     readOnly: true,
     rebuiltAt: undefined,
     stored: true,
@@ -276,6 +330,7 @@ test("a read-only load drops the heading id an earlier read-only load stored onc
   await eventually("the report of one read-only row", () =>
     expect(states.at(-1)).toEqual({
       count: 1,
+      oldestAt: expect.any(Number),
       readOnly: true,
       rebuiltAt: undefined,
       stored: true,
@@ -353,6 +408,7 @@ test("a read-only first sync keeps a saved row that changes an object attribute"
   expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
     count: 1,
+    oldestAt: expect.any(Number),
     readOnly: true,
     rebuiltAt: undefined,
     stored: true,
@@ -421,6 +477,7 @@ test("a read-only first sync keeps a saved row that writes a margin record", asy
   expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
     count: 1,
+    oldestAt: expect.any(Number),
     readOnly: true,
     rebuiltAt: undefined,
     stored: true,
@@ -440,6 +497,7 @@ test("a read-only first sync keeps a saved row that writes a root other than the
   expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
     count: 1,
+    oldestAt: expect.any(Number),
     readOnly: true,
     rebuiltAt: undefined,
     stored: true,
@@ -465,6 +523,7 @@ test("a connection first admitted read-only and later writable stores and counts
   await eventually("the report of two writable rows", () =>
     expect(states.at(-1)).toEqual({
       count: 2,
+      oldestAt: expect.any(Number),
       readOnly: false,
       rebuiltAt: undefined,
       stored: true,
@@ -546,6 +605,7 @@ test("a restore that merges is recorded under the new client and the old rows ar
   expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
   expect(states.at(-1)).toEqual({
     count: 1,
+    oldestAt: expect.any(Number),
     readOnly: false,
     rebuiltAt: undefined,
     stored: true,

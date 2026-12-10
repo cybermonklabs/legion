@@ -23,9 +23,7 @@ body: |-
     pending_task_deliveries.tentative_confirmed_at), and a daemon restart or a claim's rebuild takes
     it back: the claim asks the agent before it sends the task again. A confirmation that rests on a
     send with no answer is not marked: after a restart or a rebuild it waits for the task's own
-    result, and the task goes out again if none comes. After a restart or a rebuild, an ended
-    production-check look's task retirement waits while its confirmation remains in doubt. It runs
-    again once a result or a take-back resolves that doubt. After a daemon restart, a task that was
+    result, and the task goes out again if none comes. After a daemon restart, a task that was
     dropped while the claim's session was being compacted, or whose retirement the store did
     not take at once, no longer leaves the next task to be taken for a turn the agent started by
     itself: before, that next task was confirmed and retired without ever being sent. The daemon
