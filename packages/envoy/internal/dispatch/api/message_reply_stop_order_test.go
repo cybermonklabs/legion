@@ -522,7 +522,45 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 	}
 }
 
-// The other side of the two tests above: a follow-up body naming the replying session's own
+// No Stop withdrew attempt 1 here: it is the first session's, and attempt 2 is the message's
+// attempt to a second session that took it over, one the listener names as no successor of the
+// first. The second session's follow-up naming attempt 1, the request the deployed CLI sends
+// where its read of the message finds no attempt of its own session's, is stored on its own
+// attempt 2 because attempt 1 is another session's that it may not answer, though no Stop
+// withdrew attempt 1: 201, attempt 2's reply, and attempt 1 still the first session's, with no
+// reply and no withdrawal.
+func TestAReplyFromTheSessionThatTookOverAnAttemptNoStopWithdrewIsStoredOnItsAttempt(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			w := newStopOrderWorld(t, version)
+			message := w.delivered("Please summarise the last run.")
+			w.seedAttempt(message, 2, otherInterruptTestSession, false, false)
+
+			reply := httptest.NewRecorder()
+			w.handler.ServeHTTP(reply, w.followUpAs(otherInterruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			if reply.Code != http.StatusCreated {
+				t.Fatalf("the second session's follow-up naming attempt 1, which no Stop withdrew: %d %s, want 201 and the reply stored on its attempt 2", reply.Code, reply.Body)
+			}
+			answer := decodeBody[model.Message](t, reply)
+			if answer.InReplyTo == nil || *answer.InReplyTo != message.ID {
+				t.Fatalf("reply = %+v, want a reply to %s", answer, message.ID)
+			}
+			attempts := w.attempts(message)
+			if len(attempts) != 2 {
+				t.Fatalf("attempts after the reply = %+v, want two", attempts)
+			}
+			if first := attempts[0]; first.Attempt != 1 || first.SessionID != interruptTestSession || first.ReplyID != nil || first.WithdrawnAt != nil {
+				t.Fatalf("attempt 1 after the reply = %+v, want %s's attempt with no reply and no withdrawal", first, interruptTestSession)
+			}
+			if second := attempts[1]; second.Attempt != 2 || second.SessionID != otherInterruptTestSession || second.ReplyID == nil || *second.ReplyID != answer.ID {
+				t.Fatalf("attempt 2 after the reply = %+v, want %s's attempt answered by %s", second, otherInterruptTestSession, answer.ID)
+			}
+		})
+	}
+}
+
+// The other side of the three tests above: a follow-up body naming the replying session's own
 // attempt that no Stop withdrew stays on that attempt, even where a later attempt of the message
 // exists. Here the session accepted attempt 1, and the person's retry then opened attempt 2 to the
 // same session as an Aside; the reply naming attempt 1 is stored on attempt 1, and attempt 2 holds
