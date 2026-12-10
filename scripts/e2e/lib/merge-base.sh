@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by dispatch-openapi-document.sh; no settings are read here.
+# Sourced by dispatch-openapi-document.sh and broker-boot-recovery.sh; no settings are read here.
 
 # merge_base_sha STATUS BODY prints the SHA from GitHub's compare response only for an
 # HTTP 200 with a 40-digit lowercase hexadecimal merge_base_commit.sha. A refusal prints

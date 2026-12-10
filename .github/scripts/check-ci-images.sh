@@ -391,6 +391,7 @@ REACH = (
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
+    "scripts/e2e/broker-boot-recovery.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
     # job's report runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
@@ -416,6 +417,11 @@ IMAGE_FROM = {
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
+    ),
+    ("scripts/e2e/broker-boot-recovery.sh", "nginx_image"): (
+        "the script sets it to its default_image, which it assigns the nginx copy of "
+        ".github/ci-images.yaml by digest, and this check reads that assignment; only a run by "
+        "hand passes --nginx-image, and .github/workflows/e2e.yaml runs the script with no argument"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
         "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "

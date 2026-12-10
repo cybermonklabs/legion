@@ -132,6 +132,18 @@
       "jj": false
     },
     {
+      "script": "broker-boot-recovery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["postgresql-client", "jq"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "BROKER_BOOT_RECOVERY_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "The runner gives it Docker, which runs the two nginx sidecars held to a CPU quota with --cpus; Go, which builds cipherd, Dispatch and the sign-in issuer from the head, and the driver against the head's and the merge base's daemon packages; and the job's PostgreSQL service, on which it makes the broker's and Dispatch's databases. It reaches GitHub only for the anonymous compare, the base commit and the nginx copy on ghcr.io. It runs only by dispatch: on main's nightly the merge base is the checkout itself, so no base differs and the run proves nothing K9 needs.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "dispatch-openapi-document.sh",
       "go_version_file": "packages/envoy/go.mod",
       "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",

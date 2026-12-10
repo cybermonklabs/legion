@@ -298,6 +298,14 @@ YAML
 alpine_image=$REGISTRY@$NATS
 docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
 YAML
+  # The boot-recovery script pulls nginx_image from its literal default_image source.
+  # Like the other reached scripts, it uses a digest this fixture already holds.
+  cat > "$root/scripts/e2e/broker-boot-recovery.sh" <<YAML
+#!/usr/bin/env bash
+default_image=$REGISTRY@$NATS
+nginx_image=\$default_image
+docker pull -q "\$nginx_image" >/dev/null
+YAML
   echo "$root"
 }
 

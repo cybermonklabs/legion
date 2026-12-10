@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# K9: a Legion daemon's boot against the secrets broker, reproduced with real processes, so the
+# daemon's paced pod-session registration writes are compared with the base's on one fixture.
+# The driver, TestBrokerBootRecoveryLive (packages/daemon/internal/daemon/
+# broker_boot_recovery_live_test.go, built with -tags e2e), runs two real cipherd processes on
+# one PostgreSQL database behind two real nginx sidecars in Docker, each held to a CPU quota with
+# --cpus, the real Dispatch introspecting broker tokens at about 29 a second through 180 live role
+# tokens, token exchanges at about 15 a second, 630 fixture pods with 1,900 fixture sessions, and
+# the daemon's own registrar (brokerRegistrar over cipher.Client) writing every registration,
+# through the timeline of the case it is given. scripts/e2e/docs/broker-boot-recovery.md says
+# what each case drives, what each condition line checks and how this script reads them.
+#
+# Run from a checkout of the pull request's head on a Linux host with go, psql, python3,
+# docker, git, tar, curl and jq, as
+#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+#     bash scripts/e2e/broker-boot-recovery.sh [--evidence-dir <dir>] [--nginx-image <ref>]
+# With no --case it makes the whole of K9: it reads the merge base of HEAD with main from
+# GitHub's anonymous compare (lib/merge-base.sh), fetches that one commit when the checkout lacks
+# it, and runs --case all on the candidate (the checkout, --cpus 0.2 and one nginx worker) and on
+# the base (the merge base's daemon packages, --cpus 0.1 and worker_processes auto), then
+# --case upgrade, --case stall and --case cancel on the candidate, and prints one verdict line.
+# Where the merge base is the checkout itself, as on main, it runs the candidate's cases alone and
+# says that no base differs. One run by hand:
+#   bash scripts/e2e/broker-boot-recovery.sh --case restart|replace|all|upgrade|stall|cancel \
+#     [--legion-under-test <dir>] [--nginx-cpu <cores>] [--nginx-workers <n|auto>] ...
+# --legion-under-test names the checkout whose daemon code the run drives, by default this one;
+# another one, such as a worktree of the base commit, is copied from its HEAD commit into a scratch
+# tree with this checkout's driver beside its daemon packages. --nginx-cpu and --nginx-workers
+# default to the candidate's 0.2 and 1. --nginx-image is the sidecars' image, pinned by digest,
+# by default the copy of nginx:1.27-alpine in .github/ci-images.yaml's package, by the digest below.
+#
+# Both sides run the same driver source, the same three external binaries (cipherd, Dispatch and
+# dev-oidc-issuer, which this script builds once from this checkout), the same fixture and the
+# same resources but for the sidecars' quota and worker count. The driver prints each binary's
+# SHA-256 under its side's name, and a run whose binaries are not the ones built is a harness
+# failure. The base's tree is a `git archive` of the merge base with this checkout's driver files
+# copied in and the base's adapter (lib/broker-boot-recovery-base.go.txt) written over the
+# candidate's (broker_boot_recovery_adapter_live_test.go); no candidate production code goes in.
+# LEGION_E2E_REPO_ROOT names this checkout to both sides. The run refuses a head whose daemon code
+# is the base's, since the two runs would then compare nothing, and a head that changes
+# packages/envoy, whose broker client both sides' drivers link.
+#
+# The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each condition; this
+# script prints them under the run's name and judges each run by them, never by its exit status
+# alone. The candidate's all and upgrade must pass every condition; the base's all must fail
+# introspection-availability, having counted introspection deadlines and Dispatch's 503
+# BROKER_UNAVAILABLE answers, after setup, fixture-load and timeline-complete passed; the stall
+# must fail introspection-availability after setup, fixture-load, timeline-complete and
+# stall-observed passed; the cancel's counts must match. A failed build, a test that skipped or
+# matched nothing, a missing component and a failed setup or load are never a control that bit.
+#
+# LEGION_TEST_PG_DSN is required and names the PostgreSQL every database of the run is made on;
+# lib/loopback-dsn.sh's require_loopback_env refuses a host that is not this machine's, reading
+# the DSN by its name so `bash -x` traces no credential. BROKER_BOOT_RECOVERY_EVIDENCE_DIR, or
+# --evidence-dir, names the evidence directory, by default a fresh one under TMPDIR, kept and
+# printed: one directory for each run, with its go test log, one CSV row for each broker call,
+# the fixture's metadata, the registrars' logs and every component's log, none holding a token.
+# The fixture's tokens, keys and the sidecars' certificate stay in scratch the run removes.
+#
+# Exit 0 is K9's pass, or a run by hand that ended as its case expects of a candidate. Exit 2 is
+# an input the run refuses: a missing tool, a Docker that does not answer, a missing or
+# non-loopback LEGION_TEST_PG_DSN, an argument it does not take, or, with no --case, a compare or
+# a fetch of the base commit that failed. Exit 1 is every other failure, each named by its step; a
+# run by hand of the base's timeline or of --case stall exits 1 as K9 expects, its line under the
+# run's name saying whether it failed as expected.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+started=$SECONDS
+check=arguments
+
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
+. "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
+
+refuse() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 2; }
+fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/e2e/broker-boot-recovery.sh [--evidence-dir <dir>] [--nginx-image <ref@sha256:...>]
+       bash scripts/e2e/broker-boot-recovery.sh --case restart|replace|all|upgrade|stall|cancel
+         [--legion-under-test <dir>] [--nginx-cpu <cores>] [--nginx-workers <n|auto>]
+         [--evidence-dir <dir>] [--nginx-image <ref@sha256:...>]
+With no --case it runs the whole of K9 and prints one verdict line. LEGION_TEST_PG_DSN must name
+a loopback PostgreSQL server.
+EOF
+}
+
+# The sidecars' default image: .github/ci-images.yaml's copy of nginx:1.27-alpine, by digest.
+default_image=ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+daemon_dir=packages/daemon/internal/daemon
+# The driver's files, which the base's tree takes from this checkout as they are, and the
+# adapter file, the one place the two sides differ.
+driver_files=(
+  broker_boot_recovery_live_test.go
+  broker_boot_recovery_infra_live_test.go
+  broker_boot_recovery_observe_live_test.go
+  broker_dispatch_setup_live_test.go
+)
+adapter_file=broker_boot_recovery_adapter_live_test.go
+base_adapter=scripts/e2e/lib/broker-boot-recovery-base.go.txt
+# The conditions a passing timeline case and a matching cancel control print, each PASS.
+timeline_conditions=(setup fixture-load timeline-complete introspection-availability write-bounds role-trades
+  live-row-freshness write-accounting authorization)
+cancel_conditions=(setup fixture-load timeline-complete cancel-queued cancel-stop-flight cancel-end-flight
+  write-accounting authorization)
+
+case_name='' under_test='' nginx_cpu='' nginx_workers='' nginx_image=$default_image
+evidence=${BROKER_BOOT_RECOVERY_EVIDENCE_DIR:-}
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --case | --legion-under-test | --nginx-cpu | --nginx-workers | --nginx-image | --evidence-dir)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || refuse "$1 needs a value"
+      case $1 in
+        --case) case_name=$2 ;;
+        --legion-under-test) under_test=$2 ;;
+        --nginx-cpu) nginx_cpu=$2 ;;
+        --nginx-workers) nginx_workers=$2 ;;
+        --nginx-image) nginx_image=$2 ;;
+        --evidence-dir) evidence=$2 ;;
+      esac
+      shift 2
+      ;;
+    *) refuse "it takes no argument '$1' (--help lists the arguments)" ;;
+  esac
+done
+case $case_name in
+  '' | restart | replace | all | upgrade | stall | cancel) ;;
+  *) refuse "--case $case_name names no case: restart, replace, all, upgrade, stall or cancel" ;;
+esac
+if [ -z "$case_name" ] && { [ -n "$under_test" ] || [ -n "$nginx_cpu" ] || [ -n "$nginx_workers" ]; }; then
+  refuse "--legion-under-test, --nginx-cpu and --nginx-workers choose one run by hand, beside --case"
+fi
+nginx_cpu=${nginx_cpu:-0.2}
+nginx_workers=${nginx_workers:-1}
+[[ $nginx_cpu =~ ^[0-9]*\.?[0-9]+$ && $nginx_cpu =~ [1-9] ]] || refuse "--nginx-cpu $nginx_cpu is not a number of cores above 0"
+[[ $nginx_workers =~ ^([1-9][0-9]*|auto)$ ]] || refuse "--nginx-workers $nginx_workers is neither a count above 0 nor auto"
+[[ $nginx_image =~ ^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$ ]] || refuse "--nginx-image $nginx_image is not an image pinned by its sha256 digest"
+if [ -n "$under_test" ]; then
+  [ -d "$under_test/packages/daemon" ] || refuse "--legion-under-test $under_test holds no packages/daemon"
+  under_test=$(cd "$under_test" && pwd)
+else
+  under_test=$root
+fi
+
+work=''
+# The prefix of every container a run starts (the driver names each sidecar with it), which the
+# EXIT trap removes whatever the driver's own end did.
+containers="broker-boot-recovery-$$"
+summary=''
+
+# finish removes the run's containers and its scratch, which holds the builds, the base's tree,
+# the fixture's tokens and keys and the sidecars' certificate, keeps the evidence, and prints the
+# last line.
+finish() {
+  local status=$1
+  trap - EXIT
+  if command -v docker >/dev/null 2>&1; then
+    docker ps -aq --filter "name=^${containers}-" | xargs -r docker rm -f -v >/dev/null 2>&1 || true
+  fi
+  if [ -n "$work" ]; then
+    rm -rf -- "$work" || true
+  fi
+  run_verdict "$status" \
+    "broker boot recovery e2e: PASS in $((SECONDS - started))s: $summary (evidence: $evidence)" \
+    "broker boot recovery e2e: FAIL at $check after $((SECONDS - started))s${evidence:+ (evidence: $evidence)}"
+}
+trap 'finish "$?"' EXIT
+
+check=prerequisites
+for tool in go psql python3 docker git tar curl jq; do
+  command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
+done
+docker info >/dev/null 2>&1 || refuse "docker does not answer, and the nginx sidecars run in it"
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
+  refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable)"
+# lib/loopback-dsn.sh's require_loopback_dsn says why these three are cleared first.
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+db_host=''
+require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" || refuse "$db_host"
+psql_env LEGION_TEST_PG_DSN -X -q -t -c 'select 1' >/dev/null 2>&1 || refuse "the PostgreSQL LEGION_TEST_PG_DSN names does not answer"
+
+check=evidence
+if [ -z "$evidence" ]; then
+  evidence=$(mktemp -d "${TMPDIR:-/tmp}/broker-boot-recovery-evidence.XXXXXXXX")
+fi
+mkdir -p "$evidence" || fail "could not make the evidence directory $evidence"
+evidence=$(cd "$evidence" && pwd)
+chmod 700 "$evidence"
+work=$(mktemp -d "${TMPDIR:-/tmp}/broker-boot-recovery.XXXXXXXX")
+work=$(cd "$work" && pwd)
+mkdir -p "$work/bin" "$work/tmp"
+echo "Evidence: $evidence"
+
+# fetch_base_commit leaves a checkout that already has the commit untouched, and fetches the one
+# commit into a shallow one.
+fetch_base_commit() {
+  local sha=$1
+  git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || {
+    if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+      git -C "$root" fetch --depth=1 origin "$sha"
+    else
+      git -C "$root" fetch origin "$sha"
+    fi
+  }
+}
+
+base_sha=''
+if [ -z "$case_name" ]; then
+  check='merge base'
+  head=$(git -C "$root" rev-parse HEAD) || refuse "could not read HEAD"
+  compare=$(curl -sS --max-time 60 -o "$work/compare.json" -w '%{http_code}' \
+    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
+    refuse "could not read GitHub's compare of main...$head"
+  base_sha=$(merge_base_sha "$compare" "$work/compare.json") || refuse "GitHub's compare of main...$head gave no usable merge base"
+  if [ "$base_sha" = "$head" ]; then
+    echo "No base differs: $head is its own merge base with main, so the candidate's cases run alone"
+    base_sha=''
+  else
+    fetch_base_commit "$base_sha" || refuse "could not fetch $base_sha from origin"
+    echo "Base commit: $base_sha"
+  fi
+fi
+
+check=build
+declare -A built
+for name in cipherd dispatch dev-oidc-issuer; do
+  go -C "$root/packages/envoy" build -o "$work/bin/$name" "./cmd/$name" || fail "the head's ./cmd/$name did not build"
+  built[$name]=$(sha256sum "$work/bin/$name" | cut -d' ' -f1)
+  echo "Built $name, sha256 ${built[$name]}"
+done
+
+check=image
+docker pull -q "$nginx_image" >/dev/null || fail "could not pull $nginx_image"
+
+# install_driver TREE copies this checkout's driver into TREE's package daemon, with the adapter
+# TREE's daemon code takes: the candidate's where TREE's supervise package has BindingWrite, and
+# the base's otherwise. It prints which.
+install_driver() {
+  local tree=$1 file
+  for file in "${driver_files[@]}"; do
+    cp "$root/$daemon_dir/$file" "$tree/$daemon_dir/$file" || return 1
+  done
+  if grep -qs '^func BindingWrite(' "$tree"/packages/daemon/internal/supervise/*.go; then
+    cp "$root/$daemon_dir/$adapter_file" "$tree/$daemon_dir/$adapter_file" || return 1
+    echo candidate
+  else
+    cp "$root/$base_adapter" "$tree/$daemon_dir/$adapter_file" || return 1
+    echo base
+  fi
+}
+
+# build_driver TREE OUT builds the driver against TREE's daemon packages.
+build_driver() {
+  go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon/
+}
+
+# run_case NAME SIDE TREE BINARY CASE CPU WORKERS runs the driver BINARY, built in TREE, for one
+# case, its evidence in NAME's own directory, and sets case_status to its exit status.
+case_status=0
+run_case() {
+  local name=$1 side=$2 tree=$3 binary=$4 scenario=$5 cpu=$6 workers=$7 timeout=45m
+  case $scenario in stall | cancel) timeout=15m ;; esac
+  mkdir -p "$evidence/$name" "$work/tmp/$name"
+  echo "== $name: --case $scenario against the $side's daemon code, nginx --cpus $cpu, worker_processes $workers"
+  set +e
+  (
+    cd "$tree/$daemon_dir" || exit 1
+    BROKER_BOOT_RECOVERY_RUN=1 BROKER_BOOT_RECOVERY_CASE="$scenario" BROKER_BOOT_RECOVERY_ARM="$side" \
+      BROKER_BOOT_RECOVERY_DIR="$evidence/$name" BROKER_BOOT_RECOVERY_CONTAINERS="$containers-$name" \
+      BROKER_BOOT_RECOVERY_NGINX_CPU="$cpu" BROKER_BOOT_RECOVERY_NGINX_WORKERS="$workers" \
+      BROKER_BOOT_RECOVERY_NGINX_IMAGE="$nginx_image" BROKER_BOOT_RECOVERY_CIPHERD_BIN="$work/bin/cipherd" \
+      BROKER_BOOT_RECOVERY_DISPATCH_BIN="$work/bin/dispatch" BROKER_BOOT_RECOVERY_ISSUER_BIN="$work/bin/dev-oidc-issuer" \
+      LEGION_E2E_REPO_ROOT="$root" TMPDIR="$work/tmp/$name" \
+      "$binary" -test.run '^TestBrokerBootRecoveryLive$' -test.v -test.count=1 -test.timeout "$timeout" 2>&1 |
+      tee "$evidence/$name/go-test.log"
+  )
+  case_status=$?
+  set -e
+}
+
+# verdict_of LOG NAME prints condition NAME's verdict in LOG, its last line, or missing.
+verdict_of() {
+  awk -v name="$2" '$1 == "K9_CONDITION" && $2 == name { verdict = $3 } END { print (verdict == "" ? "missing" : verdict) }' "$1"
+}
+
+# details_of LOG NAME prints condition NAME's details in LOG, one JSON object.
+details_of() {
+  awk -v name="$2" '$1 == "K9_CONDITION" && $2 == name { details = $0; sub(/^K9_CONDITION [^ ]+ [^ ]+ /, "", details) } END { print details }' "$1"
+}
+
+# show_conditions NAME LOG prints each condition line of LOG under the run's name.
+show_conditions() {
+  awk -v run="$1" '$1 == "K9_CONDITION" { line = $0; sub(/^K9_CONDITION [^ ]+ [^ ]+ /, "", line); print run ": " $3 " " $2 " " line }' "$2"
+}
+
+# binaries_of LOG SIDE checks that the run of SIDE ran the three binaries this script built, and
+# prints what it found.
+binaries_of() {
+  local name got
+  for name in cipherd dispatch dev-oidc-issuer; do
+    got=$(awk -v side="$2" -v name="$name" '$1 == "K9_BINARY" && $2 == side && $3 == name { print $4 }' "$1")
+    if [ "$got" != "${built[$name]}" ]; then
+      printf 'the %s ran %s %s, not the %s built' "$2" "$name" "${got:-unrecorded}" "${built[$name]}"
+      return 1
+    fi
+  done
+  printf 'the %s ran the built cipherd, dispatch and dev-oidc-issuer' "$2"
+}
+
+# judge NAME EXPECTATION SIDE STATUS LOG prints whether run NAME ended as EXPECTATION says
+# (pass, base, stall or cancel), and returns 1 where it did not. A run that did not reach its
+# claim (its binaries, its setup, its load or its timeline) is a harness failure, never a control.
+judge() {
+  local name=$1 expectation=$2 side=$3 status=$4 log=$5 found='' wanted=() condition verdict deadlines unavailable
+  local reasons=''
+  if ! found=$(binaries_of "$log" "$side"); then
+    echo "$name: HARNESS: $found"
+    return 1
+  fi
+  case $expectation in
+    pass | cancel)
+      if [ "$expectation" = pass ]; then wanted=("${timeline_conditions[@]}"); else wanted=("${cancel_conditions[@]}"); fi
+      for condition in "${wanted[@]}"; do
+        verdict=$(verdict_of "$log" "$condition")
+        [ "$verdict" = PASS ] || reasons+="${reasons:+, }$condition $verdict"
+      done
+      [ "$status" -eq 0 ] || reasons+="${reasons:+, }the driver exited $status"
+      go_tests_passed "$log" TestBrokerBootRecoveryLive >/dev/null || reasons+="${reasons:+, }no --- PASS line of TestBrokerBootRecoveryLive"
+      ;;
+    base | stall)
+      for condition in setup fixture-load timeline-complete; do
+        verdict=$(verdict_of "$log" "$condition")
+        [ "$verdict" = PASS ] || reasons+="${reasons:+, }HARNESS: $condition $verdict"
+      done
+      [ "$status" -eq 1 ] || reasons+="${reasons:+, }HARNESS: the driver exited $status, not the 1 of a test that failed"
+      awk 'index($0, "--- FAIL: TestBrokerBootRecoveryLive (") == 1 { found = 1 } END { exit !found }' "$log" ||
+        reasons+="${reasons:+, }HARNESS: no --- FAIL line of TestBrokerBootRecoveryLive"
+      [ "$(verdict_of "$log" introspection-availability)" = FAIL ] || reasons+="${reasons:+, }introspection-availability did not fail"
+      if [ "$expectation" = stall ]; then
+        verdict=$(verdict_of "$log" stall-observed)
+        [ "$verdict" = PASS ] || reasons+="${reasons:+, }HARNESS: stall-observed $verdict"
+      else
+        deadlines=$(details_of "$log" introspection-availability | jq -r '.introspection_deadlines // 0' 2>/dev/null) || deadlines=0
+        unavailable=$(details_of "$log" introspection-availability | jq -r '.dispatch_503_broker_unavailable // 0' 2>/dev/null) || unavailable=0
+        [[ $deadlines =~ ^[0-9]+$ && $unavailable =~ ^[0-9]+$ ]] || deadlines=0 unavailable=0
+        if [ "$deadlines" -eq 0 ] || [ "$unavailable" -eq 0 ]; then
+          reasons+="${reasons:+, }it counted $deadlines introspection deadlines and $unavailable 503 BROKER_UNAVAILABLE answers, not some of each"
+        fi
+      fi
+      ;;
+  esac
+  if [ -n "$reasons" ]; then
+    echo "$name: DOES NOT MATCH ($expectation): $reasons; $found"
+    return 1
+  fi
+  case $expectation in
+    pass) echo "$name: matches: every condition passed; $found" ;;
+    base) echo "$name: matches: it failed on $deadlines introspection deadlines and $unavailable 503 BROKER_UNAVAILABLE answers; $found" ;;
+    stall) echo "$name: matches: the held introspections failed it; $found" ;;
+    cancel) echo "$name: matches: every cancel count matched; $found" ;;
+  esac
+}
+
+# expect NAME EXPECTATION SIDE TREE BINARY CASE CPU WORKERS runs one case and judges it; a run
+# that does not match its expectation is added to mismatched.
+mismatched=()
+expect() {
+  run_case "$1" "$3" "$4" "$5" "$6" "$7" "$8"
+  show_conditions "$1" "$evidence/$1/go-test.log"
+  judge "$1" "$2" "$3" "$case_status" "$evidence/$1/go-test.log" || mismatched+=("$1")
+}
+
+if [ -z "$case_name" ]; then
+  if [ -n "$base_sha" ]; then
+    check='base tree'
+    if git -C "$root" diff --quiet "$base_sha" HEAD -- packages/daemon ':(exclude)*_test.go' ':(exclude)*.bazel'; then
+      fail "the head's daemon code is the base's ($base_sha): the two runs would differ in nothing under test"
+    fi
+    git -C "$root" diff --quiet "$base_sha" HEAD -- packages/envoy ||
+      fail "the head changes packages/envoy since $base_sha, whose broker client both sides' drivers link: they would not share one driver"
+    mkdir -p "$work/base"
+    (git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
+    side=$(install_driver "$work/base") || fail "could not write the driver into the base's tree"
+    [ "$side" = base ] || fail "the base's supervise package already has BindingWrite: $base_sha is no base of this repair"
+  fi
+  check='driver build'
+  build_driver "$root" "$work/bin/candidate.test" || fail "the driver did not build against the head's daemon packages"
+  if [ -n "$base_sha" ]; then
+    build_driver "$work/base" "$work/bin/base.test" || fail "the driver did not build against the base's daemon packages"
+  fi
+  check=runs
+  expect candidate-all pass candidate "$root" "$work/bin/candidate.test" all 0.2 1
+  if [ -n "$base_sha" ]; then
+    expect base-all base base "$work/base" "$work/bin/base.test" all 0.1 auto
+  fi
+  expect candidate-upgrade pass candidate "$root" "$work/bin/candidate.test" upgrade 0.2 1
+  expect candidate-stall stall candidate "$root" "$work/bin/candidate.test" stall 0.2 1
+  expect candidate-cancel cancel candidate "$root" "$work/bin/candidate.test" cancel 0.2 1
+  check=verdict
+  [ "${#mismatched[@]}" -eq 0 ] || fail "${mismatched[*]} did not end as K9 expects"
+  summary="the candidate passed all and upgrade, ${base_sha:+the base failed on introspection deadlines and 503 BROKER_UNAVAILABLE, }the stall failed and every cancel count matched"
+else
+  check='driver build'
+  tree=$under_test
+  side=candidate
+  if [ "$under_test" != "$root" ]; then
+    tree=$work/under-test
+    mkdir -p "$tree"
+    (git -C "$under_test" archive HEAD | tar -x -C "$tree") || fail "could not take the tree of $under_test's HEAD"
+    side=$(install_driver "$tree") || fail "could not write the driver into $under_test's tree"
+  fi
+  build_driver "$tree" "$work/bin/driver.test" || fail "the driver did not build against $under_test's daemon packages"
+  check=run
+  name="$side-$case_name"
+  expectation=pass
+  case $case_name in
+    stall) expectation=stall ;;
+    cancel) expectation=cancel ;;
+    *) [ "$side" = candidate ] || expectation=base ;;
+  esac
+  expect "$name" "$expectation" "$side" "$tree" "$work/bin/driver.test" "$case_name" "$nginx_cpu" "$nginx_workers"
+  check=verdict
+  [ "${#mismatched[@]}" -eq 0 ] ||
+    fail "$name did not end as --case $case_name expects of the $side; its condition lines are above and in $evidence/$name/go-test.log"
+  case $expectation in
+    base | stall) fail "TestBrokerBootRecoveryLive failed, as --case $case_name against the $side's daemon code is meant to: the lines above give what $name counted" ;;
+  esac
+  summary="$name: every condition passed"
+fi
+run_end
