@@ -1,0 +1,782 @@
+Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for INFRA-8376's mixed-build tests (t-fold).
+
+Merge base: 843acbaa181a3a27152f30c7c6799c7d97766d39, main's "fix(e2e): keep database credentials out of proof traces (#8201)" (git merge-base origin/main HEAD in the feature workspace).
+Clone: /legion/scratch/tmp/mainbuild.Hxdz9Y, made with git clone -q --shared --no-checkout of the feature workspace and git checkout -q --detach 843acbaa181a3a27152f30c7c6799c7d97766d39. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go, whose whole source closes this file; it is committed nowhere.
+Command, run from /legion/scratch/tmp/mainbuild.Hxdz9Y/packages/envoy with the pod's environment (CGO_ENABLED=0, GOCACHE=/legion/go/build):
+  MAIN_BUILD_CAPTURE_DIR=/legion/scratch/tmp/mainbuild-out.JCUpoN go test -count=1 -run '^TestCaptureMainBuildRecords$' ./internal/cistore/
+Run at: 2026-12-10T05:06:40Z (UTC, in date -u +%FT%TZ's form, read when the test started).
+The files were copied from /legion/scratch/tmp/mainbuild-out.JCUpoN into packages/envoy/internal/cistore/testdata/main-build/ unchanged.
+
+How. Each case starts its own NATS server (testnats.Start) and opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL) and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at 2026-12-01T10:00:00Z until the case moves it (WithClock and WithWriterClock of stampsOn). Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. Each record file holds the exact bytes the bucket envoy_ci_state held at Key("acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567") = acme.widgets.pr7.0123456789abcdef0123456789abcdef01234567, and each envelope file the exact body of the message main published on notifications.github.acme.widgets.pr.7.checks, each followed by one newline and nothing else. Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.
+
+Identities: owner acme, repository widgets, pull request 7, head 0123456789abcdef0123456789abcdef01234567; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.
+
+Main's build and #7974's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, claim.id and settled_hash: they exist at the merge base. But main mints no claim id (cistore.go:176-178: "This build mints no claim ID."), sets no settled_hash (cistore.go:202-204: "This build sets none"), marks no run's merge_window (cistore.go:98-99: "This build marks no run"), and its MarkSettled clears the claim (cistore.go:1629: state.Claim = nil). So no record main wrote by itself holds claim.id, settled_hash or merge_window, and no marked record holds a claim. #7838's later listener is the build that writes them; every-field-set.json holds them seeded.
+
+Files:
+
+two-checks-with-app-id.json
+  Store.Record of two check_run objects with app.id: build (run 4001, App 15368, completed success) and lint (run 4002, App 57789 other-app, completed failure). Unclaimed, unsettled, webhook mark set; generation 1, since main's sealRecord advances the generation at each write that moves an existing record's snapshot (write.go:168-173), here lint's.
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+
+check-without-app-id.json
+  Store.Record of one check_run object with no app object (so no app.id): build (run 4003, completed success). Its entry carries no app_id (omitempty).
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+
+suite-holds.json
+  Store.Record of build (run 4001, App 15368, completed success) and Store.RecordSuite of check suite 5001 (App 15368, in_progress, its pull request listed), which recordSuite keeps as GitHub reported it and which holds the head (suiteHolds: not completed and GitHub Actions' App), so the record is not ready to settle though its one run finished. Main's webhook mapping takes no requested or rerequested check_suite delivery (contracts.GithubCIObservations, normalize.go:272-276) and Dispatch's reconcile records only completed suites, so in production main holds a head on a suite in this form only in a record written before that rule, and otherwise in the waiting form (every-field-set.json's suite 5002).
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+
+settled-with-claim.json
+  ENVOY_CI_VERIFY off. Store.Record of build and lint as in two-checks-with-app-id.json, the clock moved past the 5s debounce, and one pass of main's summary loop: ClaimSettlement wrote the claim, ClaimStillHeld authorized it, and the loop called Publish. The test read the bucket inside that Publish call, so this is the record as main stored it while its loop held the claim and published: claim {hash, generation 1, claimed_at}, with no id, no settled_hash, settled_emitted false and emitted_count 0. Right after the publish main's MarkSettled marked the record (settled_emitted true, emitted_count 1) and cleared the claim; the test checked that and keeps no file of it (verified-and-marked.json is a marked record).
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+  - claim.claimed_at 1796119205000 (2026-12-01T10:00:05Z): main's stamp on the store's clock (ClaimSettlement), which the test fixed
+
+settled-with-claim.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks in that pass: the settled checks envelope of settled-with-claim.json's claimed snapshot, dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1796879200995 (2026-12-10T05:06:40.995Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 7a5f0c3fe0276fc1fa119690c0746480, source_event_id 3458ab6bbf436e9e5830a46b6f4d407e, trace_id 48adaff22bf46dee250122ea205d5440: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+verified-and-marked.json
+  ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true) and wrote its verify request at revision 4; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(4, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev 4, verified_stream, settled_emitted true, emitted_count 1, the claim cleared (cistore.go:1629). verified_rev is a revision of this run's bucket.
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+  - verified_stream 1796879201020460506 (2026-12-10T05:06:41.020460506Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; main's MarkVerified wrote it and the file keeps it
+
+verified-and-marked.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks in the second pass: the settled checks envelope of verified-and-marked.json's snapshot, dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1796879201030 (2026-12-10T05:06:41.03Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 43770683c3e7d40056e6f4444058d40b, source_event_id fd6fdc5ac3242d67f9a951ba59136ea0, trace_id 861ff36863775a8de3e13e72fb840143: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+every-field-set.json
+  A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. Written by main first: Store.Record of build (run 4001, App 15368) and lint (run 4002, App 57789); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks, suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:293-300 and 401-405 seed a later listener's fields: checks.lint.merge_window true, claim {id "holder-identity", hash (the record's snapshot), generation 3 (the record's own, main's), claimed_at, verify true}, settled_hash (the record's snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (the record's snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. #7838's later listener is the build that writes claim.id, settled_hash and a run's merge_window; main writes none of them by itself (cistore.go:98-100, 176-178, 202-204). The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint with its App 57789, an App-only change (applyCheckRun, cistore.go:1224-1229), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, restoring lint's app_id and dropping run_count (cistore.go:136-138); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+  - claim.claimed_at 1796119200000 (2026-12-01T10:00:00Z): seeded, the fixed clock's moment
+  - statuses.ci/legacy.observed_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the writer's clock (recordStatus), which the test fixed
+  - verified_stream 1796879201050941400 (2026-12-10T05:06:41.0509414Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; seeded from main's streamIdentity of this run's bucket and the file keeps it
+  - verify_retry_at 1796119500000 (2026-12-01T10:05:00Z): seeded, the fixed clock's moment plus main's verifyBackoffAfter(1)
+
+state-fields.txt
+  The json name of every field of main's State and of every struct it holds (Check, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map or pointer field is listed itself too (checks, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.
+
+state.go.txt
+  packages/envoy/internal/cistore/cistore.go:70-266 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID).
+  Its first line names the file and lines; the rest is copied verbatim by the test from the clone's cistore.go, and the test checked that every type State nests, found by reflection, is declared in those lines.
+
+The capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:
+----- begin capture_main_build_test.go -----
+package cistore
+
+// A throwaway capture for INFRA-8376: it records the records and settlements main's listener build
+// writes, at the pull request's merge base, into the directory MAIN_BUILD_CAPTURE_DIR names. It is
+// run once in a clone of the merge base and is not committed anywhere.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	captureMergeBase = "843acbaa181a3a27152f30c7c6799c7d97766d39"
+	captureDirEnv    = "MAIN_BUILD_CAPTURE_DIR"
+	captureCommand   = "go test -count=1 -run '^TestCaptureMainBuildRecords$' ./internal/cistore/"
+	captureOwner     = "acme"
+	captureRepo      = "widgets"
+	captureNumber    = "7"
+	captureSHA       = "0123456789abcdef0123456789abcdef01234567"
+	// captureDebounce is cmd/listener's ENVOY_CI_DEBOUNCE default.
+	captureDebounce = 5 * time.Second
+	// captureTTL is the expiry cmd/listener opens the CI bucket with.
+	captureTTL = 7 * 24 * time.Hour
+)
+
+// captureStart is where every case's fake clock stands until the case moves it.
+var captureStart = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+// The GitHub objects of each observation, in the shape the check_run and check_suite webhooks and
+// the REST lists carry them, mapped by main's own contracts.GithubCIObservation and
+// contracts.GithubStatusObservation.
+const (
+	captureBuildRun = `{"id": 4001, "name": "build", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "success", "started_at": "2026-12-01T09:50:00Z", "completed_at": "2026-12-01T09:55:00Z",
+		"html_url": "https://github.com/acme/widgets/actions/runs/9001/job/4001", "app": {"id": 15368, "slug": "github-actions"}}`
+	captureLintRun = `{"id": 4002, "name": "lint", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "failure", "started_at": "2026-12-01T09:51:00Z", "completed_at": "2026-12-01T09:56:00Z",
+		"html_url": "https://github.com/acme/widgets/runs/4002", "app": {"id": 57789, "slug": "other-app"}}`
+	captureNoAppRun = `{"id": 4003, "name": "build", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "success", "started_at": "2026-12-01T09:50:00Z", "completed_at": "2026-12-01T09:55:00Z",
+		"html_url": "https://github.com/acme/widgets/runs/4003"}`
+	captureInProgressSuite = `{"id": 5001, "head_sha": "0123456789abcdef0123456789abcdef01234567", "head_branch": "feature",
+		"status": "in_progress", "conclusion": null, "updated_at": "2026-12-01T09:51:00Z",
+		"pull_requests": [{"number": 7}], "app": {"id": 15368, "slug": "github-actions"}}`
+	captureWaitingSuite = `{"id": 5002, "head_sha": "0123456789abcdef0123456789abcdef01234567", "head_branch": "feature",
+		"status": "completed", "conclusion": "action_required", "updated_at": "2026-12-01T09:52:00Z",
+		"pull_requests": [], "app": {"id": 15368, "slug": "github-actions"}}`
+	captureLegacyStatus = `{"context": "ci/legacy", "state": "success", "created_at": "2026-12-01T09:53:00Z",
+		"target_url": "https://ci.example.com/acme/widgets/7", "description": "legacy CI passed"}`
+)
+
+// captureMapKeys names the key of each map of main's State in state-fields.txt: Checks is keyed by
+// check name, Suites by suite id, Statuses by context (cistore.go, State).
+var captureMapKeys = map[string]string{"checks": "<name>", "suites": "<id>", "statuses": "<context>"}
+
+func captureObject(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal([]byte(raw), &object); err != nil {
+		t.Fatalf("decode a GitHub object: %v", err)
+	}
+	return object
+}
+
+func captureRun(t *testing.T, raw string) contracts.CIObservation {
+	t.Helper()
+	observation, ok := contracts.GithubCIObservation("check_run", captureObject(t, raw), captureOwner, captureRepo, captureNumber)
+	if !ok {
+		t.Fatalf("main maps no observation of the check run %s", raw)
+	}
+	return observation
+}
+
+func captureSuite(t *testing.T, raw string) contracts.CIObservation {
+	t.Helper()
+	observation, ok := contracts.GithubCIObservation("check_suite", captureObject(t, raw), captureOwner, captureRepo, captureNumber)
+	if !ok {
+		t.Fatalf("main maps no observation of the check suite %s", raw)
+	}
+	return observation
+}
+
+func captureStatus(t *testing.T, raw string) contracts.StatusObservation {
+	t.Helper()
+	observation, ok := contracts.GithubStatusObservation(captureObject(t, raw), captureOwner, captureRepo, captureNumber, captureSHA)
+	if !ok {
+		t.Fatalf("main maps no observation of the status %s", raw)
+	}
+	return observation
+}
+
+func captureKey() string { return Key(captureOwner, captureRepo, captureNumber, captureSHA) }
+
+func captureHead() contracts.CIHead {
+	return contracts.CIHead{Owner: captureOwner, Repo: captureRepo, Number: captureNumber, SHA: captureSHA}
+}
+
+// captureRig is one case's NATS server, main's bus client, main's listener store, Dispatch's
+// writer, all on one fake clock, and a subscription to the pull request's checks subject.
+type captureRig struct {
+	t      *testing.T
+	fake   *clocktest.Fake
+	client *bus.Client
+	store  *Store
+	writer *Writer
+	sub    *natsgo.Subscription
+}
+
+func newCaptureRig(t *testing.T, verify bool) *captureRig {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("bus connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	fake := clocktest.New(captureStart)
+	store := openStoreWithTTL(t, client.Conn, captureTTL, WithVerify(verify), WithClock(stampsOn(fake)))
+	writer := dispatchWriter(t, client.Conn, WithWriterClock(stampsOn(fake)))
+	sub, err := client.Conn.SubscribeSync(contracts.GithubSubject(captureOwner, captureRepo, "pr."+captureNumber+".checks"))
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	return &captureRig{t: t, fake: fake, client: client, store: store, writer: writer, sub: sub}
+}
+
+// stored is the value and revision the bucket holds at the record's key, as main stored it.
+func (r *captureRig) stored() ([]byte, uint64) {
+	r.t.Helper()
+	entry, err := r.store.watcher.KV().WatchHandle().Get(testnats.Context(r.t), captureKey())
+	if err != nil {
+		r.t.Fatalf("read the record: %v", err)
+	}
+	return bytes.Clone(entry.Value()), entry.Revision()
+}
+
+// cachedAtStored waits until the store's cache holds the record at the revision the bucket holds.
+func (r *captureRig) cachedAtStored() {
+	r.t.Helper()
+	_, revision := r.stored()
+	testwait.Until(r.t, "the cache to hold the record's revision", func() (cachedRecord, bool) {
+		row, ok := r.store.cached(captureKey())
+		return row, ok && row.Revision >= revision
+	})
+}
+
+func (r *captureRig) record(observations ...contracts.CIObservation) {
+	r.t.Helper()
+	for _, observation := range observations {
+		if err := r.store.Record(r.t.Context(), observation); err != nil {
+			r.t.Fatalf("Store.Record of %s: %v", observation.CheckName, err)
+		}
+	}
+}
+
+// envelope is the body of the next message on the pull request's checks subject.
+func (r *captureRig) envelope() []byte {
+	r.t.Helper()
+	msg, err := r.sub.NextMsgWithContext(testwait.Context(r.t))
+	if err != nil {
+		r.t.Fatalf("no settlement on the checks subject: %v", err)
+	}
+	return bytes.Clone(msg.Data)
+}
+
+// publishingRead is main's bus client as the loop's Publisher, which first runs read: the test
+// reads the bucket there, while main's loop holds the claim it publishes under.
+type publishingRead struct {
+	next Publisher
+	read func()
+}
+
+func (p publishingRead) Publish(env contracts.Envelope) error {
+	p.read()
+	return p.next.Publish(env)
+}
+
+// captureDecode decodes raw with main's State and fails unless encoding the result again gives
+// raw back, byte for byte: the decode lost nothing.
+func captureDecode(t *testing.T, what string, raw []byte) State {
+	t.Helper()
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("%s does not decode with main's State: %v", what, err)
+	}
+	again, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("encode %s again: %v", what, err)
+	}
+	if !bytes.Equal(again, raw) {
+		t.Fatalf("%s does not decode whole with main's State:\nstored     %s\nre-encoded %s", what, raw, again)
+	}
+	return st
+}
+
+// captureDecodeEnvelope decodes raw with main's contracts.Envelope and its payload with Summary,
+// and fails unless each encodes again to the bytes it was decoded from.
+func captureDecodeEnvelope(t *testing.T, what string, raw []byte) (contracts.Envelope, Summary) {
+	t.Helper()
+	var env contracts.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("%s does not decode with main's Envelope: %v", what, err)
+	}
+	again, err := json.Marshal(env)
+	if err != nil || !bytes.Equal(again, raw) {
+		t.Fatalf("%s does not decode whole with main's Envelope (%v):\nsent       %s\nre-encoded %s", what, err, raw, again)
+	}
+	if want := contracts.GithubSubject(captureOwner, captureRepo, "pr."+captureNumber+".checks"); env.Topic != want {
+		t.Fatalf("%s topic %q, want %q", what, env.Topic, want)
+	}
+	var sum Summary
+	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+		t.Fatalf("%s payload does not decode with main's Summary: %v", what, err)
+	}
+	again, err = json.Marshal(sum)
+	if err != nil || !bytes.Equal(again, []byte(env.Payload)) {
+		t.Fatalf("%s payload does not decode whole with main's Summary (%v):\nsent       %s\nre-encoded %s", what, err, env.Payload, again)
+	}
+	return env, sum
+}
+
+func captureJSONName(t *testing.T, field reflect.StructField) string {
+	t.Helper()
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	if name == "" || name == "-" {
+		t.Fatalf("main's field %s has no json name", field.Name)
+	}
+	return name
+}
+
+// captureStatePaths appends the dotted json path of every field of typ, a struct type of main's
+// record, and of every struct it holds, under prefix.
+func captureStatePaths(t *testing.T, typ reflect.Type, prefix string, paths *[]string) {
+	t.Helper()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		if !field.IsExported() {
+			t.Fatalf("main's %s has an unexported field %s", typ.Name(), field.Name)
+		}
+		path := prefix + captureJSONName(t, field)
+		*paths = append(*paths, path)
+		switch field.Type.Kind() {
+		case reflect.Map:
+			key, ok := captureMapKeys[path]
+			if !ok {
+				t.Fatalf("no key placeholder for main's map %s", path)
+			}
+			if elem := field.Type.Elem(); elem.Kind() == reflect.Struct {
+				captureStatePaths(t, elem, path+"."+key+".", paths)
+			}
+		case reflect.Pointer:
+			if elem := field.Type.Elem(); elem.Kind() == reflect.Struct {
+				captureStatePaths(t, elem, path+".", paths)
+			}
+		case reflect.Struct:
+			captureStatePaths(t, field.Type, path+".", paths)
+		}
+	}
+}
+
+// captureNestedTypes names typ's own struct type and every type its fields hold, by reflection.
+func captureNestedTypes(typ reflect.Type, names map[string]bool) {
+	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Map || typ.Kind() == reflect.Slice {
+		typ = typ.Elem()
+	}
+	if typ.PkgPath() != reflect.TypeOf(State{}).PkgPath() || names[typ.Name()] {
+		return
+	}
+	names[typ.Name()] = true
+	if typ.Kind() != reflect.Struct {
+		return
+	}
+	for i := range typ.NumField() {
+		captureNestedTypes(typ.Field(i).Type, names)
+	}
+}
+
+// captureFilledPaths marks each path of state-fields.txt whose value in v is not its zero value,
+// in at least one entry of a map.
+func captureFilledPaths(t *testing.T, v reflect.Value, prefix string, filled map[string]bool) {
+	t.Helper()
+	typ := v.Type()
+	for i := range typ.NumField() {
+		path := prefix + captureJSONName(t, typ.Field(i))
+		value := v.Field(i)
+		if !value.IsZero() {
+			filled[path] = true
+		}
+		switch value.Kind() {
+		case reflect.Map:
+			if value.Type().Elem().Kind() == reflect.Struct {
+				for entries := value.MapRange(); entries.Next(); {
+					captureFilledPaths(t, entries.Value(), path+"."+captureMapKeys[path]+".", filled)
+				}
+			}
+		case reflect.Pointer:
+			if !value.IsNil() && value.Elem().Kind() == reflect.Struct {
+				captureFilledPaths(t, value.Elem(), path+".", filled)
+			}
+		case reflect.Struct:
+			captureFilledPaths(t, value, path+".", filled)
+		}
+	}
+}
+
+// captureStateSource is main's State and every type it nests, verbatim from cistore.go, from the
+// checkRunID comment through State's closing brace, under a first line naming the file and lines.
+// Each nested type must be declared inside those lines.
+func captureStateSource(t *testing.T) []byte {
+	t.Helper()
+	src, err := os.ReadFile("cistore.go")
+	if err != nil {
+		t.Fatalf("read cistore.go: %v", err)
+	}
+	lines := strings.Split(string(src), "\n")
+	start, end := -1, -1
+	for i, line := range lines {
+		if start < 0 && strings.HasPrefix(line, "// checkRunID is a GitHub check-run id.") {
+			start = i
+		}
+		if line == "type State struct {" {
+			for j := i + 1; j < len(lines); j++ {
+				if lines[j] == "}" {
+					end = j
+					break
+				}
+			}
+			break
+		}
+	}
+	if start < 0 || end < start {
+		t.Fatalf("cistore.go: State's types not found (start %d, end %d)", start, end)
+	}
+	block := lines[start : end+1]
+	names := map[string]bool{}
+	captureNestedTypes(reflect.TypeOf(State{}), names)
+	var declared []string
+	for name := range names {
+		found := false
+		for _, line := range block {
+			if strings.HasPrefix(line, "type "+name+" ") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("cistore.go:%d-%d does not declare %s, which State nests", start+1, end+1, name)
+		}
+		declared = append(declared, name)
+	}
+	sort.Strings(declared)
+	header := fmt.Sprintf("packages/envoy/internal/cistore/cistore.go:%d-%d at %s, verbatim: main's State and every type it nests (%s)\n",
+		start+1, end+1, captureMergeBase, strings.Join(declared, ", "))
+	return []byte(header + strings.Join(block, "\n") + "\n")
+}
+
+func captureMillis(ms int64) string {
+	return fmt.Sprintf("%d (%s)", ms, time.UnixMilli(ms).UTC().Format(time.RFC3339Nano))
+}
+
+// captureStamps names each field of st whose value is a moment, with its value and its clock. seeded
+// says the record's claim and verify fields were seeded (every-field-set.json), not main's own.
+func captureStamps(st State, seeded bool) []string {
+	var stamps []string
+	stamps = append(stamps, "last_event_at "+captureMillis(st.LastEventAt)+": main's stamp on the store's clock, which the test fixed")
+	if st.WebhookAt != 0 {
+		stamps = append(stamps, "webhook_at "+captureMillis(st.WebhookAt)+": main's stamp on the store's clock (marked), which the test fixed")
+	}
+	if st.Claim != nil && seeded {
+		stamps = append(stamps, "claim.claimed_at "+captureMillis(st.Claim.ClaimedAt)+": seeded, the fixed clock's moment")
+	} else if st.Claim != nil {
+		stamps = append(stamps, "claim.claimed_at "+captureMillis(st.Claim.ClaimedAt)+": main's stamp on the store's clock (ClaimSettlement), which the test fixed")
+	}
+	for _, name := range statusContexts(st.Statuses) {
+		stamps = append(stamps, "statuses."+name+".observed_at "+captureMillis(st.Statuses[name].ObservedAt)+": main's stamp on the writer's clock (recordStatus), which the test fixed")
+	}
+	if st.VerifiedStream != 0 {
+		how := "main's MarkVerified wrote it"
+		if seeded {
+			how = "seeded from main's streamIdentity of this run's bucket"
+		}
+		stamps = append(stamps, fmt.Sprintf("verified_stream %d (%s): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; %s and the file keeps it",
+			st.VerifiedStream, time.Unix(0, st.VerifiedStream).UTC().Format(time.RFC3339Nano), how))
+	}
+	if st.VerifyRetryAt != 0 {
+		stamps = append(stamps, "verify_retry_at "+captureMillis(st.VerifyRetryAt)+": seeded, the fixed clock's moment plus main's verifyBackoffAfter(1)")
+	}
+	return stamps
+}
+
+func captureEnvelopeStamps(env contracts.Envelope) []string {
+	return []string{
+		"issued_at " + captureMillis(env.IssuedAt) + ": main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it",
+		"event_id " + env.EventID + ", source_event_id " + env.SourceEventID + ", trace_id " + env.TraceID + ": random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them",
+	}
+}
+
+// captureFile is one output file, what it captures, and its stamps.
+type captureFile struct {
+	name   string
+	raw    []byte
+	about  string
+	stamps []string
+}
+
+func TestCaptureMainBuildRecords(t *testing.T) {
+	dir := os.Getenv(captureDirEnv)
+	if dir == "" {
+		t.Fatalf("%s names no output directory", captureDirEnv)
+	}
+	ranAt := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	var files []captureFile
+	keep := func(file captureFile) { files = append(files, file) }
+
+	t.Run("two checks with app id", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		r.record(captureRun(t, captureBuildRun), captureRun(t, captureLintRun))
+		raw, _ := r.stored()
+		st := captureDecode(t, "two-checks-with-app-id", raw)
+		if st.Checks["build"].AppID != "15368" || st.Checks["lint"].AppID != "57789" {
+			t.Fatalf("the checks lost their App: %+v", st.Checks)
+		}
+		keep(captureFile{"two-checks-with-app-id.json", raw,
+			fmt.Sprintf("Store.Record of two check_run objects with app.id: build (run 4001, App 15368, completed success) and lint (run 4002, App 57789 other-app, completed failure). Unclaimed, unsettled, webhook mark set; generation %d, since main's sealRecord advances the generation at each write that moves an existing record's snapshot (write.go:168-173), here lint's.", st.Generation),
+			captureStamps(st, false)})
+	})
+
+	t.Run("check without app id", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		r.record(captureRun(t, captureNoAppRun))
+		raw, _ := r.stored()
+		st := captureDecode(t, "check-without-app-id", raw)
+		if st.Checks["build"].AppID != "" || bytes.Contains(raw, []byte(`"app_id"`)) {
+			t.Fatalf("a run with no App wrote an app_id: %s", raw)
+		}
+		keep(captureFile{"check-without-app-id.json", raw,
+			"Store.Record of one check_run object with no app object (so no app.id): build (run 4003, completed success). Its entry carries no app_id (omitempty).",
+			captureStamps(st, false)})
+	})
+
+	t.Run("suite holds", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		r.record(captureRun(t, captureBuildRun))
+		if err := r.store.RecordSuite(t.Context(), captureSuite(t, captureInProgressSuite)); err != nil {
+			t.Fatalf("Store.RecordSuite: %v", err)
+		}
+		raw, _ := r.stored()
+		st := captureDecode(t, "suite-holds", raw)
+		if suite := st.Suites["5001"]; !suiteHolds(suite) || settlementReady(st) {
+			t.Fatalf("the suite does not hold the head: %+v", st.Suites)
+		}
+		keep(captureFile{"suite-holds.json", raw,
+			"Store.Record of build (run 4001, App 15368, completed success) and Store.RecordSuite of check suite 5001 (App 15368, in_progress, its pull request listed), which recordSuite keeps as GitHub reported it and which holds the head (suiteHolds: not completed and GitHub Actions' App), so the record is not ready to settle though its one run finished. Main's webhook mapping takes no requested or rerequested check_suite delivery (contracts.GithubCIObservations, normalize.go:272-276) and Dispatch's reconcile records only completed suites, so in production main holds a head on a suite in this form only in a record written before that rule, and otherwise in the waiting form (every-field-set.json's suite 5002).",
+			captureStamps(st, false)})
+	})
+
+	t.Run("settled with claim", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		r.record(captureRun(t, captureBuildRun), captureRun(t, captureLintRun))
+		r.cachedAtStored()
+		r.fake.Advance(captureDebounce)
+		z := testSummarizer(r.store, captureDebounce)
+		var atPublish []byte
+		pub := publishingRead{next: r.client, read: func() { atPublish, _ = r.stored() }}
+		z.pass(pub, logging.New("capture"), r.fake.Now().UnixMilli())
+		if atPublish == nil {
+			t.Fatal("main's summary loop published no settlement")
+		}
+		st := captureDecode(t, "settled-with-claim", atPublish)
+		if st.Claim == nil || st.Claim.ID != "" || st.SettledHash != "" || st.SettledEmitted || st.Claim.Hash != st.Hash() {
+			t.Fatalf("the record at publish is not main's claimed record: %s", atPublish)
+		}
+		marked, _ := r.stored()
+		if after := captureDecode(t, "the marked record", marked); !after.SettledEmitted || after.EmittedCount != 1 || after.Claim != nil {
+			t.Fatalf("main did not mark the settlement it published: %s", marked)
+		}
+		env := r.envelope()
+		decoded, sum := captureDecodeEnvelope(t, "settled-with-claim.envelope", env)
+		if sum.Generation != st.Generation || sum.Snapshot != st.Hash() {
+			t.Fatalf("the settlement is not the claimed snapshot: %+v", sum)
+		}
+		keep(captureFile{"settled-with-claim.json", atPublish,
+			fmt.Sprintf("ENVOY_CI_VERIFY off. Store.Record of build and lint as in two-checks-with-app-id.json, the clock moved past the 5s debounce, and one pass of main's summary loop: ClaimSettlement wrote the claim, ClaimStillHeld authorized it, and the loop called Publish. The test read the bucket inside that Publish call, so this is the record as main stored it while its loop held the claim and published: claim {hash, generation %d, claimed_at}, with no id, no settled_hash, settled_emitted false and emitted_count 0. Right after the publish main's MarkSettled marked the record (settled_emitted true, emitted_count 1) and cleared the claim; the test checked that and keeps no file of it (verified-and-marked.json is a marked record).", st.Claim.Generation),
+			captureStamps(st, false)})
+		keep(captureFile{"settled-with-claim.envelope.json", env,
+			"The body of the message main's bus client published on " + decoded.Topic + " in that pass: the settled checks envelope of settled-with-claim.json's claimed snapshot, dedupe key " + decoded.DedupeKey + ".",
+			captureEnvelopeStamps(decoded)})
+	})
+
+	t.Run("verified and marked", func(t *testing.T) {
+		r := newCaptureRig(t, true)
+		runs := []contracts.CIObservation{captureRun(t, captureBuildRun), captureRun(t, captureLintRun)}
+		r.record(runs...)
+		r.cachedAtStored()
+		r.fake.Advance(captureDebounce)
+		z := testSummarizer(r.store, captureDebounce)
+		logger := logging.New("capture")
+		z.pass(r.client, logger, r.fake.Now().UnixMilli())
+		z.mu.Lock()
+		wait, waiting := z.verifying[captureKey()]
+		z.mu.Unlock()
+		if !waiting || wait.requested == 0 {
+			t.Fatalf("main's loop wrote no verify request: %+v", wait)
+		}
+		// Dispatch's answer: its read of the head's same runs changes nothing, then MarkVerified.
+		if changed, err := r.writer.RecordRuns(t.Context(), runs); err != nil || changed {
+			t.Fatalf("Dispatch's read of the same runs: changed %v, %v", changed, err)
+		}
+		stream, err := streamIdentity(testnats.Context(t), r.writer.store.kv())
+		if err != nil {
+			t.Fatalf("read the bucket's stream: %v", err)
+		}
+		if changed, err := r.writer.MarkVerified(t.Context(), captureHead(), wait.requested, stream); err != nil || !changed {
+			t.Fatalf("MarkVerified: changed %v, %v", changed, err)
+		}
+		r.cachedAtStored()
+		r.fake.Advance(time.Second)
+		z.pass(r.client, logger, r.fake.Now().UnixMilli())
+		raw, _ := r.stored()
+		st := captureDecode(t, "verified-and-marked", raw)
+		if !st.SettledEmitted || st.EmittedCount != 1 || st.Claim != nil || st.VerifiedRev != wait.requested || st.VerifiedStream != stream {
+			t.Fatalf("the record is not verified and marked: %s", raw)
+		}
+		env := r.envelope()
+		decoded, sum := captureDecodeEnvelope(t, "verified-and-marked.envelope", env)
+		if sum.Generation != st.Generation || sum.Snapshot != st.Hash() {
+			t.Fatalf("the settlement is not the verified snapshot: %+v", sum)
+		}
+		keep(captureFile{"verified-and-marked.json", raw,
+			fmt.Sprintf("ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true) and wrote its verify request at revision %d; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(%d, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev %d, verified_stream, settled_emitted true, emitted_count 1, the claim cleared (cistore.go:1629). verified_rev is a revision of this run's bucket.", wait.requested, wait.requested, st.VerifiedRev),
+			captureStamps(st, false)})
+		keep(captureFile{"verified-and-marked.envelope.json", env,
+			"The body of the message main's bus client published on " + decoded.Topic + " in the second pass: the settled checks envelope of verified-and-marked.json's snapshot, dedupe key " + decoded.DedupeKey + ".",
+			captureEnvelopeStamps(decoded)})
+	})
+
+	var statePaths []string
+	captureStatePaths(t, reflect.TypeOf(State{}), "", &statePaths)
+	sort.Strings(statePaths)
+	for _, want := range []string{"checks.<name>.app_id", "checks.<name>.merge_window", "claim.id", "settled_hash"} {
+		if !slices.Contains(statePaths, want) {
+			t.Fatalf("main's State has no %s: %v", want, statePaths)
+		}
+	}
+
+	t.Run("every field set", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		lint := captureRun(t, captureLintRun)
+		r.record(captureRun(t, captureBuildRun), lint)
+		if err := r.store.RecordSuite(t.Context(), captureSuite(t, captureWaitingSuite)); err != nil {
+			t.Fatalf("Store.RecordSuite: %v", err)
+		}
+		if changed, err := r.writer.RecordStatus(t.Context(), captureStatus(t, captureLegacyStatus)); err != nil || !changed {
+			t.Fatalf("Writer.RecordStatus: changed %v, %v", changed, err)
+		}
+		written, revision := r.stored()
+		base := captureDecode(t, "the record main wrote before the seed", written)
+		stream, err := streamIdentity(testnats.Context(t), r.writer.store.kv())
+		if err != nil {
+			t.Fatalf("read the bucket's stream: %v", err)
+		}
+		now := r.fake.Now().UnixMilli()
+		hash := base.Hash()
+		// The seed: what a later listener (#7838) writes and main keeps, and the fields main writes
+		// only on its other paths, each set so it is not its zero value; lint's App dropped as an
+		// earlier writer drops it, for main's App-only write below to restore.
+		putRecord(t, r.store, head{captureOwner, captureRepo, captureNumber, captureSHA}, func(st *State) {
+			*st = base
+			st.Checks = map[string]Check{}
+			for name, check := range base.Checks {
+				st.Checks[name] = check
+			}
+			seeded := st.Checks["lint"]
+			seeded.AppID, seeded.MergeWindow = "", true
+			st.Checks["lint"] = seeded
+			st.EmittedCount, st.SettledEmitted = 1, true
+			st.Claim = &SettlementClaim{ID: "holder-identity", Hash: hash, Generation: st.Generation, ClaimedAt: now, Verify: true}
+			st.SettledHash = hash
+			st.Overflowed = true
+			st.VerifiedRev, st.VerifiedStream = revision, stream
+			st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt = hash, 1, now+verifyBackoffAfter(1).Milliseconds()
+		})
+		seededRaw, _ := r.stored()
+		if !bytes.Contains(seededRaw, []byte(`"run_count"`)) {
+			t.Fatalf("putRecord wrote no run_count on the waiting suite: %s", seededRaw)
+		}
+		var before State
+		if err := json.Unmarshal(seededRaw, &before); err != nil {
+			t.Fatalf("decode the seeded record: %v", err)
+		}
+		r.fake.Advance(time.Minute)
+		if changed, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{lint}); err != nil || !changed {
+			t.Fatalf("main's App-only write: changed %v, %v", changed, err)
+		}
+		raw, _ := r.stored()
+		st := captureDecode(t, "every-field-set", raw)
+		if bytes.Contains(raw, []byte(`"run_count"`)) || st.Generation != base.Generation {
+			t.Fatalf("main's write kept run_count or moved the generation: %s", raw)
+		}
+		if st.Checks["lint"].AppID != lint.AppID || !st.Checks["lint"].MergeWindow || st.Generation != before.Generation ||
+			st.LastEventAt != before.LastEventAt || !reflect.DeepEqual(st.Claim, before.Claim) || st.SettledHash != before.SettledHash ||
+			st.Hash() != before.Hash() {
+			t.Fatalf("main's App-only write moved more than the App: before %s, after %s", seededRaw, raw)
+		}
+		filled := map[string]bool{}
+		captureFilledPaths(t, reflect.ValueOf(st), "", filled)
+		var empty []string
+		for _, path := range statePaths {
+			if !filled[path] {
+				empty = append(empty, path)
+			}
+		}
+		if len(empty) > 0 {
+			t.Fatalf("every-field-set leaves paths empty: %v", empty)
+		}
+		keep(captureFile{"every-field-set.json", raw,
+			"A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. " +
+				"Written by main first: Store.Record of build (run 4001, App 15368) and lint (run 4002, App 57789); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks, suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. " +
+				fmt.Sprintf("Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:293-300 and 401-405 seed a later listener's fields: checks.lint.merge_window true, claim {id \"holder-identity\", hash (the record's snapshot), generation %d (the record's own, main's), claimed_at, verify true}, settled_hash (the record's snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (the record's snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. #7838's later listener is the build that writes claim.id, settled_hash and a run's merge_window; main writes none of them by itself (cistore.go:98-100, 176-178, 202-204). The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. ", base.Generation) +
+				"Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint with its App 57789, an App-only change (applyCheckRun, cistore.go:1224-1229), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, restoring lint's app_id and dropping run_count (cistore.go:136-138); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.",
+			captureStamps(st, true)})
+	})
+
+	if t.Failed() {
+		t.Fatal("a case failed; nothing written")
+	}
+	if len(files) != 8 {
+		t.Fatalf("captured %d files, want 8", len(files))
+	}
+	clone, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("working directory: %v", err)
+	}
+	clone = strings.TrimSuffix(clone, "/packages/envoy/internal/cistore")
+	source, err := os.ReadFile("capture_main_build_test.go")
+	if err != nil {
+		t.Fatalf("read this test's source: %v", err)
+	}
+	stateSource := captureStateSource(t)
+	for _, file := range files {
+		captureWrite(t, dir, file.name, file.raw)
+	}
+	captureWrite(t, dir, "state-fields.txt", []byte(strings.Join(statePaths, "\n")))
+	if err := os.WriteFile(filepath.Join(dir, "state.go.txt"), stateSource, 0o644); err != nil {
+		t.Fatalf("write state.go.txt: %v", err)
+	}
+
+	var doc strings.Builder
+	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for INFRA-8376's mixed-build tests (t-fold).\n\n")
+	fmt.Fprintf(&doc, "Merge base: %s, main's \"fix(e2e): keep database credentials out of proof traces (#8201)\" (git merge-base origin/main HEAD in the feature workspace).\n", captureMergeBase)
+	fmt.Fprintf(&doc, "Clone: %s, made with git clone -q --shared --no-checkout of the feature workspace and git checkout -q --detach %s. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go, whose whole source closes this file; it is committed nowhere.\n", clone, captureMergeBase)
+	fmt.Fprintf(&doc, "Command, run from %s/packages/envoy with the pod's environment (CGO_ENABLED=%s, GOCACHE=%s):\n  %s=%s %s\n", clone, os.Getenv("CGO_ENABLED"), os.Getenv("GOCACHE"), captureDirEnv, dir, captureCommand)
+	fmt.Fprintf(&doc, "Run at: %s (UTC, in date -u +%%FT%%TZ's form, read when the test started).\n", ranAt)
+	fmt.Fprintf(&doc, "The files were copied from %s into packages/envoy/internal/cistore/testdata/main-build/ unchanged.\n\n", dir)
+	fmt.Fprintf(&doc, "How. Each case starts its own NATS server (testnats.Start) and opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL) and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at %s until the case moves it (WithClock and WithWriterClock of stampsOn). ", captureStart.Format(time.RFC3339))
+	fmt.Fprintf(&doc, "Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. ")
+	fmt.Fprintf(&doc, "Each record file holds the exact bytes the bucket %s held at Key(%q, %q, %q, %q) = %s, and each envelope file the exact body of the message main published on %s, each followed by one newline and nothing else. ", bus.CIStateBucket, captureOwner, captureRepo, captureNumber, captureSHA, captureKey(), contracts.GithubSubject(captureOwner, captureRepo, "pr."+captureNumber+".checks"))
+	fmt.Fprintf(&doc, "Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.\n\n")
+	fmt.Fprintf(&doc, "Identities: owner %s, repository %s, pull request %s, head %s; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.\n\n", captureOwner, captureRepo, captureNumber, captureSHA)
+	fmt.Fprintf(&doc, "Main's build and #7974's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, claim.id and settled_hash: they exist at the merge base. But main mints no claim id (cistore.go:176-178: \"This build mints no claim ID.\"), sets no settled_hash (cistore.go:202-204: \"This build sets none\"), marks no run's merge_window (cistore.go:98-99: \"This build marks no run\"), and its MarkSettled clears the claim (cistore.go:1629: state.Claim = nil). So no record main wrote by itself holds claim.id, settled_hash or merge_window, and no marked record holds a claim. #7838's later listener is the build that writes them; every-field-set.json holds them seeded.\n\n")
+	fmt.Fprintf(&doc, "Files:\n")
+	for _, file := range files {
+		fmt.Fprintf(&doc, "\n%s\n  %s\n  Moments and minted values:\n", file.name, file.about)
+		for _, stamp := range file.stamps {
+			fmt.Fprintf(&doc, "  - %s\n", stamp)
+		}
+	}
+	fmt.Fprintf(&doc, "\nstate-fields.txt\n  The json name of every field of main's State and of every struct it holds (Check, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map or pointer field is listed itself too (checks, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.\n")
+	fmt.Fprintf(&doc, "\nstate.go.txt\n  %s  Its first line names the file and lines; the rest is copied verbatim by the test from the clone's cistore.go, and the test checked that every type State nests, found by reflection, is declared in those lines.\n", strings.SplitN(string(stateSource), "\n", 2)[0]+".\n")
+	fmt.Fprintf(&doc, "\nThe capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:\n----- begin capture_main_build_test.go -----\n%s----- end capture_main_build_test.go -----\n", source)
+	if err := os.WriteFile(filepath.Join(dir, "capture.txt"), []byte(doc.String()), 0o644); err != nil {
+		t.Fatalf("write capture.txt: %v", err)
+	}
+	t.Logf("wrote %d files to %s", len(files)+3, dir)
+}
+
+// captureWrite writes raw, then one newline, to dir/name.
+func captureWrite(t *testing.T, dir, name string, raw []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), append(bytes.Clone(raw), '\n'), 0o644); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+----- end capture_main_build_test.go -----

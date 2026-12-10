@@ -1,0 +1,198 @@
+packages/envoy/internal/cistore/cistore.go:70-266 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID)
+// checkRunID is a GitHub check-run id. Records written before ids were
+// validated at ingress carry it as a decimal string; new records carry a
+// number. Id-less legacy checks omit the field when they are persisted again.
+type checkRunID uint64
+
+func (id *checkRunID) UnmarshalJSON(raw []byte) error {
+	var n uint64
+	if err := json.Unmarshal(raw, &n); err == nil && n > 0 {
+		*id = checkRunID(n)
+		return nil
+	}
+	var legacy string
+	if err := json.Unmarshal(raw, &legacy); err == nil {
+		if n, err := strconv.ParseUint(legacy, 10, 64); err == nil && n > 0 {
+			*id = checkRunID(n)
+			return nil
+		}
+	}
+	return fmt.Errorf("cistore: check run ID %s is not a positive integer", raw)
+}
+
+// Check is the last-known state of a single named check for a commit.
+type Check struct {
+	Name       string     `json:"name,omitempty"`
+	CheckRunID checkRunID `json:"check_run_id,omitempty"`
+	// AppID keeps the posting App from the observation for a later listener to read.
+	// An earlier writer drops it, so restoring it alone must not invalidate a claim.
+	AppID string `json:"app_id,omitempty"`
+	// MergeWindow keeps a later listener's mark while the CheckRunID is unchanged.
+	// This build marks no run; keeping the field prevents its writes losing that fact.
+	MergeWindow bool   `json:"merge_window,omitempty"`
+	URL         string `json:"url"`
+	Status      string `json:"status"`     // queued|in_progress|completed
+	Conclusion  string `json:"conclusion"` // success|failure|... ("" until completed)
+	// ObservedAt orders observations of this run (completion, else start).
+	ObservedAt string `json:"observed_at"`
+}
+
+// UnmarshalJSON reads records written by deployed listeners: their checks
+// carry updated_at instead of observed_at. The retired updated_at becomes
+// observed_at.
+func (check *Check) UnmarshalJSON(data []byte) error {
+	type checkAlias Check
+	*check = Check{}
+	wire := struct {
+		*checkAlias
+		ObservedAt *string `json:"observed_at"`
+		UpdatedAt  string  `json:"updated_at"`
+	}{checkAlias: (*checkAlias)(check)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.ObservedAt != nil {
+		check.ObservedAt = *wire.ObservedAt
+		return nil
+	}
+	check.ObservedAt = wire.UpdatedAt
+	return nil
+}
+
+// Suite is the last-known state of one GitHub check suite for a commit. Its status is the one
+// GitHub reports, but for a workflow run waiting for a person to approve it (awaitsApproval),
+// which GitHub reports completed with the conclusion action_required and which is written with the
+// status waiting (approvalWaitStatus), its conclusion and NoPullRequest kept. A listener that
+// writes no mark keeps a suite's status and holds GitHub Actions' suite that has not completed, so
+// it holds such a head too; NoPullRequest alone it drops at its next write, and it would settle the
+// head green. A record written before the listener stopped taking a suite before
+// it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
+// this release no longer reads and the next write of the record drops.
+type Suite struct {
+	ID         string `json:"id"`
+	AppID      string `json:"app_id"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	ObservedAt string `json:"observed_at"`
+	// NoPullRequest says GitHub listed no pull request on the suite
+	// (contracts.CIObservation.SuiteListsNoPullRequest), as it lists none on a fork's suite. It is
+	// false where GitHub listed one, and on every suite written before this field, so a suite an
+	// earlier writer wrote completed holds no head on it (suiteHolds); one written waiting holds by
+	// its status, with the field or without it. The snapshot (Hash) leaves it out.
+	NoPullRequest bool `json:"no_pull_request,omitempty"`
+}
+
+// Status is the newest terminal commit status of one context on a commit (recordStatus). A status
+// is an entry of its own kind: a check run of its name is another entry, it never stands for a
+// check run nor for the tester or architect check run that carries a verdict, and it takes no
+// part in whether the head is ready to settle (settlementReady). Dispatch's CI reconcile records
+// it from GitHub's read of the head; no webhook does, since a status event names no pull request.
+type Status struct {
+	Context string `json:"context"`
+	State   string `json:"state"` // success|failure|error
+	// CreatedAt is GitHub's created_at, which orders two statuses of one context.
+	CreatedAt   string `json:"created_at"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	// ObservedAt is when the record took this status, in Unix milliseconds (as LastEventAt).
+	ObservedAt int64 `json:"observed_at"`
+}
+
+// SettlementClaim is the durable right to publish one settlement snapshot.
+// Claims prevent replicas from publishing the same episode concurrently.
+// Verify says the claim waits for a GitHub read before it publishes (verify.go),
+// which gives it a longer life before another replica may reclaim it
+// (claimWindow). A listener of an earlier release ignores the field and drops
+// it at its next write of the claim.
+type SettlementClaim struct {
+	// ID keeps the holder identity a later listener gives a claim, so this build's
+	// writes do not lose it while the claim stands. This build mints no claim ID.
+	ID         string `json:"id,omitempty"`
+	Hash       string `json:"hash"`
+	Generation uint64 `json:"generation"`
+	ClaimedAt  int64  `json:"claimed_at"`
+	Verify     bool   `json:"verify,omitempty"`
+}
+
+// State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
+// number, head SHA).
+type State struct {
+	Owner  string           `json:"owner"`
+	Repo   string           `json:"repo"`
+	Number string           `json:"number"`
+	SHA    string           `json:"sha"`
+	Checks map[string]Check `json:"checks"`
+	Suites map[string]Suite `json:"suites"`
+	// Statuses holds the newest terminal commit status of each context, keyed by context
+	// (recordStatus), and is left out of a record that holds none.
+	Statuses       map[string]Status `json:"statuses,omitempty"`
+	LastEventAt    int64             `json:"last_event_at"`
+	Generation     uint64            `json:"generation"`
+	EmittedCount   uint64            `json:"emitted_count"`
+	SettledEmitted bool              `json:"settled_emitted"`
+	Claim          *SettlementClaim  `json:"claim,omitempty"`
+	// SettledHash keeps the last published snapshot a later listener writes, so a
+	// settlement does not lose it to this build's writes. This build sets none;
+	// each change that re-arms the head clears it, even if the snapshot returns.
+	SettledHash string `json:"settled_hash,omitempty"`
+	// Overflowed says the listener never settles this head again, because the head is past what it
+	// can publish: a check run or check suite was refused because it would take the record past
+	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
+	// in the record (write), or NATS refused the settlement itself (markOverflowed, from the
+	// summary loop). A commit status never marks a record overflowed: at a bound it gives way to
+	// the check runs (write). A head that settled before it overflowed keeps its last settlement;
+	// nothing supersedes it.
+	Overflowed bool `json:"overflowed,omitempty"`
+	// Webhook says a webhook has written this record: the listener's webhook route set it
+	// (Store.Record, Store.RecordSuite), and a read of the head written into the record keeps it.
+	// Only a record with it carries its head on by itself (carries), since only then do webhooks
+	// keep it as the head's CI changes. A record without it is read again by Dispatch's pass on a
+	// wait of its own while the pull request is open at that commit, and the listener asks no read
+	// of it (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose webhooks
+	// name no pull request and which the listener drops, and one last written by a listener or a
+	// Dispatch that does not know the field, which drops it -- every record in the bucket when this
+	// release is deployed, and one a writer of the release before writes again during the roll. The
+	// snapshot (Hash) leaves it out.
+	Webhook bool `json:"webhook,omitempty"`
+	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
+	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
+	// runs beside by (Writer.ReadMarks). A read of Dispatch's written into the record
+	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener that marks records
+	// but predates the field writes the mark without it and drops it at each write;
+	// such a record's mark is as old as its last event (LastEventAt), and the next read
+	// Dispatch writes into it keeps that time here before the write moves the last event. The
+	// snapshot (Hash) leaves it out.
+	WebhookAt int64 `json:"webhook_at,omitempty"`
+	// Schema is recordSchema on every record this listener writes (encodeRecord). A record last
+	// written by a listener that settled only a pull request's head has none (legacyBacklog). An
+	// older listener ignores the field, and its own writes drop it. A listener of a release before
+	// commit statuses drops Statuses the same way, at its next write of the record, and the
+	// reconcile writes them back only once GitHub's answer for the head changes, since a pass
+	// writes nothing while the head's fingerprint holds.
+	Schema int `json:"schema,omitempty"`
+	// VerifiedRev is the newest revision of this head's verify request (verifyKey) that Dispatch's
+	// CI reconcile answered: it read the request at that revision, then read the head from GitHub
+	// whole, wrote what it read into this record, and then wrote VerifiedRev (Writer.MarkVerified).
+	// VerifiedStream is the identity of the bucket's stream that revision is of (streamIdentity),
+	// since a bucket deleted and created again numbers its revisions from 1 again. Within one
+	// stream VerifiedRev only grows. A listener that asked with ENVOY_CI_VERIFY on publishes only
+	// once both answer its own request in the stream the bucket is held in (ClaimStillHeld). Hash
+	// takes neither: an answer moves no snapshot. A listener of an earlier release drops both at
+	// its next write of the record, as it drops Schema, which costs at most one more verify read.
+	VerifiedRev    uint64 `json:"verified_rev,omitempty"`
+	VerifiedStream int64  `json:"verified_stream,omitempty"`
+	// VerifyStopped is the snapshot (Hash) of the last settlement episode the summary loop gave up
+	// (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
+	// bucket's TTL old, VerifyStops how many episodes of that snapshot it gave up in a row, and
+	// VerifyRetryAt the millisecond from which a listener claims the head again: the give-up's
+	// backoff, verifyBackoff doubled at each give-up of the snapshot after its first, up to
+	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
+	// head's last observation was the bucket's TTL old: that head is given up for good, and its
+	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
+	// come, no listener claims the head (verifyStopped); a new observation, which moves the
+	// snapshot, ends the stop at once. A listener of an earlier release drops all three at its
+	// next write.
+	VerifyStopped string `json:"verify_stopped,omitempty"`
+	VerifyStops   int    `json:"verify_stops,omitempty"`
+	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+}
