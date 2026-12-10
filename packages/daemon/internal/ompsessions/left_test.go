@@ -35,7 +35,7 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 
 // The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE for leftRowHold while the client's Append waits for it, which a left
+// FOR UPDATE for leftRowHold after the watcher sees the client's Append waiting for it, which a left
 // statement_timeout or lock_timeout of 50 ms cancels; and the tracer waits leftPause, sending
 // nothing, before the second statement of the case's first Read transaction, in which a left
 // idle_in_transaction_session_timeout of 50 ms ends the connection.
@@ -44,8 +44,8 @@ const (
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for a backend to leave pg_stat_activity once its
-// client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
+// leftBound bounds the row lock's acquisition, observation and release, Append's return after that
+// release, each wait for a backend to leave pg_stat_activity, and the wait for the server's log.
 const leftBound = 10 * time.Second
 
 // leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
@@ -1003,50 +1003,94 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
-// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
-// hold the row.
+// UPDATE. It waits up to leftBound to see backend's ungranted lock request, then keeps the row
+// locked for a full leftRowHold, so scheduling before Append cannot use up its timeout exposure.
+// It answers the application_name the watcher read while backend waited, "" where it never saw
+// it wait (or its name was empty), or why holding, watching or releasing the row failed.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
-	lock, err := r.admin.Begin(ctx)
+	holding, cancelHold := context.WithTimeout(ctx, leftBound)
+	lock, err := r.admin.Begin(holding)
 	if err != nil {
+		cancelHold()
 		return "", err
 	}
+	rollback := func() {
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), leftBound)
+		defer cancel()
+		_ = lock.Rollback(closing)
+	}
+	defer rollback()
 	var one int
-	if err := lock.QueryRow(ctx, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one); err != nil {
-		_ = lock.Rollback(ctx)
-		if err := o.ran("Append", client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt)); err != nil {
-			o.fail(condOperations, "Append = %v", err)
-		}
-		return "", fmt.Errorf("hold the session's row: %w", err)
+	holdErr := lock.QueryRow(holding, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one)
+	cancelHold()
+	if holdErr != nil {
+		rollback()
+		holdErr = fmt.Errorf("hold the session's row: %w", holdErr)
 	}
-	held := time.Now()
+
+	appending, cancelAppend := context.WithCancel(ctx)
+	defer cancelAppend()
 	done := make(chan error, 1)
-	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	go func() { done <- client.appendTo(appending, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	var appendErr error
+	finished := false
 	shown := ""
-	for shown == "" && time.Since(held) < leftRowHold {
-		var name string
-		var waiting bool
-		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
-			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
-			shown = name
-		} else {
-			time.Sleep(5 * time.Millisecond)
+	if holdErr == nil {
+		watching, cancelWatch := context.WithTimeout(ctx, leftBound)
+		seen := false
+		testwait.Holds(leftBound, 5*time.Millisecond, func() bool {
+			select {
+			case appendErr = <-done:
+				finished = true
+				return true
+			default:
+			}
+			var waiting bool
+			if err := r.watcher.QueryRow(watching, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+				int64(backend)).Scan(&shown, &waiting); err != nil {
+				holdErr = fmt.Errorf("watch backend %d waiting for the session's row: %w", backend, err)
+				return true
+			}
+			seen = waiting
+			if !seen {
+				shown = ""
+			}
+			return seen
+		})
+		cancelWatch()
+		if seen {
+			exposure := time.NewTimer(leftRowHold)
+			select {
+			case <-exposure.C:
+			case <-ctx.Done():
+				holdErr = ctx.Err()
+			}
+			exposure.Stop()
+		} else if !finished && holdErr == nil {
+			holdErr = fmt.Errorf("backend %d did not wait for the session's row within %s", backend, leftBound)
+		}
+		releasing, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), leftBound)
+		err := lock.Commit(releasing)
+		cancelRelease()
+		if err != nil {
+			rollback()
+			holdErr = errors.Join(holdErr, fmt.Errorf("release the session's row: %w", err))
 		}
 	}
-	time.Sleep(time.Until(held.Add(leftRowHold)))
-	if err := lock.Commit(ctx); err != nil {
-		_ = lock.Rollback(ctx)
-		return shown, fmt.Errorf("release the session's row: %w", err)
+	if !finished {
+		select {
+		case appendErr = <-done:
+		case <-time.After(leftBound):
+			// Both clients honour cancellation; the package's connection close has closeBound.
+			// Join before operate uses the client's connection again, including on release errors.
+			cancelAppend()
+			appendErr = errors.Join(fmt.Errorf("Append did not return within %s of the row's release", leftBound), <-done)
+		}
 	}
-	select {
-	case err = <-done:
-	case <-time.After(leftBound):
-		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+	if o.ran("Append", appendErr) != nil {
+		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, appendErr)
 	}
-	if o.ran("Append", err) != nil {
-		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
-	}
-	return shown, nil
+	return shown, holdErr
 }
 
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
