@@ -15,13 +15,12 @@ import { LaunchAnswer, PlanRequest } from "./scored-runs-contracts";
 /** The claim of a task's sub-owner: the tree, the issue whose plan holds the task, the role
  * `sub-owner` (`claim.RoleSubOwner`), and the task's id. The label makes the claim's own token
  * from them, and reads the role the sub-owner takes from the task's block (its `owner`). */
-export const SubOwnerClaim = z.strictObject({
+const SubOwnerClaim = z.strictObject({
   tree: nonEmpty,
   issue: nonEmpty,
   role: z.literal("sub-owner"),
   task: taskId,
 });
-export type SubOwnerClaim = z.infer<typeof SubOwnerClaim>;
 
 /** The launch request of a task's sub-owner: the owner's launch request (the same project, state
  * directory, workspace, daemon, Envoy, NATS, boot token, gh, PATH, repository, instructions,

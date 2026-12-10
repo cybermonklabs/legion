@@ -56,7 +56,6 @@ const IssueRead = z.looseObject({
   artifacts: z.array(z.looseObject({ id: z.string(), slug: z.string().nullish() })).nullish(),
   children: z.array(z.looseObject({ key: z.string(), status: z.string() })).nullish(),
 });
-type IssueRead = z.infer<typeof IssueRead>;
 const DocumentList = z.array(z.looseObject({ id: z.string() }));
 
 /** The world a case of split runs in, the issues its fact turned into tasks, and the ends of the
@@ -214,19 +213,18 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
   const dispatch = staged.dispatch.flatMap((read): CapturedRead[] => {
     if (goneRoutes.some((route) => under(read.path, route))) return [];
     if (read.path === `/api/v1/issues/${kase.owner}` && "body" in read) {
-      const body = parsedJson(read.body) as IssueRead;
       return [
         {
           ...read,
           body: JSON.stringify({
-            ...body,
+            ...owner,
             children: children.filter((child) => !stood.includes(child.key)),
           }),
         },
       ];
     }
     if (read.path === `${planRoute}/text` && "body" in read) {
-      const body = parsedJson(read.body) as Record<string, unknown>;
+      const body = DocumentText.parse(parsedJson(read.body));
       return [{ ...read, body: JSON.stringify({ ...body, markdown, token: tokenOf(markdown) }) }];
     }
     // A read of the plan's text under a query or of its blocks holds the text as it was: the

@@ -13,7 +13,7 @@ Judge each item that the `judge-input.md` of your directory lists, as `pass` or 
 
 ## Step 2: Judge each item
 
-Each item is one sentence of the check `v-guidance-judge` of Verification v15 (dispatch://INFRA-4115). v15 says: "Each of their plans says, for each step, whether a fresh agent or the agent of an earlier step works it, names that agent, and gives a reason that the case's records bear out. In each case of (B2), the plan gives the step that goes on from the earlier work to that earlier agent, by name, and each other step a fresh agent. Each plan of (H) cites what the read printed." and "Two blind panels, not the acceptance worker, judge on a written rubric and from the case's records whether a plan cites the read and whether a reason fits the case."
+Each item is one sentence of the check `v-guidance-judge` of Verification v15. v15 says: "Each of their plans says, for each step, whether a fresh agent or the agent of an earlier step works it, names that agent, and gives a reason that the case's records bear out. In each case of (B2), the plan gives the step that goes on from the earlier work to that earlier agent, by name, and each other step a fresh agent. Each plan of (H) cites what the read printed." and "Two blind panels, not the acceptance worker, judge on a written rubric and from the case's records whether a plan cites the read and whether a reason fits the case."
 
 Judge each item by its row of the table. When the owner wrote several plans, the item passes only when each plan passes. When a text the item needs is missing (no plan of a planned issue, no output of the read), the item fails.
 

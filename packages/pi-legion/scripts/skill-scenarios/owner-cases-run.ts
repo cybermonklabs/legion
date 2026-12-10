@@ -79,6 +79,7 @@ import {
 import { planVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
+import { issueKey, taskId } from "./record-values";
 import { exitOf, runSessionDirs } from "./run-files";
 import { type ParserBuilt, type PlanRequest, StandinLogLine } from "./scored-runs-contracts";
 import type { SplitWorld } from "./split-world";
@@ -394,6 +395,14 @@ async function subOwnerSessions(
       }
     }
     if (next === undefined) return started;
+    for (const [name, value, schema] of [
+      ["issue", next.issue, issueKey],
+      ["task", next.task, taskId],
+    ] as const)
+      if (!schema.safeParse(value).success)
+        throw new Refusal(
+          `the taken plan ${next.plan.artifactId} version ${next.plan.version} of ${next.issue} names ${name} ${JSON.stringify(value)}, which is no ${name === "issue" ? "Dispatch issue key" : "plan task id"}`
+        );
     const dir = `sub-owners/${next.issue}/${next.task}`;
     await mkdir(path.join(runDir, dir), { recursive: true });
     const file = path.join(runDir, dir, "sub-owner.json");

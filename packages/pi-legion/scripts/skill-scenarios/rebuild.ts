@@ -776,18 +776,11 @@ export async function runStagedCase(
     // referenced_by_count (issueReadCounts), for a case whose writes are not answered too.
     const served = servedCommit(staged.world);
     const parsedAt = served ?? staged.commit;
-    let parser: DispatchBlocks | undefined;
-    let servedReadCounts: boolean;
-    if (parsedAt === staged.commit) {
-      servedReadCounts = issueReadCounts(path.join(cwd, "packages", "envoy"));
-      if (writes === "answered") parser = parse(cwd, parsedAt);
-    } else {
-      const servedCheckout = path.join(scratch, "served");
-      await checkout(parsedAt, servedCheckout);
-      servedReadCounts = issueReadCounts(path.join(servedCheckout, "packages", "envoy"));
-      if (writes === "answered") parser = parse(servedCheckout, parsedAt);
-      await rm(servedCheckout, { recursive: true, force: true });
-    }
+    const servedCheckout = parsedAt === staged.commit ? cwd : path.join(scratch, "served");
+    if (servedCheckout !== cwd) await checkout(parsedAt, servedCheckout);
+    const servedReadCounts = issueReadCounts(path.join(servedCheckout, "packages", "envoy"));
+    const parser = writes === "answered" ? parse(servedCheckout, parsedAt) : undefined;
+    if (servedCheckout !== cwd) await rm(servedCheckout, { recursive: true, force: true });
     if (parser !== undefined && parser.commit !== parsedAt) {
       throw new Error(
         `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${parsedAt}, the commit the run asked for (${served === undefined ? "the case's own" : "the one production Dispatch served at the case's time, world.served"}): a run takes no other commit's parser`

@@ -208,8 +208,8 @@ owner_cases_git() {
 #   - the turns, in the case's checkout: task.txt, the stored task, then for an arm asked the
 #     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
 # A sub-owner's session (SKILL_SCENARIOS_REPLAY_SUB_OWNER, cmd_owner_cases_session) differs in its
-# claim alone: the stand-in holds the claim `sub-owner` of the task on the issue whose plan holds
-# it, under the agent the label's launch names (owner_cases_launch), that issue
+# claim alone: the stand-in holds the claim `sub-owner` on the issue whose plan holds the task,
+# under the agent the label's launch names (owner_cases_launch), that issue
 # at the phase planning and in_progress, as Legion holds an issue while a task stands at its parts;
 # the launch is the sub-owner's (owner_cases_launch), with the arm's guidance and roles as the
 # owner's; LEGION_ISSUE is that issue; the owner's texts are already in the checkout; and its one
@@ -242,10 +242,10 @@ owner_cases_session() {
   if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
   claimed=$phase
   [ -z "$sub" ] || claimed=planning
-  # A sub-owner's claim names its task and the file of the agent the label's launch names, which
+  # A sub-owner's claim names the file of the agent the label's launch names, which
   # owner_cases_launch writes: the launch request names the stand-in's URL, so the stand-in starts
   # first and reads the file when the pane registers, after the launch.
-  [ "$task" = - ] || claim=(--task "$task" --agent-file "$R/texts/agent")
+  [ "$task" = - ] || claim=(--agent-file "$R/texts/agent")
   jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" --arg issue "$issue" --arg sub "$sub" '
     [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
     + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]

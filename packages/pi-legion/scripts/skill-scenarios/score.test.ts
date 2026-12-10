@@ -3775,6 +3775,48 @@ test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]
   expect(text).toContain("2 of 4 reads arrived whole\n");
 });
 
+test("live-read refuses a skill target outside its skills directory and accepts a valid nested path", async () => {
+  const run = path.join(work, "live-path-run");
+  mkdirSync(path.join(run, "sessions"), { recursive: true });
+  writeFileSync(path.join(work, "outside.md"), "Outside the skills directory.\n");
+  for (const target of [
+    "skill://demo/references/notes.md",
+    "skill://demo/../../outside.md",
+    "skill://../outside.md",
+  ]) {
+    writeFileSync(
+      path.join(run, "sessions", "s.jsonl"),
+      [
+        ...header,
+        toolCall("read-path", "read", { path: target }),
+        readResult("read-path", notesWhole),
+      ]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("")
+    );
+    const read = await exitOf("`bun score.ts live-read` over the skill target to exit", [
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "live-read",
+      run,
+      liveSkills,
+      liveLogs,
+    ]);
+    if (target === "skill://demo/references/notes.md") {
+      expect(read.exitCode).toBe(0);
+      const chars = [...notesWhole].length;
+      expect(read.stdout).toContain(`${target}\t${chars}\t${chars}\tfalse\ttrue\n`);
+      expect(read.stdout).toContain("1 of 1 reads arrived whole\n");
+    } else {
+      expect(read.exitCode).toBe(1);
+      expect(read.stderr).toContain(
+        `skill read ${JSON.stringify(target)} escapes skills directory ${liveSkills}`
+      );
+      expect(read.stdout).not.toContain(`${target}\t`);
+    }
+  }
+});
+
 /** A run's row and the lines printed under it. */
 function rowOf(name: string): string {
   const all = out.split("\n");

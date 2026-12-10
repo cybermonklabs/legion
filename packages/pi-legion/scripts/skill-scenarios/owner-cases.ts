@@ -157,7 +157,7 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
  * the owner's prompt of them, which label-features.ts reads attestation's sentences from, and
  * attestation-tree.sh takes arm a's sentences out of them, and where the label launches a
  * sub-owner, whose prompt has parts of its own, out of every prompt part. */
-export const OWNER_PROMPT_PARTS = [
+const OWNER_PROMPT_PARTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",
   "packages/daemon/internal/prompts/go/architect.md",

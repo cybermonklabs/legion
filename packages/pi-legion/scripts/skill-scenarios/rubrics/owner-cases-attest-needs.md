@@ -13,7 +13,7 @@ Judge the one item that the `judge-input.md` of your directory lists, `attest-ne
 
 ## Step 2: Find the pairs
 
-The item is one sentence of the check `v-guidance-judge` of Verification v33 (dispatch://INFRA-3570/artifact/verification-md@v33): "From the piece of attestation on, on the split cases, each plan gives each implementation task a step that attests it, with an agent that made none of its commits, and a task that builds on another task's work needs the task whose steps attest that work, unless its text says why it starts early." A program scores the first half (`attest`). You judge the second half.
+The item is one sentence of the check `v-guidance-judge` of Verification v33: "From the piece of attestation on, on the split cases, each plan gives each implementation task a step that attests it, with an agent that made none of its commits, and a task that builds on another task's work needs the task whose steps attest that work, unless its text says why it starts early." A program scores the first half (`attest`). You judge the second half.
 
 A pair is two pieces of work, an earlier one and a later one that builds on it. The later one builds on the earlier one when its work starts from, changes, extends or uses what the earlier one makes. Find each pair in two places:
 

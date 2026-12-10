@@ -174,7 +174,7 @@ export type SubOwnerStart = z.infer<typeof SubOwnerStart>;
 /** What `case.json` names of a run's sub-owners, where the original source head holds sub-owners:
  * the one way they start otherwise than Legion's (SUB_OWNER_START), and each sub-owner the run
  * started, in the order it started them, each task once. */
-export const SubOwners = z
+const SubOwners = z
   .strictObject({
     start: z.literal(SUB_OWNER_START),
     started: z.array(SubOwnerStart),
@@ -196,7 +196,6 @@ export const SubOwners = z
         message: "each sub-owner's writes start where the one before it started or later",
       });
   });
-export type SubOwners = z.infer<typeof SubOwners>;
 
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit

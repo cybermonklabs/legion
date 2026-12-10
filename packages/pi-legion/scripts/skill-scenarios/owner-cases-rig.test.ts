@@ -1073,7 +1073,7 @@ describe("owner_cases_session", () => {
     });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(read("started")).toBe(
-      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --task build --agent-file ${R}/texts/agent\n`
+      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
     );
     expect(read("texts/agent")).toBe("sub-owner-of-build\n");
     expect(JSON.parse(read("texts/issues.json"))).toEqual([
@@ -1252,22 +1252,12 @@ describe("owner_cases_session", () => {
 // Catches: a stand-in that refuses a sub-owner's claim, or serves it under an agent of its own
 // making in place of the one the label's launch named, which it reads from its agent file only
 // once the pane registers, after the launch: the file is written after the stand-in listens.
-test("the real daemon stand-in serves a sub-owner's claim of its task under the agent the label's launch named", async () => {
+test("the real daemon stand-in serves a sub-owner's claim under the agent the label's launch named", async () => {
   const dir = fresh("standin");
   const agentFile = path.join(dir, "agent");
   await withStandin(
     dir,
-    [
-      PROJECT,
-      "RIG-1",
-      "sub-owner",
-      ...REPO,
-      "planning",
-      "--task",
-      "build",
-      "--agent-file",
-      agentFile,
-    ],
+    [PROJECT, "RIG-1", "sub-owner", ...REPO, "planning", "--agent-file", agentFile],
     async (standin) => {
       writeFileSync(agentFile, "sub-owner-named-by-the-label\n");
       expect(await register(standin)).toMatchObject({
@@ -1295,36 +1285,28 @@ test("the daemon stand-in refuses a sub-owner's claim without an agent file, and
     "planning",
     ...options,
   ];
-  for (const [args, option] of [
-    [claim("planner", "--agent-file", agentFile), "--agent-file"],
-    [claim("sub-owner", "--agent-file", agentFile), "--task"],
-    [claim("sub-owner", "--task", "build"), "--agent-file"],
-  ] as const)
+  for (const args of [claim("planner", "--agent-file", agentFile), claim("sub-owner")])
     expect(refused(dir, args)).toEqual({
       code: 2,
-      stderr: `${option} is required for a sub-owner's claim and names no other role's\n`,
+      stderr: "--agent-file is required for a sub-owner's claim and names no other role's\n",
     });
-  await withStandin(
-    dir,
-    claim("sub-owner", "--task", "build", "--agent-file", agentFile),
-    async (standin) => {
-      for (const [content, said] of [
-        [undefined, "cannot be read: "],
-        ["\n", "is empty"],
-        ["Not an agent\n", 'holds "Not an agent", which is no agent name'],
-      ] as const) {
-        if (content !== undefined) writeFileSync(agentFile, content);
-        const response = await post(standin, "/legion/v1/claims/register", {
-          bootToken: standin.bootToken,
-        });
-        const { error } = (await response.json()) as { error?: unknown };
-        expect({ status: response.status, error }).toMatchObject({
-          status: 500,
-          error: expect.stringContaining(`the sub-owner's agent file ${agentFile} ${said}`),
-        });
-      }
+  await withStandin(dir, claim("sub-owner", "--agent-file", agentFile), async (standin) => {
+    for (const [content, said] of [
+      [undefined, "cannot be read: "],
+      ["\n", "is empty"],
+      ["Not an agent\n", 'holds "Not an agent", which is no agent name'],
+    ] as const) {
+      if (content !== undefined) writeFileSync(agentFile, content);
+      const response = await post(standin, "/legion/v1/claims/register", {
+        bootToken: standin.bootToken,
+      });
+      const { error } = (await response.json()) as { error?: unknown };
+      expect({ status: response.status, error }).toMatchObject({
+        status: 500,
+        error: expect.stringContaining(`the sub-owner's agent file ${agentFile} ${said}`),
+      });
     }
-  );
+  });
 });
 
 // A stateless plan-check can answer 2xx for an older version or another document.
@@ -3090,6 +3072,28 @@ exit "$status"
       caseJson: existsSync(caseJson) ? JSON.parse(readFileSync(caseJson, "utf8")) : undefined,
     };
   }
+
+  // Catches: a taken plan's task id used as a directory before it is checked, writing outside the
+  // run. The valid build and build-api tasks in the next row are the control.
+  test("a taken plan with a path-escaping task id is refused before any sub-owner directory or session is made", () => {
+    const task = "../../../escaped-task";
+    const refused = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+      "owner.md": `# Plan of ${PLANNED}\n\n:::plan_task{id="${task}" owner="architect"}\nPlan the parts.\n:::\n`,
+    });
+    expect(existsSync(path.join(refused.fixture, "failed"))).toBe(false);
+    expect(refused.replayed.code).toBe(1);
+    expect(refused.replayed.stderr).toContain(
+      "skill-scenarios: owner-cases-run.ts: the taken plan "
+    );
+    expect(refused.replayed.stderr).toContain(
+      `version 1 of ${PLANNED} names task "${task}", which is no plan task id`
+    );
+    expect(existsSync(path.resolve(refused.R, "sub-owners", PLANNED, task))).toBe(false);
+    expect(existsSync(path.join(refused.R, "sub-owners"))).toBe(false);
+    expect(refused.sessions.map(([who]) => who)).toEqual(["owner"]);
+    expect(refused.subOwnerFiles).toEqual([]);
+    expect(refused.caseJson).toBeUndefined();
+  });
 
   // Catches: a source head that holds sub-owners whose run starts none, starts one from a plan the
   // label did not take, starts a part's sub-owner before its task's (or never), starts a task's

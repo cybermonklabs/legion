@@ -386,6 +386,18 @@ function liveRead(runDir: string, skillsDir: string, logsDir: string) {
       .replace(/^\[Skill file: \/[^\n]*\]\n/, "");
     const match = /^skill:\/\/([^/]+)(?:\/(.+))?$/.exec(target);
     const file = match ? path.join(skillsDir, match[1] ?? "", match[2] ?? "SKILL.md") : "";
+    if (file !== "") {
+      const relative = path.relative(path.resolve(skillsDir), path.resolve(file));
+      if (
+        relative === "" ||
+        relative === ".." ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative)
+      )
+        throw new Error(
+          `skill read ${JSON.stringify(target)} escapes skills directory ${skillsDir}`
+        );
+    }
     // Characters, as `wc -m` counts them, less the file's trailing newline, which a read drops.
     const expected =
       file && existsSync(file) ? [...readFileSync(file, "utf8").replace(/\n$/, "")].length : -1;
@@ -3351,14 +3363,7 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
       ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
       : undefined;
     let sourceSession: string | undefined;
-    let text: string;
-    try {
-      text = readFileSync(file, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      text = "";
-    }
-    for (const line of text.split("\n").filter((line) => line.trim() !== "")) {
+    for (const line of lines(file)) {
       let entry: unknown;
       try {
         entry = JSON.parse(line);
@@ -3906,7 +3911,7 @@ function printing(print: () => void): void {
 if (import.meta.main) {
   const [command, ...rest] = Bun.argv.slice(2);
   if (command === "live-read" && rest.length === 3) {
-    liveRead(rest[0] ?? "", rest[1] ?? "", rest[2] ?? "");
+    printing(() => liveRead(rest[0] ?? "", rest[1] ?? "", rest[2] ?? ""));
   } else if (command === "runs" && rest[1] === "--run") {
     // `--run` with no name read the whole directory and printed an empty table at exit 0, as an
     // unknown scenario and a surplus argument did: `cell` refuses each of those, and this is its

@@ -62,7 +62,7 @@
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--dispatch <url> [<token file>]] [--task <id> --agent-file <file>]`
+ * [--dispatch <url> [<token file>]] [--agent-file <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
  * [--label <checkout>]` serves registration, ready, grants, state and health alone. The
@@ -72,13 +72,13 @@
  *   Its issue stands in the phase its role works (daemon-pane.go's `phase`), or in `<phase>` for a
  *   role that works none (the architect, which daemon-pane.go's `phase` refuses), whose phase ends
  *   with no handoff record.
- *   A sub-owner's claim (role `sub-owner`) is of the task `--task` on the issue, at `planning`
- *   where no `<phase>` is given, and its token ends in the agent the label's launch named for that
- *   task (its launch answer's `agent`), which the rig writes to `--agent-file`. The launch request
+ *   A sub-owner's claim (role `sub-owner`) is at `planning` where no `<phase>` is given, and its
+ *   token ends in the agent the label's launch named (its launch answer's `agent`), which the rig
+ *   writes to `--agent-file`. The launch request
  *   names this stand-in's URL, so the stand-in starts before the launch answers: it reads the file
  *   at each `claims/register`, which the pane sends after the launch, and answers 500 naming the
- *   file where it is missing, empty or holds no agent name. Both options name a sub-owner's claim
- *   alone, and a sub-owner's claim needs both.
+ *   file where it is missing, empty or holds no agent name. The option names a sub-owner's claim
+ *   alone, and a sub-owner's claim needs it.
  * - Every issue the state document holds is on `<repository>` and its `<default branch>`: rig.sh's
  *   tester-proof world, or the world an owner's run walks.
  * - `--issues` names the world's issues, `{key, tree, phase, status}` (`StandinIssues`), which the
@@ -127,7 +127,6 @@ import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
-import { taskId } from "./record-values";
 import {
   PlanAnswer,
   PlanRequest,
@@ -139,7 +138,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> [<token file>]] [--task <id> --agent-file <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
 
 function refuse(message: string): never {
@@ -160,7 +159,6 @@ const [issue = "", role = "", repository = "", defaultBranch = "", phaseArg] = c
 const options: {
   tree?: string;
   issues?: string;
-  task?: string;
   agentFile?: string;
   label?: string;
   dispatchUrl?: string;
@@ -185,9 +183,6 @@ while (optionWords.length > 0) {
     case "--label":
       options.label = take(option);
       break;
-    case "--task":
-      options.task = take(option);
-      break;
     case "--agent-file":
       options.agentFile = take(option);
       break;
@@ -202,14 +197,8 @@ while (optionWords.length > 0) {
 }
 if (!controller && role !== "sub-owner" && !isLegionRole(role))
   refuse(`${role} is not a Legion role`);
-for (const [option, value] of [
-  ["--task", options.task],
-  ["--agent-file", options.agentFile],
-] as const)
-  if ((role === "sub-owner") !== (value !== undefined))
-    refuse(`${option} is required for a sub-owner's claim and names no other role's`);
-if (options.task !== undefined && !taskId.safeParse(options.task).success)
-  refuse(`--task ${options.task} is not a plan task id`);
+if ((role === "sub-owner") !== (options.agentFile !== undefined))
+  refuse("--agent-file is required for a sub-owner's claim and names no other role's");
 if (phaseArg !== undefined && !LEGION_PHASES.some((phase) => phase === phaseArg)) {
   refuse(`${phaseArg} is not a phase of the daemon's (${LEGION_PHASES.join(", ")})`);
 }

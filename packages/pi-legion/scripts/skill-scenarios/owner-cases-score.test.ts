@@ -3311,9 +3311,6 @@ describe("split", () => {
         `; set split: ${SPLIT_POOL}`
       );
     expect(lines.filter((line) => line.includes(SPLIT_POOL))).toHaveLength(2);
-    expect(SPLIT_POOL).toBe(
-      "drawn from the split pool of dispatch://INFRA-4115/artifact/real-cases-split-md@v3, 154 turns of 73 owners, 126 turns of 50 root owners and 28 turns of 24 child owners, which holds no case whose only tie is a stacked base, because the pool counts blocked_by links alone"
-    );
     // The control: a source head whose composed prompt names no attestation runs no split.
     const unrun = fresh();
     plantRows(unrun, "h", () => true, { cases: casesIn("twelve") });
