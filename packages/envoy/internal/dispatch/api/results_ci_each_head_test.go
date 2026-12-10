@@ -277,10 +277,11 @@ func (h *ciHeldRead) wait(r *http.Request) {
 }
 
 // ciReadBounds stands in for ciReadBound for one test, so no bound of a read of GitHub ends on a
-// clock: it ignores the server's clock it is handed. The first bound made outside another of its
-// own is the bound of the reads of every head (readCIHeads): it ends with context.DeadlineExceeded
-// when expire is called, as ciReadDeadline would end it. A bound made inside one is the bound of
-// one head's read (readCIRuns).
+// clock: it ignores the server's clock it is handed. It keeps only the first bound it is asked
+// for. readCIHeads asks for the bound of the reads of every head before readCIRuns asks for each
+// head's bound under it, so the bound kept is the whole read's: it ends with
+// context.DeadlineExceeded when expire is called, as ciReadDeadline would end it. A head's bound
+// ends only with the context it was made under or with its own cancel.
 type ciReadBounds struct {
 	mu    sync.Mutex
 	outer *ciEndedBound
