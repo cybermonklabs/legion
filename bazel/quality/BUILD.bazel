@@ -1,0 +1,28 @@
+load(":bindings.bzl", "consumer_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+# Required payload identities, not an execution list. The configured aspect
+# reports legacy payloads as incomplete; it never substitutes declared tools.
+# The ninth binding is emitted by the tool_pins_check target itself, avoiding a cycle.
+consumer_bindings(
+    name = "consumer_bindings",
+    # Its consumers are test targets, so Bazel requires the binding report to be testonly too.
+    testonly = True,
+    consumers = [
+        "//.github/scripts:quality_class_check",
+        "//.github/scripts:shellcheck_check",
+        "//.github/scripts:biome_tree_check",
+        "//.github/scripts:gofmt_check",
+        "//.github/scripts:dispatch_envoy_boundary",
+        "//.github/scripts:actionlint",
+        "//scripts:bun_test_semantic_line_breaks_guides",
+        "//.github/scripts:check_ci_tools",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it.
+filegroup(
+    name = "all_files",
+    srcs = glob(["*"]),
+)

@@ -42,6 +42,10 @@ on:
           scheduled run does: every action runs again and no result is read from a cache.
         type: boolean
         default: false
+      registry-probe:
+        description: Write one owned probe tag in changes and observe its public bytes in x86-64-1.
+        type: boolean
+        default: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       formal-models-deep:
         description: Run formal-models at deep depth on the selected branch.
@@ -141,10 +145,21 @@ jobs:
       - name: Copy every image the package does not hold
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: .github/scripts/mirror-ci-images.sh
+      - name: Prepare the controlled registry probe manifest
+        if: github.event_name == 'workflow_dispatch' && inputs.registry-probe
+        env:
+          FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
+        run: |
+          if [ "$FORMAL_MODELS_DEEP" = true ]; then
+            echo 'registry-probe requires shard jobs; do not combine it with formal-models-deep' >&2
+            exit 1
+          fi
+          conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh "$RUNNER_TEMP/registry-probe-conftest")
+          CI_TOOLS_CONFTEST="$conftest" .github/scripts/registry-probe-manifest.sh "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/registry-probe.yaml"
       - name: Fill the copy of every tool asset the package does not hold
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_TOOLS_MANIFEST: ${{ github.event_name == 'workflow_dispatch' && inputs.registry-probe && format('{0}/registry-probe.yaml', runner.temp) || '' }}
         run: .github/scripts/mirror-ci-tools.sh
       - name: Set up Bazel
         id: bazel
@@ -332,6 +347,53 @@ jobs:
           JOB: ${{ github.job }}
           ENTRY: ${{ matrix.entry.entry }}
         run: .github/scripts/ci-entry-history.sh
+      # The observer must read the probe tag as an anonymous reader, so this step holds no write credential.
+      - name: Observe the owned registry probe without a writer credential
+        if: github.event_name == 'workflow_dispatch' && inputs.registry-probe && matrix.entry.entry == 'x86-64-1'
+        timeout-minutes: 15
+        env:
+          AUDIT: ${{ inputs.audit && 'true' || '' }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          unset GITHUB_TOKEN GITHUB_ACTOR GH_TOKEN DOCKER_CONFIG
+          base=$(jq -er '.ci_base_sha' "$RUNNER_TEMP/shard-plan/shard-plan.json")
+          git cat-file -e "$base^{commit}" || git fetch --filter=blob:none --no-tags --depth=1 origin "$base"
+          base_helper="$RUNNER_TEMP/registry-base-ci-tools.sh"
+          git show "$base:.github/scripts/ci-tools.sh" > "$base_helper"
+          target=//tools/citoolsproof:citoolsproof_registry_test
+          info=$(bazel info execution_root output_base)
+          execroot=$(sed -n 's/^execution_root: //p' <<< "$info")
+          output_base=$(sed -n 's/^output_base: //p' <<< "$info")
+          # Manual execution needs the cached executable and its runfiles on disk.
+          bazel build --config=ci ${AUDIT:+--config=audit} --remote_download_outputs=toplevel "$target"
+          binary=$(bazel cquery --config=ci ${AUDIT:+--config=audit} --output=files "$target")
+          parser=$(bazel cquery --config=ci ${AUDIT:+--config=audit} --output=files @conftest//:conftest)
+          binary="$execroot/$binary"
+          export CI_TOOLS_CONFTEST="$output_base/$parser"
+          export PATH="${CI_TOOLS_CONFTEST%/*}:$PATH"
+          export CI_TOOLS_TEST_EVIDENCE_DIR="$RUNNER_TEMP/registry-proof"
+          cd "$binary.runfiles/_main"
+          listed=$("$binary" -test.list '^TestRegistryRoundtrip$')
+          printf '%s\n' "$listed"
+          test "$listed" = TestRegistryRoundtrip
+          # The test's context ends at its 15-minute bound or one second before -test.timeout,
+          # whichever is sooner, and the step's 15 minutes count the setup above too. So the binary
+          # gets the step's limit less the seconds the setup took (SECONDS) and a minute to exit in:
+          # the test's own deadline ends it, with its diagnostics and receipts, before the step's
+          # limit kills it.
+          budget=$(( 15 * 60 - SECONDS - 60 ))
+          (( budget > 0 )) || { echo "::error::the setup took ${SECONDS}s of the step's 15 minutes, leaving TestRegistryRoundtrip no time" >&2; exit 1; }
+          "$binary" -test.run '^TestRegistryRoundtrip$' -test.v -test.timeout "${budget}s" -base-helper "$base_helper"
+      # Keep plain-step receipts outside the results root, whose directories are Bazel invocations.
+      - name: Keep the requested registry probe receipts
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.registry-probe && matrix.entry.entry == 'x86-64-1'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: registry-proof-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/registry-proof
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
       # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
       # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red

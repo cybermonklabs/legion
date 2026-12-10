@@ -1,4 +1,5 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/quality:defs.bzl", "ci_tools_check")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
@@ -239,10 +240,10 @@ harness_test(
     src = "check-ci-images.test.sh",
     data = [
         "browser-image.sh",
-        "edited-migrations-base.sh",
-        "fetch-depth-if-shallow.sh",
         "check-ci-images.sh",
         "ci_images.py",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
@@ -250,10 +251,10 @@ harness_test(
         "//:.github/workflows/browser-image.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
         "//tools:go.mod",
         "//tools/bazelci/cmd/browser-inputs:go_files",
         "//tools/bazelci/pins:go_files",
-        "//:github_pgvector_textsearch",
     ],
     tools = ["browser_inputs_binary"],
 )
@@ -274,15 +275,16 @@ harness_test(
         "//:.github/workflows/browser-image.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
         "//tools:go.mod",
         "//tools/bazelci/cmd/browser-inputs:go_files",
         "//tools/bazelci/pins:go_files",
-        "//:github_pgvector_textsearch",
     ],
 )
 
-# Job test: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a case
-# reads this repository's own tool list.
+# Job test: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches, and the TLS
+# token, registry and store origins are //tools/citoolsproof/cmd/tlsorigin; a case reads this
+# repository's own tool list.
 harness_test(
     name = "ci_tools_test",
     src = "ci-tools.test.sh",
@@ -290,10 +292,14 @@ harness_test(
         "ci-tools.sh",
         "test-lib.sh",
         "//:.github/ci-tools.yaml",
+        "//tools/citoolsproof/cmd/tlsorigin",
     ],
+    env = {"CI_TOOLS_TLS_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/tlsorigin)"},
 )
 
-# Job test: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
+# Job test: the tool copy filler, against a real Distribution v3.0.0 behind the loopback front of
+# //tools/citoolsproof/cmd/mirrororigin, with this machine's canonical ORAS release archive for its
+# bootstrap cases and Conftest to read that archive's row.
 harness_test(
     name = "mirror_ci_tools_test",
     src = "mirror-ci-tools.test.sh",
@@ -301,33 +307,38 @@ harness_test(
         "ci-tools.sh",
         "mirror-ci-tools.sh",
         "test-lib.sh",
+        "//:.github/ci-tools.yaml",
+        "//tools/citoolsproof/cmd/mirrororigin",
+    ],
+    env = {"CI_TOOLS_MIRROR_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/mirrororigin)"},
+    tools = [
+        "conftest",
+        "distribution",
+        "oras",
+        "oras_archive",
     ],
 )
 
-# Job test: the tool manifest check. Cases link the model tools' installer into their trees, and
-# one holds rule 6's line reader to tools/bazelci/pins's golden rows.
+# Job test: the real model installer, its verified Conftest preparation and release pairing, and
+# the manifest gate's Bazel pin rule over fixture trees of its own.
 harness_test(
     name = "check_ci_tools_test",
     src = "check-ci-tools.test.sh",
     data = [
         "check-ci-tools.sh",
         "ci-tools.sh",
+        "ci-tools-inputs.sh",
         "repo-paths.sh",
         "test-lib.sh",
-        "//.github/actions/install-model-tools:install.sh",
-        "//tools/bazelci/pins:testdata/rows.golden.json",
-        "//tools/bazelci/pins:testdata/rows.yaml",
+        "//:.github/ci-tools.schema.json",
+        "//.github/actions/install-model-tools:all_files",
+        "//rules/conftest/ci-tools:all_files",
+        "//rules/conftest/quint-pairing:policy",
     ],
-)
-
-# Job test: the tool fallback rig.
-harness_test(
-    name = "ci_tools_proof_test",
-    src = "ci-tools-proof.test.sh",
-    data = [
-        "ci-tools.sh",
-        "ci-tools-proof.sh",
-        "test-lib.sh",
+    tools = [
+        "conftest",
+        "flock",
+        "jv",
     ],
 )
 
@@ -556,8 +567,8 @@ harness_test(
         "testdata/browser-report/report_test.go",
         ":browser_report_go_srcs",
         "//:go_work",
-        "//packages/dispatch:package_fields",
         "//packages/dispatch:e2e/package_fields",
+        "//packages/dispatch:package_fields",
         "//tools/bazelci:browser_report_fixtures",
     ],
     tags = ["no-sandbox"],
@@ -1134,6 +1145,7 @@ step_test(
         "no-sandbox",
     ],
     tools = _LINT_TOOLS,
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check each image stage copies every file its Bun builds read": check-image-build-inputs.sh,
@@ -1285,16 +1297,16 @@ harness_test(
 )
 
 # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": it reads every file under
-# .github and each file a row names as its pin.
-harness_test(
+# .github and each file a row names as its pin, every tracked file being an input of its native
+# action, which runs check-ci-tools.sh with the jv and Conftest of their ci_tool repositories
+# (bazel/quality/defs.bzl, ci_tools_check). The native pin check (tool_pins_check) reads its
+# configured binding.
+ci_tools_check(
     name = "check_ci_tools",
-    src = "check-ci-tools.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "manual",
-        "no-sandbox",
-    ],
+    entry = "check-ci-tools.sh",
+    tags = ["manual"],
+    tree = "//:tree",
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check every remote action is pinned to a commit SHA, and every setup-go step reads Go from
@@ -1386,8 +1398,8 @@ harness_test(
     src = "check-release-credentials.sh",
     data = [
         ":all_files",
-        "//:github_workflows",
         "//.github/actions:tree",
+        "//:github_workflows",
     ],
     tags = ["manual"],
 )
@@ -1437,6 +1449,7 @@ step_test(
         "no-sandbox",
     ],
     tools = ["go"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Dispatch reaches Envoy through public packages": lint's boundary step, with the same
@@ -1491,7 +1504,6 @@ step_test(
         "else echo '::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing'; status=1; fi; " +
         "exit \"$$status\"",
     ],
-    directory = "packages/envoy",
     data = [
         "dispatch-modules-mode.sh",
         # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
@@ -1518,6 +1530,7 @@ step_test(
         # The pin the target reads golangci-lint's version from (GolangciVersion).
         "//tools/quality/internal/tools:golangci.go",
     ],
+    directory = "packages/envoy",
     env_inherit = ["GITHUB_EVENT_NAME"],
     tags = [
         "manual",
@@ -1525,6 +1538,7 @@ step_test(
         "requires-network",
     ],
     tools = ["go"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check the legion release's version paths cover every package the binary links": go list over
@@ -1578,6 +1592,7 @@ step_test(
         "manual",
         "no-sandbox",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check every shell file the change adds or edits with ShellCheck at error severity":
@@ -1610,6 +1625,7 @@ step_test(
         "bazel_pins",
         "shellcheck",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # The public private-name scan, the second job of the lint job's workflow before (it walks every
@@ -1665,23 +1681,26 @@ step_test(
     name = "check_ci_images_package",
     # A ghcr.io outage ends the package mode within about 390 s (check-ci-images.sh's header).
     timeout = "long",
-    command = [".github/scripts/check-ci-images.sh", "package"],
+    command = [
+        ".github/scripts/check-ci-images.sh",
+        "package",
+    ],
     data = [
-        "check-ci-images.sh",
         "browser-image.sh",
+        "check-ci-images.sh",
+        "ci_images.py",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
-        "ci_images.py",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
         "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
         "//tools:go.mod",
         "//tools/bazelci/cmd/browser-inputs:go_files",
         "//tools/bazelci/pins:go_files",
-        "//:github_pgvector_textsearch",
     ],
     tags = [
         "no-sandbox",
@@ -1724,13 +1743,14 @@ step_test(
     ],
     data = [
         "//:.github/actionlint.yaml",
-        "//:github_workflows",
         "//.github/actions:tree",
+        "//:github_workflows",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # Job ci-filters, the third check: no command or self-starting test binary links
@@ -1802,6 +1822,13 @@ exports_files(
     ],
 )
 
+# The registry probe's manifest writer, which //tools/citoolsproof:citoolsproof_registry_test
+# runs.
+exports_files(
+    ["registry-probe-manifest.sh"],
+    visibility = ["//tools/citoolsproof:__pkg__"],
+)
+
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the scripts the browser
 # targets of //packages/dispatch and the docs site's build (//docs/site:build) run,
@@ -1825,12 +1852,10 @@ exports_files(
         "check-private-names.sh",
         "check-workflow-files.sh",
         "ci-bazel-jobs.test.sh",
-        "ci-fault-proxy.py",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
         "ci-ok-report.sh",
         "ci-ok.sh",
-        "ci-tools-proof.sh",
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
@@ -1867,11 +1892,8 @@ exports_files(
         "repo-paths.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
-        "tool-fallback-final-state.sh",
-        "tool-fallback-installed-versions.sh",
-        "tool-fallback-nowhere-controls.sh",
+        "tool-fallback-carrier.sh",
         "tool-fallback-package-blobs.sh",
-        "tool-fallback-row-call-sites.sh",
         "workflow_paths.py",
     ],
     visibility = [
@@ -1893,6 +1915,7 @@ exports_files(
         "//scripts/e2e/lib:__pkg__",
         "//tests/models:__pkg__",
         "//tools/bazelci/cmd/bazel-tags:__pkg__",
+        "//tools/citoolsproof:__pkg__",
         "//tools/moves/registry:__pkg__",
     ],
 )

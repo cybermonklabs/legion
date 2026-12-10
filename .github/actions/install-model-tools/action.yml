@@ -20,7 +20,8 @@ runs:
           *) echo 'install-model-tools: java must be true or false' >&2; exit 2 ;;
         esac
         tools_dir="$RUNNER_TEMP/model-tools"
-        installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")
+        conftest=$(bash "$GITHUB_ACTION_PATH/prepare-conftest.sh" "$RUNNER_TEMP/model-tools-prerequisites")
+        installed=$(CI_TOOLS_CONFTEST="$conftest" bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")
         printf '%s\n' "$installed" >> "$GITHUB_ENV"
         while IFS='=' read -r name value; do
           if [[ $name == QUINT ]]; then

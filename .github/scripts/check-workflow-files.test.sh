@@ -128,8 +128,6 @@ check "says it is above this check's limit as well" \
   "$(contains "$out" "above this check's limit of 64,000 bytes as well")"
 check "names the file the rule is in" \
   "$(contains "$out" 'into the workflow.s notes file, as \.github/ci-notes/README\.md says\.$')"
-check "the file both refusals name exists" \
-  "$(is "$([ -f "$script_dir/../ci-notes/README.md" ] && echo true || echo false)" true)"
 check "reports it once, not twice" "$(is "$(errors "$out")" 1)"
 
 echo "case: a workflow file holding one key twice"

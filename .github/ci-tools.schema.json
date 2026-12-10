@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The native .github/ci-tools.yaml manifest",
+  "description": "jv validates the manifest itself. Rego repeats native value-class guards because the YAML readers differ, then checks relationships, source files and pairing. Whitespace classes include Unicode blanks; max_time has no positivity minimum.",
+  "type": "object",
+  "required": ["registry", "tools"],
+  "properties": {
+    "registry": { "$ref": "#/$defs/text" },
+    "tools": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/row" } },
+    "pins": {
+      "anyOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/pin" } }]
+    },
+    "no_second_source": {
+      "anyOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/entry" } }]
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "pattern": "[^\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+    },
+    "optional_text": { "type": ["string", "null"] },
+    "digest": {
+      "type": "string",
+      "pattern": "^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*[0-9a-f]{64}[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+    },
+    "optional_digest": {
+      "anyOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/digest" },
+        {
+          "type": "string",
+          "pattern": "^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+        }
+      ]
+    },
+    "address_source": { "enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"] },
+    "pin": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "version": {
+          "type": "string",
+          "pattern": "^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*[A-Za-z0-9._+~-]+[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+        }
+      },
+      "patternProperties": {
+        "digest$": { "$ref": "#/$defs/digest" },
+        "url$": {
+          "type": "string",
+          "pattern": "^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*https://"
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": [
+        "name",
+        "version",
+        "digest",
+        "digest_of",
+        "primary_source",
+        "primary",
+        "primary_digest",
+        "primary_digest_of",
+        "primary_member",
+        "second_source",
+        "max_time"
+      ],
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "version": { "$ref": "#/$defs/text" },
+        "digest": { "$ref": "#/$defs/digest" },
+        "digest_of": { "$ref": "#/$defs/text" },
+        "primary_source": { "$ref": "#/$defs/address_source" },
+        "primary": { "$ref": "#/$defs/optional_text" },
+        "primary_digest": { "$ref": "#/$defs/optional_digest" },
+        "primary_digest_of": { "$ref": "#/$defs/optional_text" },
+        "primary_member": { "$ref": "#/$defs/optional_text" },
+        "second_source": {
+          "enum": [
+            "github-release",
+            "ghcr-mirror",
+            "npm",
+            "pypi",
+            "pulumi-releases",
+            "helm-releases"
+          ]
+        },
+        "max_time": {
+          "anyOf": [{ "type": "number", "not": { "const": 0 } }, { "$ref": "#/$defs/text" }]
+        },
+        "mirror_from": { "$ref": "#/$defs/text" },
+        "mirror_member": { "$ref": "#/$defs/optional_text" },
+        "npm_package": { "$ref": "#/$defs/text" },
+        "npm_member": { "$ref": "#/$defs/text" },
+        "second_url": { "$ref": "#/$defs/text" },
+        "second_member": { "$ref": "#/$defs/optional_text" },
+        "pairing_read_from": { "$ref": "#/$defs/text" },
+        "evaluator_version": { "$ref": "#/$defs/text" },
+        "apalache_version": { "$ref": "#/$defs/text" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["second_source"],
+            "properties": { "second_source": { "const": "ghcr-mirror" } }
+          },
+          "then": { "required": ["mirror_from", "mirror_member"] }
+        },
+        {
+          "if": {
+            "required": ["second_source"],
+            "properties": { "second_source": { "const": "npm" } }
+          },
+          "then": { "required": ["npm_package", "npm_member"] }
+        },
+        {
+          "if": {
+            "required": ["second_source"],
+            "properties": { "second_source": { "$ref": "#/$defs/address_source" } }
+          },
+          "then": { "required": ["second_url", "second_member"] }
+        }
+      ]
+    },
+    "entry": {
+      "type": "object",
+      "required": ["url", "digest", "pinned_in", "why"],
+      "properties": {
+        "url": { "$ref": "#/$defs/text" },
+        "digest": { "$ref": "#/$defs/digest" },
+        "pinned_in": { "$ref": "#/$defs/text" },
+        "why": { "$ref": "#/$defs/text" },
+        "pinned_as": { "$ref": "#/$defs/optional_text" }
+      }
+    }
+  }
+}

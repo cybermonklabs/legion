@@ -704,11 +704,6 @@ STEP_TRANSITIVE_READS = [
         "envoy-go-build's spec-check guard reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
     ),
     (
-        "//.github/ci/jobs:tool_fallback_test",
-        ".github/actions/",
-        "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
-    ),
-    (
         "//docs/site:build",
         "packages/envoy/internal/cipher/secretstore/",
         "cipher-refgen's storeExitCalls, which docs:build runs, walks every non-test Go file under the secretstore directory",

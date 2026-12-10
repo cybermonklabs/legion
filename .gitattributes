@@ -78,6 +78,7 @@ Dockerfile     quality-class=dockerfile
 *.in           quality-class=config
 *.example      quality-class=config
 *.tmpl         quality-class=config
+*.rego         quality-class=config
 .gitignore     quality-class=config
 .dockerignore  quality-class=config
 *.dockerignore quality-class=config

@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # The steps of a GitHub Actions job, run in a shell harness as the runner runs them: the library
-# the tool fallback proofs source (.github/ci/jobs/tool-fallback.test.sh and
-# tool-fallback-arm.test.sh), each of which runs the steps its old job ran, from the root of a copy
-# of its target's files (bazel/sh/harness.sh).
+# the tool fallback carriers source (.github/ci/jobs/tool-fallback.test.sh and
+# tool-fallback-arm.test.sh), each of which runs real composite actions as a job's steps, from the
+# root of a copy of its target's files (bazel/sh/harness.sh).
 #
 #   job_start <job id>
 #       The job's own environment: RUNNER_TEMP, an empty directory under $TEST_TMPDIR (or under a
@@ -28,16 +28,20 @@
 #
 #   output <id> <name>     what the step of that id wrote to GITHUB_OUTPUT under that name
 #   outcome <id>           success or failure, the result of the step of that id
-#   now                    the whole number of seconds since the epoch, as the old jobs' mark
-#                          steps wrote it before each install with nowhere to go
+#   STEP_LOGS[id]          combined output of the actual step, retained in RUNNER_TEMP
+#   STEP_STARTED[id]      UTC start mark of that process
+#   STEP_FINISHED[id]     UTC end mark of that process
+#   STEP_STATUSES[id]     its actual process status, apart from its Actions outcome
+#   now                    the whole number of seconds since the epoch, the mark a carrier takes
+#                          before each install with nowhere to go
 #
-# The job's end, on every exit, success or not: it stops and waits for the rig's origin and
+# The job's end, on every exit, success or not: it stops and waits for the carrier's origin and
 # fault proxy, using only their recorded PIDs after checking that their current command lines
-# still name this job's own rig directory. A live PID whose command line names none is read
-# again for up to half a second before the job's end leaves it alone, since a server inside its
-# exec shows such a command line for a moment.
+# still name this job's own proof directory ($RUNNER_TEMP/ci-tools-proof). A live PID whose
+# command line names none is read again for up to half a second before the job's end leaves it
+# alone, since a server inside its exec shows such a command line for a moment.
 
-declare -gA STEP_OUTPUTS=() STEP_OUTCOMES=()
+declare -gA STEP_OUTPUTS=() STEP_OUTCOMES=() STEP_LOGS=() STEP_STARTED=() STEP_FINISHED=() STEP_STATUSES=()
 
 job_start() {
   local id=$1 base
@@ -47,17 +51,17 @@ job_start() {
   HOME=$(mktemp -d "$base/$id.home.XXXXXX")
   export RUNNER_TEMP HOME
   export GITHUB_WORKSPACE=$PWD GITHUB_JOB=$id
-  STEP_OUTPUTS=() STEP_OUTCOMES=()
+  STEP_OUTPUTS=() STEP_OUTCOMES=() STEP_LOGS=() STEP_STARTED=() STEP_FINISHED=() STEP_STATUSES=()
   trap job_end EXIT
   echo "::group::job $id: RUNNER_TEMP=$RUNNER_TEMP HOME=$HOME"
 }
 
 # A recorded PID may already have exited. Never signal a reused PID belonging to another job.
-# A server's command line names no rig path for a moment between its fork and its exec, and reads
-# empty, or part old and part new, while an exec runs. So one sample that names none is no proof
-# that the PID is another job's: a live PID is read up to ten times, 0.05 s apart, before it is
-# refused. A PID with no /proc entry is refused at once, and one that names the rig is owned at
-# the first read that shows it.
+# A server's command line names no proof-directory path for a moment between its fork and its
+# exec, and reads empty, or part old and part new, while an exec runs. So one sample that names
+# none is no proof that the PID is another job's: a live PID is read up to ten times, 0.05 s
+# apart, before it is refused. A PID with no /proc entry is refused at once, and one that names
+# the proof directory is owned at the first read that shows it.
 _job_owns_server() {
   local pid=$1 argument samples=10
   [[ $pid =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
@@ -73,7 +77,7 @@ _job_owns_server() {
 }
 
 job_end() {
-  local status=$? server pid
+  local status=${1:-$?} server pid
   local -a owned=()
   for server in origin fault; do
     if [ -r "$RUNNER_TEMP/ci-tools-proof/$server.pid" ]; then
@@ -85,7 +89,7 @@ job_end() {
     fi
   done
   for pid in "${owned[@]}"; do
-    # The rig's children may have been reparented when its step ended. wait
+    # A server may have been reparented when the step that started it ended. wait
     # reaps a child we own; otherwise wait for this exact process to disappear.
     wait "$pid" 2>/dev/null || true
     while _job_owns_server "$pid"; do sleep 0.05; done
@@ -139,8 +143,8 @@ _apply_outputs() {
 }
 
 step() {
-  local id="" continue_on_error="" seconds="" status=0 dir line
-  local -a envs=()
+  local id="" continue_on_error="" seconds="" status=0 dir line started finished
+  local -a envs=() statuses=()
   while [ "$#" -gt 0 ]; do
     case $1 in
       --id) id=$2; shift 2 ;;
@@ -157,6 +161,7 @@ step() {
   : > "$dir/path"
   : > "$dir/output"
   echo "::group::step${id:+ $id}: $*"
+  started=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   (
     export GITHUB_ENV="$dir/env" GITHUB_PATH="$dir/path" GITHUB_OUTPUT="$dir/output"
     [ "${#envs[@]}" -eq 0 ] || export "${envs[@]}"
@@ -164,7 +169,10 @@ step() {
       exec timeout --kill-after=10 "$seconds" "$@"
     fi
     exec "$@"
-  ) || status=$?
+  ) 2>&1 | tee "$dir/log" && statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+  status=${statuses[0]}
+  [ "${statuses[1]}" -eq 0 ] || { echo "steps.sh: cannot capture $dir/log" >&2; exit 1; }
+  finished=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   echo "::endgroup::"
   _apply_env "$dir/env"
   while IFS= read -r line || [ -n "$line" ]; do
@@ -174,8 +182,15 @@ step() {
   if [ -n "$id" ]; then
     _apply_outputs "$id" "$dir/output"
     if [ "$status" -eq 0 ]; then STEP_OUTCOMES[$id]=success; else STEP_OUTCOMES[$id]=failure; fi
+    STEP_LOGS[$id]="$dir/log"
+    STEP_STARTED[$id]=$started
+    STEP_FINISHED[$id]=$finished
+    STEP_STATUSES[$id]=$status
+    printf 'step %s: status=%s started=%s finished=%s log=%s\n' "$id" \
+      "${STEP_STATUSES[$id]}" "${STEP_STARTED[$id]}" "${STEP_FINISHED[$id]}" "${STEP_LOGS[$id]}"
   fi
-  rm -rf "$dir"
+  # Named-step output is test-side evidence. Keep it until the job's owned temp tree goes.
+  if [ -z "$id" ]; then rm -rf "$dir"; fi
   if [ "$status" -ne 0 ]; then
     if [ -n "$continue_on_error" ]; then
       echo "step${id:+ $id}: exited $status, and the job goes on (continue-on-error)"

@@ -80,7 +80,6 @@ arm64	//.github/scripts:check_zod_version_test	0.5	#6877 run 47738906071, job 14
 arm64	//.github/scripts:ci_ok_reconcile_test	2.6	#6877 run 47738906071, job 146369378585: its row (line 1383) PASSED in 3.6 s, times arm64's ratio 0.720
 arm64	//.github/scripts:ci_ok_report_test	5.2	#6877 run 47738906071, job 146369378585: its row (line 1384) PASSED in 7.2 s, times arm64's ratio 0.720
 arm64	//.github/scripts:ci_ok_test	6.7	#6877 run 47738906071, job 146369378585: its row (line 1385) PASSED in 9.3 s, times arm64's ratio 0.720
-arm64	//.github/scripts:ci_tools_proof_test	0.1	#6877 run 47738906071, job 146369378585: its row (line 1388) PASSED in 0.2 s, times arm64's ratio 0.720
 arm64	//.github/scripts:ci_tools_test	24.8	#6877 run 47738906071, job 146369378585: its row (line 1389) PASSED in 34.5 s, times arm64's ratio 0.720
 arm64	//.github/scripts:ci_workflow_rules_test	24.0	#6877 run 47738906071, job 146369378585: its row (line 1390) PASSED in 33.3 s, times arm64's ratio 0.720
 arm64	//.github/scripts:disk_watch_test	8.5	#6877 run 47738906071, job 146369378585: its row (line 1391) PASSED in 11.8 s, times arm64's ratio 0.720

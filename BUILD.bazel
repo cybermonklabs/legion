@@ -18,8 +18,10 @@ load("//bazel/sh:defs.bzl", "step_test")
 # Every build tag of the repository's own Go files but the platforms', so each tagged file is in
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
-# .bazelrc names the tags a go vet target, the host go or a compile-only target sets instead.
-# gazelle:build_tags basebuild,benchdb,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
+# .bazelrc names the tags a go vet target, the host go or a compile-only target sets instead, and
+# a go_test_part that sets its own gotags builds that tag's files into its own test binary (the
+# citoolsproof_* tags of tools/citoolsproof/BUILD.bazel).
+# gazelle:build_tags basebuild,benchdb,cipher_no_aws,cipher_no_gcp,cipher_no_memory,citoolsproof_native,citoolsproof_registry,citoolsproof_workflow,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -765,6 +767,7 @@ filegroup(
         "//bazel/go:all_files",
         "//bazel/image:all_files",
         "//bazel/playwright:all_files",
+        "//bazel/quality:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
         "//docs/site:all_files",
@@ -1275,6 +1278,9 @@ filegroup(
         "//packages/proof-editor:all_files",
         "//packages/test-fixtures:all_files",
         "//patches:all_files",
+        "//rules/conftest/ci-tools:all_files",
+        "//rules/conftest/quint-pairing:all_files",
+        "//rules/conftest/tool-pins:all_files",
         "//scripts:all_files",
         "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",
@@ -1311,6 +1317,11 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
+        "//tools/citoolsproof:all_files",
+        "//tools/citoolsproof/cmd/faultproxy:all_files",
+        "//tools/citoolsproof/cmd/mirrororigin:all_files",
+        "//tools/citoolsproof/cmd/origin:all_files",
+        "//tools/citoolsproof/cmd/tlsorigin:all_files",
         "//tools/cmd/ci-composite:all_files",
         "//tools/cmd/rename-only:all_files",
         "//tools/internal/testcheckout:all_files",
@@ -1387,8 +1398,17 @@ exports_files(
         "//tests/models:__pkg__",
         "//tools/bazelci/cmd/bazel-pins:__pkg__",
         "//tools/bazelci/pins:__pkg__",
+        "//tools/citoolsproof:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# The manifest's schema, which the manifest gate's Bazel pin cases of
+# //.github/scripts:check_ci_tools_test validate their fixture manifests against.
+# keep
+exports_files(
+    [".github/ci-tools.schema.json"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The module file and its lock: bazel-pins reads the Go SDK's archive digest out of the lock for
@@ -1406,5 +1426,6 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//tools/bazelci/cmd/bazel-pins:__pkg__",
         "//tools/bazelci/pins:__pkg__",
+        "//tools/citoolsproof:__pkg__",
     ],
 )

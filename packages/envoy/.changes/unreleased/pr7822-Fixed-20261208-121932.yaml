@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Model-replay setup instructions use the self-contained `models tools` command.
+  The command prepares checksum-verified Conftest before it checks the shared Quint release pairing.
+time: 2026-12-08T12:19:32Z
+custom:
+  Issue: pr7822

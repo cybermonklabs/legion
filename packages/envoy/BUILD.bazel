@@ -1098,6 +1098,7 @@ go_vet(
         "./clitest/",
         "./cmd/spec-check/",
         "./internal/cipher/secretstore/memory/",
+        "./internal/cputest/",
         "./internal/testport/",
         "./listenfd/",
     ],

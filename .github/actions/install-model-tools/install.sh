@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
-# The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
-# To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+# The action and public models tools/run commands prepare Conftest before running this script.
+# Direct use: conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh <private cache>)
+# then CI_TOOLS_CONFTEST="$conftest" bash .github/actions/install-model-tools/install.sh <tools dir>.
+# Use Linux (x86_64 or aarch64), GNU coreutils, bash 4.2+, curl, tar, jq, util-linux flock and
+# Python 3 with PyYAML; a missing one is refused before any cached install is reused.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
 # Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
@@ -12,7 +15,14 @@
 # Standard output holds only NAME=value lines (QUINT, QUINT_VERSION, QUINT_HOME,
 # QUINT_EVALUATOR_VERSION, and with --java JAVA_HOME and APALACHE_VERSION), so a caller can append
 # it to $GITHUB_ENV; every other line goes to standard error. A row already installed from the
-# same digest is not fetched again. This script never runs Java.
+# same digest is not fetched again. Writers of one canonical destination take an exclusive
+# flock(1) lock on the regular file <destination>.lock, waiting at most publication_lock_timeout
+# (300 seconds), and recheck the marker and the complete footprint under it, so a waiting writer
+# reuses a complete tree without replacing it. The lock belongs to the open descriptor, which
+# every child of the writer inherits: the kernel releases it only when the last process holding
+# it ends, so a killed writer's surviving child still excludes the next writer, and a writer that
+# died leaves nothing to remove. No writer removes or replaces a lock file; one that is not a
+# regular file is refused and left in place. This script never runs Java.
 set -euo pipefail
 
 with_java=false
@@ -35,7 +45,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) ))
 fi
 
 missing=()
-for command_name in curl sha256sum tar python3; do
+for command_name in curl sha256sum tar jq python3 flock; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     missing+=("$command_name")
   fi
@@ -67,36 +77,57 @@ case "$machine" in
 esac
 apalache_row=apalache
 
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(cd -- "$script_dir/../../.." && pwd -P)
 # Check and fetch from the same checkout manifest, not from the helper's test override.
-export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
+export CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml"
 # shellcheck source=.github/scripts/ci-tools.sh
-source "$script_dir/../../scripts/ci-tools.sh"
-pairing_stderr=$(mktemp)
-trap 'rm -f -- "$pairing_stderr"' EXIT
-if ! pairing=$(ci_tools_check_quint_pairing "$CI_TOOLS_MANIFEST" 2>"$pairing_stderr"); then
-  printf 'install-model-tools: cannot check the Quint release pairing\n' >&2
-  cat -- "$pairing_stderr" >&2
+source "$root/.github/scripts/ci-tools.sh"
+if [[ ${CI_TOOLS_CONFTEST:-} != /* || ! -f ${CI_TOOLS_CONFTEST:-} || ! -x ${CI_TOOLS_CONFTEST:-} ]]; then
+  printf 'install-model-tools: CI_TOOLS_CONFTEST must name the absolute executable from prepare-conftest.sh\n' >&2
   exit 1
 fi
-rm -f -- "$pairing_stderr"
+pairing_work=$(mktemp -d)
+trap 'rm -rf -- "$pairing_work"' EXIT
+pairing_status=0
+# Keep native path identities canonical without changing caller-relative target resolution.
+(
+  cd -- "$root"
+  "$CI_TOOLS_CONFTEST" test --combine --no-color --show-builtin-errors --output json \
+    --namespace ci_tools.pairing --policy rules/conftest/quint-pairing .github/ci-tools.yaml
+) > "$pairing_work/verdict.json" || pairing_status=$?
+verdict=0 pairing_problems=0
+ci_tools_conftest_verdict "$pairing_work/verdict.json" ci_tools.pairing "$pairing_status" pairing_problems || verdict=$?
+if [[ $verdict == 1 ]]; then
+  printf 'install-model-tools: pairing evaluation failed (status %s): unreadable input/policy, malformed report, wrong ci_tools.pairing namespace, builtin error or zero evaluated rules\n' "$pairing_status" >&2
+  exit 1
+fi
+if [[ $verdict != 0 ]]; then
+  printf 'install-model-tools: pairing evaluation failed with process status %s, not a domain denial\n' "$pairing_status" >&2
+  exit 1
+fi
+jq -r '.[].warnings[]?.msg' "$pairing_work/verdict.json" >&2
+if [[ $pairing_problems -gt 0 ]]; then
+  jq -r '.[].failures[].msg' "$pairing_work/verdict.json" >&2
+  printf 'install-model-tools: Quint release pairing denied by ci_tools.pairing\n' >&2
+  exit 1
+fi
+rm -rf -- "$pairing_work"
 trap - EXIT
-if [[ -n $pairing ]]; then
-  while IFS=$'\t' read -r _ _ problem; do
-    printf 'install-model-tools: %s: %s\n' "$CI_TOOLS_MANIFEST" "$problem" >&2
-  done <<<"$pairing"
-  exit 1
-fi
 
+# Only a newly created leaf gets mode 0755; existing directories retain their modes.
+# shellcheck disable=SC2174
 mkdir -p -m 0755 -- "$1"
 tools_dir=$(cd -- "$1" && pwd -P)
 quint_home="$tools_dir/quint-home"
 
-# Install one row. The staging directory and destination share a parent so the final move
-# publishes the complete payload and its marker in one rename.
+# Install one row while holding its canonical destination's publication lock. The staging
+# directory and destination share a parent so the final move publishes the complete payload and
+# marker in one rename.
 install_row() (
   local row=$1 version=$2 dest=$3 executable=$4 required_file=${5:-}
-  local digest marker stage payload
+  local digest marker stage='' payload lock lock_fd lock_status=0
+  local -r publication_lock_timeout=300 lock_timed_out=124
   digest=$(ci_tools_digest "$row")
   marker=".ci-tools-$row"
   complete_install() {
@@ -105,14 +136,58 @@ install_row() (
   log_install() {
     printf 'install-model-tools: %s %s sha256 %s: %s\n' "$row" "$version" "$digest" "$1" >&2
   }
-  if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
-    log_install 'existing-install, already installed; nothing to install'
+  dest=$(realpath -m -- "$dest")
+  # A destination whose marker holds this row's digest and whose files are all there is reused
+  # as it stands, and the log says so.
+  reusable() {
+    if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
+      log_install 'existing-install, already installed; nothing to install'
+      return 0
+    fi
+    return 1
+  }
+  if reusable; then
     return 0
   fi
 
   mkdir -p -- "${dest%/*}"
+  lock="$dest.lock"
+  cleanup_install() {
+    [[ -z $stage ]] || rm -rf -- "$stage"
+  }
+  trap cleanup_install EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  # A lock file is never removed or replaced: a writer that locked a new inode at the same path
+  # would not exclude a writer still holding, or waiting on, the old one. Anything but a regular
+  # file is refused before it is opened, since opening a FIFO blocks and opening a symlink
+  # follows it; the opened descriptor must then still be the regular file at the path.
+  if [[ -L $lock || ( -e $lock && ! -f $lock ) ]]; then
+    log_install "publication lock $lock is not a regular file; it is left in place"
+    return 1
+  fi
+  # Append mode creates a missing lock file and never truncates one.
+  if ! exec {lock_fd}>>"$lock" || [[ ! -f /dev/fd/$lock_fd || -L $lock || ! /dev/fd/$lock_fd -ef $lock ]]; then
+    log_install "cannot open publication lock $lock as a regular file"
+    return 1
+  fi
+  # flock(1) locks the open file description this subshell holds, so the lock outlives the flock
+  # process and is held while any process holding the descriptor lives, the fetch and the final
+  # move among them. Stay inside the Go launcher's 30-minute context and the fallback action's
+  # 11-minute step.
+  flock -w "$publication_lock_timeout" -E "$lock_timed_out" "$lock_fd" || lock_status=$?
+  if (( lock_status == lock_timed_out )); then
+    log_install "timed out after $publication_lock_timeout seconds waiting for publication lock $lock"
+    return 1
+  elif (( lock_status != 0 )); then
+    log_install "flock exited $lock_status on publication lock $lock"
+    return 1
+  fi
+  if reusable; then
+    return 0
+  fi
   stage=$(mktemp -d "${dest%/*}/.$row.XXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
   ci_tools_fetch "$row" "$stage/asset" >&2 || return
 
   payload="$stage/payload"

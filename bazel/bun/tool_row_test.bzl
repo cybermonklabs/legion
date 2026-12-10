@@ -1,13 +1,10 @@
 """The golden of the tool-row reader: //bazel/bun:tool_row_test.
 
-repositories.bzl's _tool_row reads a row of .github/ci-tools.yaml line by line for the repository
-rules, tools/bazelci/pins's ParseRows reads the same rows for bazel-pins, and
-.github/scripts/check-ci-tools.sh's line_rows reads them for that gate's rule 6. The three are held
-to one golden: this test reads tools/bazelci/pins/testdata/rows.yaml with _tool_row and checks
-each row rows.golden.json names against the fields it lists there, which is what that package's
-TestRowsGolden checks of ParseRows, and a case of .github/scripts/check-ci-tools.test.sh of
-line_rows, over the same two files. It reads them through @tool_row_fixture, which MODULE.bazel
-makes from them.
+repositories.bzl's _tool_row reads .github/ci-tools.yaml line by line for the repository rules.
+tools/bazelci/pins's ParseRows reads the same rows for bazel-pins.
+Both readers use tools/bazelci/pins/testdata/rows.yaml and rows.golden.json:
+this test checks _tool_row against each named row's fields, as TestRowsGolden checks ParseRows.
+MODULE.bazel exposes the two fixtures through @tool_row_fixture.
 """
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")

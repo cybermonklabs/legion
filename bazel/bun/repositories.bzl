@@ -7,7 +7,8 @@ bun_install: the node_modules of the whole workspace, from `bun install --frozen
   every workspace manifest it lists, each file: tarball a manifest installs, and patches/. It
   exports install_fields.json, the root manifest's read fields (_MANIFEST_FIELDS), by which the
   runner finds the install: a change to another field re-runs the install and changes no Bun
-  target's inputs.
+  target's inputs. Its biome target binds the patched launcher and its package/native runtime
+  files from that same frozen install for the native pin interface.
 """
 
 # Bun's install cache for bun_install: setup-bazel's path, outside the runner's work directory as
@@ -28,9 +29,8 @@ def _tool_row(text, name):
 
     The rows are flat `key: value` lines under `  - name: <name>`, which a line reader reads;
     Starlark has no YAML reader, and a row of another shape fails the fetch below by name.
-    tools/bazelci/pins's ParseRows and .github/scripts/check-ci-tools.sh's line_rows read the rows
-    the same way, and //bazel/bun:tool_row_test, that package's TestRowsGolden and a case of
-    .github/scripts/check-ci-tools.test.sh hold the three readers to one golden.
+    tools/bazelci/pins's ParseRows reads the same flat rows.
+    Its TestRowsGolden and //bazel/bun:tool_row_test hold both readers to one golden.
     """
     fields = None
     for line in text.splitlines():
@@ -210,14 +210,30 @@ def _bun_install_impl(rctx):
 
     # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's
     # install_fields.json, and each workspace's own node_modules under the directories
-    # workspaces.txt lists. install_fields.json is the one file of this repository a Bun target
-    # holds: the root manifest's read fields, so a change to
-    # another field (scripts, a note) re-runs this rule and changes no target's inputs.
+    # workspaces.txt lists. install_fields.json holds the root manifest's read fields, so a
+    # change to another field (scripts, a note) re-runs this rule and changes no Bun target's
+    # inputs.
     fields = {field: manifest[field] for field in _MANIFEST_FIELDS if field in manifest}
     rctx.file("install_fields.json", json.encode_indent(fields, indent = "  ") + "\n")
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
+
+    # Bind the patched launcher and its package scope and native executable from this frozen
+    # install. The biome target's runfiles carry those exact runtime files.
+    launcher = rctx.path("node_modules/.bin/biome").realpath
+    platform = "linux" if rctx.os.name == "linux" else "darwin"
+    architecture = "arm64" if _BUN_ARCH.get(rctx.os.arch) == "aarch64" else "x64"
+    native = launcher.dirname.dirname.dirname.get_child("cli-" + platform + "-" + architecture).get_child("biome").realpath
+    if not native.exists:
+        fail("frozen Bun install lacks the native Biome executable: " + str(native))
+    prefix = str(rctx.path("")) + "/"
+    launcher_path = str(launcher)[len(prefix):]
+    package_path = str(launcher.dirname.dirname.get_child("package.json"))[len(prefix):]
+    native_path = str(native)[len(prefix):]
     rctx.file("BUILD.bazel", """exports_files(["install_fields.json"], visibility = ["//visibility:public"])
-""")
+
+filegroup(name = "biome", srcs = [%r], data = [":biome_runtime"], visibility = ["//visibility:public"])
+filegroup(name = "biome_runtime", srcs = [%r, %r], visibility = ["//visibility:public"])
+""" % (launcher_path, package_path, native_path))
 
 def _normalize(path):
     parts = []

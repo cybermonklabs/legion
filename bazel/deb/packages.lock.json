@@ -1,5 +1,5 @@
 {
-  "comment": "The .deb files of each deb_package entry (bazel/deb/repositories.bzl), per machine: each program's package, and for PostgreSQL the shared libraries its programs link that the ubuntu-24.04 runner image does not hold (tmux, zsh and patch link only the image's own). The Ubuntu packages are the newest of noble, noble-updates and noble-security in snapshot.ubuntu.com's snapshot of the date in their first address. Their second address is the same file in Ubuntu's own archive (archive.ubuntu.com for amd64, ports.ubuntu.com for arm64), held to the same sha256. PostgreSQL 18, its libpq and pgvector come from apt.postgresql.org's noble-pgdg pool, with apt-archive.postgresql.org, which keeps every version the pool drops, after it. Each sha256 is the one the archive's signed Packages index gives. A raise writes an entry again from those indexes.",
+  "comment": "The .deb files of each deb_package entry (bazel/deb/repositories.bzl), per machine: each program's package, and for PostgreSQL the shared libraries its programs link that the ubuntu-24.04 runner image does not hold (tmux, zsh, patch and util-linux's flock link only the image's own). The Ubuntu packages are the newest of noble, noble-updates and noble-security in snapshot.ubuntu.com's snapshot of the date in their first address. Their second address is the same file in Ubuntu's own archive (archive.ubuntu.com for amd64, ports.ubuntu.com for arm64), held to the same sha256; that archive no longer holds util-linux's pinned version, so its second address is the same file on Launchpad (launchpad.net's +files address of the Ubuntu primary archive). PostgreSQL 18, its libpq and pgvector come from apt.postgresql.org's noble-pgdg pool, with apt-archive.postgresql.org, which keeps every version the pool drops, after it. Each sha256 is the one the archive's signed Packages index gives. A raise writes an entry again from those indexes.",
   "snapshot": "20261201T000000Z",
   "packages": {
     "patch": {
@@ -177,6 +177,30 @@
             "http://ports.ubuntu.com/ubuntu-ports/pool/main/t/tmux/tmux_3.4-1ubuntu0.2_arm64.deb"
           ],
           "sha256": "0245fe5e11f7f9243fb841508071be46c35fe4012fef0f65254abfc6e4fe0034"
+        }
+      ]
+    },
+    "util-linux": {
+      "amd64": [
+        {
+          "name": "util-linux",
+          "version": "2.39.3-9ubuntu6.6",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.6_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/util-linux_2.39.3-9ubuntu6.6_amd64.deb"
+          ],
+          "sha256": "08eb17ba3b83378ed1e73d8335d0ce03b429c0bbeb07e374f536234edab02465"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "util-linux",
+          "version": "2.39.3-9ubuntu6.6",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.6_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/util-linux_2.39.3-9ubuntu6.6_arm64.deb"
+          ],
+          "sha256": "35fe3704515c63e08da036e218426d8609a6c1c470482c8784644edc4c8ea59d"
         }
       ]
     },

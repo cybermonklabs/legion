@@ -332,7 +332,8 @@ Unknown names exit `2`. No matching models print `[]` and exit `0`.
 `select` and `run` both accept `--changed-since <rev>` to compare the named commit with `HEAD`, not with uncommitted changes.
 The comparison also applies to named models.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
-Changes under `.github/actions/install-elan` select Lean models. Changes under `.github/actions/install-model-tools` select Quint models.
+Changes under `.github/actions/install-elan` select Lean models.
+Changes under `.github/actions/install-model-tools` or `rules/conftest/quint-pairing` select Quint models.
 Changes to `.bun-version` or under `.github/actions/setup-bun` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
 A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
@@ -366,7 +367,8 @@ A relative replacement in `go.work` or in a member's `go.mod` keeps its text. An
 A fault's patch may name a module no input of the model names: its patched workspace is read while the copy is still open, and each module it reaches that the workspace before the patch did not is copied then, also when the tree holds part of it, such as a `go.mod` the patch changes. The copy replaces no file the patch wrote and restores no path the patch deletes or renames away, as `git apply --summary` names them.
 The metadata reads are `go mod edit -json` and `go work edit -json`, under the caller's context, with `GOWORK=off` and `GOTOOLCHAIN=local` over the environment, so neither reads a workspace it was not given nor downloads a toolchain. They honour the `GOFLAGS` entries those two commands define, such as `-json`; `go` ignores the other entries, and an entry no `go` command defines fails the read. The rewrite of an absolute replacement is `go mod edit` under the same context and settings, with `GOFLAGS` cleared, because an entry such as `-json` would print the `go.mod` instead of writing it. A `-replace` without a version rewrites every line of its module, exact versions too, so the rewrite drops each line of a module it rewrites and writes each back by its exact key.
 Replacement symlink chains keep each link's immediate target, so fault patches can retarget an intermediate link. Relative target text is preserved; absolute targets are re-rooted into the scratch tree. A link's text is followed one component at a time, as the kernel does: a path that goes on after a file, or that follows more than 40 links in one lookup, is refused by name. An absolute target that holds a `..` is refused by name too, because such a target is measured against the repository boundary as text. A fault may retarget only a relative link: validation refuses a fault patch that touches a symlink with an absolute target, the runner refuses such a fault before it copies the tree, and both name the link. A replacement target may be reached through links, but a member of a Go test's workspace may not: manifest validation, and the runner where it runs without validation, refuse a Go test whose module, the `tools` module or a module the root `go.work` uses has a path, as the manifest or the `go.work` names it, that passes through a symbolic link, and name the module and the link. Go joins a member's relative replacement paths to that path, while the scratch tree names the member where the link leads, so the two could build different modules.
-Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, installer and tool pins, so nested commands can load the complete manifest before selecting a model.
+Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, the complete model-tool installer action (including prerequisite preparation), `.github/scripts/ci-tools.sh`, `.github/ci-tools.yaml` and `rules/conftest/quint-pairing`.
+Nested commands can load the complete manifest before selecting a model and can prepare and validate their tools.
 The runner refuses to copy a symlink that leaves the repository or a non-regular file. A Go tree follows each link as the kernel does, by the rules above. Any other tree copies what a link leads to through `os.Root`, so it also refuses a directory cycle, a link with an absolute target and a chain past eight links.
 If the runner refuses a copy, the check gives `NORESULT`.
 The runner removes its scratch trees after the checks.
@@ -375,13 +377,43 @@ The runner removes its scratch trees after the checks.
 
 `tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
 `run` installs these tools only if it selects a Quint model.
-The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-It refuses with one line that names the missing prerequisites.
+The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, jq, `flock` from util-linux and Python 3 with PyYAML.
+It checks each of them before it reuses an installed row, so a warm tools directory does not hide a missing one.
+The GitHub action, the public `tools` and `run` commands and a direct script run find them on `PATH`; the generated build Job installs them as distribution packages, util-linux among them, and the native Quint targets take `flock` from a pinned Ubuntu package (`bazel/deb/packages.lock.json`) as a tool of `bazel/tools/defs.bzl`.
+The public `tools` and `run` commands first prepare the architecture's checksum-verified Conftest in a private prerequisite cache, without mise or an OCI client.
+They pass the returned absolute executable path to the installer as `CI_TOOLS_CONFTEST`.
+The installer then evaluates the native manifest with the same `ci_tools.pairing` policy as the CI tool gate, before downloading any model payload.
+Missing prerequisites, preparation failures and policy denials print diagnostics only to stderr.
+For direct script use, prepare Conftest explicitly:
+
+```sh
+conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh "$HOME/.cache/legion-model-prerequisites") &&
+  CI_TOOLS_CONFTEST="$conftest" bash .github/actions/install-model-tools/install.sh <tools dir>
+```
+
+The native Quint targets, including `//tests/models:fixture_sim_test`, declare the original Conftest release archive as `@conftest_archive//:tarball` and its placement metadata as `@conftest_archive//:root`.
+The `ci_tool` whole-file declaration selects the canonical `conftest` or `conftest-aarch64` row for the supported host architecture.
+Before starting the CLI, `tests/models/models.sh` requires both runfiles and copies the archive bytes into its fresh, owned private `MODELS_TOOLS_DIR/.prerequisites/<row>-<digest>.tar.gz` as a regular file, not a symlink.
+The producer's `.root` records the row, version and digest for placement; it does not verify the copy.
+The normal Go launcher still invokes `prepare-conftest.sh`, which rehashes that cached archive against the canonical manifest and extracts a fresh executable before the installer evaluates the real pairing policy.
+No Conftest runtime fetch is needed because the declared archive occupies the preparer's existing cache entry.
+Missing archive or metadata and staging failures stop before the CLI; corrupt archive bytes fail the preparer's checksum check without a download fallback.
+
 Set `MODELS_TOOLS_DIR` to choose an install directory.
 A relative `MODELS_TOOLS_DIR` is relative to the repository root.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
 `tools` creates the directory with mode `0700` and refuses a symlink, a directory you do not own, or a directory group or others can write to.
+Each destination has a publication lock: an exclusive `flock` lock on the regular file `<destination>.lock`, which an installer waits at most 300 seconds for and then refuses with the lock's path.
+Under the lock an installer rechecks the marker and every file of the destination, so concurrent installers reuse a complete matching tree without replacing files that another consumer reads.
+The lock belongs to the installer's open descriptor, which the processes it starts inherit, so the kernel releases it only when the last of them ends.
+`tools` and `run` start the preparation and the installer each in a process group of its own.
+On cancellation they send that group SIGTERM, which runs the traps that remove what the scripts staged.
+bash gets SIGKILL 10 seconds after the SIGTERM if it is still running, and any other member still there gets SIGKILL 10 seconds after bash has exited and its output has closed, which can be up to about 20 seconds after the SIGTERM.
+They report the interruption only once the group has ended, or report the members still there 10 seconds after their SIGKILL.
+A command killed outright cannot do that, so an installer whose fetch or final move outlives a killed command or a killed installer process keeps the next installer waiting until that process ends.
+A dead installer leaves nothing to remove, and no installer removes or replaces a lock file; a lock path that is not a regular file, such as a directory, symlink or FIFO, is refused and left in place.
 The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.
+After preparation and installer validation succeed, `tools` prints the installer's assignments in their original order, preserving spaces in values; preparation output and diagnostics do not join those assignments.
 Export those settings and add the directory that contains `QUINT` to `PATH`:
 
 ```bash
@@ -433,8 +465,9 @@ go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive 
 ```
 
 Replace `<the build namespace>` with your build namespace before submitting the Job.
-The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
+The Job installs `python3 python3-yaml git curl ca-certificates patch jq util-linux` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
+The command then prepares the pinned, checksum-verified Conftest without mise, evaluates the shared native pairing policy and installs the model tools.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
 `--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
 The Job provides no credentials and does not mount a service-account token.

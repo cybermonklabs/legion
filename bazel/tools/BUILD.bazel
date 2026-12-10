@@ -1,3 +1,4 @@
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool")
@@ -38,6 +39,40 @@ harness_test(
 # tool of defs.bzl, for a target that runs them by name.
 go_sdk_tool(
     name = "go",
+    visibility = ["//visibility:public"],
+)
+
+# A file at the SDK root, through go_sdk_tool's root_file output group: the native pin check
+# (//bazel/quality:defs.bzl) sets GOROOT to its directory.
+filegroup(
+    name = "go_root",
+    srcs = [":go"],
+    output_group = "root_file",
+    visibility = ["//visibility:public"],
+)
+
+# The selected SDK's gofmt, for a target that needs its executable label rather than PATH.
+go_sdk_tool(
+    name = "gofmt",
+    tool = "gofmt",
+    visibility = ["//visibility:public"],
+)
+
+toolchain_type(
+    name = "posix_runtime_type",
+    visibility = ["//visibility:public"],
+)
+
+# Ordinary local toolchain configuration: executable/library bytes and the OS/CPU identity are
+# declared files, so changing the native runtime changes action keys. The implementation is the
+# native_posix_runtime target that @native_posix_runtime writes into its own BUILD.bazel
+# (runtime.bzl), so loading this package fetches nothing of that repository: Bazel fetches it, and
+# refuses a program the execution platform lacks, only for a rule that selects this toolchain.
+toolchain(
+    name = "native_posix_runtime_toolchain",
+    exec_compatible_with = HOST_CONSTRAINTS,
+    toolchain = "@native_posix_runtime//:posix_runtime",
+    toolchain_type = ":posix_runtime_type",
     visibility = ["//visibility:public"],
 )
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -96,27 +97,72 @@ func TestRelativeToolsDirStartsAtRepositoryRoot(t *testing.T) {
 	}
 }
 
-func TestToolsPrintsInstallerLinesUnchanged(t *testing.T) {
-	root := t.TempDir()
-	script := filepath.Join(root, installer)
-	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+func writePreparation(t *testing.T, root, body string) {
+	t.Helper()
+	path := filepath.Join(root, preparer)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const output = "QUINT=%s/quint\nQUINT_VERSION=1\nQUINT_HOME=%s/home\nQUINT_EVALUATOR_VERSION=2\n"
-	const fake = `set -eu
- test "$#" -eq 1
- printf "` + output + `" "$1" "$1"
-`
-	if err := os.WriteFile(script, []byte(fake), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("set -eu\n"+body+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "tools with spaces")
-	t.Setenv("MODELS_TOOLS_DIR", dir)
-	var out bytes.Buffer
-	if err := Install(t.Context(), root, false, &out, io.Discard); err != nil {
-		t.Fatal(err)
+}
+
+func TestToolsRefusesInvalidPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name, preparation, want string
+	}{
+		{"failure", "echo deliberate-preparation-failure >&2; exit 17", "model tools prerequisite preparation exited 17"},
+		{"missing", "printf '%s\\n' /no/such/conftest", "unexpected model tools prerequisite output"},
+		{"relative", "printf '%s\\n' bin/conftest", "unexpected model tools prerequisite output"},
+		{"empty", ":", "unexpected model tools prerequisite output"},
+		{"contaminated", "printf 'diagnostic\\n/bin/true\\n'", "unexpected model tools prerequisite output"},
+		{"extra-newline", "printf '/bin/true\\n\\n'", "unexpected model tools prerequisite output"},
+		{"not-executable", "printf '%s\\n' \"$0\"", "unexpected model tools prerequisite output"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writePreparation(t, root, tc.preparation)
+			marker := filepath.Join(root, "installer-ran")
+			if err := os.WriteFile(filepath.Join(root, installer), []byte(fmt.Sprintf("touch %q\nexit 29\n", marker)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("MODELS_TOOLS_DIR", filepath.Join(root, "tools"))
+			var stdout, stderr bytes.Buffer
+			err := Install(t.Context(), root, false, &stdout, &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || stdout.Len() != 0 {
+				t.Fatalf("error=%v stdout=%q stderr=%q", err, &stdout, &stderr)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("installer ran after preparation refusal: %v", err)
+			}
+			if tc.name == "failure" && stderr.String() != "deliberate-preparation-failure\n" {
+				t.Fatalf("preparation diagnostic=%q", &stderr)
+			}
+		})
 	}
-	if want := fmt.Sprintf(output, dir, dir); out.String() != want {
-		t.Fatalf("got %q, want %q", out.String(), want)
+}
+
+func TestToolsPreservesInstallerRefusalsAfterPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"status", "exit 29", "model tools installer exited 29"},
+		{"diagnostic", "echo diagnostic", "unexpected model tools installer output"},
+		{"omitted", "printf 'QUINT_VERSION=1\\nQUINT_HOME=/home\\nQUINT_EVALUATOR_VERSION=2\\n'", "model tools installer omitted QUINT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writePreparation(t, root, "printf '%s\\n' /bin/true")
+			if err := os.WriteFile(filepath.Join(root, installer), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("MODELS_TOOLS_DIR", filepath.Join(root, "tools"))
+			var stdout bytes.Buffer
+			err := Install(t.Context(), root, false, &stdout, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || stdout.Len() != 0 {
+				t.Fatalf("error=%v stdout=%q", err, &stdout)
+			}
+		})
 	}
 }

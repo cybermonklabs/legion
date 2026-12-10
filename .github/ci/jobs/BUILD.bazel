@@ -114,6 +114,7 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//.github/actions/install-model-tools:all_files",
+        "//rules/conftest/quint-pairing:policy",
     ],
 )
 
@@ -240,15 +241,16 @@ filegroup(
     ],
 )
 
-# .github/scripts/ci-tools-proof.sh
+# Shared action, script, manifest and policy inputs for both tool fallback carriers.
 filegroup(
     name = "ci_tools_proof",
+    testonly = True,
     srcs = [
-        ":ci_tools",
+        ":action_install_model_tools",
         "//:.bun-version",
-        "//.github/scripts:ci-fault-proxy.py",
-        "//.github/scripts:ci-tools-proof.sh",
-        "//.github/scripts:mirror-ci-tools.sh",
+        "//:MODULE.bazel",
+        "//.github/scripts:release-push.sh",
+        "//.github/scripts:tool-fallback-carrier.sh",
     ],
 )
 
@@ -790,9 +792,10 @@ harness_test(
     src = "proof-sdk-offline.test.sh",
     data = [
         "//:bun_frozen_install_inputs",
-        "//.github/scripts:ci-fault-proxy.py",
         "//packages/contracts:api_documents",
+        "//tools/citoolsproof/cmd/faultproxy",
     ],
+    env = {"CI_TOOLS_FAULT_PROXY": "$(rootpath //tools/citoolsproof/cmd/faultproxy)"},
     tags = ["requires-network"],
     tools = ["bun"],
 )
@@ -865,8 +868,9 @@ job_steps_test(
 # run. CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
 # reads when install-jj's step reads github.token for mise: the key holds this path and never the
 # token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
-# entry's tests. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its
-# own. Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
+# entry's tests. Both targets are `no-sandbox`, so each reads the file at that constant path as
+# the job wrote it; only the x86 target changes host state with sudo and is `exclusive`. Off CI the
+# file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
 # absent token fails the install. GITHUB_REPOSITORY is github.repository, which ci-composite reads
 # from it as the runner's own job context, and which setup-bazel's decide step needs: a constant,
 # this repository, so the key is the same in every run, where Bazel would pass no runner's value
@@ -874,21 +878,23 @@ job_steps_test(
 _TOOL_FALLBACK_ENV = {
     "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
     "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
+    "CI_TOOLS_WORKFLOW_TEST": "$(rootpath //tools/citoolsproof:citoolsproof_workflow_test)",
+    "CI_TOOLS_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/origin)",
+    "CI_TOOLS_FAULT_PROXY": "$(rootpath //tools/citoolsproof/cmd/faultproxy)",
+    "CI_TOOLS_MODELS": "$(rootpath //tools/models/cmd/models)",
     "GITHUB_REPOSITORY": "cybermonklabs/legion",
 }
 
-# The tool fallback proof on x86_64: each install action of .github/actions run whole, as the
-# runner runs it (the Bazel-built ci-composite command, through steps.sh), behind the fault the rig
-# (.github/scripts/ci-tools-proof.sh) starts in front of the release hosts, with the eight installs
-# that have nowhere to go and the eighteen corrupted payloads of the tool-fallback job it replaced
-# (tool-fallback.test.sh says what it runs). Its check that prints every row beside the two call
-# sites that read its digest runs tool-fallback-row-call-sites.sh, whose `grep -rn` reads every file
-# under .github/actions for each row's readers, so this target holds that directory whole
-# (//.github/actions:tree): a change to any action gives it a new key, one it does not install
-# among them (install-model-tools, which reads the quint, quint-evaluator, temurin-jre and apalache
-# rows beside their ci_tool repositories). It reads MODULE.bazel's ci_tool repositories too. It
-# fetches from the network on purpose (requires-network), and the remote cache serves its result
-# as any target's.
+_TOOL_FALLBACK_PROGRAMS = [
+    "//tools/citoolsproof:citoolsproof_workflow_test",
+    "//tools/citoolsproof/cmd/faultproxy",
+    "//tools/citoolsproof/cmd/origin",
+    "//tools/models/cmd/models",
+]
+
+# Real x86-64 actions plus standard Go install/refusal/model readings. The test fetches live
+# releases and is the only target that changes host state with sudo (the /proc/cpuinfo bind
+# mount), so it runs alone, outside the sandbox, with network.
 harness_test(
     name = "tool_fallback_test",
     timeout = "long",
@@ -900,29 +906,29 @@ harness_test(
         ":action_install_elan",
         ":action_install_helm",
         ":action_install_jj",
+        ":action_install_omp",
         ":action_install_pulumi",
         ":action_install_uv",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":ci_tools_proof",
-        "//:MODULE.bazel",
-        "//.github/actions:tree",
-        "//.github/scripts:tool-fallback-final-state.sh",
-        "//.github/scripts:tool-fallback-installed-versions.sh",
-        "//.github/scripts:tool-fallback-nowhere-controls.sh",
+        "//:.github/private-names.toml",
         "//.github/scripts:tool-fallback-package-blobs.sh",
-        "//.github/scripts:tool-fallback-row-call-sites.sh",
         "//tools/cmd/ci-composite",
-    ],
+    ] + _TOOL_FALLBACK_PROGRAMS,
     env = _TOOL_FALLBACK_ENV,
-    tags = ["requires-network"],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "conftest",
+    ],
 )
 
-# The tool fallback proof on arm64: the Bun install's two halves and the arm64 rows of crane,
-# changie, mise, jj, elan and setup-bazel's three, each installed from its release asset and again
-# under the fault, from its second source, as the tool-fallback-arm and tool-fallback-arm-bazel
-# jobs it replaced ran them (tool-fallback-arm.test.sh). It fetches from the network on purpose
-# (requires-network), and the remote cache serves its result as any target's.
+# Real arm64 healthy/alternate actions, model consumers and arm64 Conftest refusals on the real
+# model route. This carrier makes no x86 corruption, nowhere, ladder or final-state claim.
 harness_test(
     name = "tool_fallback_arm_test",
     timeout = "long",
@@ -937,9 +943,15 @@ harness_test(
         ":action_setup_bun",
         ":ci_tools_proof",
         "//tools/cmd/ci-composite",
-    ],
+    ] + _TOOL_FALLBACK_PROGRAMS,
     env = _TOOL_FALLBACK_ENV,
-    tags = ["requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "conftest",
+    ],
 )
 
 # tooling-checks.

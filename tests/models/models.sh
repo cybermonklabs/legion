@@ -20,6 +20,12 @@
 #                                marker .ci-tools-<row> with the row's digest, so the installer,
 #                                which the command runs for every Quint model, finds each row
 #                                installed and fetches none.
+#   MODELS_CONFTEST_ARCHIVE and MODELS_CONFTEST_ROOT
+#                                the original Conftest release archive and its ci_tool dist/.root.
+#                                The wrapper copies the archive bytes to the private
+#                                MODELS_TOOLS_DIR/.prerequisites/<row>-<digest>.tar.gz cache before
+#                                starting the CLI. Metadata names the cache entry; the unchanged
+#                                preparer verifies its checksum and extracts Conftest on every run.
 #   MODELS_FUZZ_CORPUS           the .root of a go_fuzz_corpus repository (bazel/go/fuzz_corpus.bzl),
 #                                `<import path> <target> <count of inputs>`. The command's GOCACHE
 #                                is a cache of the test's own under TEST_TMPDIR whose
@@ -29,7 +35,9 @@
 #                                is writable and the declared files stay as they are. The command's
 #                                line `Go fuzz corpus: <path> (N entries, B bytes)` says what the
 #                                run read, 0 entries on a restore miss.
-# The Go SDK and Lean's lake are the target's tools (bazel/tools/defs.bzl), first on PATH.
+# The Go SDK, util-linux's flock (which the installer requires for every Quint run, a run that
+# finds each row installed among them) and Lean's lake are the target's tools
+# (bazel/tools/defs.bzl), first on PATH.
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: tests/models/models.sh <models command arguments>" >&2; exit 2; }
@@ -69,6 +77,20 @@ if [ -n "${MODELS_QUINT_ROOT:-}" ]; then
   tools=$TEST_TMPDIR/model-tools
   # modeltools.ToolsDir takes a directory its user owns that neither group nor others can write.
   mkdir -m 0700 "$tools"
+  archive=$(resolve "${MODELS_CONFTEST_ARCHIVE:?a Quint run names its Conftest archive}")
+  root=$(resolve "${MODELS_CONFTEST_ROOT:?a Quint run names its Conftest row metadata}")
+  read -r row version digest extra < "$root"
+  if [[ ( $row != conftest && $row != conftest-aarch64 ) ||
+        -z $version || ! $digest =~ ^[0-9a-f]{64}$ || -n $extra ]]; then
+    echo "models.sh: the Conftest archive has invalid row metadata" >&2
+    exit 2
+  fi
+  # Runfiles may be links; the preparer's cache must hold a regular, nonsymlink archive, and
+  # `cp -L` makes one: it copies the bytes a link names into a new regular file. The fresh
+  # private directory makes a missing input or failed copy fatal before the CLI.
+  mkdir -m 0700 "$tools/.prerequisites"
+  cached_archive=$tools/.prerequisites/$row-$digest.tar.gz
+  cp -L -- "$archive" "$cached_archive"
   place "$MODELS_QUINT_ROOT" 'quint-{version}' quint=quint
   place "${MODELS_QUINT_EVALUATOR_ROOT:?a Quint run names its evaluator too}" \
     'quint-home/rust-evaluator-v{version}' 'quint_evaluator=rust-evaluator-v{version}/quint_evaluator'

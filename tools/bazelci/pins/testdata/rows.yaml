@@ -1,9 +1,8 @@
-# The fixture rows of tools/bazelci/pins's TestRowsGolden, of //bazel/bun:tool_row_test and of a
-# case of .github/scripts/check-ci-tools.test.sh. Each reads this file with its own reader
-# (pins.ParseRows, bazel/bun/repositories.bzl's _tool_row, .github/scripts/check-ci-tools.sh's
-# line_rows) and holds each name rows.golden.json lists to the fields it lists there, null where
-# no row of that name is read. TestBuildArgsFromRows makes the worker image's build arguments from
-# these rows too.
+# The fixture rows of tools/bazelci/pins's TestRowsGolden and //bazel/bun:tool_row_test.
+# Each reads this file with its own reader (pins.ParseRows and
+# bazel/bun/repositories.bzl's _tool_row) and holds each name rows.golden.json lists
+# to the fields it lists there, null where no row of that name is read.
+# TestBuildArgsFromRows makes the worker image's build arguments from these rows too.
 # The values are made up: no install reads this file. It is the shape of .github/ci-tools.yaml,
 # with the lines a line reader could read two ways.
 registry: ghcr.io/example/ci

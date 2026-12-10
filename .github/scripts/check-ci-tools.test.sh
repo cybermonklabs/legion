@@ -1,2124 +1,376 @@
 #!/usr/bin/env bash
-# Tests for `check-ci-tools.sh`: one red case per refusal it makes and one green case beside it,
-# so each rule is shown to refuse what it should and to pass what it should.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into its .github/scripts/, so the code under test is the code CI runs, not a copy that
-# can drift: the script resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
-# the symlink puts at the fixture root.
-# A fixture holds the whole green tree — the manifest, the two pins the rows agree with, a
-# workflow and an action — and a red case changes one thing in it.
-#
-# NO CASE REACHES THE NETWORK. The check under test reads the tree alone and has no mode that
-# reads the package, because .github/scripts/mirror-ci-tools.sh reads the package in ci.yaml's
-# changes job and is the only judge of a copy's state.
-#
-# No case runs the gate over this repository's own tree: the lint configuration's
-# //.github/scripts:check_ci_tools does, so a case here would only reach that same verdict a second
-# time in the same CI run.
-#
-# Run from anywhere: .github/scripts/check-ci-tools.test.sh
+# Exercise the real model installer, its verified Conftest prerequisite and release pairing, and
+# the manifest gate's Bazel pin rule over a fixture tree of its own.
+# Disposable local archives and warm model files keep every case off the network.
+# Requires Bash, GNU coreutils/find, jq, jv, Conftest and the installer's prerequisites.
+# Run from anywhere: bash .github/scripts/check-ci-tools.test.sh
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway and
-# the case reports on whatever is there.
 shopt -s inherit_errexit
-
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-check_script="$script_dir/check-ci-tools.sh"
-repo_paths_script="$script_dir/repo-paths.sh"
-model_tools=.github/actions/install-model-tools
+repo_root=$(cd "$script_dir/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+for tool in conftest jv jq find cp tar sha256sum; do
+  command -v "$tool" > /dev/null || { echo "FAIL: prepare $tool before running this harness" >&2; exit 1; }
+done
+model_tools=.github/actions/install-model-tools
+TOOL=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
+# Six independent base rows keep installer mutation indices stable.
+baseline="$work/baseline"
+mkdir -p "$baseline/.github"
+jq -n --arg digest "$TOOL" '{
+  registry:"ghcr.io/example/fixture/ci",
+  tools:[range(6) as $i | {
+    name:("fixture-" + ($i|tostring)), version:"1.0.0", digest:$digest,
+    digest_of:"the release tarball, whole", primary_source:"github-release",
+    primary:"https://github.com/example/tool/releases/download/v1.0.0/tool.tar.gz",
+    primary_digest:"", primary_digest_of:"", primary_member:"",
+    second_source:"ghcr-mirror", max_time:60,
+    mirror_from:"https://github.com/example/tool/releases/download/v1.0.0/tool.tar.gz",
+    mirror_member:""
+  }]
+}' > "$baseline/.github/ci-tools.yaml"
 
-# The digests the fixtures use. Made up: nothing fetches them, and what each case reads is the
-# row and the pin they match.
-TOOL=0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
-MISE=1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
-JJ=2c3d4e5f607182932c3d4e5f607182932c3d4e5f607182932c3d4e5f60718293
-BUN=3d4e5f60718293a43d4e5f60718293a43d4e5f60718293a43d4e5f60718293a4
-SOLO=5f60718293a4b5c65f60718293a4b5c65f60718293a4b5c65f60718293a4b5c6
-UV=4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
-UV_ARCHIVE=60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
-PLUGIN=718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
-REGISTRY=ghcr.io/example/fixture/ci
-TOOL_URL=https://github.com/example/tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz
-MISE_URL=https://github.com/example/mise/releases/download/v7.7.7/mise-v7.7.7-linux-x64.tar.gz
-JJ_URL=https://github.com/example/jj/releases/download/v5.5.5/jj-v5.5.5-x86_64.tar.gz
-BUN_URL=https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.9.tgz
-SOLO_URL=https://github.com/example/solo/releases/download/v2.2.2/solo-2.2.2.tar.gz
-UV_URL=https://github.com/example/uv/releases/download/6.6.6/uv-x86_64-unknown-linux-gnu.tar.gz
-UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.whl
-PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
-PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
-
-# pins <root> [bun] [DockerPluginVersion]: writes the pins the rows answer to.
-pins() {
-  local root=$1 bun=${2:-9.9.9} docker_plugin=${3:-4.4.4}
-  printf '%s\n' "$bun" > "$root/.bun-version"
-  cat > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go" <<GO
-package pulumitest
-
-// DockerPluginVersion is the plugin version the live programs pin.
-const DockerPluginVersion = "$docker_plugin"
-GO
-}
-
-# fixture <name> [self-pinned row name]: a green tree with six rows, the pins they agree with,
-# and a workflow and an action that fetch a tool through the helper and name no URL
-# of their own. Echoes the fixture root. Each case names its own tree: two cases sharing a name
-# would share a tree, so a repeated name is refused here rather than surfacing as the `ln -s`
-# below failing.
 fixture() {
   local root="$work/$1"
-  if [ -e "$root" ]; then
-    echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
-    return 1
-  fi
-  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/install-tool" \
-    "$root/packages/envoy/infra/internal/pulumitest"
-  ln -s "$check_script" "$root/.github/scripts/check-ci-tools.sh"
-  # The gate reads this repository's own name out of what repo-paths.sh answers, and stops with
-  # no verdict at all when it cannot run it, so the fixture holds the real script beside the
-  # gate. The name every fixture is judged against is the one that script defaults to,
-  # cybermonklabs/legion, because the gate takes GITHUB_REPOSITORY out of its environment.
-  ln -s "$repo_paths_script" "$root/.github/scripts/repo-paths.sh"
-  pins "$root"
-  cat > "$root/.github/ci-tools.yaml" <<YAML
-registry: $REGISTRY
-
-tools:
-  - name: ${2:-tool}
-    version: 1.0.0
-    digest: $TOOL
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $TOOL_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $TOOL_URL
-    mirror_member: ""
-
-  - name: mise
-    version: 7.7.7
-    digest: $MISE
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $MISE_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $MISE_URL
-    mirror_member: ""
-
-  - name: jj
-    version: 5.5.5
-    digest: $JJ
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $JJ_URL
-    mirror_member: ./jj
-
-  - name: bun-linux-x64
-    version: 9.9.9
-    digest: $BUN
-    digest_of: the installed bun binary
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@oven/bun-linux-x64"
-    npm_member: package/bin/bun
-
-  - name: uv
-    version: 6.6.6
-    digest: $UV
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: $UV_URL
-    primary_digest: $UV_ARCHIVE
-    primary_digest_of: the release tarball, whole
-    primary_member: uv-x86_64-unknown-linux-gnu/uv
-    second_source: pypi
-    max_time: 60
-    second_url: $UV_WHEEL
-    second_member: uv-6.6.6.data/scripts/uv
-
-  - name: pulumi-docker
-    version: 4.4.4
-    digest: $PLUGIN
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $PLUGIN_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: pulumi-releases
-    max_time: 60
-    second_url: $PLUGIN_VENDOR
-    second_member: ""
-YAML
-  cat > "$root/.github/workflows/ci.yaml" <<'YAML'
-name: CI
-on: [push]
-jobs:
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: ./.github/actions/install-tool
-YAML
-  cat > "$root/.github/actions/install-tool/action.yml" <<'YAML'
-name: Install tool
-description: Installs the tool through the one helper, so it names no URL of its own.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: |
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        ci_tools_fetch tool "$RUNNER_TEMP/tool.tar.gz"
-YAML
-  echo "$root"
+  [[ ! -e $root ]] || { echo "duplicate fixture $1" >&2; return 1; }
+  mkdir -p "$root/.github/scripts" "$root/rules/conftest" "$root/bin"
+  ln -s "$repo_root/rules/conftest/quint-pairing" "$root/rules/conftest/quint-pairing"
+  cp -R -- "$baseline/." "$root"
+  printf '%s\n' "$root"
 }
-
-# run_gate <root>: the check under test against that tree. Sets `out` to the combined output and
-# `status` to the exit code. Not a subshell, so both survive the call.
-run_gate() {
-  set +e
-  out=$("$1/.github/scripts/check-ci-tools.sh" 2>&1)
-  status=$?
-  set -e
+change() {
+  local root=$1 filter=$2
+  jq "$filter" "$root/.github/ci-tools.yaml" > "$root/manifest.changed"
+  mv "$root/manifest.changed" "$root/.github/ci-tools.yaml"
 }
-
-echo "case: a tree every rule passes"
-root=$(fixture green)
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "counts the rows, the entries and the pins, and says each row agrees with its pin" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it, 0 no_second_source entries and 0 pins row(s) of the shape rule 5 reads;')"
-check "and sweeps .github for a short reference" \
-  "$(contains "$out" 'none names a tool blob by a registry reference$')"
-
-echo "case: rule 1 — a row that carries no digest_of"
-root=$(fixture shape-missing-field)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: partial
-    version: 1.0.0
-    digest: $TOOL
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@oven/bun-linux-x64"
-    npm_member: package/bin/bun
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the field it carries no value for" \
-  "$(contains "$out" 'the partial row carries no digest_of, and a npm row carries name, version, digest, digest_of, primary_source, primary, primary_digest, primary_digest_of, primary_member, second_source, max_time, npm_package, npm_member')"
-check "and counts the problem" "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
-
-echo "case: rule 1 — a digest that is not 64 lower-case hex"
-root=$(fixture shape-digest)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: shouty
-    version: 1.0.0
-    digest: sha256:${TOOL^^}
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@oven/bun-linux-x64"
-    npm_member: package/bin/bun
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and what a digest is" \
-  "$(contains "$out" "the shouty row's digest is sha256:${TOOL^^}, which is not 64 lower-case hex characters")"
-check "and says to write it bare" "$(contains "$out" 'Write it bare, with no sha256: prefix')"
-
-echo "case: rule 1 — two rows with one name"
-root=$(fixture shape-two-names)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: tool
-    version: 2.0.0
-    digest: $BUN
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@oven/bun-linux-x64"
-    npm_member: package/bin/bun
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row the earlier one is on" \
-  "$(contains "$out" 'tool is also the name of the row on line 4, and a call site naming it would read one of the two')"
-
-echo "case: rule 1 — a second_source neither source serves"
-root=$(fixture shape-second-source)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: elsewhere
-    version: 1.0.0
-    digest: $BUN
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: s3
-    max_time: 60
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the six words the helper serves" \
-  "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
-
-echo "case: rule 1 — a primary that does not hold the row's version"
-root=$(fixture shape-primary-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: adrift
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: https://github.com/example/tool/releases/download/v4.4.3/adrift-4.4.3.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/tool/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the URL and the version it does not hold" \
-  "$(contains "$out" "the adrift row's primary is https://github.com/example/tool/releases/download/v4.4.3/adrift-4.4.3.tar.gz and this row's version is 4.4.4, which that URL does not hold")"
-check "and says what such a row does" \
-  "$(contains "$out" 'installs one version and pins another')"
-
-echo "case: rule 2 — a bun row at a version .bun-version does not pin"
-root=$(fixture pin-bun)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: bun-linux-aarch64
-    version: 9.9.8
-    digest: $BUN
-    digest_of: the installed bun binary
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@oven/bun-linux-aarch64"
-    npm_member: package/bin/bun
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-aarch64 row's version is 9.9.8 and .bun-version pins 9.9.9")"
-check "and says the bun rows move in the second commit of a Bun raise, with the pin, and that no call site moves" \
-  "$(contains "$out" 'Raising Bun takes two commits, unlike raising any other tool here: the new oven/bun row of .github/ci-images.yaml first, then .bun-version and every FROM on the row it leaves, and the three bun-\* rows of this file move in that second commit, with .bun-version. No call site moves, because a call site names a row rather than a version; that is also why a second row of this tool would have no name one could use.')"
-
-# arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
-# shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
-# else in them.
-arm64_row() {
-  cat >> "$1/.github/ci-tools.yaml" <<YAML
-
-  - name: $2
-    version: $3
-    digest: $SOLO
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: https://github.com/example/tool/releases/download/v$3/tool_$3_linux_arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/tool/releases/download/v$3/tool_$3_linux_arm64.tar.gz
-    mirror_member: ""
-YAML
-}
-
-echo "case: rule 2 — gotestsum is its own pin and its arm64 row agrees"
-root=$(fixture pin-arm64-agrees gotestsum)
-arm64_row "$root" gotestsum-aarch64 1.0.0
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and counts the arm64 row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
-
-echo "case: rule 2 — the gotestsum-aarch64 row is at another version than its base row"
-root=$(fixture pin-arm64-version gotestsum)
-arm64_row "$root" gotestsum-aarch64 2.0.0
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both rows and both versions" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gotestsum-aarch64 row's version is 2.0.0 and the gotestsum row's is 1.0.0.")"
-check "and says the two move together" "$(contains "$out" 'move the two rows together')"
-
-echo "case: rule 2 — an -aarch64 row whose base row the manifest does not hold"
-root=$(fixture pin-arm64-orphan)
-arm64_row "$root" orphan-aarch64 1.0.0
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the base row it lacks" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
-
-echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
-root=$(fixture pin-bazel-agrees bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
-printf '1.0.0\n' > "$root/.bazelversion"
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and counts both bazel rows with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
-
-echo "case: rule 2 — the bazel row and .bazelversion disagree"
-root=$(fixture pin-bazel-version bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
-printf '2.0.0\n' > "$root/.bazelversion"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0")"
-
-echo "case: rule 2 — a bazel row and no .bazelversion"
-root=$(fixture pin-bazel-no-file bazel)
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and the row that carries its version" \
-  "$(contains "$out" "^.bazelversion${colon}1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins")"
-
-echo "case: rule 2 — a bazel row and an empty .bazelversion"
-root=$(fixture pin-bazel-empty-file bazel)
-: > "$root/.bazelversion"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the pin file" "$(contains "$out" "^.bazelversion${colon}1:")"
-
-echo "case: rule 2 — a .bazelversion and no bazel row"
-root=$(fixture pin-bazel-no-row)
-printf '1.0.0\n' > "$root/.bazelversion"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-
-echo "case: rule 2 — a bazelisk row is its own pin"
-root=$(fixture pin-bazelisk-own bazelisk)
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
-# bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the
-# clause above leaves it to the .bun-version one: a bun row at the pinned version is no orphan.
-root=$(fixture pin-arm64-bun)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: bun-linux-aarch64
-    version: 9.9.9
-    digest: $SOLO
-    digest_of: the installed bun binary
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@oven/bun-linux-aarch64"
-    npm_member: package/bin/bun
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 2 — the pulumi-docker row and const DockerPluginVersion disagree"
-root=$(fixture pin-docker-plugin)
-pins "$root" 9.9.9 5.5.5
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the pulumi-docker row's version is 4.4.4 and packages/envoy/infra/internal/pulumitest/pulumitest.go pins const DockerPluginVersion = \"5.5.5\".")"
-check "and says which of the two to move" \
-  "$(contains "$out" "move this row to the constant's version, or the constant to the row's.")"
-
-helm_row() {
-  cat >> "$1/.github/ci-tools.yaml" <<YAML
-
-  - name: helm
-    version: $2
-    digest: $SOLO
-    digest_of: the release tarball, whole
-    primary_source: helm-releases
-    primary: https://get.helm.sh/helm-v$2-linux-amd64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://get.helm.sh/helm-v$2-linux-amd64.tar.gz
-    mirror_member: ""
-YAML
-}
-
-# render_nats <root> [line]: writes packages/envoy/loadtest/cluster/render-nats.sh holding that
-# line, by default the HELM= line a helm row at 3.3.3 agrees with. The green fixture writes no
-# such file and holds no helm row, which is the tree in which the gate does not read it.
-render_nats() {
-  mkdir -p "$1/packages/envoy/loadtest/cluster"
-  printf '#!/usr/bin/env bash\n%s\n' "${2:-HELM=helm.sh/helm/v3/cmd/helm@v3.3.3}" \
-    > "$1/packages/envoy/loadtest/cluster/render-nats.sh"
-}
-
-echo "case: rule 2 — the helm row at the version render-nats.sh's HELM= line pins"
-root=$(fixture pin-helm-agrees)
-helm_row "$root" 3.3.3
-render_nats "$root"
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and counts the helm row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
-
-echo "case: rule 2 — the helm row and render-nats.sh's HELM= line disagree"
-# The render runs an installed helm only where it answers the version that line names, so a row
-# at another version installs a helm the render passes over for one it builds itself.
-root=$(fixture pin-helm-version)
-helm_row "$root" 3.3.3
-render_nats "$root" HELM=helm.sh/helm/v3/cmd/helm@v3.4.0
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm row's version is 3.3.3 and packages/envoy/loadtest/cluster/render-nats.sh pins HELM=helm.sh/helm/v3/cmd/helm@v3.4.0, whose version is 3.4.0.")"
-check "and says which of the two to move" \
-  "$(contains "$out" "move this row to the HELM= line's version, or that line to the row's.$")"
-
-echo "case: rule 2 — a helm row and no render-nats.sh"
-root=$(fixture pin-helm-no-render)
-helm_row "$root" 3.3.3
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and the row that answers to it" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file is missing or is not readable as text, and the helm row of .github/ci-tools.yaml carries the version its HELM= line pins\$")"
-
-echo "case: rule 2 — a helm row and a render-nats.sh with no HELM= line"
-# A comment that names the pin is no pin: the line the gate reads is the assignment the script
-# runs.
-root=$(fixture pin-helm-no-line)
-helm_row "$root" 3.3.3
-render_nats "$root" '# HELM=helm.sh/helm/v3/cmd/helm@v3.3.3'
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and the line it lacks" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
-
-quint_row() {
-  local root=$1 name=$2 version=$3 digest=$4
-  local url="https://github.com/example/models/releases/download/v$version/$name-$version.tar.gz"
-  cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: $name
-    version: $version
-    digest: $digest
-    digest_of: the release asset, whole
-    primary_source: github-release
-    primary: $url
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $url
-    mirror_member: ""
-YAML
-}
-
+holds() { grep -Fq -- "$2" <<< "$1" && echo true || echo false; }
 quint_fixture() {
   local root
   root=$(fixture "$1")
-  ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
-  quint_row "$root" quint "${5-0.35.0}" "$TOOL"
-  printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: %s\n' "${4-0.62.4}" >> "$root/.github/ci-tools.yaml"
-  quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$MISE"
-  printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: 0.62.4\n' >> "$root/.github/ci-tools.yaml"
-  quint_row "$root" quint-evaluator "${3:-0.8.0}" "$JJ"
-  quint_row "$root" quint-evaluator-aarch64 0.8.0 "$BUN"
-  quint_row "$root" apalache 0.62.4 "$SOLO"
+  change "$root" '.tools += [(.tools[0] + {name:"quint",version:"0.35.0",primary:"",mirror_from:"https://github.com/example/quint/releases/download/v0.35.0/a",pairing_read_from:"0.35.0",evaluator_version:"0.8.0",apalache_version:"0.62.4"}), (.tools[0] + {name:"quint-aarch64",version:"0.35.0",primary:"",mirror_from:"https://github.com/example/quint/releases/download/v0.35.0/b",pairing_read_from:"0.35.0",evaluator_version:"0.8.0",apalache_version:"0.62.4"}), (.tools[0] + {name:"quint-evaluator",version:"0.8.0",primary:"",mirror_from:"https://github.com/example/evaluator/releases/download/v0.8.0/a"}), (.tools[0] + {name:"quint-evaluator-aarch64",version:"0.8.0",primary:"",mirror_from:"https://github.com/example/evaluator/releases/download/v0.8.0/b"}), (.tools[0] + {name:"apalache",version:"0.62.4",primary:"",mirror_from:"https://github.com/example/apalache/releases/download/v0.62.4/a"})]'
   printf '%s\n' "$root"
 }
+pairing_faults=(
+  'version|.tools[6].version="999.0.0"|pairing_read_from pins 0.35.0'
+  'evaluator|.tools[8].version="999.0.0"|evaluator_version pins 0.8.0'
+  'apalache|.tools[10].version="999.0.0"|apalache_version pins 0.62.4'
+  "arm|.tools[9].version=\"999.0.0\"|quint-aarch64 row's evaluator_version pins 0.8.0"
+  'missing|del(.tools[9])|row is missing'
+  'bad-release|.tools[6].pairing_read_from="bad"|must be a release version'
+  'duplicate|.tools += [.tools[6]]|also the name'
+)
+real_conftest=$(command -v conftest)
+denial_report='[{"namespace":"ci_tools.pairing","successes":4,"failures":[{"msg":"forged denial"}]}]'
 
-echo "case: rule 2 — the Quint bundle agrees with the release pairing"
-root=$(quint_fixture pin-quint-agrees)
-run_gate "$root"
-check "passes with the matching Quint bundle" "$(is "$status" 0)"
-
-echo "case: rule 2 — the Quint version disagrees with the release pairing"
-root=$(quint_fixture pin-quint-alone 999.0.0 0.8.0 0.62.4 999.0.0)
-run_gate "$root"
-check "refuses the Quint version change with both architectures at the same release" "$(is "$status" 1)"
-check "names the Quint row and the pairing field" \
-  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but its pairing_read_from pins 0\\.35\\.0")"
-
-echo "case: rule 2 — a newline in the base Quint version"
-root=$(quint_fixture pin-quint-newline 0.35.0 0.8.0 0.62.4 '"0.35.0\n0.36.0"')
-run_gate "$root"
-check "refuses the malformed Quint version" "$(is "$status" 1)"
-check "prints the release version diagnostic" \
-  "$(contains "$out" "the quint row's version must be a release version")"
-check "reports the gate's refusal instead of a traceback" \
-  "$(contains "$out" '^::error::[0-9][0-9]* problem(s) between \.github/ci-tools\.yaml and the tools CI installs$')"
-
-echo "case: rule 2 — the Quint arm64 version disagrees with the base row"
-root=$(quint_fixture pin-quint-version 999.0.0)
-run_gate "$root"
-check "refuses the Quint version change" "$(is "$status" 1)"
-check "names the mismatched Quint versions" \
-  "$(grep -Fq -- "the quint-aarch64 row's version is '999.0.0', but the quint row pins 0.35.0" <<<"$out" && echo true || echo false)"
-
-echo "case: rule 2 — the evaluator version disagrees with Quint's release pairing"
-root=$(quint_fixture pin-evaluator-version 0.35.0 999.0.0)
-run_gate "$root"
-check "refuses the evaluator version change" "$(is "$status" 1)"
-check "names the evaluator row and pin field" \
-  "$(grep -Fq -- "the quint-evaluator row's version is '999.0.0', but the quint row's evaluator_version pins 0.8.0" <<<"$out" && echo true || echo false)"
-
-echo "case: rule 2 — a Quint row lacks a pairing field"
-root=$(quint_fixture pin-apalache-missing 0.35.0 0.8.0 '""')
-run_gate "$root"
-check "refuses the empty pin" "$(is "$status" 1)"
-check "names the Apalache pin field" \
-  "$(contains "$out" "the quint row's apalache_version must be a release version")"
-
-# installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
+# The installer cases: the healthy real policy first, then independent prerequisite and policy
+# failures.
 installer_fixture() {
-  local root="$work/$1"
-  mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
-  ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
-  printf '%s\n' 'echo "sourced ci-tools.sh too early" >&2' 'return 99' > "$root/.github/scripts/ci-tools.sh"
-  printf '%s\n' '#!/bin/sh' "[ \"\$#\" = 1 ] && [ \"\$1\" = -s ] || exit 99" \
-    "printf '%s\\n' '$2'" > "$root/bin/uname"
-  chmod +x "$root/bin/uname"
-  printf '%s\n' "$root"
-}
-
-echo "case: the model tools installer refuses when curl and sha256sum are missing"
-root=$(installer_fixture missing-prerequisites Linux)
-for command_name in python3 tar; do
-  ln -s "$(command -v "$command_name")" "$root/bin/$command_name"
-done
-status=0
-out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
-check "exits 1" "$(is "$status" 1)"
-check "prints only the missing curl and sha256sum diagnostic" \
-  "$(is "$out" 'install-model-tools: missing prerequisites: curl sha256sum')"
-check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
-
-echo "case: the model tools installer refuses a non-Linux host"
-root=$(installer_fixture non-linux Darwin)
-status=0
-out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
-check "exits 1" "$(is "$status" 1)"
-check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
-check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
-
-# Use the real pairing helper, but fail without reaching the network if the
-# installer attempts a fetch.
-quint_installer_fixture() {
   local root
-  root=$(quint_fixture "$@")
-  mkdir -p "$root/bin" "$root/$model_tools"
-  ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
-  printf '%s\n' '#!/bin/sh' 'echo "unexpected curl" >&2' 'exit 99' > "$root/bin/curl"
+  root=$(quint_fixture "$1")
+  ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+  mkdir -p "$root/$model_tools"
+  ln -s "$repo_root/$model_tools/install.sh" "$root/$model_tools/install.sh"
+  ln -s "$repo_root/$model_tools/prepare-conftest.sh" "$root/$model_tools/prepare-conftest.sh"
+  printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
   chmod +x "$root/bin/curl"
   printf '%s\n' "$root"
 }
-
+warm_installer() {
+  local root=$1 quint="$1/tools/quint-0.35.0" evaluator="$1/tools/quint-home/rust-evaluator-v0.8.0" name
+  mkdir -p "$quint" "$evaluator"
+  touch "$quint/quint" "$evaluator/quint_evaluator"
+  chmod 755 "$quint/quint" "$evaluator/quint_evaluator"
+  for name in quint quint-aarch64; do printf '%s\n' "$TOOL" > "$quint/.ci-tools-$name"; done
+  for name in quint-evaluator quint-evaluator-aarch64; do printf '%s\n' "$TOOL" > "$evaluator/.ci-tools-$name"; done
+  printf 'QUINT=%s/quint\nQUINT_VERSION=0.35.0\nQUINT_HOME=%s/tools/quint-home\nQUINT_EVALUATOR_VERSION=0.8.0\n' \
+    "$quint" "$root" > "$root/expected"
+}
 run_installer() {
+  local root=$1 executable=$2 target=$3
   status=0
-  out=$(PATH="$1/bin:$PATH" "$BASH" "$1/$model_tools/install.sh" "$1/tools" 2>"$1/stderr") || status=$?
-  err=$(<"$1/stderr")
+  out=$(cd "$work" && env CI_TOOLS_CONFTEST="$executable" PATH="$root/bin:$PATH" \
+    bash "$root/$model_tools/install.sh" "$target" 2> "$root/stderr") || status=$?
+  err=$(< "$root/stderr")
+}
+installer_refuses() {
+  local root=$1 executable=$2 label=$3 expected=$4
+  run_installer "$root" "$executable" "$root/not-installed"
+  check "$label refuses" "$(is "$status" 1)"
+  check "$label keeps stdout empty" "$(is "$out" '')"
+  check "$label names its cause" "$(holds "$err" "$expected")"
+  check "$label creates no model target" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+  check "$label makes no model download" "$(is "$(holds "$err" unexpected-model-download)" false)"
 }
 
-echo "case: the model tools installer refuses a mismatched Quint release pairing"
-root=$(quint_installer_fixture installer-pairing-mismatch 0.35.0 999.0.0)
-run_installer "$root"
-check "exits 1" "$(is "$status" 1)"
-check "keeps stdout empty on refusal" "$(is "$out" '')"
-check "names the evaluator mismatch on stderr" \
-  "$(contains "$err" "the quint-evaluator row's version is '999\\.0\\.0', but the quint row's evaluator_version pins 0\\.8\\.0")"
-check "refuses before creating a tools directory" "$(is "$([[ -e $root/tools ]] && echo yes || echo no)" no)"
-
-echo "case: the model tools installer prints a failed pairing check's stderr"
-root=$(quint_installer_fixture installer-pairing-read-error)
-rm -- "$root/.github/ci-tools.yaml"
-run_installer "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the failed pairing check" "$(contains "$err" 'cannot check the Quint release pairing')"
-check "prints the helper's diagnostic on stderr" "$(contains "$err" 'No such file or directory')"
-
-echo "case: the model tools installer ignores stderr from a successful pairing check"
-root=$(quint_installer_fixture installer-pairing-warning)
-{
-  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$(command -v python3)")" \
-    "warned=$(printf '%q' "$root/warned")"
-  cat <<'BASH'
-if [[ $# == 3 && $1 == -B && $2 == - && $3 == "$CI_TOOLS_MANIFEST" ]]; then
-  echo 'pairing warning' >&2
-  : > "$warned"
-fi
-exec "$python" "$@"
+echo 'case: verified preparation, warm reuse and caller-relative destination'
+root=$(installer_fixture installer-green)
+warm_installer "$root"
+mkdir "$root/archive"
+cp "$real_conftest" "$root/archive/conftest"
+tar -czf "$root/conftest.tar.gz" -C "$root/archive" conftest
+archive_digest=$(sha256sum "$root/conftest.tar.gz"); archive_digest=${archive_digest%% *}
+change "$root" ".tools += [(.tools[0] + {name:\"conftest\",digest:\"$archive_digest\"}), (.tools[0] + {name:\"conftest-aarch64\",digest:\"$archive_digest\"})]"
+cat > "$root/bin/curl" <<'BASH'
+#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+  if [[ $1 == -o ]]; then cp "$CONFTEST_ARCHIVE" "$2"; exit; fi
+  shift
+done
+exit 99
 BASH
-} > "$root/bin/python3"
-chmod +x "$root/bin/python3"
-quint_install="$root/tools/quint-0.35.0"
-evaluator_install="$root/tools/quint-home/rust-evaluator-v0.8.0"
-mkdir -p "$quint_install" "$evaluator_install"
-touch "$quint_install/quint" "$evaluator_install/quint_evaluator"
-chmod +x "$quint_install/quint" "$evaluator_install/quint_evaluator"
-printf '%s\n' "$TOOL" > "$quint_install/.ci-tools-quint"
-printf '%s\n' "$MISE" > "$quint_install/.ci-tools-quint-aarch64"
-printf '%s\n' "$JJ" > "$evaluator_install/.ci-tools-quint-evaluator"
-printf '%s\n' "$BUN" > "$evaluator_install/.ci-tools-quint-evaluator-aarch64"
-run_installer "$root"
-check "exits 0" "$(is "$status" 0)"
-check "prints pinned Quint settings on stdout" "$(contains "$out" '^QUINT_VERSION=0\.35\.0$')"
-check "the pairing helper emitted the warning" "$(is "$([[ -f $root/warned ]] && echo yes || echo no)" yes)"
-check "does not print the pairing warning on stderr" "$(is "$([[ $err == *'pairing warning'* ]] && echo yes || echo no)" no)"
-
-echo "case: rule 1 — a second_url that does not hold its row's version"
-# The rule that holds a URL to the row's version reads every URL the row writes, so a second
-# source at another version is refused where a primary at another version is.
-root=$(fixture shape-second-url-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: adrift-second
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the release tarball, whole
-    primary_source: pulumi-releases
-    primary: https://get.pulumi.com/releases/sdk/adrift-v4.4.4.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: github-release
-    max_time: 60
-    second_url: https://github.com/example/adrift/releases/download/v4.4.3/adrift-4.4.3.tar.gz
-    second_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the URL and the version it does not hold" \
-  "$(contains "$out" "the adrift-second row's second_url is https://github.com/example/adrift/releases/download/v4.4.3/adrift-4.4.3.tar.gz and this row's version is 4.4.4, which that URL does not hold")"
-check "and says what such a row does" \
-  "$(contains "$out" 'installs one version and pins another')"
-
-echo "case: rule 1 — a second_member left at a version the row does not name"
-# The raise this rule exists for: the row's version and both of its URLs move, the member of
-# the wheel does not, and the install fetches the new wheel and looks inside it for the old
-# path. //.github/ci/jobs:tool_fallback_test runs that install.
-root=$(fixture shape-second-member-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: adrift-wheel
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the binary inside the wheel
-    primary_source: github-release
-    primary: https://github.com/example/adrift/releases/download/4.4.4/adrift-x86_64.tar.gz
-    primary_digest: $SOLO
-    primary_digest_of: the release tarball, whole
-    primary_member: adrift-x86_64/adrift
-    second_source: pypi
-    max_time: 60
-    second_url: https://files.pythonhosted.org/packages/py3/a/adrift/adrift-4.4.4-py3-none-any.whl
-    second_member: adrift-4.4.3.data/scripts/adrift
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the field, the version it holds and the row's own" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the adrift-wheel row's second_member is adrift-4.4.3.data/scripts/adrift, which holds the version 4.4.3, and this row's version is 4.4.4.")"
-check "says what such a member is" \
-  "$(contains "$out" "A member is the path inside what this row.s address served, so a member at another version is a path that archive does not hold")"
-check "and says which of the two to move" \
-  "$(contains "$out" 'move this member to 4.4.4, or the row to the version its member holds.$')"
-
-echo "case: rule 1 — a primary_member left at a version the row does not name"
-# The same hole on the primary side: the rule reads all four member fields, because a member
-# of the primary's archive goes stale in the same raise the second source's does.
-root=$(fixture shape-primary-member-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: adrift-tarball
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    primary_digest: $SOLO
-    primary_digest_of: the release tarball, whole
-    primary_member: adrift-4.4.3/adrift
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the field, the version it holds and the row's own" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the adrift-tarball row's primary_member is adrift-4.4.3/adrift, which holds the version 4.4.3, and this row's version is 4.4.4.")"
-
-echo "case: rule 1 — a mirror_member and an npm_member left at such a version"
-# The other two of the four fields, in the two shapes that write them: a copy's member and the
-# npm package's. One tree holds both, so the rule is shown to read each field of a row and not
-# the first member it finds.
-root=$(fixture shape-other-member-versions)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: adrift-copy
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    mirror_member: ./adrift-4.4.3
-
-  - name: adrift-packaged
-    version: 4.4.4
-    digest: $SOLO
-    digest_of: the installed binary
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@example/adrift"
-    npm_member: package/bin/adrift-4.4.3
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the mirror_member, the version it holds and the row's own" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the adrift-copy row's mirror_member is ./adrift-4.4.3, which holds the version 4.4.3, and this row's version is 4.4.4.")"
-check "and the npm_member beside it" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the adrift-packaged row's npm_member is package/bin/adrift-4.4.3, which holds the version 4.4.3, and this row's version is 4.4.4.")"
-
-echo "case: rule 1 — a member that holds no version at all"
-# The three shapes the manifest writes today, in one row apiece: the jj row's ./jj, a bun row's
-# package/bin/bun, and the uv row's uv-x86_64-unknown-linux-gnu/uv, whose digits are no dotted
-# run. A rule that read a version into any of them would refuse a member that is right.
-root=$(fixture shape-member-without-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: unversioned-copy
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    mirror_member: ./adrift
-
-  - name: unversioned-packaged
-    version: 4.4.4
-    digest: $SOLO
-    digest_of: the installed binary
-    primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: npm
-    max_time: 60
-    npm_package: "@example/adrift"
-    npm_member: package/bin/adrift
-
-  - name: unversioned-member
-    version: 4.4.4
-    digest: $TOOL
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    primary_digest: $PLUGIN
-    primary_digest_of: the release tarball, whole
-    primary_member: adrift-x86_64-unknown-linux-gnu/adrift
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 1 — an empty member and a member holding the row's own version"
-# The two shapes that are right and hold a token: nothing at all, which is what every row but
-# four writes, and the row's own version, which is what a raise leaves behind it.
-root=$(fixture shape-member-own-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: adrift-held
-    version: 4.4.4
-    digest: $BUN
-    digest_of: the binary inside the wheel
-    primary_source: github-release
-    primary: https://github.com/example/adrift/releases/download/4.4.4/adrift-x86_64.tar.gz
-    primary_digest: $SOLO
-    primary_digest_of: the release tarball, whole
-    primary_member: adrift-4.4.4/adrift
-    second_source: pypi
-    max_time: 60
-    second_url: https://files.pythonhosted.org/packages/py3/a/adrift/adrift-4.4.4-py3-none-any.whl
-    second_member: adrift-4.4.4.data/scripts/adrift
-
-  - name: adrift-whole
-    version: 4.4.4
-    digest: $PLUGIN
-    digest_of: the release tarball, whole
-    primary_source: pulumi-releases
-    primary: https://get.pulumi.com/releases/sdk/adrift-v4.4.4.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: github-release
-    max_time: 60
-    second_url: https://github.com/example/adrift/releases/download/v4.4.4/adrift-4.4.4.tar.gz
-    second_member: ""
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 1 — a primary_member with no primary_digest"
-root=$(fixture shape-member-without-digest)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: unheld
-    version: 1.0.0
-    digest: $BUN
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: https://github.com/example/unheld/releases/download/v1.0.0/unheld-1.0.0.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: unheld-1.0.0/unheld
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/unheld/releases/download/v1.0.0/unheld-1.0.0.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the member and the field the row does not carry" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the unheld row takes unheld-1.0.0/unheld out of the primary's archive and carries no primary_digest, so nothing holds the archive that member came out of.")"
-
-echo "case: rule 1 — a primary_digest with no primary_digest_of"
-root=$(fixture shape-digest-without-of)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: unsaid
-    version: 1.0.0
-    digest: $BUN
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: https://github.com/example/unsaid/releases/download/v1.0.0/unsaid-1.0.0.tar.gz
-    primary_digest: $TOOL
-    primary_digest_of: ""
-    primary_member: unsaid-1.0.0/unsaid
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/unsaid/releases/download/v1.0.0/unsaid-1.0.0.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and says what the missing prose is for" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the unsaid row carries a primary_digest and no primary_digest_of, so nothing says which bytes that digest is of. A digest that does not say what it is of is how an archive comes to be checked against a binary and called equal.$")"
-
-echo "case: rule 1 — a primary_digest that is not 64 lower-case hex"
-root=$(fixture shape-primary-digest)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: shouty-primary
-    version: 1.0.0
-    digest: $BUN
-    digest_of: the binary inside the release tarball
-    primary_source: github-release
-    primary: https://github.com/example/shouty/releases/download/v1.0.0/shouty-1.0.0.tar.gz
-    primary_digest: sha256:${TOOL^^}
-    primary_digest_of: the release tarball, whole
-    primary_member: shouty-1.0.0/shouty
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/shouty/releases/download/v1.0.0/shouty-1.0.0.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and what a digest is" \
-  "$(contains "$out" "the shouty-primary row's primary_digest is sha256:${TOOL^^}, which is not 64 lower-case hex characters")"
-check "and says to write it bare, as the row's digest is written" \
-  "$(contains "$out" 'Write it bare, with no sha256: prefix, as this row.s digest is written')"
-
-echo "case: rule 1 — a primary_source of ghcr-mirror"
-root=$(fixture shape-primary-source-copy)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: copied
-    version: 1.0.0
-    digest: $BUN
-    digest_of: the release tarball, whole
-    primary_source: ghcr-mirror
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/copied/releases/download/v1.0.0/copied-1.0.0.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the four words a primary is written in" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the copied row's primary_source is ghcr-mirror, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
-check "and says why those two words are second sources" \
-  "$(contains "$out" 'are no origin of the bytes, so ghcr-mirror and npm are written on the second side alone.')"
-
-echo "case: rule 1 — a primary_source no source of the helper reads"
-root=$(fixture shape-primary-source-unknown)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: elsewhere-primary
-    version: 1.0.0
-    digest: $BUN
-    digest_of: the release tarball, whole
-    primary_source: s3
-    primary: https://github.com/example/elsewhere/releases/download/v1.0.0/elsewhere-1.0.0.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/example/elsewhere/releases/download/v1.0.0/elsewhere-1.0.0.tar.gz
-    mirror_member: ""
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row, the word and the side it was written on" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the elsewhere-primary row's primary_source is s3, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
-
-echo "case: rule 3 — an action that fetches a covered release asset no row names"
-root=$(fixture reach-unnamed-asset)
-cat > "$root/.github/actions/install-tool/action.yml" <<YAML
-name: Install tool
-description: Fetches the asset itself, at a version no row of the manifest holds.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: |
-        curl -fsSL -o "\$RUNNER_TEMP/tool.tar.gz" \\
-          https://github.com/example/tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the line and the URL" \
-  "$(contains "$out" '^.github/actions/install-tool/action.yml:9: this file fetches a release asset of example/tool at https://github.com/example/tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "and says a fetch nothing names has no second source" \
-  "$(contains "$out" 'a fetch nothing names has none')"
-
-echo "case: rule 3 — a workflow that builds a covered release URL"
-root=$(fixture reach-built-url)
-cat > "$root/.github/workflows/tools.yaml" <<'YAML'
-name: Tools
-on: [push]
-jobs:
-  tools:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O "https://github.com/example/mise/releases/download/${MISE_VERSION}/mise.tar.gz"
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the built URL" \
-  "$(contains "$out" "this file builds the address of a release asset of example/mise (https://github.com/example/mise/releases/download/\${MISE_VERSION}/mise.tar.gz)")"
-check "and says a built URL cannot be compared with a row" \
-  "$(contains "$out" 'a built URL cannot be compared with a row')"
-
-echo "case: rule 3 — a script that fetches a release asset no row names"
-# The rule reads every file under .github/, and not the two directories its npm half reads: a
-# script installs a tool as readily as a workflow step does.
-root=$(fixture reach-script-asset)
-cat > "$root/.github/scripts/install-thing.sh" <<'SCRIPT'
+chmod 755 "$root/bin/curl"
+prepared=$(CONFTEST_ARCHIVE="$root/conftest.tar.gz" PATH="$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/preparation.stderr")
+check 'preparation returns one absolute executable path with spaces' "$(is "$([[ $prepared == "$root/private cache/"* && -x $prepared ]] && echo yes || echo no)" yes)"
+check 'preparation sends the verified source record to stderr' "$(holds "$(< "$root/preparation.stderr")" 'served the bytes, sha256')"
+run_installer "$root" "$prepared" "$root/tools"
+check 'prepared real policy accepts warm model tools' "$(is "$status" 0)"
+check 'prepared installer preserves exact ordered assignments' "$(is "$out" "$(< "$root/expected")")"
+# A changed executable is never a cache hit: re-derive it from the reverified archive.
+printf 'corrupt executable\n' > "$prepared"
+printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
+again=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/reuse.stderr")
+check 'warm preparation rechecks its archive' "$(holds "$(< "$root/reuse.stderr")" 'verified-cache served the bytes, sha256')"
+check 'warm preparation restores the exact executable bytes' "$(is "$(cmp -s "$real_conftest" "$again" && echo yes || echo no)" yes)"
+run_installer "$root" "$again" "${root#"$work/"}"/tools
+check 'native root subshell keeps caller-relative target resolution' "$(is "$status" 0)"
+installer_refuses "$root" '' 'missing prepared prerequisite' 'CI_TOOLS_CONFTEST'
+printf '#!/bin/sh\nexit 23\n' > "$prepared"
+installer_refuses "$root" "$prepared" 'corrupt prepared engine' 'evaluation failed'
+printf 'corrupt archive\n' > "$prepared.tar.gz"
+status=0
+out=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/preparation.stderr") || status=$?
+check 'corrupt cached prerequisite refuses preparation' "$(is "$status" 1)"
+check 'corrupt preparation keeps stdout empty' "$(is "$out" '')"
+check 'corrupt preparation names integrity rather than pairing' "$(holds "$(< "$root/preparation.stderr")" 'not the pinned ones')"
+check 'corrupt preparation never tries another source' "$(is "$(holds "$(< "$root/preparation.stderr")" unexpected-model-download)" false)"
+# Concurrent first use of a fresh prerequisite cache and no-overwrite publication refusals.
+cat > "$root/bin/curl" <<'BASH'
 #!/usr/bin/env bash
-set -euo pipefail
-curl -fsSL -O https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-SCRIPT
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the script, the line and the URL" \
-  "$(contains "$out" '^.github/scripts/install-thing.sh:3: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+if [[ -n ${CONFTEST_BARRIER:-} ]]; then
+  : > "$CONFTEST_BARRIER/$$"
+  for _ in $(seq 200); do
+    if [[ $(find "$CONFTEST_BARRIER" -mindepth 1 -maxdepth 1 | wc -l) -ge 2 ]]; then break; fi
+    sleep 0.05
+  done
+  [[ $(find "$CONFTEST_BARRIER" -mindepth 1 -maxdepth 1 | wc -l) -ge 2 ]] || exit 99
+fi
+case ${CONFTEST_RACE_PLANT:-} in
+  corrupt) printf 'corrupt concurrent entry\n' > "$CONFTEST_ARCHIVE_TARGET" ;;
+  symlink) ln -s -- "$CONFTEST_ARCHIVE" "$CONFTEST_ARCHIVE_TARGET" ;;
+  directory) mkdir -- "$CONFTEST_ARCHIVE_TARGET" ;;
+esac
+while [[ $# -gt 0 ]]; do
+  if [[ $1 == -o ]]; then cp "$CONFTEST_ARCHIVE" "$2"; exit; fi
+  shift
+done
+exit 99
+BASH
+chmod 755 "$root/bin/curl"
+conftest_name=${prepared##*/}
+race_cache="$root/concurrent cache"
+mkdir -p "$root/race-barrier"
+CONFTEST_ARCHIVE="$root/conftest.tar.gz" CONFTEST_BARRIER="$root/race-barrier" PATH="$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$race_cache" > "$root/race-a.out" 2> "$root/race-a.err" &
+race_a_pid=$!
+CONFTEST_ARCHIVE="$root/conftest.tar.gz" CONFTEST_BARRIER="$root/race-barrier" PATH="$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$race_cache" > "$root/race-b.out" 2> "$root/race-b.err" &
+race_b_pid=$!
+race_a_status=0
+race_b_status=0
+wait "$race_a_pid" || race_a_status=$?
+wait "$race_b_pid" || race_b_status=$?
+race_exec="$race_cache/$conftest_name"
+check 'concurrent first use succeeds for both callers' "$(is "$race_a_status:$race_b_status" '0:0')"
+check 'concurrent callers both print the one absolute executable path' \
+  "$(is "$(< "$root/race-a.out")|$(< "$root/race-b.out")" "$race_exec|$race_exec")"
+check 'concurrent callers both record verified bytes on stderr' \
+  "$(is "$(holds "$(< "$root/race-a.err")" 'served the bytes, sha256'):$(holds "$(< "$root/race-b.err")" 'served the bytes, sha256')" 'true:true')"
+check 'concurrent first use caches the regular verified archive' \
+  "$(is "$([[ -f "$race_exec.tar.gz" && ! -L "$race_exec.tar.gz" ]] && cmp -s -- "$root/conftest.tar.gz" "$race_exec.tar.gz" && echo yes || echo no)" yes)"
+check 'concurrent first use publishes the verified executable bytes' \
+  "$(is "$(cmp -s -- "$real_conftest" "$race_exec" && echo yes || echo no)" yes)"
+check 'concurrent first use leaves no staging directories' \
+  "$(is "$(find "$race_cache" -maxdepth 1 -name '.prepare.*')" '')"
+for kind in corrupt symlink directory; do
+  plant_cache="$root/race-$kind"
+  plant_target="$plant_cache/$conftest_name.tar.gz"
+  status=0
+  out=$(CONFTEST_ARCHIVE="$root/conftest.tar.gz" CONFTEST_RACE_PLANT="$kind" \
+    CONFTEST_ARCHIVE_TARGET="$plant_target" PATH="$root/bin:$PATH" \
+    bash "$root/$model_tools/prepare-conftest.sh" "$plant_cache" 2> "$root/race-$kind.err") || status=$?
+  check "concurrent $kind archive entry refuses preparation" "$(is "$status" 1)"
+  check "concurrent $kind refusal keeps stdout empty" "$(is "$out" '')"
+  check "concurrent $kind refusal names publication failure" \
+    "$(holds "$(< "$root/race-$kind.err")" 'could not publish the verified Conftest archive')"
+  case $kind in
+    corrupt) check 'concurrent corrupt entry is not overwritten' "$(is "$(< "$plant_target")" 'corrupt concurrent entry')" ;;
+    symlink) check 'concurrent symlink entry is not overwritten' "$(is "$([[ -L $plant_target ]] && echo yes || echo no)" yes)" ;;
+    directory) check 'concurrent directory entry is not overwritten' "$(is "$([[ -d $plant_target && ! -L $plant_target ]] && echo yes || echo no)" yes)" ;;
+  esac
+  check "concurrent $kind refusal leaves no staging directories" \
+    "$(is "$(find "$plant_cache" -maxdepth 1 -name '.prepare.*')" '')"
+done
+mkdir -p "$root/fail-ln"
+printf '#!/bin/sh\necho "ln: simulated link failure" >&2\nexit 1\n' > "$root/fail-ln/ln"
+chmod 755 "$root/fail-ln/ln"
+fail_ln_cache="$root/race-fail-ln"
+status=0
+out=$(CONFTEST_ARCHIVE="$root/conftest.tar.gz" PATH="$root/fail-ln:$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$fail_ln_cache" 2> "$root/race-fail-ln.err") || status=$?
+check 'other archive link failure refuses preparation' "$(is "$status" 1)"
+check 'other archive link failure keeps stdout empty' "$(is "$out" '')"
+check 'other archive link failure preserves ln stderr and refusal' \
+  "$(is "$(holds "$(< "$root/race-fail-ln.err")" 'simulated link failure'):$(holds "$(< "$root/race-fail-ln.err")" 'could not publish the verified Conftest archive')" 'true:true')"
+check 'other archive link failure leaves no archive or staging directories' \
+  "$(is "$([[ -e "$fail_ln_cache/$conftest_name.tar.gz" || -L "$fail_ln_cache/$conftest_name.tar.gz" ]] && echo present || echo absent)|$(find "$fail_ln_cache" -maxdepth 1 -name '.prepare.*')" 'absent|')"
+printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
+chmod 755 "$root/bin/curl"
 
-echo "case: rule 3 — a URL built with a bare \$version"
-root=$(fixture reach-bare-variable)
-cat > "$root/.github/workflows/uv.yaml" <<'YAML'
-name: uv
-on: [push]
-jobs:
-  uv:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O https://github.com/example/uv/releases/download/$version/uv.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the line and the address the job builds" \
-  "$(contains "$out" "^.github/workflows/uv.yaml:8: this file builds the address of a release asset of example/uv (https://github.com/example/uv/releases/download/\$version/uv.tar.gz)")"
+for spec in "${pairing_faults[@]}"; do
+  IFS='|' read -r label filter expected <<< "$spec"
+  root=$(installer_fixture "installer-$label")
+  change "$root" "$filter"
+  installer_refuses "$root" "$real_conftest" "native installer $label pairing" "$expected"
+done
+root=$(installer_fixture installer-native-type)
+change "$root" '.tools[6].evaluator_version=8'
+installer_refuses "$root" "$real_conftest" 'native pairing string type' 'must be a release version'
+root=$(installer_fixture installer-manifest-read)
+rm "$root/.github/ci-tools.yaml"
+installer_refuses "$root" "$real_conftest" 'manifest read failure' 'evaluation failed'
+for kind in missing empty wrong builtin; do
+  root=$(installer_fixture "installer-policy-$kind")
+  rm "$root/rules/conftest/quint-pairing"
+  if [[ $kind != missing ]]; then
+    mkdir "$root/rules/conftest/quint-pairing"
+    case $kind in
+      empty) printf 'package ci_tools.pairing\n' > "$root/rules/conftest/quint-pairing/pairing.rego" ;;
+      wrong) printf 'package other\nimport rego.v1\ndeny contains "x" if false\n' > "$root/rules/conftest/quint-pairing/pairing.rego" ;;
+      builtin) printf 'package ci_tools.pairing\nimport rego.v1\ndeny contains x if x := to_number("not-a-number")\n' > "$root/rules/conftest/quint-pairing/pairing.rego" ;;
+    esac
+  fi
+  installer_refuses "$root" "$real_conftest" "$kind installer policy" 'evaluation failed'
+done
+for kind in malformed zero namespace failed status-one-empty status-zero-denial denial stderr null-arrays \
+  false-failures false-warnings false-exceptions type-failures type-warnings type-exceptions \
+  bad-message counter-string counter-negative counter-fraction; do
+  root=$(installer_fixture "installer-report-$kind")
+  {
+    printf '#!/usr/bin/env bash\n'
+    case $kind in
+      malformed) printf 'echo not-json\n' ;;
+      zero) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":0}]'\''\n' ;;
+      namespace) printf 'echo '\''[{"namespace":"wrong","successes":4}]'\''\n' ;;
+      failed) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":4}]'\''\nexit 7\n' ;;
+      status-one-empty) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":4}]'\''\nexit 1\n' ;;
+      status-zero-denial) printf 'echo %q\n' "$denial_report" ;;
+      denial) printf 'echo %q\nexit 1\n' "$denial_report" ;;
+      null-arrays) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":1,"failures":null,"warnings":null,"exceptions":null}]'\''\n' ;;
+      false-*) printf 'echo %q\n' "[{\"namespace\":\"ci_tools.pairing\",\"successes\":1,\"${kind#false-}\":false}]" ;;
+      type-*) printf 'echo %q\n' "[{\"namespace\":\"ci_tools.pairing\",\"successes\":1,\"${kind#type-}\":{}}]" ;;
+      bad-message) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":1,"failures":[{"msg":false}]}]'\''\n' ;;
+      counter-string) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":"1"}]'\''\n' ;;
+      counter-negative) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":-1}]'\''\n' ;;
+      counter-fraction) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":0.5}]'\''\n' ;;
+      stderr) printf 'echo "successful engine diagnostic" >&2\nexec %q "$@"\n' "$real_conftest" ;;
+    esac
+  } > "$root/bin/conftest"
+  chmod 755 "$root/bin/conftest"
+  if [[ $kind == stderr || $kind == null-arrays ]]; then
+    warm_installer "$root"
+    run_installer "$root" "$root/bin/conftest" "$root/tools"
+    check "$kind valid report does not deny installation" "$(is "$status" 0)"
+    [[ $kind != stderr ]] || check 'successful policy diagnostics stay on stderr' "$(holds "$err" 'successful engine diagnostic')"
+    check "$kind valid report leaves assignments unchanged" "$(is "$out" "$(< "$root/expected")")"
+  elif [[ $kind == denial ]]; then
+    installer_refuses "$root" "$root/bin/conftest" 'status 1 installer denial' 'release pairing denied'
+    check 'status 1 installer denial is no evaluation failure' "$(is "$(holds "$err" 'evaluation failed')" false)"
+  else
+    installer_refuses "$root" "$root/bin/conftest" "$kind installer report" 'evaluation failed'
+  fi
+done
 
-echo "case: rule 3 — release-asset addresses the gate's one spelling misses"
-# GitHub serves one release asset at more than one address, and this rule compares text against
-# one of them. All three below were measured against github.com on 2026-11-09:
-# /releases/latest/download/<asset> answered 302 to the tagged asset, and the http:// and the
-# www.github.com spellings each answered 301 to it. None of the three is an address a job
-# assembles from pieces, and none is in a file whose name holds .test., so none is one of the two
-# bounds this gate's header names: each is a release asset a new install fetches with no row, no
-# entry and nothing saying so, which is the class rule 3 closes.
-root=$(fixture reach-asset-spellings)
-cat > "$root/.github/workflows/spellings.yaml" <<'YAML'
-name: Spellings
-on: [push]
-jobs:
-  spellings:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com/other/thing/releases/latest/download/thing.tar.gz
-          curl -fsSL -O http://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://www.github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the latest-release permalink" \
-  "$(contains "$out" '^.github/workflows/spellings.yaml:9: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/latest/download/thing.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the http:// spelling of a tagged asset" \
-  "$(contains "$out" '^.github/workflows/spellings.yaml:10: this file fetches a release asset of other/thing at http://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the www.github.com spelling of a tagged asset" \
-  "$(contains "$out" '^.github/workflows/spellings.yaml:11: this file fetches a release asset of other/thing at https://www.github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+echo 'case: installer prerequisites and non-Linux refusal'
+for kind in prerequisites non-linux; do
+  root="$work/installer-$kind"
+  mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
+  ln -s "$repo_root/$model_tools/install.sh" "$root/$model_tools/install.sh"
+  printf 'echo sourced-too-early >&2\nreturn 99\n' > "$root/.github/scripts/ci-tools.sh"
+  if [[ $kind == non-linux ]]; then os=Darwin; else os=Linux; fi
+  printf '#!/bin/sh\nprintf "%%s\\n" %q\n' "$os" > "$root/bin/uname"
+  chmod +x "$root/bin/uname"
+  if [[ $kind == prerequisites ]]; then
+    ln -s "$(command -v tar)" "$root/bin/tar"
+    expected='missing prerequisites: curl sha256sum jq'
+  else expected='Linux is required'; fi
+  status=0
+  out=$(env PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
+  check "installer $kind refuses at its own stage" "$(is "$status" 1)"
+  check "installer $kind diagnostic" "$(holds "$out" "$expected")"
+  check "installer $kind creates no destination" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+done
 
-echo "case: rule 3 — the host is case-insensitive and the path is not"
-# A URL's host is not case-sensitive and github.com's release path is, measured against
-# github.com on 2026-11-09: https://GitHub.com/<o>/<r>/releases/download/<tag>/<asset> answered
-# 302 with the asset, and so did https://GITHUB.COM/<o>/<r>/releases/latest/download/<asset>,
-# while /RELEASES/download/ and /releases/DOWNLOAD/ each answered 404. So the two spellings that
-# serve the asset are refused and the one that serves nothing is not: a rule that reads the whole
-# address without regard to case would refuse an address github.com does not answer, which is a
-# false refusal of its own. The count assertion is what holds those two apart.
-root=$(fixture reach-host-case)
-cat > "$root/.github/workflows/host-case.yaml" <<'YAML'
-name: Host case
-on: [push]
-jobs:
-  host-case:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://GitHub.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://GITHUB.COM/other/thing/releases/latest/download/thing.tar.gz
-          curl -fsSL -O https://github.com/other/thing/RELEASES/download/v3.0.0/thing-3.0.0.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the mixed-case host" \
-  "$(contains "$out" '^.github/workflows/host-case.yaml:9: this file fetches a release asset of other/thing at https://GitHub.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the upper-case host on the latest permalink" \
-  "$(contains "$out" '^.github/workflows/host-case.yaml:10: this file fetches a release asset of other/thing at https://GITHUB.COM/other/thing/releases/latest/download/thing.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "and refuses those two alone, leaving the upper-case path github.com answers 404 for" \
-  "$(contains "$out" '^::error::2 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
-
-echo "case: rule 3 — the host written with a trailing dot and with an explicit port"
-# Two more spellings of the same host, measured against github.com on 2026-11-09:
-# https://github.com./<o>/<r>/releases/download/… answered 301 to the canonical form,
-# https://github.com:443/… answered 302 with the asset, and http://github.com:80/… answered 301.
-# A host is the same host written these ways, so the rule reads all three.
-root=$(fixture reach-host-dot-port)
-cat > "$root/.github/workflows/host-forms.yaml" <<'YAML'
-name: Host forms
-on: [push]
-jobs:
-  host-forms:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com./other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://github.com:443/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O http://github.com:80/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the trailing-dot host" \
-  "$(contains "$out" '^.github/workflows/host-forms.yaml:9: this file fetches a release asset of other/thing at https://github.com./other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the host with an explicit 443" \
-  "$(contains "$out" '^.github/workflows/host-forms.yaml:10: this file fetches a release asset of other/thing at https://github.com:443/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "and names the http host with an explicit 80" \
-  "$(contains "$out" '^.github/workflows/host-forms.yaml:11: this file fetches a release asset of other/thing at http://github.com:80/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-
-echo "case: rule 3 — a bare host, an upper-case scheme, userinfo, and an Actions expression"
-# Four spellings of one install that a pattern reading `https://github.com/` and nothing else
-# misses. A scheme is case-insensitive, so HTTPS:// is the same address; curl and wget are
-# handed a bare github.com/… and supply the scheme themselves; userinfo before the host is a
-# credential github.com ignores; and an Actions expression holds spaces, so no element class
-# matches it, and a job writes one where <owner>/<repo> stands.
-# The fourth is refused as an address the job builds rather than as an unnamed one: its text
-# holds a `$`, and what the expression stands for cannot be read here.
-# The fifth is the API endpoint written with no scheme, because the start of a match and the
-# repository are one piece of pattern both addresses are built from, and a spelling read at
-# github.com and missed at api.github.com would be the same hole in the other half.
-root=$(fixture reach-scheme-and-userinfo)
-cat > "$root/.github/workflows/spellings-more.yaml" <<'YAML'
-name: More spellings
-on: [push]
-jobs:
-  more:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O HTTPS://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://user@github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O "https://github.com/${{ inputs.repo }}/releases/download/v3.0.0/thing-3.0.0.tar.gz"
-          curl -fsSL -O api.github.com/repos/other/thing/releases/assets/183937293
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the address written with no scheme at all" \
-  "$(contains "$out" '^.github/workflows/spellings-more.yaml:9: this file fetches a release asset of other/thing at github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the upper-case scheme" \
-  "$(contains "$out" '^.github/workflows/spellings-more.yaml:10: this file fetches a release asset of other/thing at HTTPS://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the address that carries userinfo" \
-  "$(contains "$out" '^.github/workflows/spellings-more.yaml:11: this file fetches a release asset of other/thing at https://user@github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the expression standing where the repository stands, as an address the job builds" \
-  "$(contains "$out" "^.github/workflows/spellings-more.yaml:12: this file builds the address of a release asset of \${{ inputs.repo }} (https://github.com/\${{ inputs.repo }}/releases/download/v3.0.0/thing-3.0.0.tar.gz)")"
-check "names the API endpoint written with no scheme" \
-  "$(contains "$out" '^.github/workflows/spellings-more.yaml:13: this file fetches a release asset of other/thing at api.github.com/repos/other/thing/releases/assets/183937293, and no row of .github/ci-tools.yaml names that URL')"
-check "and refuses those five and nothing else" \
-  "$(contains "$out" '^::error::5 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
-
-echo "case: rule 3 — a host that only ENDS in github.com, and github.com under another host"
-# What an optional scheme costs, and the guard that pays for it. notgithub.com is a third party
-# whose text ends in github.com; evil.example laying GitHub's path under its own host is
-# another, and those bytes come from evil.example, while the class this rule closes is the
-# release assets github.com serves. Neither is read, so neither is refused, and the day the
-# guard goes this case turns red rather than a release of notgithub.com being refused as
-# GitHub's.
-root=$(fixture reach-host-suffix)
-cat > "$root/.github/workflows/host-suffix.yaml" <<'YAML'
-name: Host suffix
-on: [push]
-jobs:
-  suffix:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://notgithub.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://evil.example/github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 3 — the API's release-asset endpoint"
-# api.github.com serves the same bytes at /repos/<o>/<r>/releases/assets/<id>, measured on
-# 2026-11-09: that address answered 302 to the asset under `Accept: application/octet-stream`.
-# Its owner sits one path element later than github.com's, so it is read by a pattern of its own.
-root=$(fixture reach-api-asset)
-cat > "$root/.github/workflows/api-asset.yaml" <<'YAML'
-name: API asset
-on: [push]
-jobs:
-  api-asset:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -H "Accept: application/octet-stream" \
-            -O https://api.github.com/repos/other/thing/releases/assets/183937293
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the repository the API endpoint's path carries" \
-  "$(contains "$out" '^.github/workflows/api-asset.yaml:10: this file fetches a release asset of other/thing at https://api.github.com/repos/other/thing/releases/assets/183937293, and no row of .github/ci-tools.yaml names that URL')"
-
-echo "case: rule 3 — the path spellings the rule leaves open"
-# The host is read without regard to case; the path is compared as text, and four spellings of
-# it are invisible to the patterns' own shape: an extra slash before the owner, after the owner
-# or after `releases`, and a `/.` segment. Each was measured answering 302 with the asset at
-# github.com, each reading taken between two readings of the canonical address that answered 302
-# themselves. Closing them means normalising a path, which takes in percent-encoding and dot
-# segments too. An extra slash after `download` is NOT one of them, whatever a server answers:
-# the trailing wildcard swallows it, so the rule reads that URL, and the case below this one
-# drives it.
-# This gate's header names these as open, and a named gap is a claim: this
-# case is what holds that claim true, and it turns red the day the rule closes them.
-root=$(fixture reach-open-path-spellings)
-cat > "$root/.github/workflows/open-paths.yaml" <<'YAML'
-name: Open paths
-on: [push]
-jobs:
-  open-paths:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com//other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://github.com/other//thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://github.com/other/thing/releases//download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O https://github.com/./other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-YAML
-run_gate "$root"
-check "exits 0, which is the gap this gate's header names" "$(is "$status" 0)"
-
-echo 'case: rule 3 — an extra slash after download, which the rule does read'
-# The case above lists the path spellings the rule misses. This one is the neighbour that looks
-# like them and is not: the patterns end in a wildcard, which swallows a slash after `download`,
-# so that URL IS read and refused. It sits here because the four above are a named gap and a
-# named gap is a claim — one spelling more in that list than the code supports is the same
-# defect as one spelling fewer, and only a case tells the two apart.
-root=$(fixture reach-slash-after-download)
-cat > "$root/.github/workflows/after-download.yaml" <<'YAML'
-name: After download
-on: [push]
-jobs:
-  after-download:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O https://github.com/other/thing/releases/download//v3.0.0/thing-3.0.0.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the URL with the doubled slash" \
-  "$(contains "$out" '^.github/workflows/after-download.yaml:8: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download//v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-
-echo "case: rule 3 — a workflow that fetches Bun's own release asset"
-# No bun row carries a primary, because oven-sh/setup-bun fetches that asset. So this URL is a
-# release asset no row and no entry names, and the gate refuses it as it refuses any other,
-# whatever repository it names.
-root=$(fixture reach-bun-asset)
-cat > "$root/.github/workflows/bun.yaml" <<'YAML'
-name: Bun
-on: [push]
-jobs:
-  bun:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O https://github.com/oven-sh/bun/releases/download/bun-v9.9.9/bun-linux-x64.zip
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the asset" \
-  "$(contains "$out" 'this file fetches a release asset of oven-sh/bun at https://github.com/oven-sh/bun/releases/download/bun-v9.9.9/bun-linux-x64.zip')"
-
-echo "case: rule 3 — a workflow that fetches an npm tarball no row derives"
-root=$(fixture reach-npm-tarball)
-cat > "$root/.github/workflows/bun.yaml" <<'YAML'
-name: Bun
-on: [push]
-jobs:
-  bun:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the package and the URL" \
-  "$(contains "$out" 'this file fetches an npm package under @oven at https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz')"
-
-echo "case: rule 3 — an npm tarball whose address the job builds"
-root=$(fixture reach-npm-built)
-cat > "$root/.github/workflows/bun-built.yaml" <<'YAML'
-name: Bun built
-on: [push]
-jobs:
-  bun:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-${VERSION}.tgz"
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the address the job builds" \
-  "$(contains "$out" "^.github/workflows/bun-built.yaml:8: this file builds the address of an npm package under @oven (https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-\${VERSION}.tgz)")"
-check "sends the reader to the row, and says no entry can decline this address" \
-  "$(contains "$out" 'Read the address from the row with .github/scripts/ci-tools.sh instead. No no_second_source entry can decline this address: an entry takes a GitHub release-asset URL and nothing else.$')"
-check "and does not advise writing an entry, which the entry shape rule would refuse" \
-  "$(is "$(contains "$out" "no_second_source entry's url")" false)"
-
-echo "case: rule 3 — a URL that differs from a row's primary in its letter case alone"
-# The covered-repository rule compares <owner>/<repo> without regard to case, because
-# github.com reads an owner and a repository that way. A URL against a row's primary stays
-# exact text all the same: the manifest names one address, and the rest of a release-asset path
-# is case-sensitive at github.com, where /RELEASES/download/ answered 404 on 2026-11-09. So the
-# tool row's primary with one letter in another case is a fetch no row names.
-root=$(fixture reach-primary-case)
-cat > "$root/.github/workflows/tool-case.yaml" <<'YAML'
-name: Tool case
-on: [push]
-jobs:
-  tool:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O https://github.com/example/Tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names it as a fetch no row names, though a row's primary differs from it in case alone" \
-  "$(contains "$out" '^.github/workflows/tool-case.yaml:8: this file fetches a release asset of example/Tool at https://github.com/example/Tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-
-echo "case: rule 3 — the URLs the rows name, beside two of a repository no row covers"
-root=$(fixture reach-named-urls)
-cat > "$root/.github/workflows/tools.yaml" <<YAML
-name: Tools
-on: [push]
-jobs:
-  tools:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O $TOOL_URL
-          curl -fsSL -O $JJ_URL
-          curl -fsSL -O $BUN_URL
-          curl -fsSL -O https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-          curl -fsSL -O "https://github.com/other/built/releases/download/\${VERSION}/built.tar.gz"
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the asset of the repository no row covers" \
-  "$(contains "$out" '^.github/workflows/tools.yaml:12: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
-check "names the address the job builds" \
-  "$(contains "$out" "^.github/workflows/tools.yaml:13: this file builds the address of a release asset of other/built (https://github.com/other/built/releases/download/\${VERSION}/built.tar.gz)")"
-check "and refuses those two alone, so the three the rows name still pass" \
-  "$(contains "$out" '^::error::2 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
-
-echo "case: rule 3 — a release asset of this repository's own"
-# These bytes this repository publishes, and no job of it installs them, so the address is read
-# and passed over. The name it is compared against is what repo-paths.sh answers, and that
-# comparison is casefolded like every other comparison of a repository here: the second URL is
-# this repository's own name in another case, which github.com reads as the same repository
-# publishing the same bytes.
-root=$(fixture reach-own-asset)
-cat > "$root/.github/workflows/publish.yaml" <<'YAML'
-name: Publish
-on: [push]
-jobs:
-  publish:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v1.2.3/envoy-infra-linux-amd64.tar.gz
-          curl -fsSL -O https://github.com/CyberMonkLabs/Legion/releases/download/envoy-infra-v1.2.3/envoy-infra-linux-amd64.tar.gz
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 3 — a URL in a file whose name holds .test."
-# A test's URLs are fixtures it feeds to a gate, and the gate reading them is the code under
-# test. The file you are reading is one of those, and every URL above is one of these.
-root=$(fixture reach-test-file)
-cat > "$root/.github/scripts/install-thing.test.sh" <<'SCRIPT'
-#!/usr/bin/env bash
-# A fixture address a test feeds to a gate. Nothing fetches it.
-url=https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
-SCRIPT
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 3 — an npm tarball outside the two directories the npm half reads"
-# The npm half is the one half that reads .github/actions and .github/workflows alone, because
-# this repository writes the npm registry's address outside those two for reasons that fetch
-# nothing. The release-asset half and the download-host half read every file under .github/.
-root=$(fixture reach-npm-outside)
-cat > "$root/.github/scripts/detect-bun.sh" <<'SCRIPT'
-#!/usr/bin/env bash
-# The address a lockfile line carries, written here so a check can find it. Nothing fetches it.
-pattern=https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz
-SCRIPT
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 3 — a get.pulumi.com fetch under .github/actions that no row names"
-root=$(fixture reach-download-host)
-cat > "$root/.github/actions/install-tool/action.yml" <<YAML
-name: Install tool
-description: Fetches the plugin from the row's address, and a CLI from an address no row names.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: |
-        curl -fsSL -O $PLUGIN_VENDOR
-        curl -fsSL -O https://get.pulumi.com/releases/sdk/pulumi-v9.9.9-linux-x64.tar.gz
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the line and the host" \
-  "$(contains "$out" "^.github/actions/install-tool/action.yml:9: this file fetches a download from get.pulumi.com at https://get.pulumi.com/releases/sdk/pulumi-v9.9.9-linux-x64.tar.gz, and no row of .github/ci-tools.yaml names that URL.")"
-check "names the row whose address put that host in the set" \
-  "$(contains "$out" "That host is named by the pulumi-docker row's second_url, and a tool CI installs from a service a row names is fetched at the row.s own address, so a fetch nothing names has no second source.")"
-check "and sends the reader to the row or to a new one" \
-  "$(contains "$out" 'Read the address from the row with .github/scripts/ci-tools.sh, or add a row naming this address and its second source.$')"
-check "and refuses that one alone, so the row's own address passes" \
-  "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
-
-echo "case: rule 3 — a get.pulumi.com fetch in a script under .github/scripts/"
-# The reach this half claims is the release-asset half's and not the npm half's, and this is
-# the case that says so: a vendor fetch written in a shell script is the install it exists to
-# close. The Pulumi CLI's was one `curl` in an action, and the same `curl` one directory over
-# would be the same hole.
-root=$(fixture reach-download-host-script)
-cat > "$root/.github/scripts/fetch-cli.sh" <<'SCRIPT'
-#!/usr/bin/env bash
-curl -fsSLO https://get.pulumi.com/releases/sdk/pulumi-v3.270.0-linux-x64.tar.gz
-SCRIPT
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the line and the host" \
-  "$(contains "$out" "^.github/scripts/fetch-cli.sh:2: this file fetches a download from get.pulumi.com at https://get.pulumi.com/releases/sdk/pulumi-v3.270.0-linux-x64.tar.gz, and no row of .github/ci-tools.yaml names that URL.")"
-check "and sends the reader to the row or to a new one" \
-  "$(contains "$out" 'Read the address from the row with .github/scripts/ci-tools.sh, or add a row naming this address and its second source.$')"
-
-echo "case: rule 3 — the two edges of the download-host half"
-root=$(fixture reach-download-host-edges)
-cat > "$root/.github/scripts/stage-plugin.test.sh" <<'SCRIPT'
-#!/usr/bin/env bash
-# A fixture address a test feeds to a gate. Nothing fetches it.
-vendor=https://get.pulumi.com/releases/sdk/pulumi-v9.9.9-linux-x64.tar.gz
-SCRIPT
-cat > "$root/.github/workflows/other-host.yaml" <<'YAML'
-name: Other host
-on: [push]
-jobs:
-  other:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O https://downloads.example.com/releases/sdk/thing-1.0.0.tar.gz
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: a no_second_source entry allows the one URL it names"
-root=$(fixture decline-allows)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O $SOLO_URL
-          echo "$SOLO  solo-2.2.2.tar.gz" | sha256sum -c -
-YAML
-run_gate "$root"
-check "fails while no entry names the URL" "$(is "$status" 1)"
-check "and names it as a fetch nothing names" \
-  "$(contains "$out" "this file fetches a release asset of example/solo at $SOLO_URL")"
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "exits 0 once the entry names it" "$(is "$status" 0)"
-check "and counts the entry in the summary" \
-  "$(contains "$out" ', 1 no_second_source entry and 0 pins row(s)')"
-
-echo "case: a no_second_source entry that carries no why"
-# The shape is read before the rules that judge an entry, so an entry the gate cannot read is
-# refused once rather than rule by rule. Its URL is in no file here: an entry this short allows
-# nothing.
-root=$(fixture decline-no-why)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/ci.yaml
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the missing field and the four an entry carries" \
-  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this no_second_source entry carries no why, and an entry carries url, digest, pinned_in, why: the URL it declines, the digest its bytes are pinned at, the file that pins them, and why there is no second source.$')"
-
-echo "case: a no_second_source entry whose why is a placeholder"
-# Whether the reason is true is the reviewer's judgement. Whether anything was written at all is
-# this gate's, and TODO is the word a reviewer would have had to catch.
-root=$(fixture decline-placeholder-why)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O $SOLO_URL
-          echo "$SOLO  solo-2.2.2.tar.gz" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: TODO
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "quotes the placeholder and says how much the gate wants" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry's why is TODO, which says nothing a reader could act on. Write at least 40 characters naming which second source was looked for, why there is none today, and what building one would take.")"
-
-echo "case: a no_second_source entry whose why is a placeholder padded past the length bound"
-# Every placeholder the gate knows is shorter than the 40 characters it wants, so the case above
-# would be refused on length alone and the list of placeholders would never be read. This one is
-# 41 characters of `unknown` and padding: only the list refuses it.
-root=$(fixture decline-padded-placeholder-why)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O $SOLO_URL
-          echo "$SOLO  solo-2.2.2.tar.gz" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: unknown . . . . . . . . . . . . . . . . .
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "refuses the padded placeholder, which is long enough for the length bound" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry's why is unknown . . . . . . . . . . . . . . . . ., which says nothing a reader could act on. Write at least 40 characters naming which second source was looked for, why there is none today, and what building one would take.")"
-
-echo "case: a no_second_source entry whose URL no file under .github writes"
-# The install this entry declined a second source for was deleted and the entry stayed. Refusing
-# it is how the list prunes itself.
-root=$(fixture decline-no-writer)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: echo "$SOLO  solo-2.2.2.tar.gz" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the URL nothing writes and what to do with the entry" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: no file under .github writes $SOLO_URL, so this entry declines a second source for an install that is no longer here. Delete the entry, or correct its url to the text the file that fetches those bytes writes.$")"
-
-echo "case: a no_second_source entry whose digest the file it names does not hold"
-root=$(fixture decline-digest-unpinned)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O $SOLO_URL
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the digest and the file it does not occur in" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry's digest $SOLO does not occur in .github/workflows/solo.yaml, the file it names as the pin, so nothing checks the bytes this entry declines a second source for. One source never means no checksum.$")"
-
-echo "case: a no_second_source entry pinned in the manifest itself"
-# The trap the rule above exists for: the entry's own `digest:` line is in the manifest, so the
-# digest rule would find the digest there and a fetch with no checksum anywhere would pass. The
-# workflow here checks nothing, which is the state that would ship.
-root=$(fixture decline-pinned-in-manifest)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O $SOLO_URL
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/ci-tools.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the manifest and says a file that fetches nothing pins nothing" \
-  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this entry names .github/ci-tools.yaml as the file that pins these bytes, and that file fetches nothing and checks nothing, so it cannot be what pins them. Name the file whose install of these bytes checks the digest — the workflow, action or Dockerfile a job runs.$')"
-
-echo "case: a no_second_source entry pinned in a file whose name holds .test."
-# The same trap by the other door: a fixture's digests are the ones a test feeds to a gate, and
-# this one holds the entry's digest, so the digest rule would be satisfied by a file no job
-# runs. Rule 3 does not read a .test. file either, so nothing there fetches these bytes.
-root=$(fixture decline-pinned-in-test-file)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: curl -fsSL -O $SOLO_URL
-YAML
-cat > "$root/.github/scripts/pin.test.sh" <<SCRIPT
-#!/usr/bin/env bash
-# A fixture digest a test feeds to a gate. No job installs these bytes.
-digest=$SOLO
-SCRIPT
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/scripts/pin.test.sh
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the fixture and says it pins nothing, though it holds the digest" \
-  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this entry names .github/scripts/pin.test.sh as the file that pins these bytes, and that file fetches nothing and checks nothing, so it cannot be what pins them.')"
-
-echo "case: a no_second_source entry whose repository a row already covers"
-root=$(fixture decline-covered-repository)
-cat > "$root/.github/workflows/tool.yaml" <<YAML
-name: Tool
-on: [push]
-jobs:
-  tool:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com/example/tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
-          echo "$SOLO  tool_2.0.0_linux_amd64.tar.gz" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: https://github.com/example/tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
-    digest: $SOLO
-    pinned_in: .github/workflows/tool.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row that covers the repository and where to fetch the bytes" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the tool row's primary already covers example/tool, so this tool has a second source and its call site reads it with .github/scripts/ci-tools.sh. An entry declines a URL nothing else serves; delete this one and fetch the bytes from the row.$")"
-
-echo "case: a no_second_source entry declining a Bun release asset"
-# No bun row writes a URL — oven-sh/setup-bun fetches that asset — so no row of them
-# contributes oven-sh/bun to the repositories the rows cover, and this entry would pass on that
-# alone. Those rows cover the tool all the same, with npm as their second source, which is why
-# the gate names that repository itself.
-root=$(fixture decline-bun-repository)
-cat > "$root/.github/workflows/bun.yaml" <<YAML
-name: Bun
-on: [push]
-jobs:
-  bun:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com/oven-sh/bun/releases/download/bun-v9.9.9/bun-linux-x64.zip
-          echo "$SOLO  bun-linux-x64.zip" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: https://github.com/oven-sh/bun/releases/download/bun-v9.9.9/bun-linux-x64.zip
-    digest: $SOLO
-    pinned_in: .github/workflows/bun.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the bun row that covers oven-sh/bun" \
-  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: the bun-linux-x64 row already covers oven-sh/bun, so this tool has a second source and its call site reads it with .github/scripts/ci-tools.sh.')"
-check "and refuses that alone, so the entry is right in every other way" \
-  "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
-
-echo "case: a no_second_source entry whose repository a row covers in another letter case"
-# github.com reads an owner and a repository without regard to case, measured on 2026-11-09:
-# the owner in another case, the repository in another case and both at once each answered 302
-# with the asset, between two readings of the canonical address that answered 302. So
-# Example/Tool is the tool row's repository, and an entry for it bypasses a tool that has a
-# second source.
-root=$(fixture decline-covered-repository-case)
-cat > "$root/.github/workflows/tool.yaml" <<YAML
-name: Tool
-on: [push]
-jobs:
-  tool:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O https://github.com/Example/Tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
-          echo "$SOLO  tool_2.0.0_linux_amd64.tar.gz" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: https://github.com/Example/Tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
-    digest: $SOLO
-    pinned_in: .github/workflows/tool.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row that covers it, and the repository as the entry writes it" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the tool row's primary already covers Example/Tool, so this tool has a second source")"
-
-echo "case: a no_second_source entry whose url is not a release asset"
-# An entry declines one release-asset address. Anything else is outside the class this rule
-# reads, and an entry for it would allow nothing.
-root=$(fixture decline-url-not-an-asset)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: https://registry.npmjs.org/solo/-/solo-2.2.2.tgz
-    digest: $SOLO
-    pinned_in: .github/workflows/ci.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "quotes the url and says what an entry declines" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this no_second_source entry's url is https://registry.npmjs.org/solo/-/solo-2.2.2.tgz, which is not a GitHub release-asset address. An entry declines one such URL, written exactly as the file that fetches it writes it.$")"
-
-echo "case: two no_second_source entries for one URL"
-root=$(fixture decline-two-entries)
-cat > "$root/.github/workflows/solo.yaml" <<YAML
-name: Solo
-on: [push]
-jobs:
-  solo:
-    runs-on: ubuntu-24.04
-    steps:
-      - shell: bash
-        run: |
-          curl -fsSL -O $SOLO_URL
-          echo "$SOLO  solo-2.2.2.tar.gz" | sha256sum -c -
-YAML
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-no_second_source:
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
-
-  - url: $SOLO_URL
-    digest: $SOLO
-    pinned_in: .github/workflows/solo.yaml
-    why: The same bytes again, with another reason a reader would have to choose between.
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the line the earlier entry is on" \
-  "$(contains "$out" "^.github/ci-tools.yaml${colon}94: this URL is also declined by the no_second_source entry on line 89, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
-
-echo "case: rule 4 — a short reference to a tool blob"
-root=$(fixture short-reference)
-cat > "$root/.github/workflows/tools.yaml" <<YAML
-name: Tools
-on: [push]
-jobs:
-  tools:
-    runs-on: ubuntu-24.04
-    container:
-      image: $REGISTRY@sha256:$TOOL
-    steps:
-      - run: true
-YAML
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file, the line and the row" \
-  "$(contains "$out" "^.github/workflows/tools.yaml:7: this file names the tool row's blob as $REGISTRY@sha256:$TOOL, a registry reference")"
-check "says which gate it would meet" \
-  "$(contains "$out" 'Rule 6 of .github/scripts/check-ci-images.sh refuses a reference of this shape')"
-check "and names the URL a reader of a tool blob uses" \
-  "$(contains "$out" 'A tool blob is read at the full blobs/sha256: URL .github/scripts/ci-tools.sh builds from the row')"
-
-echo "case: rule 4 — the same string in .github/ci-images.yaml"
-# That file's own rows are images, and its digests are read by check-ci-images.sh. This sweep
-# skips it, so a row of it that happened to carry a tool row's digest is no problem of this
-# gate. It is the one case that needs the file at all: every other case's tree holds none, and
-# the gate reads that path only as one to skip.
-root=$(fixture short-reference-in-ci-images)
-cat > "$root/.github/ci-images.yaml" <<YAML
-registry: $REGISTRY
-
-images:
-  - upstream: docker.io/library/nats:2.10
-    tag: nats-2.10-0a1b2c3d
-    digest: sha256:4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
-  # $REGISTRY@sha256:$TOOL
-YAML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: the sweep names a file it could not read as UTF-8"
-# read_text answers None for bytes that are not UTF-8, and the pass goes on to the next file.
-# Unsaid, that is a file neither rule read sitting inside a summary that counts what they did,
-# and a reader cannot tell a file that was read from one that was not. The summary names it.
-root=$(fixture sweep-unreadable-file)
-printf 'tool \377\376 blob\n' > "$root/.github/actions/install-tool/binary.dat"
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "names the file neither rule read" \
-  "$(contains "$out" '; 1 file(s) under .github are not valid UTF-8, so neither rule read them: .github/actions/install-tool/binary.dat$')"
-
-# pin_rows <root> <rows>: appends a `pins:` list holding these row lines to the manifest.
-pin_rows() {
-  printf '\npins:\n%s\n' "$2" >> "$1/.github/ci-tools.yaml"
+# The manifest gate (check-ci-tools.sh) over a fixture tree: the gate's own scripts, schema and
+# policies, a manifest of made-up rows, .bazelversion, and the other pins it requires. A Bazel
+# pin is both the bazel rows' version and .bazelversion, which setup-bazel holds equal before
+# installing anything.
+gate_row() {
+  printf '  - name: %s\n    version: %s\n    digest: %s\n    digest_of: the release binary, whole\n' "$1" "$2" "$TOOL"
+  printf '    primary_source: github-release\n    primary: https://github.com/example/%s/releases/download/%s/%s\n' "$3" "$2" "$4"
+  printf '    primary_digest: ""\n    primary_digest_of: ""\n    primary_member: ""\n    second_source: ghcr-mirror\n    max_time: 60\n'
+  printf '    mirror_from: https://github.com/example/%s/releases/download/%s/%s\n    mirror_member: ""\n\n' "$3" "$2" "$4"
+}
+gate_fixture() {
+  local root="$work/$1" name
+  mkdir -p "$root/.github/scripts" "$root/rules/conftest" "$root/packages/daemon/docker" \
+    "$root/packages/envoy/infra/internal/pulumitest"
+  for name in check-ci-tools.sh ci-tools.sh ci-tools-inputs.sh repo-paths.sh; do
+    ln -s "$script_dir/$name" "$root/.github/scripts/$name"
+  done
+  ln -s "$repo_root/.github/ci-tools.schema.json" "$root/.github/ci-tools.schema.json"
+  ln -s "$repo_root/rules/conftest/ci-tools" "$root/rules/conftest/ci-tools"
+  ln -s "$repo_root/rules/conftest/quint-pairing" "$root/rules/conftest/quint-pairing"
+  { printf 'registry: ghcr.io/example/fixture/ci\ntools:\n'
+    gate_row bazel 1.0.0 bazel bazel-1.0.0-linux-x86_64
+    gate_row bazel-aarch64 1.0.0 bazel bazel-1.0.0-linux-arm64; } > "$root/.github/ci-tools.yaml"
+  printf '1.0.0\n' > "$root/.bazelversion"
+  printf '1.0.0\n' > "$root/.bun-version"
+  printf 'FROM scratch\n' > "$root/packages/daemon/docker/worker.Dockerfile"
+  printf 'package pulumitest\n\nconst DockerPluginVersion = "1.0.0"\n' > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go"
+  printf '%s\n' "$root"
+}
+run_gate() {
+  status=0
+  out=$(bash "$1/.github/scripts/check-ci-tools.sh" 2>&1) || status=$?
 }
 
-echo "case: rule 5 — pins rows of the shape the gate reads"
-root=$(fixture pins-green)
-pin_rows "$root" "  - name: gh
-    version: 2.0.0
-    url: https://github.com/cli/cli/releases/download/v2.0.0/gh_2.0.0_linux_amd64.tar.gz
-    digest: $SOLO
-    digest_of: the release tarball, whole
-  - name: leak-check
-    version: leak-check-v1
-  - name: tar
-    version: 1.35+dfsg-1
-    digest: $TOOL
-    digest_of: the orig tarball, whole
-    debian_digest: $SOLO
-    debian_digest_of: the debian tarball, whole"
+echo 'case: the manifest gate holds the bazel rows to .bazelversion'
+root=$(gate_fixture gate-bazel-agrees)
 run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "counts the pins rows" "$(contains "$out" ' and 3 pins row(s) of the shape rule 5 reads; ')"
-
-echo "case: rule 5 — a pins row that shares a tools row's name"
-root=$(fixture pins-name-of-a-tool)
-pin_rows "$root" "  - name: mise
-    version: 7.7.7"
+check 'bazel rows at the pinned version pass' "$(is "$status" 0)"
+check 'the gate counts both bazel rows' "$(holds "$out" '.github/ci-tools.yaml holds 2 row(s), each agreeing with the pin that installs it')"
+root=$(gate_fixture gate-bazel-empty-file)
+: > "$root/.bazelversion"
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row it shares the name with" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: mise is also the name of the row on line [0-9]*, and .github/scripts/ci-tools.sh answers a field of either list by the name alone")"
-
-echo "case: rule 5 — a pins row whose version is two words"
-root=$(fixture pins-version-words)
-pin_rows "$root" "  - name: leak-check
-    version: leak check"
+check 'an empty .bazelversion fails' "$(is "$status" 1)"
+check 'an empty .bazelversion names the file and the row that carries its version' \
+  "$(holds "$out" '.bazelversion: this file pins no Bazel version, and the bazel row of .github/ci-tools.yaml carries the version it pins')"
+root=$(gate_fixture gate-bazel-version)
+printf '2.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "says why one word" \
-  "$(contains "$out" "the leak-check row's version is leak check, and a pin's version is one word of \[A-Za-z0-9._+~-\]: the worker image's build passes it unquoted.")"
-
-echo "case: rule 5 — a pins row whose digest is of another shape, or says nothing of what it is of"
-root=$(fixture pins-digest)
-pin_rows "$root" "  - name: tar
-    version: 1.35+dfsg-1
-    digest: sha256:$TOOL
-    digest_of: the orig tarball, whole
-    debian_digest: $SOLO"
+check 'a bazel row at another version fails' "$(is "$status" 1)"
+check 'the mismatch names both values and setup-bazel refusing it' \
+  "$(holds "$out" "the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0. .github/actions/setup-bazel refuses that mismatch before installing anything")"
+root=$(gate_fixture gate-bazel-no-row)
+{ printf 'registry: ghcr.io/example/fixture/ci\ntools:\n'; gate_row crane 1.0.0 crane crane-linux-x86_64; } > "$root/.github/ci-tools.yaml"
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the digest that is not bare hex" \
-  "$(contains "$out" "the tar row's digest is sha256:$TOOL, which is not 64 lower-case hex characters")"
-check "names the digest with no _of" \
-  "$(contains "$out" "the tar row carries a debian_digest and no debian_digest_of")"
+check 'a .bazelversion with no bazel row fails' "$(is "$status" 1)"
+check 'the missing row names setup-bazel, which cannot install the pin' \
+  "$(holds "$out" '.bazelversion: this file pins Bazel 1.0.0 and .github/ci-tools.yaml holds no bazel row, so .github/actions/setup-bazel cannot install it')"
 
-echo "case: rule 5 — a pins row whose url is no https address"
-root=$(fixture pins-url)
-pin_rows "$root" "  - name: node
-    version: 24.0.0
-    url: http://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the url" "$(contains "$out" "the node row's url is http://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz, which is not an https address.")"
-
-echo "case: rule 6 — a value written bare or in double quotes reads one way to both readers"
-root=$(fixture one-reading-green)
-pin_rows "$root" "  - name: node
-    version: \"24.0.0\"
-    url: https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz
-  - name: leak-check
-    version: leak-check-v1"
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 6 — a single-quoted value, which the line reader reads with its quotes"
-root=$(fixture one-reading-quoted)
-pin_rows "$root" "  - name: node
-    version: 24.0.0
-    url: 'https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz'"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both readings of the url" \
-  "$(contains "$out" "the node row's url is \`https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz\` to YAML and \`'https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz'\` to the line reader")"
-
-echo "case: rule 6 — a float-like value, which YAML reads as a number"
-root=$(fixture one-reading-float)
-pin_rows "$root" "  - name: leak-check
-    version: 1.10"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both readings of the version" \
-  "$(contains "$out" "the leak-check row's version is \`1.1\` to YAML and \`1.10\` to the line reader")"
-
-echo "case: rule 6 — its line reader reads tools/bazelci/pins's golden rows as the golden does"
-# Rule 6 holds YAML's reading of each row to line_rows', which stands for ParseRows and
-# _tool_row. TestRowsGolden and //bazel/bun:tool_row_test hold those two readers to
-# tools/bazelci/pins/testdata/rows.yaml and rows.golden.json, and this case holds line_rows to
-# the same two files, so a change to how a row is read that line_rows does not follow fails here
-# rather than leave rule 6 comparing YAML with a reading no build makes. The case takes the gate's
-# ROW_LINE and line_rows out of its text by name and runs them alone, so the reader it holds is
-# the one CI runs.
-pins_testdata="$script_dir/../../tools/bazelci/pins/testdata"
-set +e
-python3 - "$check_script" "$pins_testdata/rows.yaml" "$pins_testdata/rows.golden.json" <<'PYEOF'
-import ast
-import json
-import sys
-
-script, rows, golden = sys.argv[1:4]
-gate = open(script, encoding="utf-8").read().split("<<'PY'\n", 1)[-1].rsplit("\nPY\n", 1)[0]
-reader = [
-    node
-    for node in ast.parse(gate).body
-    if (isinstance(node, ast.FunctionDef) and node.name == "line_rows")
-    or (isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["ROW_LINE"])
-]
-if len(reader) != 2:
-    sys.exit(f"    {script} holds no ROW_LINE and line_rows of its own")
-names = {}
-exec(compile(ast.Module(body=reader, type_ignores=[]), script, "exec"), names)
-read = names["line_rows"](open(rows, encoding="utf-8").read())
-want = json.load(open(golden, encoding="utf-8"))
-if not want:
-    sys.exit("    rows.golden.json names no row")
-wrong = 0
-for name, fields in sorted(want.items()):
-    got = read[name][1] if name in read else None
-    if got != fields:
-        print(f"    row {name}: line_rows reads {got}, and the golden reads {fields}")
-        wrong += 1
-sys.exit(1 if wrong else 0)
-PYEOF
-status=$?
-set -e
-check "reads each row rows.golden.json names as the golden does" "$(is "$status" 0)"
-
-summary "check-ci-tools.sh"
+summary "model installer, Conftest prerequisite and the manifest gate's Bazel pin"

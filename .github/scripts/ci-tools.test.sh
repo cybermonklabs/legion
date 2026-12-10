@@ -8,34 +8,49 @@
 # on either side, in a sentence that names this run and no service, and no second source is read
 # after one, while a primary that merely does not answer falls through to the second source as
 # it always has. A file curl cannot open at all and one it opens and cannot fill are that same
-# exit of curl's and that same refusal, and ci_tools_fetch_primary answers for it as well.
-# A row whose second source writes an address of its own is
-# served whole or by the member it names, a zip that holds no such member and one that holds it
-# and cannot give it back are refused in different words while the tar arm, which can tell
-# those two apart no better than tar can, names no cause at all and leaves tar's own words to
-# say why, a zip damaged in a way python3 raises no BadZipFile for is refused without a word
-# that clears the bytes, a destination this run cannot write is refused by the one pre-check
-# both arms share before either reads the archive and no failure of either leaves anything at
-# the destination it was given, a row whose primary carries a `primary_digest` is held to it
-# before its `primary_member` is taken out, and
-# ci_tools_fetch_primary leaves the archive the primary served rather than that member. It also
+# exit of curl's and that same refusal, and ci_tools_fetch_primary answers for it as well. A
+# temporary file this run cannot make is refused the same way, on whichever side it is made.
+# A row whose second source writes an address of its own is served whole or by the member it
+# names, gzip and xz alike; a zip that holds no such member is refused by unzip's own exit for
+# that, and one damaged in any other way, a tarball that does not give the member up and one whose
+# stream is damaged are each refused in the reader's own words with no cause; a second source
+# that served the bytes and whose member did not come out is refused as having served them; a
+# destination this run cannot write is refused by the one pre-check both arms share before either
+# reads the archive, and no failure of either leaves anything at the destination it was given; a
+# row whose primary carries a `primary_digest` is held to it before its `primary_member` is taken
+# out, and ci_tools_fetch_primary leaves the archive the primary served rather than that member.
+# Verified bytes reach the destination by a rename beside it: a destination that was there is
+# replaced, or left as it was where the fetch refuses; a directory this run cannot write into,
+# a move into the staging file it cannot make, a staging file that is not the bytes, and a final
+# move it cannot make are each refused and read no other source; and a fetch whose RUNNER_TEMP is
+# on another filesystem than its destination still writes that destination by a rename on its
+# own filesystem, as one whose RUNNER_TEMP and destination names hold a backslash and a line
+# break still publishes the pinned bytes. A token answer with no token reads no blob. It also
 # runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
 # parse fails here rather than in a job.
+# Separate TLS token, registry and store origins exercise real user curl configuration. An
+# unisolated request proves that the configuration changes headers and follows redirects;
+# token and registry requests read no such configuration, and store GET/HEAD requests carry no
+# bearer. Store reads refuse untrusted certificates and redirects outside their allowed protocols.
+# The TLS origins are the command tools/citoolsproof/cmd/tlsorigin, which CI_TOOLS_TLS_ORIGIN
+# names, as the native test target sets it; without it, the harness builds that command with Go
+# (tools/go.mod). jq reads the origins' receipts.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks, serving a directory this file builds: `github/…` for the release asset,
 # `ghcr/token` and `ghcr/v2/…/blobs/sha256:…` for the package copy, `npm/@scope/…tgz` for the npm
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
-# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
+# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of eleven rows:
 # a ghcr-mirror row with a primary, a ghcr-mirror row without one (jj's shape, where mise fetches
 # the primary bytes), an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
 # a row whose `second_source` is a word this repository does not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
 # (the docker provider plugin's shape), a pulumi-releases row whose second source serves a
-# .tar.gz the row names a member of, and a row whose primary is a pulumi-releases address and
-# whose second source is that same tarball's release asset (the pulumi CLI's shape).
+# .tar.gz the row names a member of, the same row's shape with a .tar.xz, and a row whose
+# primary is a pulumi-releases address and whose second source is that same tarball's release
+# asset (the pulumi CLI's shape).
 # The origin writes every path it is asked for to a log, which is how a case says where a run
 # went and, for the mismatch case, where it did not go.
 #
@@ -54,17 +69,32 @@
 # flags are the ladder ci_tools_curl holds every fetch to, and before that case no assertion
 # here or anywhere else held them to a shape, so an edit of one of them reached a runner unseen.
 # The case prints no recorded argument, whether it passes or fails, though none should hold a
-# credential: this helper hands curl a token request's credential in a config on standard input
-# (`-K -`) and a blob's `Authorization: Bearer …` on standard input (`-H @-`), and the ghcr-mirror
-# case below holds the second to that.
+# credential: this helper hands curl a blob's `Authorization: Bearer …` on standard input
+# (`-H @-`), and the ghcr-mirror case below holds it to that.
 #
-# THE MKTEMP ON THESE CASES' PATH: the write-error cases must name the file a fetch writes into,
-# and that file is a mktemp the helper makes under RUNNER_TEMP. Those cases put an mktemp of
-# their own beside that curl, inert until a case writes the control file it reads. The control
-# file names one row and a path, and the stand-in answers that row's own template — the one
-# ci_tools__tempfile writes for it — with a symlink to that path: to a directory, which curl
-# cannot open, or to /dev/full, which curl opens and cannot fill. Every other call it is handed,
-# in that case and in every other, is the real mktemp.
+# THE MKTEMP ON THESE CASES' PATH: the cases of a file this run cannot make or write must name
+# that file, and it is a mktemp the helper makes under RUNNER_TEMP for a fetch. Those cases put an
+# mktemp of their own beside that curl, inert until a case writes the control file it reads. The
+# control file names one template, the one ci_tools__tempfile writes for a row, and a target, and
+# the stand-in answers that template with a symlink to that target — to a directory, which curl
+# cannot open, or to /dev/full, which curl opens and cannot fill — or, for the target `fail`,
+# refuses as mktemp refuses a directory it cannot write. Every other call it is handed, in that
+# case and in every other, is the real mktemp.
+#
+# THE mv ON THESE CASES' PATH is inert the same way. While its record file exists, it writes
+# down, for each move, the filesystem of the file it moves, the filesystem of the directory it
+# moves it into, and the name it moves it to. While its control file holds `fail` or `corrupt`, a
+# move onto a staging file of the publication, a name that starts `.ci-tools-`, fails as a full
+# disk fails it, or is made and then has the first byte of what it wrote changed, which is a
+# staging file that is not the bytes it was moved from. It makes every other move as mv does.
+#
+# Set CI_TOOLS_TEST_EVIDENCE_DIR to retain fixture fetch calls' sanitized route logs and
+# destination state before a later case changes them. The real-manifest read-only helper calls
+# retain no evidence. Each numbered fixture directory holds the
+# function name, exit status, paths without queries/fragments, authorization classifications
+# and the destination's type, size and SHA-256 where it is a regular file.
+# No response bodies, credential values, HOME contents or TLS keys are retained.
+# With the variable unset, the harness retains nothing and removes its fixtures as usual.
 #
 # Run from anywhere: .github/scripts/ci-tools.test.sh
 set -euo pipefail
@@ -78,10 +108,26 @@ repository=$(cd "$script_dir/../.." && pwd)
 helper="$script_dir/ci-tools.sh"
 work=$(mktemp -d)
 servers=()
-trap 'for server in ${servers[@]+"${servers[@]}"}; do kill "$server" 2>/dev/null || true; done; rm -rf "$work"' EXIT
+# The RUNNER_TEMP the cross-filesystem case makes outside $work, where it can make one.
+other_temp=''
+cleanup() {
+  local server
+  for server in ${servers[@]+"${servers[@]}"}; do kill "$server" 2>/dev/null || true; done
+  rm -rf "$work" ${other_temp:+"$other_temp"}
+}
+trap cleanup EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+
+# The TLS origins' command, tools/citoolsproof/cmd/tlsorigin: the one CI_TOOLS_TLS_ORIGIN names,
+# made absolute before any case changes directory, and where it names none, one this harness
+# builds with Go.
+tls_origin=${CI_TOOLS_TLS_ORIGIN:-"$work/tls-origin"}
+[[ $tls_origin == /* ]] || tls_origin=$PWD/$tls_origin
+if [ -z "${CI_TOOLS_TLS_ORIGIN:-}" ]; then
+  go -C "$repository/tools" build -o "$tls_origin" ./citoolsproof/cmd/tlsorigin
+fi
 
 REGISTRY=ghcr.io/example/fixture/ci
 REGISTRY_PATH=example/fixture/ci
@@ -126,21 +172,25 @@ exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"}
 SH
 chmod 0755 "$work/bin/curl"
 
-# The mktemp those cases run, beside that curl. The control file holds `<row> <target>`, and the
-# answer is one symlink at a fixed path under the runner's temporary directory, where the real
-# mktemp's answer would be, so the case knows the name the refusal will carry and
-# `temporary_files` reads it: the helper's own `rm -f` takes the symlink away as it would the
-# temporary file.
+# The mktemp those cases run, beside that curl. The control file holds `<template> <target>`,
+# the template being the name before `.XXXXXX`, and the answer is one symlink at a fixed path
+# under the runner's temporary directory, where the real mktemp's answer would be, so the case
+# knows the name the refusal will carry and `temporary_files` reads it: the helper's own `rm -f`
+# takes the symlink away as it would the temporary file.
 mktemp_control="$work/mktemp-control"
 mktemp_answer="$runner_temp/mktemp-answer"
 real_mktemp=$(command -v mktemp)
 cat > "$work/bin/mktemp" <<SH
 #!/usr/bin/env bash
 if [ -s "$mktemp_control" ]; then
-  read -r row target < "$mktemp_control"
+  read -r template target < "$mktemp_control"
   for argument in "\$@"; do
     case "\$argument" in
-      */ci-tools-\$row.XXXXXX)
+      */"\$template".XXXXXX)
+        if [ "\$target" = fail ]; then
+          echo "mktemp: failed to create file via template '\$argument': Permission denied" >&2
+          exit 1
+        fi
         ln -sfn "\$target" "$mktemp_answer"
         printf '%s\n' "$mktemp_answer"
         exit 0
@@ -151,6 +201,33 @@ fi
 exec "$real_mktemp" "\$@"
 SH
 chmod 0755 "$work/bin/mktemp"
+
+# The mv those cases run. It reads its last two arguments as the file and where it goes, which is
+# how the helper calls it.
+mv_control="$work/mv-control"
+mv_record="$work/mv-record"
+real_mv=$(command -v mv)
+cat > "$work/bin/mv" <<SH
+#!/usr/bin/env bash
+if [ -e "$mv_record" ]; then
+  printf '%s %s %s\n' "\$(stat -c %d -- "\${@: -2:1}")" "\$(stat -c %d -- "\$(dirname -- "\${@: -1}")")" "\${@: -1}" >> "$mv_record"
+fi
+fault=''
+if [ -s "$mv_control" ]; then
+  case \${@: -1} in
+    */.ci-tools-*) read -r fault < "$mv_control" ;;
+  esac
+fi
+if [ "\$fault" = fail ]; then
+  echo "mv: cannot move '\${@: -2:1}' to '\${@: -1}': No space left on device" >&2
+  exit 1
+fi
+"$real_mv" "\$@" || exit
+if [ "\$fault" = corrupt ]; then
+  printf 'X' | dd of="\${@: -1}" bs=1 seek=0 conv=notrunc status=none
+fi
+SH
+chmod 0755 "$work/bin/mv"
 
 printf 'the bytes a release asset would hold\n' > "$work/payloads/tarred"
 printf 'jj, the binary inside a release tarball\n' > "$work/payloads/jjlike"
@@ -202,7 +279,7 @@ WHEELED_TARBALL=$(digest_of "$work/payloads/wheeled.tar.gz")
 WHEELED_OTHER=$(digest_of "$work/payloads/wheeled.other.tar.gz")
 
 # zip_of <zip> <member…>: those members of $work/wheel-build in a zip, which is the archive a
-# wheel is. python3 writes it, as the helper reads it, so the case needs no zip command.
+# wheel is. python3 writes it, so the case needs no zip command; the helper reads it with unzip.
 zip_of() {
   local archive=$1
   shift
@@ -221,10 +298,10 @@ zip_of "$work/payloads/wheeled.whl" \
 zip_of "$work/payloads/wheeled.no-member.whl" wheeled-7.0.0.dist-info/METADATA
 
 # The same wheel with the last byte of its member's own data changed. zip_of stores its members
-# rather than deflating them, so that byte is the member's and nothing else, and python3's
-# zipfile refuses it by the CRC-32 the archive's own header holds: an archive that holds the
-# member and cannot give it back, which is the failure the case below holds apart from an
-# archive that holds no such member at all.
+# rather than deflating them, so that byte is the member's and nothing else, and unzip refuses it
+# by the CRC-32 the archive's own header holds, after it wrote the member's bytes: an archive
+# that holds the member and cannot give it back, which the case below holds apart from an archive
+# that holds no such member at all.
 cp "$work/payloads/wheeled.whl" "$work/payloads/wheeled.damaged.whl"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$work/payloads/wheeled.damaged.whl" \
   wheeled-7.0.0.data/scripts/wheeled <<'PY'
@@ -241,11 +318,10 @@ Path(archive).write_bytes(bytes_of[:last] + bytes([bytes_of[last] ^ 0x01]) + byt
 PY
 
 # Two more copies of that wheel, each with one field of the member's central-directory header
-# changed, which is what a tampered archive looks like and what no exception list can catch:
-# python3 raises neither a BadZipFile nor a zlib.error for either, so both leave the zip arm's
-# list of definite damage. Bit 0 of the general purpose bit flag says the member is encrypted,
-# which python3 answers with RuntimeError, and a compression method nobody implements it
-# answers with NotImplementedError. The cases below read what each is refused with.
+# changed, which is what a tampered archive looks like: bit 0 of the general purpose bit flag
+# says the member is encrypted, and the other names a compression method nobody implements.
+# unzip refuses each with an exit of its own, neither of which names a cause, and the cases
+# below read that each is refused in unzip's words and cleared of nothing.
 cp "$work/payloads/wheeled.whl" "$work/payloads/wheeled.flagged.whl"
 cp "$work/payloads/wheeled.whl" "$work/payloads/wheeled.method.whl"
 PYTHONDONTWRITEBYTECODE=1 python3 - wheeled-7.0.0.data/scripts/wheeled \
@@ -289,9 +365,9 @@ tar -czf "$work/payloads/plugin.tar.gz" -C "$work/plugin-build" pulumi-resource-
 PLUGIN=$(digest_of "$work/payloads/plugin.tar.gz")
 cp "$work/payloads/jjlike" "$work/tarmember-build/jjlike"
 tar -czf "$work/payloads/tarmembered.tar.gz" -C "$work/tarmember-build" ./jjlike
-# That same tarball with its last byte changed, which is one byte of the gzip framing `tar -xz`
+# That same tarball with its last byte changed, which is one byte of the gzip framing `tar -xO`
 # reads: a damaged stream, the tar arm's other way of not giving a member back. The origin of
-# .github/scripts/ci-tools-proof.sh changes the same byte of a tarball for the same reason.
+# tools/citoolsproof changes the same byte of a tarball for the same reason.
 cp "$work/payloads/tarmembered.tar.gz" "$work/payloads/tarmembered.damaged.tar.gz"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$work/payloads/tarmembered.damaged.tar.gz" <<'PY'
 import sys
@@ -302,12 +378,9 @@ body = archive.read_bytes()
 archive.write_bytes(body[:-1] + bytes([body[-1] ^ 0x01]))
 PY
 
-# The clause both tar outcomes are refused in, written once because that is what the two cases
-# below claim: `tar -xzO` answers an archive that holds no such member, a damaged stream and a
-# destination that filled up part way through the write with the same exit, so the refusal
-# names the member and the archive, names no cause at all, and leaves tar's own words on
-# stderr to say why.
-TAR_WHY='(tar exit 2); what tar printed on stderr above says why'
+# The same member in an xz tarball, which `tar -xO` reads with no word of the helper's about its
+# compression.
+tar -cJf "$work/payloads/xzmembered.tar.xz" -C "$work/tarmember-build" ./jjlike
 
 WRITE_WHY="this run could not write $mktemp_answer (curl exit 23), which says nothing about any source or the bytes it serves — refusing"
 
@@ -319,11 +392,12 @@ CLITOOL=$(digest_of "$work/payloads/clitool.tar.gz")
 ASSET_PATH=github/example/tarred/releases/download/v1.0.0/tarred.tar.gz
 WHEELED_ASSET_PATH=github/example/wheeled/releases/download/v7.0.0/wheeled.tar.gz
 PLUGIN_ASSET_PATH=github/example/plugin/releases/download/v8.0.0/plugin-v8.0.0-linux-amd64.tar.gz
-# The three paths the `url/…` subtree serves, which are the paths of the addresses the rows below
+# The paths the `url/…` subtree serves, which are the paths of the addresses the rows below
 # write: the CI_TOOLS_URL_BASE seam keeps a second_url's path and replaces its scheme and host.
 WHEEL_PATH=url/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
 PLUGIN_URL_PATH=url/plugins/plugin-v8.0.0-linux-amd64.tar.gz
 TARMEMBER_URL_PATH=url/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
+XZMEMBER_URL_PATH=url/plugins/xzmembered-v12.0.0-linux-amd64.tar.xz
 CLITOOL_URL_PATH=url/releases/sdk/clitool-v10.0.0-linux-x64.tar.gz
 CLITOOL_ASSET_PATH=github/example/clitool/releases/download/v10.0.0/clitool-v10.0.0-linux-x64.tar.gz
 cat > "$manifest" <<YAML
@@ -456,7 +530,7 @@ tools:
     second_url: https://releases.example.com/plugins/plugin-v8.0.0-linux-amd64.tar.gz
     second_member: ""
     # The one row whose bound is not the 7 every other row carries. The ladder case fetches
-    # this row after a row of 7 and holds the `--max-time` each call was handed to that row's
+    # this row after a row of 7 and holds the --max-time each call was handed to that row's
     # own value, which is what shows the bound follows the row and is no constant.
     max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
@@ -472,6 +546,20 @@ tools:
     primary_member: ""
     second_source: pulumi-releases
     second_url: https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
+    second_member: ./jjlike
+    max_time: 7
+  # The same shape with an xz tarball, whose compression the row and the helper never name.
+  - name: xzmembered
+    version: 12.0.0
+    digest: $JJLIKE
+    digest_of: the binary inside the xz tarball the second source serves
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: pulumi-releases
+    second_url: https://releases.example.com/plugins/xzmembered-v12.0.0-linux-amd64.tar.xz
     second_member: ./jjlike
     max_time: 7
 YAML
@@ -566,6 +654,7 @@ origin() {
   cp "$work/payloads/wheeled.whl" "$root/$WHEEL_PATH"
   cp "$work/payloads/plugin.tar.gz" "$root/$PLUGIN_URL_PATH"
   cp "$work/payloads/tarmembered.tar.gz" "$root/$TARMEMBER_URL_PATH"
+  cp "$work/payloads/xzmembered.tar.xz" "$root/$XZMEMBER_URL_PATH"
   cp "$work/payloads/clitool.tar.gz" "$root/$CLITOOL_URL_PATH"
   cp "$work/payloads/packaged.tgz" "$root/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
   python3 "$work/origin.py" "$root" "$work/origins/$name/port" "$log" &
@@ -581,6 +670,52 @@ origin() {
   base="http://127.0.0.1:$(cat "$work/origins/$name/port")"
 }
 
+evidence_run=0
+# retain_evidence <function> <argument…>: observations only, never a second verdict.
+retain_evidence() {
+  [ -n "${CI_TOOLS_TEST_EVIDENCE_DIR:-}" ] || return 0
+  evidence_run=$((evidence_run + 1))
+  local destination="" saved route_log routes state checksum
+  case $1 in
+    ci_tools_fetch | ci_tools_fetch_primary | ci_tools_fetch_fallback) destination=$3 ;;
+    ci_tools_extract) destination=$4 ;;
+  esac
+  printf -v saved '%s/%04d' "$CI_TOOLS_TEST_EVIDENCE_DIR" "$evidence_run"
+  mkdir -p -- "$CI_TOOLS_TEST_EVIDENCE_DIR"
+  mkdir -- "$saved"
+  printf '%s\n' "$1" > "$saved/function"
+  printf '%s\n' "$status" > "$saved/exit"
+  for route_log in "$work"/origins/*/requests.log; do
+    [[ -f $route_log ]] || continue
+    routes="$saved/$(basename -- "${route_log%/*}")"
+    mkdir -- "$routes"
+    jq -Rr 'sub("^[A-Za-z][A-Za-z0-9+.-]*://[^/]*"; "") | sub("[?#].*$"; "")' \
+      "$route_log" > "$routes/requests.log"
+    if [[ -f $route_log.auth ]]; then
+      jq -Rr '
+        capture("^(?<target>[^ ]*) (?<credential>.*)$")
+        | (.target | sub("^[A-Za-z][A-Za-z0-9+.-]*://[^/]*"; "") | sub("[?#].*$"; ""))
+          + " " + (if .credential == "none" then "none"
+                   elif .credential == "Bearer fixture-token" then "expected-bearer"
+                   else "other" end)
+      ' "$route_log.auth" > "$routes/requests.auth"
+    fi
+  done
+  if [[ -n $destination ]]; then
+    printf '%s\n' "${destination//"$work"/<work>}" > "$saved/destination"
+    state=missing
+    if [[ -f $destination ]]; then
+      state='file'
+      checksum=$(sha256sum < "$destination")
+      printf '%s  destination\n' "${checksum%% *}" > "$saved/destination.sha256"
+      stat -Lc '%s' -- "$destination" > "$saved/destination.size"
+    elif [[ -e $destination ]]; then
+      if [[ -d $destination ]]; then state=directory; else state=other; fi
+    fi
+    printf '%s\n' "$state" > "$saved/destination.state"
+  fi
+}
+
 # run <function> <argument…>: the helper, sourced into a shell with errexit, nounset and pipefail
 # on, as a GitHub `run:` step has. Sets `out` to the combined output and `status` to the exit
 # code. Not a subshell, so both survive the call.
@@ -588,9 +723,10 @@ origin() {
 # follow a redirect to an http store; no workflow and no action sets it, so production follows
 # https alone. A case that sets `redirect_http=` runs without it. A case that sets `curl_home` to a
 # directory runs with that directory as HOME, CURL_HOME and XDG_CONFIG_HOME, which is where curl
-# looks for a .curlrc.
+# looks for a .curlrc. A case that sets `run_temp` runs with that directory as RUNNER_TEMP.
 redirect_http=1
 curl_home=""
+run_temp=""
 run() {
   local -a home=()
   [ -z "$curl_home" ] || home=(HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home")
@@ -603,17 +739,25 @@ run() {
     CI_TOOLS_REDIRECT_HTTP="$redirect_http" \
     ${home[@]+"${home[@]}"} \
     PATH="$work/bin:$PATH" \
-    RUNNER_TEMP="$runner_temp" \
+    RUNNER_TEMP="${run_temp:-$runner_temp}" \
     bash -euo pipefail -c 'source "$1"; "$2" "${@:3}"' bash "$helper" "$@" 2>&1)
   status=$?
   set -e
+  retain_evidence "$@"
 }
 
+# run_with_mktemp <template> <target> <function> <argument…>: that run, with the stand-in mktemp
+# answering that one template with that target. run_with_temp <row> is the template of a
+# temporary file the fetch of that row makes under RUNNER_TEMP.
 run_with_mktemp() {
   printf '%s %s\n' "$1" "$2" > "$mktemp_control"
   run "${@:3}"
   rm -f -- "$mktemp_control"
 }
+run_with_temp() { run_with_mktemp "ci-tools-$1" "${@:2}"; }
+
+# staging_files <directory>: the staging files the publication left in that directory.
+staging_files() { find "$1" -maxdepth 1 -name '.ci-tools-*' | sort; }
 
 # run_real <function> <argument…>: the same, against the repository's own manifest with
 # CI_TOOLS_MANIFEST unset, so the default resolved from ${BASH_SOURCE[0]} is what answers.
@@ -631,22 +775,24 @@ nothing_at() { [ -e "$1" ] && echo false || echo true; }
 
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
-# What `recorded_ladder` writes in place of the tenth argument, which is the file this run's own
+# What `recorded_ladder` writes in place of the argument that names the file this run's own
 # mktemp named. That one word is the only word of the record this file cannot write down, since
 # it is another on every run; every other word is pinned by the helper, the manifest or the seam.
 RECORDED_TEMPORARY_FILE='<the temporary file this run named>'
 
-# recorded_ladder: every argument the stand-in curl was handed by the call that ran last, one per
-# line, with the tenth replaced by that placeholder. The whole record is held, and so is its
-# length, which is what catches a word appended anywhere, after the URL included: curl reads the
-# last word on --retry-max-time, so one appended word there takes the bound off every fetch this
-# repository makes. It is read inside `is` and never printed, so a credential that ever reached
-# an argument would still reach no log line through this test.
+# recorded_ladder [<position>]: every argument the stand-in curl was handed by the call that ran
+# last, one per line, with the one at <position> replaced by that placeholder: the tenth by
+# default, where ci_tools_curl names its file, and the eleventh for a call that puts `-q` first.
+# The whole record is held, and so is its length, which is what catches a word appended anywhere,
+# after the URL included: curl reads the last word on --retry-max-time, so one appended word there
+# takes the bound off every fetch this repository makes. It is read inside `is` and never
+# printed, so a credential that ever reached an argument would still reach no log line through
+# this test.
 recorded_ladder() {
-  local argument number=0
+  local argument number=0 position=${1:-10}
   while IFS= read -r argument; do
     number=$((number + 1))
-    [ "$number" -ne 10 ] || argument=$RECORDED_TEMPORARY_FILE
+    [ "$number" -ne "$position" ] || argument=$RECORDED_TEMPORARY_FILE
     printf '%s\n' "$argument"
   done < "$curl_arguments"
 }
@@ -762,8 +908,14 @@ check "the blob request carried the pull token to the package" \
   "$(is "$(grep -F "$blob_path " "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked for the blob once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
-check "by a call handed the pinned ladder, the protocols it may use and the store's address alone" \
-  "$(is "$(recorded_ladder)" "$({ pinned_ladder "$bound"; printf '%s\n' "$RECORDED_TEMPORARY_FILE" --proto =http,https "$store_base$blob_path"; })")"
+# The record is of the call that ran last, so it is the store request's own only while it holds
+# that request's URL: read that first, as the case above does.
+check "the last call curl was handed is the store request" \
+  "$(is "$(grep -cxF "$store_base$blob_path" "$curl_arguments" || true)" 1)"
+check "by a call handed -q, the pinned ladder, the protocols it may use and the store's address alone" \
+  "$(is "$(recorded_ladder 11)" "$({ printf '%s\n' -q; pinned_ladder "$bound"; printf '%s\n' "$RECORDED_TEMPORARY_FILE" --proto =http,https "$store_base$blob_path"; })")"
+check "and the store process arguments contain no bearer" \
+  "$(is "$(grep -c fixture-token "$curl_arguments" || true)" 0)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — a blob redirect to an address that is not https is refused"
@@ -786,6 +938,8 @@ for target in "file:///etc/hostname" "gopher://127.0.0.1:1/1x"; do
   check "and names the redirect it refused, by its scheme and host alone" \
     "$(contains "$out" "the blob request answered 307, a redirect to ${target%%://*}://${authority%%/*}, which")"
   check "and the scheme it reads a store at" "$(contains "$out" "which this run does not follow: it reads a store at an https address alone")"
+  check "and no store curl was invoked" \
+    "$(is "$(grep -cxF "$base$blob_path" "$curl_arguments" || true)" 1)"
   check "and nothing is at the destination" "$(nothing_at "$dest")"
   check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 done
@@ -800,10 +954,9 @@ check "and the store was asked nothing" "$(is "$(cat "$store_log")" "")"
 check "and nothing is at the destination" "$(nothing_at "$work/dest/blob-scheme-http")"
 
 echo "case: a token request the package answers with a redirect to another origin"
-# The pull,push request carries the push credential, and the token it answers is the bearer of
-# every later request, so neither may come from another origin: the request follows no redirect,
-# and the answer is refused for its status. It runs under the forwarding curl, so a request that
-# followed would hand the other origin the credential.
+# The token it answers is the bearer of every later request, so it may not come from another
+# origin: the request follows no redirect, and the answer is refused for its status. It runs
+# under the forwarding curl, so a request that followed would read the other origin's token.
 origin token-elsewhere
 elsewhere_base=$base
 elsewhere_log=$log
@@ -811,20 +964,19 @@ printf '{"token":"elsewhere-token"}\n' > "$root/ghcr/token"
 origin token-redirect
 printf '302 %s\n' "$elsewhere_base/ghcr/token" > "$root/ghcr/token.redirect"
 : > "$forwarding_curl"
-run ci_tools_ghcr_token "" pull,push "fixture-actor:fixture-password"
+run ci_tools_ghcr_token
 rm -f -- "$forwarding_curl"
 check "fails" "$(is "$status" 1)"
 check "names the status and the origin it pointed at" \
-  "$(is "$out" "the pull,push token request answered 302, a redirect to $elsewhere_base, which this run does not follow")"
-check "the package was asked, with the credential" \
-  "$(is "$(cat "$log.auth")" "/ghcr/token?service=ghcr.io&scope=repository:$REGISTRY_PATH:pull,push Basic $(printf 'fixture-actor:fixture-password' | base64)")"
+  "$(is "$out" "the pull token request answered 302, a redirect to $elsewhere_base, which this run does not follow")"
+check "the package was asked once, for an anonymous pull, with no credential" \
+  "$(is "$(cat "$log.auth")" "/ghcr/token?service=ghcr.io&scope=repository:$REGISTRY_PATH:pull none")"
 check "the other origin was asked nothing" "$(is "$(cat "$elsewhere_log")" "")"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a token request redirected elsewhere, under a .curlrc that names location-trusted"
-# curl reads ~/.curlrc before its command line, and location-trusted there follows a redirect and
-# sends the credential to every origin. The credentialed call puts -q first, which reads no
-# .curlrc, so this run is the run above.
+# curl reads ~/.curlrc before its command line, and location-trusted there follows a redirect.
+# The token request puts -q first, which reads no .curlrc, so this run is the run above.
 curl_home="$work/curlrc-home"
 mkdir -p "$curl_home"
 printf 'location-trusted\n' > "$curl_home/.curlrc"
@@ -834,12 +986,176 @@ elsewhere_log=$log
 printf '{"token":"elsewhere-token"}\n' > "$root/ghcr/token"
 origin token-curlrc
 printf '302 %s\n' "$elsewhere_base/ghcr/token" > "$root/ghcr/token.redirect"
-run ci_tools_ghcr_token "" pull,push "fixture-actor:fixture-password"
+run ci_tools_ghcr_token
 curl_home=""
 check "fails" "$(is "$status" 1)"
 check "names the status and the origin it pointed at" \
-  "$(is "$out" "the pull,push token request answered 302, a redirect to $elsewhere_base, which this run does not follow")"
+  "$(is "$out" "the pull token request answered 302, a redirect to $elsewhere_base, which this run does not follow")"
 check "the other origin was asked nothing" "$(is "$(cat "$elsewhere_log")" "")"
+
+echo "case: real .curlrc isolation across TLS token, registry and store origins"
+mkdir -p "$work/tls" "$work/tls-bin"
+"$tls_origin" "$work/tls" "$work/payloads/tarred" > "$work/tls/stdout" 2> "$work/tls/stderr" &
+tls_pid=$!
+servers+=("$tls_pid")
+# Bounded, and over at once where the origin is gone: one that ended before it wrote its
+# endpoints fails here with what it printed.
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ ! -s "$work/tls/endpoints.json" ]] || break
+  kill -0 "$tls_pid" 2> /dev/null || break
+  sleep 0.1
+done
+[[ -s "$work/tls/endpoints.json" ]] || { cat "$work/tls/stderr" >&2; exit 1; }
+tls_token=$(jq -r .token "$work/tls/endpoints.json")
+tls_registry=$(jq -r .registry "$work/tls/endpoints.json")
+tls_store=$(jq -r .store "$work/tls/endpoints.json")
+# Only the token endpoint is routed to a distinct origin; every curl option is unchanged.
+# This lets the production fetch run its token, registry and store calls against three origins.
+cat > "$work/tls-bin/curl" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$work/tls/curl-arguments"
+args=()
+for argument in "\$@"; do
+  case \$argument in
+    "$tls_registry/token?"*) argument="$tls_token/token?\${argument#*\\?}" ;;
+  esac
+  args+=("\$argument")
+done
+exec "$real_curl" "\${args[@]}" --retry-max-time 1
+SH
+chmod 0755 "$work/tls-bin/curl"
+curl_home="$work/tls/home"
+mkdir -p "$curl_home"
+printf 'location\nlocation-trusted\nheader = "X-Curlrc-Control: configured"\n' > "$curl_home/.curlrc"
+tls_env=(HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home"
+  CURL_CA_BUNDLE="$work/tls/ca.pem" NO_PROXY='*' no_proxy='*'
+  CI_TOOLS_MANIFEST="$manifest" CI_TOOLS_GHCR_BASE="$tls_registry" CI_TOOLS_REDIRECT_HTTP=
+  RUNNER_TEMP="$runner_temp" PATH="$work/tls-bin:$PATH")
+control_status=$(env "${tls_env[@]}" "$real_curl" -sS -o /dev/null -w '%{http_code}' "$tls_token/redirect")
+check "without isolation the real .curlrc follows the redirect and the store refuses its header" "$(is "$control_status" 418)"
+check "the unisolated request actually sent the configured header to both origins" \
+  "$(jq -se 'length == 2 and all(.[]; .method == "GET" and .curlrc_header == "configured")' "$work/tls/token.jsonl" "$work/tls/store.jsonl")"
+: > "$work/tls/token.jsonl"
+: > "$work/tls/store.jsonl"
+set +e
+token_answer=$(env "${tls_env[@]}" bash -euo pipefail -c \
+  'source "$1"; ci_tools__curl_held "$2" 2 "$3"' bash "$helper" "$work/tls/token-body" "$tls_token/redirect")
+token_status=$?
+set -e
+check "the isolated token request returns its original redirect, not the store answer" \
+  "$(is "$token_status ${token_answer%% *}" '0 302')"
+check "and never asks the store for the redirected token" "$(is "$(cat "$work/tls/store.jsonl")" "")"
+check "the token request is GET with no configured header or authorization" \
+  "$(jq -se 'length == 1 and all(.[]; .method == "GET" and .curlrc_header == "" and .authorization == "none")' "$work/tls/token.jsonl")"
+: > "$work/tls/token.jsonl"
+set +e
+env "${tls_env[@]}" bash -euo pipefail -c \
+  'source "$1"; ci_tools_fetch_fallback tarred "$2"' bash "$helper" "$work/tls/download"
+tls_get_status=$?
+set -e
+check "the real isolated token/registry/store GET succeeds with verified bytes" \
+  "$(is "$tls_get_status $(digest_of "$work/tls/download")" "0 $TARRED")"
+tls_head=$(env "${tls_env[@]}" bash -euo pipefail -c \
+  'source "$1"; ci_tools_registry_head fixture-token "$2" "$3"' bash "$helper" "$work/tls/headers" "$tls_registry/blob")
+check "the isolated redirected HEAD returns the store final status" "$(is "$tls_head" 200)"
+check "the token origin sees only an anonymous unconfigured GET" \
+  "$(jq -se 'length == 1 and all(.[]; .method == "GET" and .curlrc_header == "" and .authorization == "none")' "$work/tls/token.jsonl")"
+check "the registry sees GET then HEAD, both bearing the expected token and no curlrc header" \
+  "$(jq -se 'map(.method) == ["GET", "HEAD"] and all(.[]; .authorization == "expected-bearer" and .curlrc_header == "")' "$work/tls/registry.jsonl")"
+check "the store sees GET then HEAD with neither a bearer nor a curlrc header" \
+  "$(jq -se 'map(.method) == ["GET", "HEAD"] and all(.[]; .authorization == "none" and .curlrc_header == "")' "$work/tls/store.jsonl")"
+set +e
+env "${tls_env[@]}" CURL_CA_BUNDLE= bash -euo pipefail -c \
+  'source "$1"; ci_tools__curl_store "$2" 2 "$3"' bash "$helper" "$work/tls/untrusted.out" "$tls_store/blob" \
+  > "$work/tls/untrusted.stdout" 2> "$work/tls/untrusted.err"
+untrusted_status=$?
+set -e
+check "the production store curl refuses an untrusted TLS certificate" "$(is "$untrusted_status" 60)"
+check "the untrusted request delivered no body" "$(is "$([[ -s $work/tls/untrusted.out ]] && echo body || echo empty)" empty)"
+check "the untrusted request reached no store handler" "$(is "$(jq -s length "$work/tls/store.jsonl")" 2)"
+
+# The registry's Location is allowed, but its store redirects onward from HTTPS to HTTP.
+# Both calls must enforce the production protocol restriction, not curl's default schemes.
+printf '%s' "$tls_store/downgrade" > "$work/tls/redirect-target"
+for method in GET HEAD; do
+  : > "$work/tls/store.jsonl"
+  : > "$work/tls/downgrade.jsonl"
+  set +e
+  if [[ $method == GET ]]; then
+    protocol_out=$(env "${tls_env[@]}" bash -euo pipefail -c \
+      'source "$1"; ci_tools_fetch_fallback tarred "$2"' bash "$helper" "$work/tls/protocol-download" 2>&1)
+  else
+    protocol_out=$(env "${tls_env[@]}" bash -euo pipefail -c \
+      'source "$1"; ci_tools_registry_head fixture-token "$2" "$3"' bash "$helper" "$work/tls/protocol-headers" "$tls_registry/blob" 2>&1)
+  fi
+  protocol_status=$?
+  set -e
+  if [[ $method == GET ]]; then
+    check "store GET refuses the protocol downgrade" "$(is "$protocol_status" 1)"
+    check "store GET attributes the refusal to the store curl" "$(contains "$protocol_out" 'that store did not serve the blob (curl exit 1)')"
+    check "store GET publishes no downgraded bytes" "$(nothing_at "$work/tls/protocol-download")"
+  else
+    check "store HEAD reports no accepted final status" "$(contains "$protocol_out" '^000$')"
+  fi
+  check "$method invoked the real store curl" \
+    "$(is "$(grep -cxF "$tls_store/downgrade" "$work/tls/curl-arguments" || true)" 1)"
+  check "$method reached the allowed HTTPS store without a bearer" \
+    "$(jq -se --arg method "$method" 'length > 0 and all(.[]; .method == $method and .path == "/downgrade" and .authorization == "none")' "$work/tls/store.jsonl")"
+  check "$method never reached the disallowed HTTP origin" "$(is "$(cat "$work/tls/downgrade.jsonl")" "")"
+done
+rm -- "$work/tls/redirect-target"
+if [[ -n ${CI_TOOLS_TEST_EVIDENCE_DIR:-} ]]; then
+  mkdir -- "$CI_TOOLS_TEST_EVIDENCE_DIR/curlrc-tls"
+  cp -- "$work/tls/"*.jsonl "$CI_TOOLS_TEST_EVIDENCE_DIR/curlrc-tls/"
+fi
+curl_home=""
+
+echo "case: ghcr-mirror — a token answer that holds no token"
+# The answer is read through the one token reader, and an answer it finds no `.token` in is a
+# token request that failed: no blob is asked for with a bearer that is no token.
+origin token-missing
+rm -- "$root/$ASSET_PATH"
+printf '{"not_a_token":"x"}\n' > "$root/ghcr/token"
+dest="$work/dest/token-missing"
+run ci_tools_fetch tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "names both sources, and that the token answer held no token" \
+  "$(contains "$out" '^::error::ci-tools: tarred: no source served the bytes; github-release: curl exit 22; ghcr-mirror: the pull token request answered no .token this run could read$')"
+check "and no blob was asked for" "$(is "$(asked_for "$log" "/ghcr/v2/")" false)"
+check "nothing is at the destination" "$(nothing_at "$dest")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+run ci_tools_ghcr_token 60 pull,push
+check "a token request handed a scope fails, since every token of this file is the anonymous pull" \
+  "$(is "$status" 1)"
+check "saying what it takes" \
+  "$(contains "$out" "^::error::ci-tools: ci_tools_ghcr_token takes an optional per-attempt bound, and this call gave 2$")"
+
+for token_case in null number object documents; do
+  echo "case: ghcr-mirror — a token answer holding $token_case"
+  origin "token-$token_case"
+  rm -- "$root/$ASSET_PATH"
+  case $token_case in
+    null) token_answer='{"token":null}' ;;
+    number) token_answer='{"token":5}' ;;
+    object) token_answer='{"token":{"value":"x"}}' ;;
+    documents) token_answer='{"token":"first"} {"token":"second"}' ;;
+  esac
+  printf '%s\n' "$token_answer" > "$root/ghcr/token"
+  run ci_tools_ghcr_token
+  check "the token request fails" "$(is "$status" 1)"
+  check "and reports no readable token" \
+    "$(is "$out" "the pull token request answered no .token this run could read")"
+  dest="$work/dest/token-$token_case"
+  run ci_tools_fetch tarred "$dest"
+  check "the fetch fails" "$(is "$status" 1)"
+  check "and names both sources and the unreadable token answer" \
+    "$(contains "$out" '^::error::ci-tools: tarred: no source served the bytes; github-release: curl exit 22; ghcr-mirror: the pull token request answered no .token this run could read$')"
+  check "and no blob was asked for" "$(is "$(asked_for "$log" "/ghcr/v2/")" false)"
+  check "and no request carried a bearer" \
+    "$(is "$(contains "$(cat "$log.auth")" ' Bearer ')" false)"
+  check "nothing is at the destination" "$(nothing_at "$dest")"
+  check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+done
 
 echo "case: ci_tools_registry_head — a HEAD the package answers, and one it redirects to the store"
 # The HEAD .github/scripts/mirror-ci-tools.sh and the tool-fallback job read the package with. A
@@ -867,8 +1183,12 @@ check "the package was asked again with the token" \
   "$(is "$(tail -n 1 "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
-check "by a call handed the protocols it may use and the store's address, and no header" \
-  "$(is "$(cat "$curl_arguments")" "$(printf '%s\n' -sS --proto =http,https -o /dev/null -D "$work/head-headers" -w '%{http_code}' -I -L "$store_base$blob_path")")"
+check "the last call curl was handed is the store HEAD" \
+  "$(is "$(grep -cxF "$store_base$blob_path" "$curl_arguments" || true)" 1)"
+check "by a call handed -q, the protocols it may use and the store's address, and no header" \
+  "$(is "$(cat "$curl_arguments")" "$(printf '%s\n' -q -sS --proto =http,https -o /dev/null -D "$work/head-headers" -w '%{http_code}' -I -L "$store_base$blob_path")")"
+check "and the store HEAD process arguments contain no bearer" \
+  "$(is "$(grep -c fixture-token "$curl_arguments" || true)" 0)"
 check "and the headers file holds the store's answer, the blob's own length" \
   "$(is "$(awk 'tolower($1) == "content-length:" { value = $2 } END { gsub(/\r/, "", value); print value }' "$work/head-headers")" "$(wc -c < "$work/payloads/tarred")")"
 printf '302\n' > "$root$blob_path.redirect"
@@ -883,6 +1203,19 @@ run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
 check "a redirect to a file:// address prints its status beside a refusal that names it" \
   "$(is "$out" "::error::ci-tools: a HEAD of $head_url answered 302, a redirect to file://, which this run does not follow: it reads a store at an https address alone"$'\n'"302")"
 check "and the store was asked nothing more" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+for target in "gopher://127.0.0.1:1/1x" "$store_base$blob_path"; do
+  printf '302 %s\n' "$target" > "$root$blob_path.redirect"
+  redirect_http=""
+  run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
+  redirect_http=1
+  authority=${target#*://}
+  check "HEAD refuses a ${target%%:*} registry redirect" \
+    "$(contains "$out" "a redirect to ${target%%://*}://${authority%%/*}, which this run does not follow: it reads a store at an https address alone")"
+  check "HEAD preserves the refused registry status" "$(contains "$out" '^302$')"
+  check "HEAD invokes no store curl for the refused scheme" \
+    "$(is "$(grep -cxF "$head_url" "$curl_arguments" || true)" 1)"
+  check "the refused HEAD reaches no store" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+done
 printf '302 %s\n' "$store_base$blob_path" > "$root$blob_path.redirect"
 curl_home="$work/curlrc-home"
 run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
@@ -958,7 +1291,7 @@ echo "case: github-release — the primary's fetch cannot write the file this ru
 # a directory, which curl cannot open at any attempt of its ladder.
 origin primary-write-error
 dest="$work/dest/primary-write-error"
-run_with_mktemp tarred "$work/dest" ci_tools_fetch tarred "$dest"
+run_with_temp tarred "$work/dest" ci_tools_fetch tarred "$dest"
 check "fails" "$(is "$status" 1)"
 check "names this run and the file, and claims nothing of any source" \
   "$(contains "$out" "^::error::ci-tools: tarred: $WRITE_WHY$")"
@@ -972,7 +1305,7 @@ check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 echo "case: github-release — ci_tools_fetch_primary cannot write the file this run gave it"
 origin primary-only-write-error
 dest="$work/dest/primary-only-write-error"
-run_with_mktemp tarred "$work/dest" ci_tools_fetch_primary tarred "$dest"
+run_with_temp tarred "$work/dest" ci_tools_fetch_primary tarred "$dest"
 check "fails" "$(is "$status" 1)"
 check "is refused in the words the primary's write error is refused in" \
   "$(contains "$out" "^::error::ci-tools: tarred: $WRITE_WHY$")"
@@ -987,7 +1320,7 @@ echo "case: github-release — the second source's own fetch cannot write it eit
 # again this run and not the service whose bytes were never written down.
 origin second-write-error
 dest="$work/dest/second-write-error"
-run_with_mktemp clitool "$work/dest" ci_tools_fetch_fallback clitool "$dest"
+run_with_temp clitool "$work/dest" ci_tools_fetch_fallback clitool "$dest"
 check "fails" "$(is "$status" 1)"
 check "is refused in the words the primary's write error is refused in" \
   "$(contains "$out" "^::error::ci-tools: clitool: $WRITE_WHY$")"
@@ -1004,7 +1337,7 @@ echo "case: github-release — a destination that fills part way through the wri
 # the one sentence, and the second source is still not read.
 origin enospc-mid-write
 dest="$work/dest/enospc-mid-write"
-run_with_mktemp tarred /dev/full ci_tools_fetch tarred "$dest"
+run_with_temp tarred /dev/full ci_tools_fetch tarred "$dest"
 check "fails" "$(is "$status" 1)"
 check "is refused in the words every write error of this run is refused in" \
   "$(contains "$out" "^::error::ci-tools: tarred: $WRITE_WHY$")"
@@ -1115,7 +1448,7 @@ check "and prints nothing" "$(is "$out" "")"
 run ci_tools_digest crane
 check "an unknown row fails" "$(is "$status" 1)"
 check "naming the row and what the manifest holds" \
-  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled)$")"
+  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled, xzmembered)$")"
 run ci_tools_field tarred npm_package
 check "a field this row does not carry fails" "$(is "$status" 1)"
 check "naming the row and the field" \
@@ -1196,9 +1529,9 @@ check "naming that row" \
 echo "case: the address of the package"
 # One owner of that address: ci_tools_registry_url builds it from the CI_TOOLS_GHCR_BASE seam
 # and the manifest's own `registry:`, ci_tools_blob_url is that address and the row's digest,
-# and .github/scripts/mirror-ci-tools.sh pushes to it, so the filler of a copy and every reader
-# of one address one package. These cases read the manifest and no source, so the base is a
-# port nothing listens on.
+# and .github/scripts/mirror-ci-tools.sh reads it and builds its push's reference from it, so the
+# filler of a copy and every reader of one address one package. These cases read the manifest
+# and no source, so the base is a port nothing listens on.
 base="http://127.0.0.1:1"
 run ci_tools_registry
 check "the package is the manifest's own registry:" "$(is "$out" "$REGISTRY")"
@@ -1269,6 +1602,19 @@ check "and read no release asset, this row having no primary" \
   "$(is "$(asked_for "$log" "/github/")" false)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
+echo "case: pulumi-releases — the member of a .tar.xz is the row's bytes"
+# The same row's shape with an xz tarball: `tar -xO` reads its compression off the file, and
+# neither the row nor the helper names it.
+origin url-xz-member
+dest="$work/dest/url-xz-member"
+run ci_tools_fetch xzmembered "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "the destination holds the member's bytes" "$(is "$(digest_of "$dest")" "$JJLIKE")"
+check "names the source that served them" \
+  "$(contains "$out" "^ci-tools: xzmembered: pulumi-releases served the bytes, sha256 $JJLIKE$")"
+check "read the address the row writes" "$(is "$(asked_for "$log" "/$XZMEMBER_URL_PATH")" true)"
+check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
 echo "case: github-release — the primary carries a digest of its own and a member"
 # uv's shape: the archive is held to `primary_digest`, the row's own `digest` is of the member
 # inside it, and the member is what reaches the destination.
@@ -1301,77 +1647,79 @@ check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: pypi — the archive holds no such member"
 # An archive without the member is a refusal naming the member and the archive, and not an empty
-# file the digest check would refuse for the wrong reason. The code python3 exits with is one of
-# the helper's own two, and it is what tells this failure from the case below.
+# file the digest check would refuse for the wrong reason. unzip's exit 11 is the one exit its
+# manual gives for no matching file, and the refusal says so; and since pypi served the wheel,
+# the refusal says it served the bytes and never that no source did.
 origin url-member-missing
 rm -- "$root/$WHEELED_ASSET_PATH"
 cp "$work/payloads/wheeled.no-member.whl" "$root/$WHEEL_PATH"
 dest="$work/dest/url-member-missing"
 run ci_tools_fetch wheeled "$dest"
 check "fails" "$(is "$status" 1)"
-check "names both sources, the member and the archive" \
-  "$(contains "$out" '^::error::ci-tools: wheeled: no source served the bytes; github-release: curl exit 22; pypi: the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl holds no wheeled-7.0.0.data/scripts/wheeled (python3 exit 3)$')"
+check "says what the primary did, that pypi served the bytes, and which member that archive does not hold, in unzip's words" \
+  "$(contains "$out" '^::error::ci-tools: wheeled: github-release did not serve the bytes (curl exit 22); pypi served the bytes, and the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl holds no wheeled-7.0.0.data/scripts/wheeled (unzip exit 11: .*wheeled-7.0.0.data/scripts/wheeled) — refusing$')"
+check "and never says that no source served the bytes" \
+  "$(is "$(contains "$out" 'no source served the bytes')" false)"
 check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: pypi — the archive holds the member and its bytes are damaged"
-# One byte of the member's own data changed, which python3's zipfile meets as a CRC-32 the
-# archive's own header no longer matches. Nothing unverified is installed either way, and the
-# two are not the same thing to say: this is what the ARCHIVE raised, which is a signal about
-# the bytes that address served, and the refusal says so and quotes python3's own last line
-# rather than calling the member absent, as the case above is.
-# The exception's name is all this case reads of that quote. The message beside it is CPython's
-# wording of a CRC failure, and a release that rewords it would redden a case that pinned it
-# while saying nothing about this helper.
+# One byte of the member's own data changed, which unzip meets as a CRC-32 the archive's own
+# header no longer matches, after it wrote that member's bytes. Nothing unverified is installed,
+# and the refusal names unzip's exit and quotes what unzip said rather than calling the member
+# absent, as the case above is, or naming a cause unzip's exit does not.
 origin url-member-damaged
 rm -- "$root/$WHEELED_ASSET_PATH"
 cp "$work/payloads/wheeled.damaged.whl" "$root/$WHEEL_PATH"
 dest="$work/dest/url-member-damaged"
 run ci_tools_fetch wheeled "$dest"
 check "fails" "$(is "$status" 1)"
-check "refuses it as an integrity failure, quoting what python3 said" \
-  "$(contains "$out" "^::error::ci-tools: wheeled: no source served the bytes; github-release: curl exit 22; pypi: the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl did not give up wheeled-7.0.0.data/scripts/wheeled, and not because it holds no such member: zipfile.BadZipFile: .* What that address served is no readable archive of the bytes this row pins, which is a signal about those bytes (python3 exit 4)$")"
+check "says pypi served the bytes and the member did not come out, in unzip's exit and words" \
+  "$(contains "$out" '^::error::ci-tools: wheeled: github-release did not serve the bytes (curl exit 22); pypi served the bytes, and the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl did not give up wheeled-7.0.0.data/scripts/wheeled (unzip exit 2: .*bad CRC.*) — refusing$')"
 check "and does not call the member absent" \
   "$(is "$(contains "$out" "holds no wheeled-7.0.0.data/scripts/wheeled")" false)"
+check "and never says that no source served the bytes" \
+  "$(is "$(contains "$out" 'no source served the bytes')" false)"
 check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 # That same archive through ci_tools_extract itself, which is where the destination is written.
-# Every fetch above hands it a temporary file of its own, so what a caller that names its own
+# unzip wrote the member's bytes before it refused them, so what a caller that names its own
 # destination is left with is read here, on the function this file's header calls public.
 base="http://127.0.0.1:1"
 dest="$work/dest/extract-damaged"
 run ci_tools_extract "$work/payloads/wheeled.damaged.whl" wheeled-7.0.0.data/scripts/wheeled \
   "$dest" https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
 check "ci_tools_extract called directly fails too" "$(is "$status" 1)"
-check "and leaves nothing at the destination it was given" "$(nothing_at "$dest")"
+check "and leaves nothing at the destination it was given, the bytes unzip wrote included" \
+  "$(nothing_at "$dest")"
 
 echo "case: npm — the package tarball holds no such member"
 # The first of the tar arm's two outcomes: a healthy tarball the member is not in. The arm
-# cannot tell it from the case after it, so the sentence names the member and the archive,
-# names no cause at all, and leaves tar's own words on stderr to say why.
+# cannot tell it from the case after it, so the sentence names the member, the archive and tar's
+# exit, quotes tar, and names no cause at all; npm served the tarball, and the sentence says so.
 origin npm-member-missing
 cp "$work/payloads/packaged.no-member.tgz" "$root/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
 dest="$work/dest/npm-member-missing"
 run ci_tools_fetch_fallback packaged "$dest"
 check "fails" "$(is "$status" 1)"
-check "names the source, the member and the archive, and names no cause" \
-  "$(contains "$out" "^::error::ci-tools: packaged: no source served the bytes; npm: the archive at $base/npm/@fixture/packaged/-/packaged-3.0.0.tgz did not give up package/bin/packaged $TAR_WHY\$")"
-check "and tar's own words are in the log" "$(contains "$out" '^tar: ')"
+check "says npm served the bytes and names the member, the archive and tar's exit and words" \
+  "$(contains "$out" "^::error::ci-tools: packaged: npm served the bytes, and the archive at $base/npm/@fixture/packaged/-/packaged-3.0.0.tgz did not give up package/bin/packaged (tar exit 2: tar: .*) — refusing\$")"
+check "and never says that no source served the bytes" \
+  "$(is "$(contains "$out" 'no source served the bytes')" false)"
 check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: pulumi-releases — the .tar.gz holds the member and its bytes are damaged"
 # The other tar outcome: the tarball does hold the member and one changed byte of its gzip
-# framing means no reader reaches it. The refusal is the sentence of the case above, word for
-# word, which is this arm's statement that it names no cause it cannot prove.
+# framing means no reader reaches it. The refusal is the sentence of the case above, which is
+# this arm's statement that it names no cause it cannot prove.
 origin url-tar-damaged
 cp "$work/payloads/tarmembered.damaged.tar.gz" "$root/$TARMEMBER_URL_PATH"
 dest="$work/dest/url-tar-damaged"
 run ci_tools_fetch tarmembered "$dest"
 check "fails" "$(is "$status" 1)"
-check "is refused in the sentence the absent member above is refused in" \
-  "$(contains "$out" "^::error::ci-tools: tarmembered: no source served the bytes; pulumi-releases: the archive at https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz did not give up ./jjlike $TAR_WHY\$")"
-check "and tar's own words are in the log" "$(contains "$out" '^tar: ')"
+check "is refused in the sentence the absent member above is refused in, with what gzip and tar said" \
+  "$(contains "$out" "^::error::ci-tools: tarmembered: pulumi-releases served the bytes, and the archive at https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz did not give up ./jjlike (tar exit 2: .*gzip.*) — refusing\$")"
 check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 # That same tarball through ci_tools_extract itself, as the damaged wheel above is read: the
@@ -1386,58 +1734,241 @@ check "ci_tools_extract called directly fails too" "$(is "$status" 1)"
 check "and leaves nothing at the destination it was given" "$(nothing_at "$dest")"
 
 echo "case: ci_tools_extract — a destination this run cannot write, by either arm"
-# The one failure of this run either arm can prove, and the one thing proved before a byte of
-# an archive is read: the pre-check above the case opens the destination, so both arms refuse
-# it in the one sentence, before the wheel below reaches python3 and before the tarball below
-# reaches tar. The destination here is under a directory this file never makes.
+# The one failure of this run either arm can prove before a byte of an archive is read: the
+# pre-check opens the destination, so both arms refuse it in the one sentence, before the wheel
+# below reaches unzip and before the tarball below reaches tar, and with the write error's own
+# status, which no caller reads as anything a source did. The destination here is under a
+# directory this file never makes.
 # ci_tools_extract takes no row, so neither call reads the manifest, and neither reads a
 # source: the base is a port nothing listens on.
 base="http://127.0.0.1:1"
 dest="$work/dest/no-such-directory/extract-oserror"
 run ci_tools_extract "$work/payloads/wheeled.whl" wheeled-7.0.0.data/scripts/wheeled \
   "$dest" https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
-check "the zip arm fails" "$(is "$status" 1)"
+check "the zip arm fails with the write error's status" "$(is "$status" 23)"
 check "saying this run cannot write the destination, and claiming nothing of the archive" \
   "$(contains "$out" "^this run cannot write $dest, so https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl was never read for wheeled-7.0.0.data/scripts/wheeled, and nothing here is a statement about the bytes that address served$")"
-check "and gives no exit of a python3 it never ran" \
-  "$(is "$(contains "$out" "python3 exit")" false)"
+check "and gives no exit of an unzip it never ran" \
+  "$(is "$(contains "$out" "unzip exit")" false)"
 check "and does not call the member absent" \
   "$(is "$(contains "$out" "holds no wheeled-7.0.0.data/scripts/wheeled")" false)"
 check "and nothing is at the destination" "$(nothing_at "$dest")"
 dest="$work/dest/no-such-directory/extract-oserror-tar"
 run ci_tools_extract "$work/payloads/tarmembered.tar.gz" ./jjlike \
   "$dest" https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
-check "the tar arm fails" "$(is "$status" 1)"
+check "the tar arm fails with the same status" "$(is "$status" 23)"
 check "in the same sentence, which is the one pre-check both arms share" \
   "$(contains "$out" "^this run cannot write $dest, so https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz was never read for ./jjlike, and nothing here is a statement about the bytes that address served$")"
 check "and gives no exit of a tar it never ran" "$(is "$(contains "$out" "tar exit")" false)"
 check "and nothing is at the destination" "$(nothing_at "$dest")"
 
-echo "case: ci_tools_extract — a tampered zip python3 raises no BadZipFile for"
-# Archive damage no exception list catches, which is why no sentence of this arm may clear the
-# bytes: one flipped bit of the member's central-directory flag word reaches python3 as a
-# RuntimeError about an encrypted member, and a compression method nobody implements reaches
-# it as a NotImplementedError. Both are the archive, not this run, and both exit 1, so what
-# they are refused with must rule neither in nor out — a run that said "the archive is not
-# what failed" here would be telling its reader that tampered bytes are fine.
-# The exception's name is all these cases read of that quote, for the reason the CRC case
-# above gives: the message beside it is CPython's wording.
-for damage in flagged:RuntimeError method:NotImplementedError; do
-  dest="$work/dest/extract-${damage%%:*}"
-  run ci_tools_extract "$work/payloads/wheeled.${damage%%:*}.whl" \
+echo "case: ci_tools_extract — a destination that opens and fills part way through the write"
+# A destination that opens and cannot be filled, which is what a full disk is, here a link to
+# /dev/full. unzip's `-p` reports no failed write of what it took out (unzip 6.00 exits 0), so the
+# helper writes the member through `cat`, whose own exit says this run could not write it; tar
+# reports its own failed write. The zip arm answers with the write error and names no source;
+# tar's exit 2 is the one it gives every failure, so the tar arm quotes tar and claims no cause.
+# Each takes away the link it was given.
+ln -sfn /dev/full "$work/dest/full-zip"
+run ci_tools_extract "$work/payloads/wheeled.whl" wheeled-7.0.0.data/scripts/wheeled \
+  "$work/dest/full-zip" https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
+check "the zip arm fails with the write error's status" "$(is "$status" 23)"
+check "saying this run could not write what unzip took out, in the write's own words" \
+  "$(contains "$out" "^this run could not write $work/dest/full-zip with what unzip took out of the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl for wheeled-7.0.0.data/scripts/wheeled (cat exit 1: .*No space left on device), which says nothing about the bytes that address served$")"
+check "and nothing is at the destination" "$(nothing_at "$work/dest/full-zip")"
+ln -sfn /dev/full "$work/dest/full-tar"
+run ci_tools_extract "$work/payloads/tarmembered.tar.gz" ./jjlike \
+  "$work/dest/full-tar" https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
+check "the tar arm fails" "$(is "$status" 1)"
+check "quoting tar's own words and naming no cause" \
+  "$(contains "$out" "^the archive at https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz did not give up ./jjlike (tar exit 2: .*No space left on device.*)$")"
+check "and nothing is at the destination" "$(nothing_at "$work/dest/full-tar")"
+
+echo "case: pypi — a member this run cannot write, after pypi served the wheel"
+# The same fault inside a fetch: the member's destination, a temporary file of this run, is the
+# link to /dev/full. The bytes arrived, so no other source is read, and the refusal names this
+# run, says nothing against pypi, and does not say no source served the bytes.
+origin url-member-unwritable
+rm -- "$root/$WHEELED_ASSET_PATH"
+dest="$work/dest/url-member-unwritable"
+run_with_temp wheeled /dev/full ci_tools_fetch wheeled "$dest"
+check "fails" "$(is "$status" 1)"
+check "names this run's write and claims nothing of the bytes" \
+  "$(contains "$out" "^::error::ci-tools: wheeled: this run could not write $mktemp_answer with what unzip took out of the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl for wheeled-7.0.0.data/scripts/wheeled (cat exit 1: .*), which says nothing about the bytes that address served — refusing$")"
+check "and never says that no source served the bytes" \
+  "$(is "$(contains "$out" 'no source served the bytes')" false)"
+check "nothing is at the destination" "$(nothing_at "$dest")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_extract — a tampered zip"
+# Archive damage unzip has an exit of its own for: one flipped bit of the member's
+# central-directory flag word says the member is encrypted, and a compression method nobody
+# implements is another. Neither exit names a cause in unzip's manual, so each is refused in
+# unzip's exit and words, never as an absent member, and nothing reaches the destination.
+for damage in flagged method; do
+  dest="$work/dest/extract-$damage"
+  run ci_tools_extract "$work/payloads/wheeled.$damage.whl" \
     wheeled-7.0.0.data/scripts/wheeled "$dest" \
     https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
-  check "the ${damage%%:*} wheel fails" "$(is "$status" 1)"
-  check "quoting the ${damage#*:} python3 raised and clearing nothing" \
-    "$(contains "$out" "^the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl did not give up wheeled-7.0.0.data/scripts/wheeled: ${damage#*:}: .* python3 raised that, and this helper cannot tell from it whether the archive or this run is what failed — damage reaches python3 as an OSError, a RuntimeError, a NotImplementedError or a UnicodeDecodeError, and so does a destination that filled up part way through the write — so these bytes are not cleared (python3 exit 1)$")"
-  check "and never says the archive is not what failed" \
-    "$(is "$(contains "$out" "the archive is not what failed")" false)"
-  check "and never calls itself no signal about those bytes" \
-    "$(is "$(contains "$out" "no signal about the bytes")" false)"
+  check "the $damage wheel fails" "$(is "$status" 1)"
+  check "naming the member, the archive and unzip's exit, with no cause" \
+    "$(contains "$out" "^the archive at https://files.example.org/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl did not give up wheeled-7.0.0.data/scripts/wheeled (unzip exit [1-9][0-9]*: .*)$")"
   check "and does not call the member absent" \
     "$(is "$(contains "$out" "holds no wheeled-7.0.0.data/scripts/wheeled")" false)"
   check "and nothing is at the destination" "$(nothing_at "$dest")"
 done
+
+echo "case: a temporary file this run cannot make"
+# mktemp refuses, on either side of a fetch: a fault of this run, which no other source mends.
+# The fetch's own file refuses before any byte is asked for; the file a primary's member is
+# taken out into refuses after the primary served, and reads no second source; and the archive
+# a second source's member comes out of, the npm tarball and the pull token's answer each refuse
+# in the words of a local write fault, never as a source that did not serve.
+origin temp-refused
+dest="$work/dest/temp-refused"
+run_with_temp tarred fail ci_tools_fetch tarred "$dest"
+check "the fetch's own file: it fails" "$(is "$status" 1)"
+check "naming this run and no source" \
+  "$(contains "$out" "^::error::ci-tools: tarred: this run could not make a temporary file to fetch into, which says nothing about any source — refusing$")"
+check "and asks no source for anything" "$(is "$(cat "$log")" "")"
+check "and nothing is at the destination" "$(nothing_at "$dest")"
+run_with_temp wheeled-member fail ci_tools_fetch wheeled "$dest"
+check "the primary's member: it fails" "$(is "$status" 1)"
+check "saying the primary served the bytes" \
+  "$(contains "$out" "^::error::ci-tools: wheeled: github-release served the bytes, and this run could not make a temporary file for the wheeled-7.0.0/wheeled it must take out of them, which says nothing about github-release — refusing$")"
+check "and reads no second source" "$(is "$(asked_for "$log" "/url/")" false)"
+check "and nothing is at the destination" "$(nothing_at "$dest")"
+for refused in "tarmembered|tarmembered-archive|the archive at https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz" \
+  "packaged|packaged-npm|the package tarball" "tarred|ghcr-token|the pull token"; do
+  IFS='|' read -r row template what <<<"$refused"
+  rm -f -- "$root/$ASSET_PATH"
+  run_with_temp "$template" fail ci_tools_fetch "$row" "$dest"
+  check "$row, $template: it fails" "$(is "$status" 1)"
+  check "$row, $template: naming this run and the file it could not make" \
+    "$(contains "$out" "^::error::ci-tools: $row: this run could not make a temporary file for $what, which says nothing about any source — refusing$")"
+  check "$row, $template: and never says that no source served the bytes" \
+    "$(is "$(contains "$out" 'no source served the bytes')" false)"
+  check "$row, $template: and nothing is at the destination" "$(nothing_at "$dest")"
+done
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: the publication beside the destination"
+# Verified bytes reach the destination by a rename beside it and by nothing else. A destination
+# that was there is replaced by the verified bytes and nothing is left beside it; one that was
+# there is left as it was where the fetch refuses, since removing it is the caller's; and a
+# directory this run cannot make a file in, a move into the staging file it cannot make, a
+# staging file that is not the bytes and a move onto a destination that cannot take a file each
+# refuse as this run's fault, read no second source and leave nothing new at the destination or
+# beside it.
+origin publication
+mkdir -p "$work/dest/publication"
+dest="$work/dest/publication/tarred"
+printf 'what an earlier install left here\n' > "$dest"
+run ci_tools_fetch tarred "$dest"
+check "a destination that was there: the fetch exits 0" "$(is "$status" 0)"
+check "and the destination holds the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "and nothing is left beside it" "$(is "$(staging_files "$work/dest/publication")" "")"
+printf 'what an earlier install left here\n' > "$dest"
+cp "$work/payloads/tarred.changed" "$root/$ASSET_PATH"
+run ci_tools_fetch tarred "$dest"
+check "a destination that was there, and a primary that serves other bytes: the fetch fails" "$(is "$status" 1)"
+check "and the destination is as the caller left it" \
+  "$(is "$(cat "$dest")" 'what an earlier install left here')"
+check "and nothing is left beside it" "$(is "$(staging_files "$work/dest/publication")" "")"
+cp "$work/payloads/tarred" "$root/$ASSET_PATH"
+rm -f -- "$dest"
+printf 'fail\n' > "$mv_control"
+run ci_tools_fetch tarred "$dest"
+rm -f -- "$mv_control"
+check "a move into the staging file this run cannot make: the fetch fails" "$(is "$status" 1)"
+check "naming the source that served and this run's staging file" \
+  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and this run could not move them to its staging file $work/dest/publication/.ci-tools-tarred.[A-Za-z0-9]* beside $dest, which says nothing about github-release — refusing$")"
+check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "and nothing is at the destination, nor beside it" \
+  "$(is "$(nothing_at "$dest") $(staging_files "$work/dest/publication")" "true ")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+printf 'corrupt\n' > "$mv_control"
+run ci_tools_fetch tarred "$dest"
+rm -f -- "$mv_control"
+check "a staging file that is not the bytes: the fetch fails" "$(is "$status" 1)"
+check "naming what this run moved to its staging file as what is not the bytes, and nothing against the source" \
+  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and what this run moved to its staging file $work/dest/publication/.ci-tools-tarred.[A-Za-z0-9]* beside $dest is not those bytes (read sha256 [0-9a-f]*), which is a fault of this run and says nothing about github-release — refusing$")"
+check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "and nothing is at the destination, nor beside it" \
+  "$(is "$(nothing_at "$dest") $(staging_files "$work/dest/publication")" "true ")"
+mkdir -p "$dest"
+run ci_tools_fetch tarred "$dest"
+check "a destination that is a directory: the fetch fails, and puts no file inside it" \
+  "$(is "$status $(find "$dest" -mindepth 1 | wc -l)" "1 0")"
+check "naming the move this run could not make" \
+  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and this run could not move them from its staging file onto $dest, which says nothing about github-release — refusing$")"
+check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "and nothing is left beside it" "$(is "$(staging_files "$work/dest/publication")" "")"
+rmdir -- "$dest"
+readonly_dir="$work/dest/publication-readonly"
+mkdir -p "$readonly_dir"
+chmod 0555 "$readonly_dir"
+if touch "$readonly_dir/probe" 2>/dev/null; then
+  rm -f -- "$readonly_dir/probe"
+  echo "  SKIP: this harness runs as a user a 0555 directory does not stop, so it cannot make a directory this run cannot write"
+else
+  run ci_tools_fetch tarred "$readonly_dir/tarred"
+  check "a directory this run cannot write: the fetch fails" "$(is "$status" 1)"
+  check "naming the staging file it could not make beside the destination" \
+    "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and this run could not make a staging file beside $readonly_dir/tarred to publish them through, which says nothing about github-release — refusing$")"
+  check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+  check "and nothing is in that directory" "$(is "$(find "$readonly_dir" -mindepth 1)" "")"
+fi
+chmod 0755 "$readonly_dir"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: a RUNNER_TEMP on another filesystem than the destination"
+# RUNNER_TEMP need not share the destination's filesystem, and a move between two filesystems is a
+# copy a reader can find half done, so the destination must be written by a rename on its own.
+# /dev/shm is a tmpfs wherever this harness has met it, which is another filesystem than this
+# harness's own directory.
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+  other_temp=$(mktemp -d /dev/shm/ci-tools-test.XXXXXX)
+fi
+if [ -z "$other_temp" ] || [ "$(stat -c %d -- "$other_temp")" = "$(stat -c %d -- "$work/dest")" ]; then
+  [ -z "$other_temp" ] || rmdir -- "$other_temp"
+  echo "  SKIP: this harness found no RUNNER_TEMP it can make on another filesystem than its destination"
+else
+  origin cross-filesystem
+  dest="$work/dest/cross-filesystem"
+  run_temp=$other_temp
+  : > "$mv_record"
+  run ci_tools_fetch tarred "$dest"
+  moves=$(cat "$mv_record")
+  rm -f -- "$mv_record"
+  run_temp=""
+  check "the fetch exits 0" "$(is "$status" 0)"
+  check "the destination holds the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+  check "and it was written by one move, of a file on its own filesystem into its own directory" \
+    "$(is "$(grep -F " $dest" <<<"$moves" | awk '{ print ($1 == $2) }' | tr '\n' ' ')" "1 ")"
+  check "and nothing is left beside it, nor in that RUNNER_TEMP" \
+    "$(is "$(staging_files "$work/dest")$(find "$other_temp" -mindepth 1)" "")"
+  rm -rf -- "$other_temp"
+fi
+
+echo "case: a RUNNER_TEMP and a destination whose names hold a backslash and a line break"
+# GNU sha256sum starts its line with `\` where a file name it is handed holds either, so a digest
+# read off that line is no digest of the bytes. The check of the fetched file under RUNNER_TEMP
+# and the check of the staging file beside the destination each meet such a name here, and the
+# pinned bytes must pass both. cmp, which compares the bytes and reads no name, says what the
+# destination holds.
+origin escaped-names
+escaped="$work/dest/back\\slash"$'\n'"line"
+run_temp="$work/runner-temp-back\\slash"$'\n'"line"
+mkdir -p "$escaped" "$run_temp"
+dest="$escaped/tarred\\"$'\n'"tool"
+run ci_tools_fetch tarred "$dest"
+check "the fetch exits 0" "$(is "$status" 0)"
+check "the destination holds exactly the bytes the origin served" \
+  "$(cmp -s -- "$work/payloads/tarred" "$dest" && echo true || echo false)"
+check "and nothing is left beside it, nor in that RUNNER_TEMP" \
+  "$(is "$(staging_files "$escaped")$(find "$run_temp" -mindepth 1)" "")"
+run_temp=""
 
 echo "case: ci_tools_fetch_primary places the archive the primary served"
 origin fetch-primary

@@ -32,11 +32,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Job test: repositories.bzl's _tool_row over the golden rows tools/bazelci/pins's TestRowsGolden
-# holds that package's reader to, and a case of .github/scripts/check-ci-tools.test.sh that gate's
-# line_rows (tool_row_test.bzl says how the test reads them), so bun_toolchain, the repository rule
-# that reads the bun rows, bazel-pins and check-ci-tools.sh's rule 6 read one row of
-# .github/ci-tools.yaml the same way.
+# The Starlark reader and tools/bazelci/pins's TestRowsGolden use the same golden fixtures.
+# tool_row_test.bzl reads them through the repository MODULE.bazel declares.
 tool_row_test(
     name = "tool_row_test",
     data = ["//:bazel_pins"],

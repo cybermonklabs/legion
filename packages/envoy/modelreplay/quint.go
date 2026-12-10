@@ -21,7 +21,8 @@ import (
 )
 
 const pinsPath = ".github/ci-tools.yaml"
-const installHint = "Install with `bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
+const installHint = "Install with `go -C tools run ./models/cmd/models tools` from the repository root. " +
+	"For direct use, run `conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh <private cache>)`, then `CI_TOOLS_CONFTEST=\"$conftest\" bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
 	"Add the directory of the printed QUINT to PATH. Export the printed QUINT_HOME."
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.

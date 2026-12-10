@@ -10,20 +10,31 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+
 # Resolve the existing host SDK through rules_go's published binding, not its generated name.
 use_repo(go_sdk, "go_host_compatible_sdk_label")
 
+# The execution platform's own shell utilities, declared inputs of the native actions
+# (bazel/tools/runtime.bzl): configured files identified by their bytes, not pinned tools.
+native_posix_runtime_repository = use_repo_rule("//bazel/tools:runtime.bzl", "native_posix_runtime_repository")
+
+native_posix_runtime_repository(name = "native_posix_runtime")
+
+register_toolchains("//bazel/tools:native_posix_runtime_toolchain")
+
 # rules_go's SDK provider omits the root LICENSE and adjacent NOTICE files.
 release_sdk_notices = use_repo_rule("//bazel/go:release_repositories.bzl", "release_sdk_notices")
+
 release_sdk_notices(name = "release_sdk_notices")
 
 release_manifests = use_repo_rule("//bazel/go:release_repositories.bzl", "release_manifests")
+
 release_manifests(
     name = "release_manifests",
-    targets = "//:.github/go-release-targets.json",
     client_targets = "//:.github/agent-secrets-client-targets.json",
     infra_targets = "//:.github/envoy-infra-targets.json",
     stamps = "//:.github/legion-release-stamps.json",
+    targets = "//:.github/go-release-targets.json",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -115,11 +126,26 @@ tool_row_fixture(
 # The tools the tests run (bazel/tools/repositories.bzl): each from its rows of
 # .github/ci-tools.yaml for the host's machine (`rows`), held to the row's digest, and named by
 # bazel/tools/defs.bzl, whose macros put it in a target's data and its directory first on the
-# target's PATH (//bazel/tools:with_tools). .github/scripts/tool-fallback-row-call-sites.sh reads
-# each `rows` line as a reader of its rows. A machine a tool names no row for (omp on arm64, whose
-# publisher builds no Linux arm64 asset) gets a repository whose programs refuse when run, so its
-# targets run in configurations of the other machine (.github/ci/configurations.json).
+# target's PATH (//bazel/tools:with_tools). A machine a tool names no row for (omp on arm64,
+# whose publisher builds no Linux arm64 asset) gets a repository whose programs refuse when
+# run, so its targets run in configurations of the other machine (.github/ci/configurations.json).
+# A native checker (`native_checker`) names the four Linux and Darwin rows of its release and
+# writes the resolution record the native pin check (bazel/quality/defs.bzl, tool_pins_check) reads.
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
+
+# actionlint, the release the native pin check holds the actionlint payload's checker to, the
+# release of the actionlint image row of .github/ci-images.yaml.
+ci_tool(
+    name = "actionlint",
+    executables = {"actionlint": "actionlint"},
+    native_checker = True,
+    rows = {
+        "amd64": "actionlint",
+        "arm64": "actionlint-aarch64",
+        "darwin-amd64": "actionlint-darwin",
+        "darwin-arm64": "actionlint-darwin-aarch64",
+    },
+)
 
 # The Temurin Java runtime and Apalache that the formal models' exhaustive stage runs TLC with
 # (MODELS_JAVA=1), which //tests/models:fixture_ci_test lays out with Quint and its evaluator as
@@ -149,7 +175,10 @@ ci_tool(
     name = "browser_pgdg_key",
     archive_type = "file",
     executables = {"key": "apt.postgresql.org.asc"},
-    rows = {"amd64": "pgdg-key", "arm64": "pgdg-key"},
+    rows = {
+        "amd64": "pgdg-key",
+        "arm64": "pgdg-key",
+    },
 )
 
 ci_tool(
@@ -171,6 +200,31 @@ ci_tool(
 )
 
 ci_tool(
+    name = "conftest",
+    archive_type = "tar.gz",
+    executables = {"conftest": "conftest"},
+    native_checker = True,
+    rows = {
+        "amd64": "conftest",
+        "arm64": "conftest-aarch64",
+        "darwin-amd64": "conftest-darwin",
+        "darwin-arm64": "conftest-darwin-aarch64",
+    },
+)
+
+# The original release archive, which native model consumers stage in the verified preparer's
+# private cache without replacing its checksum verification or executable extraction.
+ci_tool(
+    name = "conftest_archive",
+    archive_type = "file",
+    executables = {"tarball": "{asset}.tar.gz"},
+    rows = {
+        "amd64": "conftest",
+        "arm64": "conftest-aarch64",
+    },
+)
+
+ci_tool(
     name = "crane",
     executables = {"crane": "crane"},
     rows = {
@@ -179,17 +233,64 @@ ci_tool(
     },
 )
 
+# Distribution v3.0.0, the registry matrix's fixture, from the pins rows distribution and
+# distribution-aarch64 of .github/ci-tools.yaml: its `registry` executable, and its release tarball
+# whole. tools/citoolsproof/BUILD.bazel names each for bazel/tools/defs.bzl's `distribution` and
+# `distribution_archive` tools. tools/citoolsproof/registry.go reads the same rows' url and digest,
+# holds the tarball to that digest and the executable to its own SHA-256, and records all three
+# in the matrix's evidence.
+ci_tool(
+    name = "distribution",
+    archive_type = "tar.gz",
+    executables = {"registry": "registry"},
+    rows = {
+        "amd64": "distribution",
+        "arm64": "distribution-aarch64",
+    },
+)
+
+ci_tool(
+    name = "distribution_archive",
+    archive_type = "file",
+    executables = {"tarball": "{asset}.tar.gz"},
+    rows = {
+        "amd64": "distribution",
+        "arm64": "distribution-aarch64",
+    },
+)
+
 ci_tool(
     name = "gh",
     executables = {"gh": "bin/gh"},
-    rows = {"amd64": "gh", "arm64": "gh-aarch64"},
+    rows = {
+        "amd64": "gh",
+        "arm64": "gh-aarch64",
+    },
+    strip_prefix = "{asset}",
+)
+
+# golangci-lint, the release the native pin check holds the boundary payload's linter to, the
+# release tools/quality/internal/tools/golangci.go's GolangciVersion names.
+ci_tool(
+    name = "golangci_lint",
+    executables = {"golangci-lint": "golangci-lint"},
+    native_checker = True,
+    rows = {
+        "amd64": "golangci-lint",
+        "arm64": "golangci-lint-aarch64",
+        "darwin-amd64": "golangci-lint-darwin",
+        "darwin-arm64": "golangci-lint-darwin-aarch64",
+    },
     strip_prefix = "{asset}",
 )
 
 ci_tool(
     name = "helm",
     executables = {"helm": "helm"},
-    rows = {"amd64": "helm", "arm64": "helm-aarch64"},
+    rows = {
+        "amd64": "helm",
+        "arm64": "helm-aarch64",
+    },
     strip_prefix = "linux-{machine}",
 )
 
@@ -199,6 +300,22 @@ ci_tool(
     rows = {
         "amd64": "jj",
         "arm64": "jj-aarch64",
+    },
+)
+
+# jv, the schema validator of the manifest gate (//.github/scripts:check_ci_tools). It prints no
+# release version, so its resolution record holds a real schema execution instead.
+ci_tool(
+    name = "jv",
+    archive_type = "tar.gz",
+    checker_identity = "schema_execution",
+    executables = {"jv": "jv"},
+    native_checker = True,
+    rows = {
+        "amd64": "jv",
+        "arm64": "jv-aarch64",
+        "darwin-amd64": "jv-darwin",
+        "darwin-arm64": "jv-darwin-aarch64",
     },
 )
 
@@ -220,7 +337,10 @@ ci_tool(
 ci_tool(
     name = "node",
     executables = {"node": "bin/node"},
-    rows = {"amd64": "node", "arm64": "node-aarch64"},
+    rows = {
+        "amd64": "node",
+        "arm64": "node-aarch64",
+    },
     strip_prefix = "{asset}",
 )
 
@@ -232,9 +352,35 @@ ci_tool(
 )
 
 ci_tool(
+    name = "oras",
+    archive_type = "tar.gz",
+    executables = {"oras": "oras"},
+    rows = {
+        "amd64": "oras",
+        "arm64": "oras-aarch64",
+    },
+)
+
+# The original ORAS release archive of the host's row, which //.github/scripts:mirror_ci_tools_test
+# serves as ORAS's release asset and copy, so the copier's own lazy bootstrap fetches, verifies and
+# extracts the canonical bytes rather than a fixture's.
+ci_tool(
+    name = "oras_archive",
+    archive_type = "file",
+    executables = {"tarball": "{asset}.tar.gz"},
+    rows = {
+        "amd64": "oras",
+        "arm64": "oras-aarch64",
+    },
+)
+
+ci_tool(
     name = "pulumi",
     executables = {"pulumi": "pulumi/pulumi"},
-    rows = {"amd64": "pulumi-cli", "arm64": "pulumi-cli-aarch64"},
+    rows = {
+        "amd64": "pulumi-cli",
+        "arm64": "pulumi-cli-aarch64",
+    },
 )
 
 # The docker provider plugin's tarball itself, which the envoy-infra live tests install into a
@@ -243,7 +389,10 @@ ci_tool(
     name = "pulumi_docker",
     archive_type = "file",
     executables = {"tarball": "{asset}.tar.gz"},
-    rows = {"amd64": "pulumi-docker", "arm64": "pulumi-docker-aarch64"},
+    rows = {
+        "amd64": "pulumi-docker",
+        "arm64": "pulumi-docker-aarch64",
+    },
 )
 
 ci_tool(
@@ -270,9 +419,12 @@ ci_tool(
 ci_tool(
     name = "shellcheck",
     executables = {"shellcheck": "shellcheck"},
+    native_checker = True,
     rows = {
         "amd64": "shellcheck",
         "arm64": "shellcheck-aarch64",
+        "darwin-amd64": "shellcheck-darwin",
+        "darwin-arm64": "shellcheck-darwin-aarch64",
     },
     strip_prefix = "shellcheck-v{version}",
 )
@@ -292,7 +444,10 @@ ci_tool(
 ci_tool(
     name = "uv",
     executables = {"uv": "uv"},
-    rows = {"amd64": "uv", "arm64": "uv-aarch64"},
+    rows = {
+        "amd64": "uv",
+        "arm64": "uv-aarch64",
+    },
 )
 
 # The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's
@@ -360,6 +515,12 @@ deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
+)
+
+deb_package(
+    name = "util_linux",
+    executables = {"flock": "usr/bin/flock"},
+    package = "util-linux",
 )
 
 deb_package(

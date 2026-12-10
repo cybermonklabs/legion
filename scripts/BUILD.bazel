@@ -121,6 +121,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout

@@ -1,18 +1,17 @@
 # The tool assets a CI job of this repository installs, one row per asset.
 # Each row names the one pinned digest both of that tool's sources are checked against, where its
 # second source is, and how that source is filled.
-# An hour of 504s on GitHub's release assets holds every merge of this repository, because each of
-# these installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
-# A second source ends that hour; the pinned digest keeps it from widening what a job will run.
+# A release-asset outage can hold every merge when tool installs have no alternate source.
+# A second source keeps installs available; the pinned digest limits which bytes a job will run.
 # No unverified byte enters by either path: both are checked against the one `digest` of the row,
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, elan, pulumi-cli, temurin-jre, bazel-remote, mise, jj, uv, omp
-# and bazelisk rows are their own pins. Their installers read the row and hold no version of their
-# own, and neither does the worker image: packages/daemon/docker/worker.Dockerfile declares the
-# pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel as ARGs with no default, and each of its
-# builds passes them from these rows, as the `pins:` list below says.
+# the crane, changie, conftest, oras, jv, elan, pulumi-cli, temurin-jre, bazel-remote, mise, jj,
+# uv, omp and bazelisk rows are their own pins. Their installers read the row and hold no version
+# of their own, and neither does the worker image: packages/daemon/docker/worker.Dockerfile
+# declares the pins of mise, jj, uv, Oh My Pi, bazelisk and Bazel as ARGs with no default, and
+# each of its builds passes them from these rows, as the `pins:` list below says.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -20,7 +19,7 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
-# .bun-version for the three bun rows,
+# .bun-version for every bun row,
 # and .bazelversion for the two bazel rows, which .github/actions/setup-bazel hands to bazelisk.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
@@ -35,11 +34,11 @@
 # A row that disagrees with its pin installs one version and verifies another, and that is the
 # hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
 #
-# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
+# Raising Bun is the one raise that takes two commits, and every bun row below moves in the
 # second one, with .bun-version. That raise takes two because it moves a container image as
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# every `FROM`, .bun-version and these three rows follow in the second commit. What a tool row
+# every `FROM`, .bun-version and these rows follow in the second commit. What a tool row
 # cannot do is go ahead of its pin the way an image row can, because a
 # call site names a row rather than a version: a second row of the same tool for the same machine
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
@@ -56,6 +55,7 @@
 # crane, changie, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
+# Conftest, ORAS and jv also take verified copies of their whole release tarballs.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -103,17 +103,15 @@
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
-# able to state that rather than force a fiction (dispatch://INFRA-1974).
+# able to state that rather than force a fiction.
 # A `tools:` row cannot carry it, and the reason is what a row says rather than any field of it:
 # a row is the statement that two sources serve these bytes, which is the one thing a decline
-# denies. The gate reads that statement as a shape — .github/scripts/tool-fallback-row-call-sites.sh fails a
-# row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
-# none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
-# at all — so a row of one source is refused whichever way it is written.
-# So a decline is an entry of its own key, invisible to .github/scripts/ci-tools.sh,
-# .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and the tool fallback
-# proofs (//.github/ci/jobs:tool_fallback_test and :tool_fallback_arm_test), and
-# read by the gate alone.
+# denies. The gate reads that statement as a shape and refuses a `second_source` that is none
+# of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
+# at all, so a row of one source is refused whichever way it is written.
+# A decline has its own key, outside the shared fetcher and copier.
+# The gate validates its declaration; tools/citoolsproof and tool-fallback inventory its real
+# single-source installations and checksum refusals without adding a second source.
 # The gate holds an entry to rules of its own: its `url` is written by some file under .github/,
 # its `digest` occurs in the file its `pinned_in` names, that file is neither this manifest nor a
 # test's fixture, no row already covers its repository, and its `why` is a sentence.
@@ -254,6 +252,101 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # Conftest evaluates the native checker policies and the model installer's release pairing.
+  # prepare-conftest.sh verifies this archive before publishing the independent prerequisite.
+  # The release tarball holds the conftest binary at its root, without a wrapping directory.
+  - name: conftest
+    version: 0.71.1
+    digest: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+    digest_of: the release tarball conftest_0.71.1_Linux_x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+    mirror_member: ""
+
+  # Conftest for an arm64 runner, at the release of the row above.
+  - name: conftest-aarch64
+    version: 0.71.1
+    digest: 218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47
+    digest_of: the release tarball conftest_0.71.1_Linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    mirror_member: ""
+
+  # ORAS is mirror-ci-tools.sh's lazily prepared OCI upload client. Its release tarball holds
+  # oras and LICENSE at the archive root; the copier verifies the whole archive.
+  - name: oras
+    version: 1.4.0
+    digest: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+    digest_of: the release tarball oras_1.4.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # ORAS for the arm64 copier, at the release of the row above.
+  - name: oras-aarch64
+    version: 1.4.0
+    digest: 0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4
+    digest_of: the release tarball oras_1.4.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # jv validates the native checker's JSON Schema. The release tarball holds jv and LICENSE
+  # at its root. jv --version prints module build information, so the archive digest identifies
+  # the release this row pins.
+  - name: jv
+    version: 6.0.3
+    digest: 36e9ab8481cc8e2cb27c8336decc9abdcbd606b05792ca88d6188e01ec28766b
+    digest_of: the release tarball jv-v6.0.3-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # jv for an arm64 native checker, at the release of the row above.
+  - name: jv-aarch64
+    version: 6.0.3
+    digest: a9b06c4d73bf3cbe9b3224aacef5329d96267c27febac1152db1ff1659550122
+    digest_of: the release tarball jv-v6.0.3-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz
     mirror_member: ""
 
   # jj, the fork the worker image ships. Its tools stage installs github:<owner>/<repo>@<version>
@@ -568,7 +661,7 @@ tools:
     # no one prefix every row of it begins with the way a release asset has https://github.com.
     second_url: https://files.pythonhosted.org/packages/py3/u/uv/uv-0.13.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
-    # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
+    # or a `.zip` is read with `unzip -p` and anything else with `tar -xO`.
     second_member: uv-0.13.5.data/scripts/uv
 
   # uv for an arm64 runner: the release of the row above, built for aarch64, for the uv ci_tool of
@@ -996,6 +1089,27 @@ pins:
     digest: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
     digest_of: the release tarball lean-4.35.0-linux_aarch64.tar.zst, whole
 
+  # Distribution v3.0.0, the registry matrix's fixture pins: the registry TestRegistryMatrix
+  # (tools/citoolsproof) and the copier harness (.github/scripts/mirror-ci-tools.test.sh) serve
+  # their package from. They are no installer rows and no fallback subjects. Two ci_tool
+  # repositories of MODULE.bazel read the host's row: `distribution` extracts the release
+  # tarball's top-level `registry` executable, and `distribution_archive` keeps the tarball whole.
+  # tools/citoolsproof/registry.go reads the same row's url and digest, holds that tarball to the
+  # digest and records both in the matrix's evidence. The SHA-256 of the registry executable each
+  # tarball holds is in no row: registry.go holds it, and holds the executable to it.
+  - name: distribution
+    version: 3.0.0
+    url: https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz
+    digest: 61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d
+    digest_of: the release tarball registry_3.0.0_linux_amd64.tar.gz, whole
+
+  # Distribution for an arm64 host, the release of the row above, built for arm64.
+  - name: distribution-aarch64
+    version: 3.0.0
+    url: https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_arm64.tar.gz
+    digest: 6c2ee1d135626fa42e0d6fb66a0e0f42e22439e5050087d04f4c5ff53655892e
+    digest_of: the release tarball registry_3.0.0_linux_arm64.tar.gz, whole
+
   # ShellCheck, the release the shellcheck CI image of .github/ci-images.yaml carries (0.11.0):
   # the `shellcheck` ci_tool of MODULE.bazel fetches it for the lint job's error-severity check of
   # each shell file a change adds or edits, which runs it in that image's container for the
@@ -1013,3 +1127,123 @@ pins:
     url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
     digest: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
     digest_of: the release tarball shellcheck-v0.11.0.linux.aarch64.tar.xz, whole
+
+  # The rows below are native checker releases: a ci_tool of MODULE.bazel with native_checker
+  # (bazel/tools/repositories.bzl) names a checker's four rows, Linux and Darwin on amd64 and
+  # arm64, requires all four, at one release, before it fetches the one for its host, and
+  # the native pin check (bazel/quality/defs.bzl, tool_pins_check) holds each to its release's
+  # asset address. A Darwin row is fetched only on a macOS host, and no CI configuration runs on
+  # one, so CI reads those rows as text alone. No job installs any of them. Each digest is the one
+  # GitHub records for the release asset; where the release publishes a checksum file, the row
+  # says so, and that file gives the same digest.
+
+  # ShellCheck for macOS, the release of the shellcheck row, for the native shellcheck checker.
+  - name: shellcheck-darwin
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    digest: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.x86_64.tar.xz, whole
+
+  - name: shellcheck-darwin-aarch64
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
+    digest: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.aarch64.tar.xz, whole
+
+  # Conftest for macOS, the release of the conftest row of `tools:`. The release's checksums.txt
+  # gives each digest.
+  - name: conftest-darwin
+    version: 0.71.1
+    url: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    digest: a309853b5763c18486768157442d440248ee683b20a2aa1f6b28214e818bd780
+    digest_of: the release tarball conftest_0.71.1_Darwin_x86_64.tar.gz, whole
+
+  - name: conftest-darwin-aarch64
+    version: 0.71.1
+    url: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    digest: e1cc50d2590b6c5e3da6912666a71264bae82d60bdd62d7ae2b99971ccc8eedd
+    digest_of: the release tarball conftest_0.71.1_Darwin_arm64.tar.gz, whole
+
+  # jv for macOS, the release of the jv row of `tools:`. The release publishes an MD5 file for
+  # each tarball, which agrees with these bytes, and no SHA-256 file.
+  - name: jv-darwin
+    version: 6.0.3
+    url: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-amd64.tar.gz
+    digest: f41e3541d0ba2b5f628d1a04701db3acefcf6aa1feb5c28e10f446dfc584952d
+    digest_of: the release tarball jv-v6.0.3-darwin-amd64.tar.gz, whole
+
+  - name: jv-darwin-aarch64
+    version: 6.0.3
+    url: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-arm64.tar.gz
+    digest: d5962c5a7abe0c82be6b69bbed6bd5c9883462f13e0353ddca9878c46ec6ed6f
+    digest_of: the release tarball jv-v6.0.3-darwin-arm64.tar.gz, whole
+
+  # actionlint, the release of the actionlint image row of .github/ci-images.yaml, for the native
+  # actionlint checker on its four platforms. The release's actionlint_1.7.12_checksums.txt gives
+  # each digest.
+  - name: actionlint
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    digest: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    digest_of: the release tarball actionlint_1.7.12_linux_amd64.tar.gz, whole
+
+  - name: actionlint-aarch64
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    digest: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+    digest_of: the release tarball actionlint_1.7.12_linux_arm64.tar.gz, whole
+
+  - name: actionlint-darwin
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    digest: 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644
+    digest_of: the release tarball actionlint_1.7.12_darwin_amd64.tar.gz, whole
+
+  - name: actionlint-darwin-aarch64
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    digest: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    digest_of: the release tarball actionlint_1.7.12_darwin_arm64.tar.gz, whole
+
+  # golangci-lint, the release tools/quality/internal/tools/golangci.go's GolangciVersion names,
+  # for the native golangci-lint checker on its four platforms. The release's
+  # golangci-lint-2.15.0-checksums.txt gives each digest.
+  - name: golangci-lint
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    digest: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+    digest_of: the release tarball golangci-lint-2.15.0-linux-amd64.tar.gz, whole
+
+  - name: golangci-lint-aarch64
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
+    digest: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+    digest_of: the release tarball golangci-lint-2.15.0-linux-arm64.tar.gz, whole
+
+  - name: golangci-lint-darwin
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-amd64.tar.gz
+    digest: 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8
+    digest_of: the release tarball golangci-lint-2.15.0-darwin-amd64.tar.gz, whole
+
+  - name: golangci-lint-darwin-aarch64
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-arm64.tar.gz
+    digest: d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
+    digest_of: the release tarball golangci-lint-2.15.0-darwin-arm64.tar.gz, whole
+
+  # The native Bun pin contract (rules/conftest/tool-pins/native_tool_pins.rego) reads these
+  # Darwin platform records against .bun-version. Linux installers read none of these rows.
+  - name: bun-darwin-x64
+    version: 1.4.4
+    digest: c35307c7d45d65c5a385a58c4a6cb0bb9499e4e626abdee207c177a77ba666ab
+    digest_of: the installed bun binary, 98168288 bytes
+    npm_package: "@oven/bun-darwin-x64"
+    npm_member: package/bin/bun
+
+  - name: bun-darwin-aarch64
+    version: 1.4.4
+    digest: 0a2237cdcfa0d16ef501d9acca9f0026309ef348bea7393a64e8d1e3609565cc
+    digest_of: the installed bun binary, 88660864 bytes
+    npm_package: "@oven/bun-darwin-aarch64"
+    npm_member: package/bin/bun

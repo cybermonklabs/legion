@@ -1,0 +1,152 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "citoolsproof",
+    srcs = [
+        "installrecord.go",
+        "inventory.go",
+        "ladder.go",
+        "mirrororigin.go",
+        "observe.go",
+        "origin.go",
+        "payload.go",
+        "payload_layout.go",
+        "registry.go",
+        "registry_front.go",
+        "registry_rows.go",
+        "window.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/citoolsproof",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/bazelci/pins"],
+)
+
+go_test(
+    name = "citoolsproof_test",
+    srcs = [
+        "mirrororigin_test.go",
+        "native_pairing_test.go",
+        "native_prepare_test.go",
+        "native_readback_test.go",
+        "origin_test.go",
+        "procrun_test.go",
+        "proof_test.go",
+        "registry_fixture_test.go",
+        "registry_precondition_test.go",
+        "registry_test.go",
+        "workflow_arm_readings_test.go",
+        "workflow_models_test.go",
+        "workflow_test.go",
+        "workflow_x86_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":citoolsproof"],
+)
+
+# The Conftest preparer, prerequisite readback and pairing cases use only loopback release
+# fixtures and declared support tools.
+# Explicit data routes go_test_part through the repository's tool-aware go_test macro.
+# keep
+go_test_part(
+    name = "citoolsproof_native_test",
+    size = "large",
+    timeout = "long",
+    of = "citoolsproof_test",
+    args = [],
+    data = glob(["testdata/**"]) + [
+        "//:.github/ci-tools.yaml",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//rules/conftest/quint-pairing:policy",
+    ],
+    gotags = ["citoolsproof_native"],
+    tools = [
+        "conftest",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Built as data of the existing live carriers, never executed by a wildcard test pattern.
+# The carriers supply installed objects and observation state, not another test runner.
+# keep
+go_test_part(
+    name = "citoolsproof_workflow_test",
+    of = "citoolsproof_test",
+    args = [],
+    data = glob(["testdata/**"]) + [
+        "//:.bun-version",
+        "//:.github/ci-tools.yaml",
+        "//:MODULE.bazel",
+        "//.github/actions/install-changie:all_files",
+        "//.github/actions/install-crane:all_files",
+        "//.github/actions/install-elan:all_files",
+        "//.github/actions/install-helm:all_files",
+        "//.github/actions/install-jj:all_files",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/actions/install-omp:all_files",
+        "//.github/actions/install-pulumi:all_files",
+        "//.github/actions/install-uv:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:mirror-ci-tools.sh",
+        "//.github/scripts:release-push.sh",
+        "//:go_work",
+        "//rules/conftest/quint-pairing:policy",
+        "//tools/models/cmd/models",
+    ],
+    gotags = ["citoolsproof_workflow"],
+    tags = ["manual"],
+    tools = [
+        "conftest",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The controlled plain shard step supplies the comparison helper and run identity, and runs
+# this compiled variant with its runfiles and declared parser/upload/registry fixture inputs.
+# with_tools resolves the fixture executable and its release archive (the `distribution` and
+# `distribution_archive` tools) separately from tools on PATH.
+# keep
+go_test_part(
+    name = "citoolsproof_registry_test",
+    of = "citoolsproof_test",
+    args = [],
+    data = glob(["testdata/**"]) + [
+        "//:.github/ci-tools.yaml",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:mirror-ci-tools.sh",
+        "//.github/scripts:registry-probe-manifest.sh",
+    ],
+    gotags = ["citoolsproof_registry"],
+    tags = ["manual"],
+    tools = [
+        "conftest",
+        "distribution",
+        "distribution_archive",
+        "oras",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Distribution is matrix instrumentation, not an installer row or an ordinary checker tool.
+# Both labels have one output, from the row of the host's machine (amd64 or arm64) that its
+# ci_tool repository of MODULE.bazel reads, suitable for rootpath.
+# The registry matrix reads this archive through bazel/tools/defs.bzl's `distribution_archive`
+# tool.
+# keep
+filegroup(
+    name = "distribution_archive",
+    srcs = ["@distribution_archive//:tarball"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# The copier harness reads this executable through bazel/tools/defs.bzl's `distribution` tool.
+# keep
+filegroup(
+    name = "distribution_binary",
+    srcs = ["@distribution//:registry"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

@@ -131,8 +131,6 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        # The rows by name, one assignment each, so a reader of the manifest finds each row read
-        # here (.github/scripts/tool-fallback-row-call-sites.sh, which fails a row nothing reads).
         machine=$(uname -m)
         case "$machine" in
           x86_64)

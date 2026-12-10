@@ -259,6 +259,9 @@ esac
 	}{
 		{".github/actions/install-elan/action.yml", []string{"airlock"}},
 		{".github/actions/install-model-tools/install.sh", []string{"fixture", "other-quint"}},
+		{".github/actions/install-model-tools/prepare-conftest.sh", []string{"fixture", "other-quint"}},
+		{"rules/conftest/quint-pairing/pairing.rego", []string{"fixture", "other-quint"}},
+		{"rules/conftest/other/policy.rego", nil},
 		{".bun-version", []string{"fixture"}},
 		{".github/actions/setup-bun/action.yml", []string{"fixture"}},
 		{manifest.ToolRows, []string{"fixture", "airlock", "other-quint"}},

@@ -154,6 +154,15 @@ the version CI uses: download the binary for your OS and architecture, make it e
 Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
 From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
 
+The Linux model-tool installer needs Bash 4.2 or later, GNU coreutils, curl, tar, jq,
+`flock` from util-linux, which locks each install destination, and Python 3 with PyYAML.
+Its native Bazel targets take `flock` from a pinned Ubuntu package instead.
+Shared ZIP-member fetches also need `unzip`.
+The manifest gate uses GNU `find`, GNU `base64`, jq, jv and Conftest.
+Its native Bazel target supplies jv and Conftest from the canonical `.github/ci-tools.yaml` rows.
+It installs no checker through mise.
+[`tests/models/README.md`](tests/models/README.md#tools) describes the independent model-tool installer and its Conftest preparation.
+
 ```sh
 bun install                                                  # every workspace
 .github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read

@@ -10,21 +10,17 @@ import "strings"
 // Row is one row of .github/ci-tools.yaml: a `  - name: <name>` line and the indented
 // `key: value` lines under it.
 //
-// ParseRows reads the rows line by line, as bazel/bun/repositories.bzl's _tool_row and
-// .github/scripts/check-ci-tools.sh's line_rows do, so bun_toolchain, the repository rule that
-// reads the bun rows with _tool_row, bazel-pins, and that gate's rule 6, which holds each row's
-// YAML reading to line_rows', take a row the same way.
-// testdata/rows.yaml and testdata/rows.golden.json are the one golden the three readers are held
-// to: TestRowsGolden here, //bazel/bun:tool_row_test, and a case of
-// .github/scripts/check-ci-tools.test.sh.
+// ParseRows reads the same flat rows as bazel/bun/repositories.bzl's _tool_row.
+// TestRowsGolden and //bazel/bun:tool_row_test use testdata/rows.yaml and
+// testdata/rows.golden.json to keep the Go and Starlark readers aligned.
 type Row struct {
 	// Name is the text after `- name:`.
 	Name string
 	// Line is the line of the `- name:` line, from 1.
 	Line int
 	// Fields holds every field of the row but name, as _tool_row returns them: the value stripped
-	// of white space, then of double quotes. .github/scripts/check-ci-tools.sh's rule 6 refuses a
-	// row value that YAML, which .github/scripts/ci-tools.sh reads a row with, reads as other text.
+	// of white space, then of double quotes. The native manifest gate refuses a row value
+	// that its YAML parser reads as different text.
 	Fields map[string]string
 }
 

@@ -189,8 +189,9 @@ var githubAddressFields = []string{"primary", "mirror_from", "url"}
 // stage reads its pins in, as mise's github backend does: the repository of the first of the row's
 // primary, mirror_from and url that is a GitHub release-asset address, at the row's version. That
 // address's tag must be `v` and the version. ci_tools_github_pin of .github/scripts/ci-tools.sh
-// reads a row by this same rule, through YAML; .github/scripts/check-ci-tools.sh's rule 6 refuses
-// a row value that YAML reads as other text than ParseRows does, so the two name one build.
+// reads a row by this same rule, through YAML; rule 6 of rules/conftest/ci-tools/ci_tools.rego, the
+// manifest gate's line reader, refuses a row value that YAML reads as other text than ParseRows
+// does, so the two name one build.
 func (r *reader) githubTool(row string) string {
 	version := r.field(row, "version")
 	if version == "" {

@@ -1,0 +1,29 @@
+{
+  "_comment": "Pin-free mappings from canonical manifest entries to actual installer consumers. The -aarch64 suffix selects arm64. Shared rows state both machines. Every tools row stays in the derived inventory, including rows whose execution is still unproved.",
+  "consumers": [
+    {"entry": "crane", "machines": "named", "callers": [".github/actions/install-crane"]},
+    {"entry": "changie", "machines": "named", "callers": [".github/actions/install-changie"]},
+    {"entry": "mise", "machines": "named", "callers": [".github/actions/install-jj"]},
+    {"entry": "jj", "machines": "named", "callers": [".github/actions/install-jj"]},
+    {"entry": "bun-linux-x64", "machines": "named", "callers": [".github/actions/setup-bun"]},
+    {"entry": "bun-linux-x64-baseline", "machines": "named", "callers": [".github/actions/setup-bun"]},
+    {"entry": "bun-linux", "machines": "named", "callers": [".github/actions/setup-bun"]},
+    {"entry": "elan", "machines": "named", "callers": [".github/actions/install-elan"]},
+    {"entry": "conftest", "machines": "named", "callers": [".github/actions/install-model-tools", ".github/actions/install-model-tools:java"]},
+    {"entry": "oras", "machines": "named", "callers": [".github/scripts/mirror-ci-tools.sh"]},
+    {"entry": "jv", "machines": "named", "callers": ["MODULE.bazel:ci_tool"]},
+    {"entry": "quint", "machines": "named", "callers": [".github/actions/install-model-tools", ".github/actions/install-model-tools:java"]},
+    {"entry": "quint-evaluator", "machines": "named", "callers": [".github/actions/install-model-tools", ".github/actions/install-model-tools:java"]},
+    {"entry": "temurin-jre", "machines": "named", "callers": [".github/actions/install-model-tools:java"]},
+    {"entry": "apalache", "machines": ["x86_64", "aarch64"], "callers": [".github/actions/install-model-tools:java"]},
+    {"entry": "uv", "machines": "named", "callers": [".github/actions/install-uv"], "arm_callers": ["MODULE.bazel:ci_tool"]},
+    {"entry": "pulumi-docker", "machines": "named", "callers": [".github/ci/jobs/tool-fallback.test.sh"], "arm_callers": ["MODULE.bazel:ci_tool"]},
+    {"entry": "pulumi-cli", "machines": "named", "callers": [".github/actions/install-pulumi"], "arm_callers": ["MODULE.bazel:ci_tool"]},
+    {"entry": "helm", "machines": "named", "callers": [".github/actions/install-helm"], "arm_callers": ["MODULE.bazel:ci_tool"]},
+    {"entry": "omp", "machines": "named", "callers": [".github/actions/install-omp"]},
+    {"entry": "bazelisk", "machines": "named", "callers": [".github/actions/setup-bazel"]},
+    {"entry": "bazel", "machines": "named", "callers": [".github/actions/setup-bazel"]},
+    {"entry": "bazel-remote", "machines": "named", "callers": ["MODULE.bazel:ci_tool", ".github/actions/setup-bazel:remote-cache"]},
+    {"entry": "no_second_source:gitleaks", "machines": ["x86_64"], "callers": [".github/scripts/release-push.sh"]}
+  ]
+}

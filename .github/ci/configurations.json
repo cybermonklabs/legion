@@ -190,6 +190,10 @@
           ]
         },
         {
+          "from": "text-checks/text-checks",
+          "patterns": ["//rules/conftest/quint-pairing:pairing_test"]
+        },
+        {
           "from": "tool-fallback-arm/tool-fallback-arm",
           "patterns": ["//.github/ci/jobs:tool_fallback_arm_test"]
         },
@@ -791,6 +795,10 @@
         {
           "from": "tool-fallback/tool-fallback",
           "patterns": ["//.github/ci/jobs:tool_fallback_test"]
+        },
+        {
+          "from": "text-checks/text-checks",
+          "patterns": ["//tools/citoolsproof:citoolsproof_native_test"]
         }
       ]
     },
@@ -905,7 +913,14 @@
         },
         {
           "from": "text-checks/capture-build",
-          "patterns": ["//tools/bazelci/cmd/bazel-capture:bazel-capture"]
+          "patterns": [
+            "//tools/bazelci/cmd/bazel-capture:bazel-capture",
+            "//tools/citoolsproof:citoolsproof_registry_test"
+          ]
+        },
+        {
+          "from": "tool-fallback/workflow-test-build",
+          "patterns": ["//tools/citoolsproof:citoolsproof_workflow_test"]
         }
       ]
     },

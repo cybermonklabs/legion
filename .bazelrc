@@ -137,8 +137,9 @@ build:race --@rules_go//go/config:race
 # One configuration for each Go build tag a configuration of .github/ci/configurations.json runs
 # tests under; each builds the files of that tag into the same go_test targets. A go vet target
 # passes its tags in its own args (modellive, moto), forced-order.sh its own -tags odatrace to the
-# host go, and a compile-only go_test_part its own gotags (benchdb, envoy-go-build's compile-only
-# unit), so none of them has a configuration here.
+# host go, and a go_test_part its own gotags, whether the part only compiles (benchdb,
+# envoy-go-build's compile-only unit) or runs its tests (tools/citoolsproof's citoolsproof_native,
+# citoolsproof_registry and citoolsproof_workflow parts), so none of them has a configuration here.
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess
