@@ -262,8 +262,11 @@ changes nothing. These reads share the implement App's hourly limit with the `gh
 implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
 next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
-App too, and is refused `HANDOFF_NO_PULL_REQUEST` when there is none and the record holds none
+App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
 merged, or when the open pull request's head is not the completion's commit.
+For a next change after a retained merge, with no own pull request and only an external record corrected,
+the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
@@ -1464,8 +1467,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
-  from an operator's shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake`, `legion issue status <issue> <status> --sequence <last_seq>`,
+  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
+  shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2326,6 +2330,27 @@ refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
 its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
 generation that starts from its architect.
+
+## Confirm the release of a pod no reader can read
+
+These two commands read the records of an issue pod whose workspace no reader can read, and
+record a person's confirmation that its workspace may go.
+[A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read)
+says when the daemon keeps such a pod, what its notice and its records hold, what ends the hold,
+when to confirm, what each refusal means, and what ends a confirmation. Read it before you
+confirm. [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
+says how to find such a pod.
+
+```sh
+legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
+legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
+  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
+  --config legion.yaml --operator-token-file operator-token
+```
+
+`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
+without it the record names `operator`. `--source` is the reference to that word, such as the
+answered ask.
 
 ## Replay or discard a message the intake gave up
 

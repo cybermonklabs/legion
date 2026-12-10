@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -95,7 +95,7 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 		}
 	}
 
-	requireHref := func(t *testing.T, results []model.SearchResult, askID, wantHref, wantRef string) {
+	requireHref := func(t *testing.T, results []displaymodel.SearchResult, askID, wantHref, wantRef string) {
 		t.Helper()
 		for _, result := range results {
 			if result.Kind != "ask" || result.ID != askID {
