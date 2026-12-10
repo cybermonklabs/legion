@@ -471,6 +471,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
