@@ -311,6 +311,7 @@ go_test(
         "twobuild_cli_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
+        "twobuild_folders_test.go",
         "twobuild_forward_repair_test.go",
         "twobuild_harness_test.go",
         "twobuild_issue_resolved_test.go",

@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "parent_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}

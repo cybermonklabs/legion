@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "folder": {
+      "$ref": "#/components/schemas/FolderV2"
+    },
+    "moved_artifacts": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "moved_folders": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "parent_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "folder",
+    "parent_id",
+    "moved_folders",
+    "moved_artifacts"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "folder_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

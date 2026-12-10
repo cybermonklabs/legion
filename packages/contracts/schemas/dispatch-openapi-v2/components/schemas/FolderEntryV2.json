@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/ArtifactV2"
+    },
+    "folder": {
+      "$ref": "#/components/schemas/FolderV2"
+    },
+    "kind": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object"
+}

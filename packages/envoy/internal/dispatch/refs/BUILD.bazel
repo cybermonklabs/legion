@@ -20,6 +20,7 @@ go_library(
         "documents.go",
         "excerpts.go",
         "external_ref.go",
+        "folders.go",
         "graph.go",
         "heads.go",
         "held_document_blocks.go",
