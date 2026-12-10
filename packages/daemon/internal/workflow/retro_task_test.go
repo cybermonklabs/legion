@@ -81,7 +81,7 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			if !strings.Contains(start.Task, steps) {
 				t.Fatalf("the retro task after the close lacks the run's steps %q:\n%s", steps, start.Task)
 			}
-			named := fmt.Sprintf(" %s: #%d.", pullRequestLabel, tc.pr)
+			named := fmt.Sprintf(" %s: sjawhar/legion#%d.", pullRequestLabel, tc.pr)
 			if tc.pr != 0 && !strings.Contains(start.Task, named) {
 				t.Fatalf("the retro task after the close lacks %q:\n%s", named, start.Task)
 			}
@@ -136,7 +136,7 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 			if !strings.Contains(task, steps) {
 				t.Fatalf("the retro task lacks the run's steps %q:\n%s", steps, task)
 			}
-			if named := fmt.Sprintf(" %s: #44.", pullRequestLabel); !strings.Contains(task, named) {
+			if named := fmt.Sprintf(" %s: sjawhar/legion#44.", pullRequestLabel); !strings.Contains(task, named) {
 				t.Fatalf("the retro task lacks %q:\n%s", named, task)
 			}
 			if owner := architectTopic(t, "LEGION-209"); strings.Contains(task, owner) {

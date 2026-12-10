@@ -418,6 +418,25 @@ func (p *Peer) Close() {
 	<-p.Ended
 }
 
+// CloseLikeAPage ends the connection as a Chromium page does when it closes: it sends the room a
+// close frame going away (1001, with no reason) behind every frame the peer has sent, then drops
+// the connection at once, without waiting for the room's close in answer, and waits for the reader
+// to stop. The room may not yet have read what the peer sent before the close; the close frame and
+// the dropped connection then stand behind it. Close drops the connection the same way but sends
+// no close frame first. The frame is written under the lock every write of this peer takes
+// (writeFrame), so it goes out after the whole of a message that another write, or the reader's
+// answer to the room, has begun, never between that message's frames, and gorilla writes nothing
+// after it. deadline bounds the frame's write, as gorilla's WriteControl's does; the zero time sets
+// none. The connection is dropped whether or not the frame was written, and the write's error is
+// returned.
+func (p *Peer) CloseLikeAPage(deadline time.Time) error {
+	p.writes.Lock()
+	err := p.connection.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.CloseGoingAway, ""), deadline)
+	p.writes.Unlock()
+	p.Close()
+	return err
+}
+
 // EndedAt is when the connection ended. It is read once Ended is closed.
 func (p *Peer) EndedAt() time.Time {
 	<-p.Ended
