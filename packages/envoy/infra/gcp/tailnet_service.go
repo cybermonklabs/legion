@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -330,10 +331,6 @@ func tailnetAdvertiserScript(h tailnetServiceHost) string {
 	if h.certificate != "" {
 		flag = h.paths.advertiseFlag()
 	}
-	stuck := h.stuckSeconds
-	if stuck == 0 {
-		stuck = tailnetAdvertiseStuckSeconds
-	}
 	vars := []struct {
 		name, value string
 	}{
@@ -345,7 +342,7 @@ func tailnetAdvertiserScript(h tailnetServiceHost) string {
 		{"service", h.service()},
 		{"certificate", h.certificate},
 		{"grace", strconv.Itoa(h.graceSeconds)},
-		{"stuck_first", strconv.Itoa(stuck)},
+		{"stuck_first", strconv.Itoa(cmp.Or(h.stuckSeconds, tailnetAdvertiseStuckSeconds))},
 		{"stuck_max", strconv.Itoa(tailnetAdvertiseStuckMaxSeconds)},
 		{"pause", strconv.Itoa(tailnetDrainPauseSeconds)},
 		{"attempts", strconv.Itoa(tailnetCertOrderAttempts)},

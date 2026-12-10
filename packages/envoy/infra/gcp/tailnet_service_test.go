@@ -108,8 +108,9 @@ const tailnetRigStart = 1000
 // tailnetRigStuckSeconds is the first stuck bound the stuck-advertisement test renders
 // (tailnetServiceHost.stuckSeconds); production keeps tailnetAdvertiseStuckSeconds, 120 s. That
 // test's wall time is its fake-clock steps, and each step starts programs, which a slow runner
-// starts slowly: 5 s, one period of the advertiser, makes about half the starts 20 s does. At 10 s
-// the second run's limit would fall inside a third recovery, between its drain and its log line.
+// starts slowly: 5 s, one period of the advertiser, makes 17 fake-clock steps across the test's
+// two runs where production's 120 s makes 134. At 10 s the second run's limit would fall inside
+// a third recovery, between its drain and its log line.
 const tailnetRigStuckSeconds = 5
 
 const (
@@ -411,14 +412,10 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 // one (tailnetRigStuckSeconds).
 func TestTailnetServiceFirstStuckBoundIs120sUnlessSet(t *testing.T) {
 	t.Parallel()
-	h := tailnetServiceHost{
-		paths: tailnetServicePaths{mount: "/var/lib/example"}, name: tailnetRigService,
-		authKeySecret: "example-auth-key", authKeyKey: "TS_AUTHKEY", tags: []string{"tag:example", "tag:example-two"},
-		serveConfig: "/etc/tailscale/serve.json", graceSeconds: tailnetRigGrace,
-	}
+	h := tailnetServiceHost{paths: tailnetServicePaths{mount: "/var/lib/example"}, name: tailnetRigService}
 	require.Contains(t, tailnetAdvertiserScript(h), "\nstuck_first=120\n", "a host that sets no bound")
 	h.stuckSeconds = tailnetRigStuckSeconds
-	require.Contains(t, tailnetAdvertiserScript(h), "\nstuck_first=5\n", "a host that sets tailnetRigStuckSeconds")
+	require.Contains(t, tailnetAdvertiserScript(h), fmt.Sprintf("\nstuck_first=%d\n", tailnetRigStuckSeconds), "a host that sets tailnetRigStuckSeconds")
 }
 
 // While the preStop hook's draining file names the node and is younger than the grace period,
