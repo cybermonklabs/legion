@@ -40,6 +40,7 @@ import {
   fileTimes,
   heldRelay,
   messageItem,
+  newestReference,
   pathPresent,
   personMessage,
   preservedItems,
@@ -1277,6 +1278,12 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           `released Codex metadata-absent request ${absent.from + 1}`,
           { total: setup.routes.total ?? items.length },
         )
+        // Step (2) of c-targeted-field: the released reader renders the head route's response as
+        // it renders the response at main for the same rows.
+        expect(
+          newestReference(requests[absent.from] as ModelRequest),
+          "released Codex: the response at main's list",
+        ).toBe(newestReference(requests[flagged.from] as ModelRequest))
       },
     )
   })

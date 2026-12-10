@@ -17,6 +17,7 @@ import {
   expectReference,
   heldRelay,
   messageItem,
+  newestReference,
   pathPresent,
   personMessage,
   preservedItems,
@@ -1242,6 +1243,11 @@ describe("over NATS", () => {
         new Set(),
         `released Claude metadata-absent request ${absent.index}`,
         { total: setup.routes.total ?? items.length },
+      )
+      // Step (2) of c-targeted-field: the released reader renders the head route's response as it
+      // renders the response at main for the same rows.
+      expect(newestReference(absent.body), "released Claude: the response at main's list").toBe(
+        newestReference(flagged.body),
       )
     },
   )
