@@ -2037,6 +2037,50 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
 
+### The start gate
+
+Each hub pod runs the start gate, the init container `start-gate`, before nats-server, and the kubelet starts nats-server only once the gate has ended.
+The gate is `startgate.Script` (the Envoy module's package `startgate`, whose header says what the script reads and when it passes), run by the nats image's own `/bin/sh`, so it adds no image pin and an Envoy release does not roll the hub.
+Its arguments are the store directory, `/data`, the `store_dir` the chart writes into `nats.conf` from the same value; the server's name, its pod's, as nats-server's `SERVER_NAME` is; and its two release files.
+It mounts the pod's claim read-only at `/data`, and writes nothing.
+
+- A store that holds JetStream data, a regular file under `/data/jetstream`, passes at once: a pod that a roll, a restart or a node's loss brings back on its own claim starts as it did before the gate.
+
+- A store that holds none waits, logging `nats-server waits at the start gate server=<pod> store_dir=/data` at once and every 60 seconds, until a release file holds a recovery id, and then logs the id and the file that gave it.
+  So a server whose store is lost stays out of the cluster, and votes no lagging copy into the lead, until the operator decides how the cluster recovers.
+  The chart's StatefulSet starts its pods in parallel (`podManagementPolicy: Parallel`), so a server waiting at the gate holds back no other.
+
+While it waits, the gate reads its two release files every second, the pod's first:
+
+| File | Volume | Written from |
+| --- | --- | --- |
+| `/etc/start-gate/pod/envoy-start-gate-release` | `start-gate-pod-release`, a downward API volume of `metadata.annotations['envoy-start-gate-release']` | the pod's annotation `envoy-start-gate-release`; the file is empty while the pod has none |
+| `/etc/start-gate/bootstrap/bootstrap-release` | `start-gate-bootstrap-release`, the ConfigMap `<n>-config`'s key `bootstrap-release`, optional | `startGateBootstrapRelease`; the file is absent while the input is empty |
+
+Each volume is mounted whole, never by `subPath`, so the kubelet rewrites its file on a running pod when the annotation or the key changes, at its periodic sync (Kubernetes, "Expose Pod Information to Containers Through Files" and "ConfigMaps").
+The pod template's `patch` adds both at the end of the chart's volumes: the chart merges `podTemplate.merge` with `mergeOverwrite`, which replaces a list whole and would drop the chart's `config` and `pid` volumes.
+
+**Releasing one server.**
+`kubectl -n <namespace> annotate pod <n>-<ordinal> envoy-start-gate-release=<recovery id> --overwrite` releases the server of that pod alone.
+The annotation is the pod's, not the StatefulSet's: a pod the StatefulSet makes again, after a delete, an eviction or a roll, carries no release, so a recreated pod whose store is empty waits again.
+[Recovering the clustered hub](#recovering-the-clustered-hub) says which recovery id each fault uses and when its servers are released.
+
+**A new hub's first apply.**
+A new hub's three servers all start with empty stores, so without a release all three would wait and the apply's wait on the StatefulSet would fail.
+Its first apply therefore sets `startGateBootstrapRelease` to `bootstrap-<UTC time, RFC 3339>`, which the ConfigMap holds as `bootstrap-release`: every gate passes on it, and the three servers form the cluster.
+Once they have formed, remove the input and apply again, since while it is set every server that comes back without its store passes the gate too.
+Setting or removing it changes the ConfigMap alone and rolls no pod.
+
+**The startup probe.**
+A server restarted on its store while the other two wait at the gate passes the gate, but has no JetStream meta leader until they are released, and nats-server 2.15.3's `/healthz` fails without one (`server/monitor.go:3936-3960`).
+The chart's startup probe GETs `/healthz` every 10 seconds and would restart nats-server after 90 failures, 15 minutes into the wait.
+The hub keeps that probe, its path, period, delay and timeout, but lets it fail 360 times, an hour: the recovery from the loss of two servers' stores accepts writes again within an hour of the fault, and the survivor restarts after the fault, so a release made within that bound comes before the probe gives up.
+A server waiting at the gate runs no probe, and once the startup probe has passed, the chart's liveness and readiness probes run as they did.
+
+**Its size.**
+The gate runs at a fixed `50m` and `64Mi`, each its request and its limit, as every container of the pod has, so the pod stays in the Guaranteed QoS class.
+An init container counts in a pod's effective request only where it is larger than the sum of the pod's other containers, and the gate is smaller than the reloader's and the exporter's sizes alone, so it adds nothing to the hub pod's request or to the capacity a node needs for it.
+
 ## Recovering the clustered hub
 
 These runbooks recover the clustered hub after the loss of one server, of quorum, of the store or of the region.
@@ -2065,8 +2109,9 @@ It never starts `lease-marker:` or `lease-bucket:`, the role service's own prefi
 The same id is the start gate's release.
 
 **The start gate.**
-Each hub pod runs the start gate before nats-server.
+Each hub pod runs the start gate before nats-server ([The start gate](#the-start-gate)).
 A server whose store is empty waits there, logging `nats-server waits at the start gate`, until its pod carries the release annotation, so an empty server never votes a lagging copy into the lead.
+A pod the StatefulSet makes again carries no release, so a server whose recreated pod finds its store empty waits again.
 A server is released with:
 
 ```sh

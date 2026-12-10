@@ -54,6 +54,16 @@ const (
 	clusteredHubReloaderMemory = "64Mi"
 	clusteredHubExporterCPU    = "50m"
 	clusteredHubExporterMemory = "128Mi"
+
+	// The fixed size, request and limit, of each hub pod's start gate, the init container that
+	// runs startgate.Script before nats-server (clusteredHubStartGate): BusyBox sh, find, tr and
+	// sed reading the store directory once and two small files once a second, so it needs only
+	// enough to run. Its request equals its limit, as every other container's of the pod does, so
+	// the pod stays in the Guaranteed QoS class. Kubernetes counts an init container in the pod's
+	// effective request only where it is larger than the sum of the app containers
+	// (autopilotPodSize), which the gate is not, so it adds nothing to the hub pod's request.
+	clusteredHubStartGateCPU    = "50m"
+	clusteredHubStartGateMemory = "64Mi"
 )
 
 // The sizes measured for the session listener's notification stream, from which the hub
@@ -187,6 +197,14 @@ type ClusteredNatsHubArgs struct {
 	// (clusteredHubRoute). Unset, routes carry no credential and any server that reaches the route
 	// port joins the cluster, as before this input existed.
 	RouteAuthorization *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	// The start gate's bootstrap release, empty by default. Set, it is the chart ConfigMap's key
+	// bootstrap-release, which every hub pod's start gate reads, so a server whose store holds no
+	// data passes the gate with it as its recovery id. A new hub's first apply sets it, as
+	// bootstrap-<UTC time, RFC 3339>, so its three empty servers start and form the cluster, and an
+	// apply after they have formed removes it. Empty, the key is absent and the gate holds a server
+	// whose store holds no data until its own pod's envoy-start-gate-release annotation releases
+	// it (clusteredHubStartGate).
+	StartGateBootstrapRelease string `pulumi:"startGateBootstrapRelease,optional"`
 	// The session listener the hub runs as a workload of its own, declared outside the tailnet
 	// entry: with tailnet the entry's hosts forward the Tailscale Service's port 9020 to it, as
 	// they do to tailnet.listener, and its render is tailnet.listener's but for the listener
@@ -386,6 +404,9 @@ type clusteredHubSettings struct {
 	// privateProjects is the input of that name: the chart waits on the hub pods' NetworkPolicy
 	// beside it (newClusteredHubKubernetes).
 	privateProjects bool
+	// startGateBootstrapRelease is the input of that name, "" when unset: the chart ConfigMap's
+	// bootstrap-release key, absent when it is "" (clusteredHubChartValues).
+	startGateBootstrapRelease string
 	// route is the resolved route credential, nil without routeAuthorization.
 	route    *clusteredHubRoute
 	tailnet  *clusteredHubTailnet
@@ -428,6 +449,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	fields := []field{
 		{"namespace", args.Namespace}, {"name", args.Name}, {"serviceName", args.ServiceName},
 		{"natsImage", args.NatsImage}, {"reloaderImage", args.ReloaderImage}, {"exporterImage", args.ExporterImage},
+		{"startGateBootstrapRelease", args.StartGateBootstrapRelease},
 	}
 	opt := func(path string, value *string) {
 		if value != nil {
@@ -523,10 +545,11 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 	}
 	s := clusteredHubSettings{
-		name:        args.Name,
-		namespace:   args.Namespace,
-		serviceName: args.ServiceName,
-		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		name:                      args.Name,
+		namespace:                 args.Namespace,
+		serviceName:               args.ServiceName,
+		serviceURL:                fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		startGateBootstrapRelease: args.StartGateBootstrapRelease,
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
 	if args.NatsReplicas != nil {
@@ -793,7 +816,8 @@ func tenNinths(n int) (int, bool) {
 
 // clusteredHubPod resolves natsCpu and natsMemory, nats-server's request and limit, natsMemory
 // defaultMemory when unset, and refuses a size at which Autopilot would not run the hub pod as
-// rendered, with the reloader's and the exporter's fixed sizes beside it (autopilotPodSize).
+// rendered, with the reloader's and the exporter's fixed sizes beside it and the start gate's
+// before it (autopilotPodSize).
 func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, memory string, err error) {
 	return autopilotPodSize(autopilotPod{
 		name:     "the hub pod",
@@ -801,9 +825,12 @@ func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, mem
 		cpu: args.NatsCpu, memory: args.NatsMemory,
 		defaultCPU: defaultClusteredHubNatsCPU, defaultMemory: defaultMemory,
 		memoryExamples: "2Gi or 4096Mi",
-		sidecars: []autopilotSidecar{
+		sidecars: []autopilotContainer{
 			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
 			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
+		},
+		initContainers: []autopilotContainer{
+			{name: "the start gate", cpu: clusteredHubStartGateCPU, memory: clusteredHubStartGateMemory},
 		},
 	})
 }

@@ -470,6 +470,9 @@ func clusteredSeedRows() []clusteredSeedRow {
 			a.RouteAuthorization = routeAuthorization("env")
 			a.RouteAuthorization.Stage = s
 		}},
+		{"startGateBootstrapRelease", "startGateBootstrapRelease", "startGateBootstrapRelease", func(a *A, s string) {
+			a.StartGateBootstrapRelease = "bootstrap-" + s
+		}},
 		// core's refusals, passed on: a seed in a name names the user; a seed as an nkey is refused
 		// as no public key, without quoting it. Their messages are core's, so path is unused.
 		{"a user's name", "users", "users", func(a *A, s string) { a.Users[1].Name = s }},

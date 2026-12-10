@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -41,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/startgate"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -397,6 +400,139 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Len(t, ports, 1, "the client Service exposes one port")
 	require.Equal(t, "nats", dig(t, ports[0], "name"))
 	require.EqualValues(t, 4222, dig(t, ports[0], "port"))
+}
+
+// What each hub pod's start gate is, in what helm renders from the hub's chart values, beside a
+// control: the same values without the gate's three (podTemplate.patch, the pod template's
+// initContainers and nats-server's startupProbe), which helm renders as the chart alone renders
+// the pod.
+//
+//   - start-gate is the pod's one init container, which the kubelet runs to its end before it
+//     starts nats-server, on the nats container's own image, at a request equal to its limit; the
+//     StatefulSet starts its pods in parallel, so a server waiting at the gate holds back no other.
+//   - It runs exactly startgate.Script, as /bin/sh -c's script named start-gate, and the kubelet's
+//     expansion of a command, which turns $$ into $ and $(NAME) into the value of each NAME of the
+//     container's env (Kubernetes, "Define a Command and Arguments for a Container"), leaves it as
+//     written: the script holds no $$ and no $(NAME).
+//   - Its store argument is the store_dir of the rendered nats.conf, and it mounts there,
+//     read-only, the volume the nats container mounts at that directory, the pod's claim. Its
+//     server name is the nats container's SERVER_NAME, from the same POD_NAME.
+//   - Its two release files lie on the two volumes the gate adds, each mounted read-only and
+//     whole: a downward API file of the pod's envoy-start-gate-release annotation, and the
+//     ConfigMap's bootstrap-release key, optional.
+//   - Every volume the chart renders without the gate is still there, in its place, and every
+//     container keeps the mounts it has without the gate: the patch adds and replaces nothing.
+//   - nats-server's startup probe is the chart's, its /healthz among the rest, but for its
+//     threshold: 360 failures, an hour at its 10 s period, where the chart's 90 end at 15 minutes.
+//
+// Before the change the pod has no init container and the first read fails. With the volumes in
+// podTemplate.merge in place of its patch, the chart's config and pid volumes are gone and the
+// volume read fails; with a store argument other than nats.conf's store_dir, the store read fails.
+func TestClusteredHubServersWaitAtTheStartGate(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	values := withoutKeys(chartValues(t, runClusteredHub(t, liveHubArgs(r.keys))),
+		[]string{"podTemplate", "patch"}, []string{"podTemplate", "merge", "spec", "initContainers"}, []string{"container", "startupProbe"})
+	control := &clusteredHubRender{release: r.release, manifests: helmTemplate(t, r.archive, r.release, r.namespace, values)}
+	podSpec := func(render *clusteredHubRender) map[string]any {
+		return dig(t, render.one(t, "StatefulSet", render.release), "spec", "template", "spec").(map[string]any)
+	}
+	pod, controlPod := podSpec(r), podSpec(control)
+	require.NotContains(t, controlPod, "initContainers", "control: the chart renders no init container")
+
+	inits := dig(t, pod, "initContainers").([]any)
+	require.Len(t, inits, 1, "the start gate is the pod's one init container")
+	gate := inits[0].(map[string]any)
+	require.Equal(t, "start-gate", gate["name"])
+	require.Equal(t, "Parallel", dig(t, r.one(t, "StatefulSet", r.release), "spec", "podManagementPolicy"),
+		"the StatefulSet starts its pods in parallel, so a server waiting at the gate holds back no other")
+	nats := r.container(t, "nats")
+	require.Equal(t, nats["image"], gate["image"], "the gate runs on the nats image and adds no image")
+	resources := gate["resources"].(map[string]any)
+	require.NotEmpty(t, resources["requests"])
+	require.Equal(t, resources["requests"], resources["limits"], "the gate's request equals its limit")
+
+	command := stringList(t, gate["command"])
+	require.Len(t, command, 8, "sh -c, the script, its name and the script's four arguments")
+	require.Equal(t, []string{"/bin/sh", "-c", startgate.Script, "start-gate"}, command[:4], "the gate runs startgate.Script")
+	require.NotContains(t, startgate.Script, "$$", "the kubelet would turn $$ into $")
+	env := gate["env"].([]any)
+	for _, item := range env {
+		name := item.(map[string]any)["name"].(string)
+		require.NotContains(t, startgate.Script, "$("+name+")", "the kubelet would replace $(%s)", name)
+	}
+	storeDir, serverName, podRelease, bootstrapRelease := command[4], command[5], command[6], command[7]
+
+	storeDirs := regexp.MustCompile(`"store_dir":\s*"([^"]*)"`).FindAllStringSubmatch(r.natsConf, -1)
+	require.Len(t, storeDirs, 1, "nats.conf sets store_dir once")
+	require.Equal(t, storeDirs[0][1], storeDir, "the gate reads the server's own store_dir")
+	mountAt := func(container map[string]any, dir string) map[string]any {
+		t.Helper()
+		var found []map[string]any
+		for _, item := range container["volumeMounts"].([]any) {
+			if mount := item.(map[string]any); mount["mountPath"] == dir {
+				found = append(found, mount)
+			}
+		}
+		require.Len(t, found, 1, "%s mounts one volume at %s", container["name"], dir)
+		return found[0]
+	}
+	claim := mountAt(nats, storeDir)["name"]
+	claims := dig(t, r.one(t, "StatefulSet", r.release), "spec", "volumeClaimTemplates").([]any)
+	require.Len(t, claims, 1)
+	require.Equal(t, dig(t, claims[0], "metadata", "name"), claim, "nats-server's store_dir is on the pod's claim")
+	require.Equal(t, map[string]any{"name": claim, "mountPath": storeDir, "readOnly": true}, mountAt(gate, storeDir),
+		"the gate mounts the pod's claim at the store_dir, read-only")
+	require.Contains(t, nats["env"], map[string]any{"name": "SERVER_NAME", "value": serverName}, "the gate names the server as nats-server is named")
+	require.Len(t, env, 1, "POD_NAME is the gate's one variable")
+	require.Contains(t, nats["env"], env[0], "from the POD_NAME the nats container takes")
+
+	volumes := map[string]map[string]any{}
+	for _, item := range pod["volumes"].([]any) {
+		volume := item.(map[string]any)
+		volumes[volume["name"].(string)] = volume
+	}
+	releaseVolume := func(file string) (map[string]any, string) {
+		t.Helper()
+		mount := mountAt(gate, path.Dir(file))
+		require.Equal(t, true, mount["readOnly"], "%s is mounted read-only", file)
+		require.NotContains(t, mount, "subPath", "the kubelet never rewrites a file a subPath mounts")
+		volume, ok := volumes[mount["name"].(string)]
+		require.True(t, ok, "the volume holding %s is the pod's", file)
+		return volume, path.Base(file)
+	}
+	volume, file := releaseVolume(podRelease)
+	require.Equal(t, []any{map[string]any{"path": file, "fieldRef": map[string]any{"fieldPath": "metadata.annotations['envoy-start-gate-release']"}}},
+		dig(t, volume, "downwardAPI", "items"), "the pod's release is a downward API file of its annotation")
+	volume, file = releaseVolume(bootstrapRelease)
+	r.one(t, "ConfigMap", r.release+"-config")
+	require.Equal(t, map[string]any{"name": r.release + "-config", "optional": true, "items": []any{map[string]any{"key": "bootstrap-release", "path": file}}},
+		volume["configMap"], "the bootstrap release is the chart ConfigMap's bootstrap-release key, optional while it is absent")
+
+	controlVolumes := controlPod["volumes"].([]any)
+	var names []string
+	for _, item := range controlVolumes {
+		names = append(names, item.(map[string]any)["name"].(string))
+	}
+	require.Subset(t, names, []string{"config", "pid"}, "control: the chart's own volumes")
+	gated := pod["volumes"].([]any)
+	require.Len(t, gated, len(controlVolumes)+2, "the gate adds its two volumes")
+	require.Equal(t, controlVolumes, gated[:len(controlVolumes)], "every volume the chart renders is still there, in its place")
+	for _, item := range controlPod["containers"].([]any) {
+		name := item.(map[string]any)["name"].(string)
+		require.Equal(t, item.(map[string]any)["volumeMounts"], r.container(t, name)["volumeMounts"], "%s keeps the mounts the chart gives it", name)
+	}
+
+	// Clones, since the render is shared by every test of the binary (renderClusteredHub).
+	probe := maps.Clone(nats["startupProbe"].(map[string]any))
+	controlProbe := maps.Clone(control.container(t, "nats")["startupProbe"].(map[string]any))
+	require.Equal(t, "/healthz", dig(t, probe, "httpGet", "path"), "the chart's path")
+	require.EqualValues(t, 10, probe["periodSeconds"])
+	require.EqualValues(t, 360, probe["failureThreshold"], "360 failures at 10 s each, an hour")
+	require.EqualValues(t, 90, controlProbe["failureThreshold"], "control: the chart's own threshold")
+	delete(probe, "failureThreshold")
+	delete(controlProbe, "failureThreshold")
+	require.Equal(t, controlProbe, probe, "the probe is otherwise the chart's")
 }
 
 // hubServer is one nats-server of the local cluster, on the rendered nats.conf and auth.conf in a

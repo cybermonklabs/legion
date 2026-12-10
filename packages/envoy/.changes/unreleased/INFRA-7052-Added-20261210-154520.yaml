@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` runs a start gate before each nats-server: the init container
+  `start-gate`, which runs `startgate.Script` with the pinned nats image, at a fixed `50m` and
+  `64Mi`, each its request and its limit. A server whose JetStream store holds data passes at once;
+  one whose store holds none waits, logging `nats-server waits at the start gate` every minute,
+  until its pod's annotation `envoy-start-gate-release` or the hub's bootstrap release names a
+  recovery id. `kubectl annotate pod <pod> envoy-start-gate-release=<recovery id>` releases one
+  server, and a pod the StatefulSet makes again carries no release. The new input
+  `startGateBootstrapRelease`, empty by default, is the chart ConfigMap's key `bootstrap-release`
+  while it is set: a new hub's first apply sets it to `bootstrap-<UTC time, RFC 3339>` so its three
+  empty servers start, and the apply after they have formed removes it. nats-server's startup
+  probe keeps the chart's `/healthz` but fails only after 360 tries, an hour, so a server restarted
+  while the other two wait at the gate is not restarted before they are released. JetStream's
+  `store_dir` is now set explicitly, at the chart's own `/data`. This release rolls every hub pod
+  once, one at a time, and each pod that keeps its store passes the gate at once. The hub pod's
+  size checks count an init container as Kubernetes does, by the larger of its request and the
+  other containers' sum, so the gate changes no size the hub accepts.
+time: 2026-12-10T15:45:20Z
+custom:
+    Issue: INFRA-7052
