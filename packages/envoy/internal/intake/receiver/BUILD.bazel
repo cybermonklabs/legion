@@ -1,3 +1,5 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
 # The authoritative Slack example bodies and their source notes, replayed by the normalizer and
 # the signed HTTP handler tests.
 # keep
@@ -9,3 +11,6 @@ filegroup(
         "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
