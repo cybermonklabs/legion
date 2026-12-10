@@ -624,19 +624,8 @@ type graphEdgeRead struct {
 }
 
 // graphEdgeReads is a read's edges shaped for the dashboard, an absent list staying absent, each
-// excerpt's tree read where it stands for a caller that asked for the trees (shapeBuilt). An
-// excerpt is a cut - the head of a block's or a node's text (refs.BlockExcerpt, refs.Edges) - or
-// a name, which no writer stores a tree of: registered with the request's reader it would be
-// asked of the table and stored there, one row for every distinct excerpt that no reader of a
-// stored text ever takes. An excerpt of a document's block, a block node's stored excerpt or the
-// one stored on a document's mention, is read in the grammar of the version it was cut from
-// (graphTextSource, model.GraphExcerpt.TextMath), with the footnotes it calls that its document
-// defines outside the block, its source in excerpts under the edge's index (graphFootnotes,
-// registerBlockTree); every other excerpt is read in the input grammar. Being a cut, such an
-// excerpt can stop inside a block whose end the cut leaves out, a fenced code block among them,
-// which then holds the stand-in definitions read after it: that excerpt keeps the tree of its text
-// alone (registerBlockTree), so every excerpt with a text carries a tree (graphExcerptRead). Each
-// excerpt is read in the mode of the node it was cut from, the edge's node (graphTextMode).
+// excerpt's tree registered for a caller that asked for the trees (registerGraphExcerpt), in the
+// mode of the edge's node, with the footnotes in excerpts under the edge's index (graphFootnotes).
 func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
 	if edges == nil {
 		return nil
@@ -651,13 +640,30 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 			}
 			if edge.Excerpt != nil {
 				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				_, document := graphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
-				source := graphTextSource(excerpts[index], document, edge.Excerpt.TextMath)
-				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, source)
+				registerGraphExcerpt(reader, edge.Node, *edge.Excerpt, &read.Excerpt.TextTree, excerpts[index])
 			}
 		}
 	})
 	return reads
+}
+
+// registerGraphExcerpt registers with reader the tree of excerpt's text into field, where excerpt
+// is the excerpt of node that a read of the graph answers: an edge's at the node it points at, or
+// a proposed node's own. reader reads where it stands (shapeBuilt): an excerpt is a cut - the head
+// of a block's or a node's text (refs.BlockExcerpt, refs.Edges) - or a name, which no writer stores
+// a tree of, so registered with the request's reader it would be asked of the table and stored
+// there, one row for every distinct excerpt that no reader of a stored text ever takes. The tree is
+// read in the mode of node (graphTextMode). An excerpt of a document's block, a block node's stored
+// excerpt or the one stored on a document's mention, is read in the grammar of the version it was
+// cut from (graphTextSource, model.GraphExcerpt.TextMath), with footnotes, the footnotes it calls
+// that its document defines outside the block (registerBlockTree); every other excerpt is read
+// from its text alone, in the input grammar. Being a cut, such an excerpt can stop inside a block
+// whose end the cut leaves out, a fenced code block among them, which then holds the stand-in
+// definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree), so
+// every excerpt with a text carries a tree (graphExcerptRead).
+func registerGraphExcerpt(reader *displayTreeReader, node model.GraphNode, excerpt model.GraphExcerpt, field *model.DisplayTree, footnotes blockTreeSource) {
+	_, document := graphDocumentBlock(node, excerpt.BlockID)
+	registerBlockTree(reader, graphTextMode(node), field, excerpt.Text, graphTextSource(footnotes, document, excerpt.TextMath))
 }
 
 // graphReferencesRead is what GET /api/v1/references answers, and the read GET /api/v2/references

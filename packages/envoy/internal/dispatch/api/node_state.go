@@ -599,14 +599,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
-	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
-	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block in the grammar of
-	// the version it was cut from (graphTextSource, model.GraphExcerpt.TextMath), with the
-	// footnotes it calls that its document defines outside the block, its source under its node's
-	// target (registerBlockTree), and every other excerpt from its text alone, in the input
-	// grammar. Each excerpt stands on the heap, so its field stays where it is registered however
-	// the list grows after it.
+	// Each excerpt is registered as an edge's is (registerGraphExcerpt), with the footnotes
+	// proposedFootnotes read for its target. Each excerpt stands on the heap, so its field stays
+	// where it is registered however the list grows after it.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
@@ -618,9 +613,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 				proposed := proposedNode{Node: node.Node}
 				if node.Excerpt != nil {
 					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
-					_, document := graphDocumentBlock(node.Node, node.Excerpt.BlockID)
-					source := graphTextSource(footnotes[target], document, node.Excerpt.TextMath)
-					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, source)
+					registerGraphExcerpt(trees, node.Node, *node.Excerpt, &proposed.Excerpt.TextTree, footnotes[target])
 				}
 				read.Nodes = append(read.Nodes, proposed)
 			}
