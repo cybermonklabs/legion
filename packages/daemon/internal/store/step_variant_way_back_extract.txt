@@ -4,10 +4,8 @@
 # The procedure page answers for the block in two halves. This package's
 # TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads runs this copy over queued rows and kept
 # starts and reads them as the release before reads them; packages/daemon/internal/textcheck's
-# TestTheStepVariantWayBackExtractIsTheGuidesBlock holds this copy to the procedure's fenced block.
-# The split keeps the procedure page out of this package's CI filter, as the phase entry's way back
-# does (internal/daemon/upgrade_way_back_extract.txt): an edit to the procedure page alone starts
-# the text-check run rather than every Go lane.
+# TestTheStepVariantWayBackExtractIsTheGuidesBlock holds this copy to the procedure's fenced block,
+# in textcheck_test, whose data holds this copy and the procedure page.
 
 -- The experiment and the variant of the step records one project still has queued.
 update outbox set payload = payload - 'experiment' - 'variant'

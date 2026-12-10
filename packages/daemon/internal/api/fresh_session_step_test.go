@@ -134,7 +134,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 				if !found {
 					return fmt.Errorf("the tester of LEGION-209 has no open run to replace")
 				}
-				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					return err
 				}
 				at, place := time.Now().UTC(), run.Ref.Place()

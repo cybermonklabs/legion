@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -219,12 +223,12 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	}
 	const plans = `select concat_ws(' ', t.issue, t.generation, v.version, v.source, quote_literal(v.artifact_id), t.task, t.state,
 		quote_literal(t.running_kind), t.position, quote_literal(t.hold_reason), t.steps_by_default, t.branch, t.pass, t.rounds,
-		t.conflict_rounds, t.backward_moves::text, t.cap_told)
+		t.conflict_rounds, t.backward_moves::text, t.cap_told, t.legacy_phase_counts)
 		from plan_tasks t join issue_plans v on v.issue = t.issue and v.generation = t.generation and v.version = t.plan_version
 		where t.task = 'default' order by t.issue`
 	tasks := []string{
-		`LEGION-205 1 0 default '' default running 'step' 4 '' t legion/LEGION-205 2 1 1 {"reviewing-implementing": 1} 1`,
-		`LEGION-206 1 0 default '' default running 'retro' 0 '' t legion/LEGION-206 1 0 0 {} 0`,
+		`LEGION-205 1 0 default '' default running 'step' 4 '' t legion/LEGION-205 2 1 1 {"reviewing-implementing": 1} 1 t`,
+		`LEGION-206 1 0 default '' default running 'retro' 0 '' t legion/LEGION-206 1 0 0 {} 0 t`,
 	}
 	if got := rowsAsText(t, store, plans); !reflect.DeepEqual(got, tasks) {
 		t.Fatalf("the plans of one task the migration wrote =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tasks, "\n"))
@@ -269,6 +273,264 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	}
 }
 
+// stepRunsPullRequestsBefore is a store holding two issues of two repositories, each of which
+// carries both issues' branch names, each issue with several pull requests, as the release before
+// 20261207052831 and main's release both write them: LEGION-220 of acme/widgets and LEGION-221 of
+// acme/gadgets, each with plan rows of one task a on the issue's own branch, its planner's run of
+// step 1 ended and its implementer's run of step 2 open. On legion/LEGION-220: acme/gadgets#3,
+// another repository's, which LEGION-220 links; acme/widgets#39, closed; #40, open onto a base of
+// its own; and #44, open onto the issue's default branch, the task's own. On legion/LEGION-221:
+// acme/widgets#5, another repository's, which LEGION-221 links; acme/gadgets#10, closed; #11,
+// merged onto the default branch, the task's own; and #12, open from the branch onto that base
+// after the merge.
+var stepRunsPullRequestsBefore = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch) values
+		('LEGION-220', 'LEGION-220', 'LEGION', 'widgets', 'implementing', 1, 'in_progress', 'A', 1, 'acme/widgets', 'acme/widgets', 'main'),
+		('LEGION-221', 'LEGION-221', 'LEGION', 'gadgets', 'implementing', 1, 'in_progress', 'B', 1, 'acme/gadgets', 'acme/gadgets', 'main')`,
+	`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		select key, 1, 1, 'owner', 'doc-' || key, 'legion-legion-legion-1-architect', now() from issues where key in ('LEGION-220', 'LEGION-221')`,
+	`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
+		('LEGION-220', 1, 'a', 1, 'a', 'running', 'step', 2, 'legion/LEGION-220'),
+		('LEGION-221', 1, 'a', 1, 'a', 'running', 'step', 2, 'legion/LEGION-221')`,
+	`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		select t.issue, 1, 'a', s.position, s.role, s.type, '', s.role from plan_tasks t
+		cross join (values (1, 'planner', 'planning'), (2, 'implementer', 'implementation')) s (position, role, type)
+		where t.issue in ('LEGION-220', 'LEGION-221')`,
+	`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+		select issue, 'a', 'step', place, 1, agent, '2026-12-01T01:00:00Z', run,
+			jsonb_build_object('id', md5(issue || 'step' || place)::uuid, 'task', 'a', 'kind', 'step', 'step', place, 'agent', agent, 'generation', 1)
+		from (values ('LEGION-220', 1, 'legion-legion-legion-220-planner', 'ended'), ('LEGION-220', 2, 'legion-legion-legion-220-implementer', 'open'),
+			('LEGION-221', 1, 'legion-legion-legion-221-planner', 'ended'), ('LEGION-221', 2, 'legion-legion-legion-221-implementer', 'open'))
+			s (issue, place, agent, run)`,
+	`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts,
+		check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head, required_workflows,
+		required_workflows_head, mergeability, merge_state, base)
+		select issue, repo, number, branch, 'h' || number, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, state, '', '[]', '', 'MERGEABLE', 'clean', base
+		from (values ('LEGION-220', 'acme/gadgets', 3, 'legion/LEGION-220', 'open', 'main'),
+			('LEGION-220', 'acme/widgets', 39, 'legion/LEGION-220', 'closed', 'main'),
+			('LEGION-220', 'acme/widgets', 40, 'legion/LEGION-220', 'open', 'legion/LEGION-220-base'),
+			('LEGION-220', 'acme/widgets', 44, 'legion/LEGION-220', 'open', 'main'),
+			('LEGION-221', 'acme/widgets', 5, 'legion/LEGION-221', 'open', 'main'),
+			('LEGION-221', 'acme/gadgets', 10, 'legion/LEGION-221', 'closed', 'main'),
+			('LEGION-221', 'acme/gadgets', 11, 'legion/LEGION-221', 'merged', 'main'),
+			('LEGION-221', 'acme/gadgets', 12, 'legion/LEGION-221', 'open', 'main')) p (issue, repo, number, branch, state, base)`,
+	`insert into pull_request_links (issue, repo, number) values ('LEGION-220', 'acme/gadgets', 3), ('LEGION-221', 'acme/widgets', 5)`,
+}
+
+// runPullRequests is each run of issues as the record reads it, by issue, place and mark, beside
+// the pull request the run names as each reader takes it: its stored run (record.Run.PullRequest),
+// its whole read (record.Store.PullRequestOfRun) and its row read (record.Store.PullRequestRowOfRun),
+// each owner/name#number, "-" for none, in issue and place order.
+func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
+	t.Helper()
+	named := func(repo string, number int) string { return fmt.Sprintf("%s#%d", repo, number) }
+	read := func(pr *record.PullRequest) string {
+		if pr == nil {
+			return "-"
+		}
+		return named(pr.Repo, pr.Number)
+	}
+	var got []string
+	if err := Transact(context.Background(), store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		runs, err := records.Runs(ctx, tx, issues)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			stored := "-"
+			if run.PullRequest != nil {
+				stored = named(run.PullRequest.Repo, run.PullRequest.Number)
+			}
+			whole, err := records.PullRequestOfRun(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			row, err := records.PullRequestRowOfRun(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			got = append(got, fmt.Sprintf("%s %d %s %s %s %s", run.Ref.Task().Issue(), run.Ref.Place().Place, run.Mark, stored, read(whole), read(row)))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the runs of %v and their pull requests: %v", issues, err)
+	}
+	slices.Sort(got)
+	return got
+}
+
+// 20261207052831 names on each run of the issue's current generation the own pull request of its
+// task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
+// fresh database applies it, by its stamp before the step commits, and in the order main's database
+// does, every other migration recorded first. Of the pull requests of stepRunsPullRequestsBefore,
+// every run of LEGION-220 names acme/widgets#44, the lowest of its repository's open rows onto the
+// default branch, never the linked acme/gadgets#3 of another repository on the same branch name,
+// the closed #39 or #40 onto a base of its own; every run of LEGION-221 names acme/gadgets#11, the
+// merge, never the linked acme/widgets#5, the closed #10 or #12, which opened after that merge.
+// Each reader of a run's pull request reads that one: the stored run, PullRequestOfRun and
+// PullRequestRowOfRun. Then #44 closes and acme/widgets#45 opens onto the default branch in its
+// place: the open implementer's run names #45, and the ended planner's run keeps #44.
+//
+// The faults it catches are a fill that takes whichever row of the branch the join meets (the
+// release's `pr.issue = w.issue and pr.branch = w.branch` with no repository or ranking, which can
+// name acme/gadgets#3 or #12), and a read of an ended run's pull request that reads its branch again,
+// which answers #45 for the planner's run.
+func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsVersion })
+	if from < 0 || all[from].Version != stepRunsVersion {
+		t.Fatalf("the embedded migrations hold no %d", stepRunsVersion)
+	}
+	for _, order := range []struct {
+		name string
+		// before migrates the empty store to the database the upgrade finds, and answers how many
+		// migrations the upgrade then applies.
+		before func(t *testing.T, store *Store) int
+	}{
+		{"a fresh database, by the stamps", func(t *testing.T, store *Store) int {
+			migrateThrough(t, store, stepRunsVersion-1)
+			return len(all) - from
+		}},
+		{"main's database, every other migration recorded", func(t *testing.T, store *Store) int {
+			mains := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool { return migration.Version == stepRunsVersion })
+			if _, err := store.migrate(ctx, mains); err != nil {
+				t.Fatalf("migrate as main did, every migration but %d: %v", stepRunsVersion, err)
+			}
+			return 1
+		}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			store := emptyStore(t)
+			want := order.before(t, store)
+			execAll(t, store, stepRunsPullRequestsBefore...)
+			if applied, err := store.migrate(ctx, all); err != nil || applied != want {
+				t.Fatalf("the upgrade applied %d migrations, %v; want %d", applied, err, want)
+			}
+			filled := []string{
+				"LEGION-220 1 ended acme/widgets 44", "LEGION-220 2 open acme/widgets 44",
+				"LEGION-221 1 ended acme/gadgets 11", "LEGION-221 2 open acme/gadgets 11",
+			}
+			if got := rowsAsText(t, store, `select concat_ws(' ', issue, place, run, coalesce(pr_repo, '-'), coalesce(pr_number::text, '-'))
+				from step_starts where issue in ('LEGION-220', 'LEGION-221') order by issue, place`); !reflect.DeepEqual(got, filled) {
+				t.Fatalf("the runs' pull requests after the upgrade = %q, want each run's task-own pull request: %q", got, filled)
+			}
+			read := []string{
+				"LEGION-220 1 ended acme/widgets#44 acme/widgets#44 acme/widgets#44",
+				"LEGION-220 2 open acme/widgets#44 acme/widgets#44 acme/widgets#44",
+				"LEGION-221 1 ended acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+				"LEGION-221 2 open acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+			}
+			if got := runPullRequests(t, store, "LEGION-220", "LEGION-221"); !reflect.DeepEqual(got, read) {
+				t.Fatalf("the runs' pull requests as the record reads them after the upgrade =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(read, "\n"))
+			}
+
+			if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				for _, pr := range []record.PullRequest{
+					{Issue: "LEGION-220", Repo: "acme/widgets", Number: 44, Branch: "legion/LEGION-220", Base: "main", HeadSHA: "h44",
+						State: record.PullRequestClosed, Failing: []string{}},
+					{Issue: "LEGION-220", Repo: "acme/widgets", Number: 45, Branch: "legion/LEGION-220", Base: "main", HeadSHA: "h45",
+						State: record.PullRequestOpen, Failing: []string{}},
+				} {
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("close acme/widgets#44 and open #45 in its place: %v", err)
+			}
+			replaced := []string{
+				"LEGION-220 1 ended acme/widgets#44 acme/widgets#44 acme/widgets#44",
+				"LEGION-220 2 open acme/widgets#45 acme/widgets#45 acme/widgets#45",
+				"LEGION-221 1 ended acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+				"LEGION-221 2 open acme/gadgets#11 acme/gadgets#11 acme/gadgets#11",
+			}
+			if got := runPullRequests(t, store, "LEGION-220", "LEGION-221"); !reflect.DeepEqual(got, replaced) {
+				t.Fatalf("the runs' pull requests after #45 replaced #44 =\n%s\nwant\n%s: the ended run keeps the pull request it named",
+					strings.Join(got, "\n"), strings.Join(replaced, "\n"))
+			}
+		})
+	}
+}
+
+// Only converted generations that could no longer take a first plan used phases-owned counters.
+// Native defaults can have the same version, task, steps and counts as a converted generation.
+// Admitted and awaiting-person conversions, including a hold from admitted, become native at
+// their first step. An unknown-origin hold still stands at held and keeps the legacy reset rule.
+func TestTheStepRunMigrationMarksOnlyPhasesOwnedCounters(t *testing.T) {
+	t.Parallel()
+	store := stepRunsMigrated(t,
+		`insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq) values
+			('LEGION-231', 'LEGION-231', 'LEGION', 'admitted with an old place', 'admitted', null, 1, 'todo', 'L', 1),
+			('LEGION-232', 'LEGION-232', 'LEGION', 'awaiting a person', 'admitted', null, 1, 'todo', 'M', 1),
+			('LEGION-233', 'LEGION-233', 'LEGION', 'held from admitted', 'held', 'admitted', 1, 'todo', 'N', 1),
+			('LEGION-234', 'LEGION-234', 'LEGION', 'held with no origin', 'held', null, 1, 'in_progress', 'O', 1),
+			('LEGION-235', 'LEGION-235', 'LEGION', 'held from reviewing', 'held', 'reviewing', 1, 'needs_review', 'P', 1),
+			('LEGION-236', 'LEGION-236', 'LEGION', 'admitted with architect entry', 'admitted', null, 1, 'todo', 'Q', 1),
+			('LEGION-238', 'LEGION-238', 'LEGION', 'native default', 'reviewing', null, 1, 'needs_review', 'S', 1)`,
+		`update issues set phase = 'awaiting_person', awaiting_ask = 'ask-q', awaiting_since_seq = 1,
+			awaiting_since = '2026-12-01T00:00:00Z' where key = 'LEGION-232'`,
+		`insert into step_starts (issue, task, kind, place, starts, agent, run, record)
+			values ('LEGION-231', 'default', 'step', 1, 1, 'legion-legion-legion-231-planner', 'ended', '{}')`,
+		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry_given_entry, entry_given_generation, entry_moved_back)
+			values ('LEGION-232', 'architect', '', '', 0, '', 1, 1, false),
+				('LEGION-236', 'architect', '', '', 0, '', 1, 1, false)`,
+		`update issues set generation = 2 where key = 'LEGION-205'`,
+		`update step_starts set record = jsonb_set(record, '{generation}', '2') where issue = 'LEGION-205'`,
+		`update phases set entry_given_generation = 2 where issue = 'LEGION-205' and entry_given_generation = 1`,
+		`update run_retros set generation = 2 where issue = 'LEGION-205'`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-205', 1, 0, 'default', '', '', now()), ('LEGION-238', 1, 0, 'default', '', '', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, running_kind,
+			position, branch, pass, rounds, conflict_rounds, backward_moves, cap_told)
+			values ('LEGION-205', 1, 'default', 0, 'The project''s default steps.', true, 'running', 'step',
+				4, 'legion/LEGION-205', 2, 1, 1, '{"reviewing-implementing": 1}', 1),
+				('LEGION-238', 1, 'default', 0, 'The project''s default steps.', true, 'running', 'step',
+					4, 'legion/LEGION-238', 2, 1, 1, '{"reviewing-implementing": 1}', 1)`,
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			select native.issue, 1, 'default', step.position, step.role, step.type, step.agent_key, step.agent
+			from plan_steps step cross join (values ('LEGION-205'), ('LEGION-238')) native(issue)
+			where step.issue = 'LEGION-201' and step.generation = 1`)
+
+	if got, want := rowsAsText(t, store, `select issue || ' ' || generation from plan_tasks
+		where legacy_phase_counts order by issue, generation`),
+		[]string{"LEGION-205 2", "LEGION-206 1", "LEGION-234 1", "LEGION-235 1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tasks with phases-owned counters = %q, want only started no-plan conversions: %q", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select concat_ws(' ', issue, state, quote_literal(running_kind), position, legacy_phase_counts)
+		from plan_tasks where issue between 'LEGION-231' and 'LEGION-236' order by issue`),
+		[]string{"LEGION-231 waiting '' 0 f", "LEGION-232 waiting '' 0 f", "LEGION-233 held '' 0 f",
+			"LEGION-234 held '' 0 t", "LEGION-235 held 'step' 4 t", "LEGION-236 waiting '' 0 f"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the converted tasks = %q, want each conversion with its lifecycle's reset rule: %q", got, want)
+	}
+	if got := rowsAsText(t, store, `select ((to_jsonb(native) - 'generation' - 'legacy_phase_counts') =
+		(to_jsonb(converted) - 'generation' - 'legacy_phase_counts'))::text
+		from plan_tasks native join plan_tasks converted on converted.issue = native.issue
+		where native.issue = 'LEGION-205' and native.generation = 1 and converted.generation = 2`); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("native and converted default task rows differ beyond generation and provenance: %q", got)
+	}
+	if got := rowsAsText(t, store, `select ((to_jsonb(native) - 'generation' - 'given_at') =
+		(to_jsonb(converted) - 'generation' - 'given_at'))::text
+		from issue_plans native join issue_plans converted on converted.issue = native.issue
+		where native.issue = 'LEGION-205' and native.generation = 1 and converted.generation = 2`); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("native and converted default versions differ beyond generation and time: %q", got)
+	}
+	if got := rowsAsText(t, store, `select (array_agg(to_jsonb(s) - 'generation' order by position) =
+		(select array_agg(to_jsonb(c) - 'generation' order by position) from plan_steps c
+			where c.issue = 'LEGION-205' and c.generation = 2))::text
+		from plan_steps s where s.issue = 'LEGION-205' and s.generation = 1`); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("native and converted default steps differ beyond generation: %q", got)
+	}
+}
+
 // The way back of 20261207052831, the last paragraph of the migration's header
 // (migrations.WayBack), leaves a store the release before runs: it folds step_starts back to one
 // row for each place, the latest run of each, writes the key (issue, task, kind, place) again,
@@ -289,6 +551,9 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := stepRunsMigrated(t)
+	const keptCounts = `select concat_ws(' ', issue, generation, pass, rounds, conflict_rounds, backward_moves::text, cap_told)
+		from plan_tasks where issue in ('LEGION-205', 'LEGION-206') order by issue, generation`
+	counts := rowsAsText(t, store, keptCounts)
 
 	// A later run of LEGION-201's planner, which the way back folds into its place's one row.
 	execAll(t, store, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
@@ -327,6 +592,13 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	}
 	if got := rowsAsText(t, store, `select count(*)::text from plan_tasks where task = 'default'`); !reflect.DeepEqual(got, []string{"2"}) {
 		t.Fatalf("the plans of one task after the way back = %v, want the two the migration wrote, which the release before reads", got)
+	}
+	if got := rowsAsText(t, store, `select column_name from information_schema.columns
+		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'legacy_phase_counts'`); len(got) != 0 {
+		t.Fatalf("the provenance columns after the twice-run way back = %q, want none", got)
+	}
+	if got := rowsAsText(t, store, keptCounts); !reflect.DeepEqual(got, counts) {
+		t.Fatalf("the converted task counts after the way back = %q, want %q", got, counts)
 	}
 
 	// The release before's own statements over step_starts (record's step_starts.go, fact_writes.go
@@ -387,6 +659,10 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 		t.Fatalf("the release before's move of LEGION-207's task = %q, want it running at step 1", got)
 	}
 
+	// A no-plan run left by the release before during the rollback window is converted afresh.
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-237', 'LEGION-237', 'LEGION', 'ran during rollback', 'reviewing', 1, 'needs_review', 'R', 1)`)
+
 	if applied, err := migrateStepRuns(t, store); err != nil || applied != 1 {
 		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
 	}
@@ -399,6 +675,13 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	if got := rowsAsText(t, store, `select concat_ws(' ', task, kind, place, starts, quote_literal(role)) from step_starts
 		where issue = 'LEGION-201' order by task, kind, place, starts`); !reflect.DeepEqual(got, []string{"a step 1 4 'planner'", "a step 2 1 'implementer'"}) {
 		t.Fatalf("the roles of LEGION-201's runs after the roll forward = %q, want each filled again from the plan rows in force", got)
+	}
+	if got := rowsAsText(t, store, keptCounts); !reflect.DeepEqual(got, counts) {
+		t.Fatalf("the converted task counts after the roll forward = %q, want %q", got, counts)
+	}
+	if got, want := rowsAsText(t, store, `select issue || ' ' || legacy_phase_counts from plan_tasks
+		where task = 'default' order by issue`), []string{"LEGION-205 false", "LEGION-206 false", "LEGION-237 true"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the reset provenance after the roll forward = %q, want retained plans native and the new conversion legacy: %q", got, want)
 	}
 }
 
@@ -576,6 +859,9 @@ const (
 		where issue = 'LEGION-221' order by role`
 )
 
+// stepRunsCounterProvenance is the counter reset rule of each task in the held-origin fixture.
+const stepRunsCounterProvenance = `select issue || ' ' || legacy_phase_counts from plan_tasks order by issue`
+
 // heldWithNoPhaseAndAPlan is each issue that stands held with no phase for its hold (held_from
 // null) and holds plan rows at its generation. The release before's aggregate write
 // (workflow.Engine.WriteIssue there) refuses an issue whose plan rows derive another phase or hold
@@ -608,6 +894,7 @@ const heldWithNoPhaseAndAPlan = `select i.key from issues i where i.phase = 'hel
 func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	counterProvenance := []string{"LEGION-221 true", "LEGION-222 false"}
 	store := emptyStore(t)
 	migrateThrough(t, store, stepRunsVersion-1)
 	execAll(t, store, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq) values
@@ -621,6 +908,9 @@ func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) 
 	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 held '' 0 '' true held - -",
 		"LEGION-222 held '' 0 '' false held admitted -"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the holds after the migration = %q, want %q", got, want)
+	}
+	if got := rowsAsText(t, store, stepRunsCounterProvenance); !reflect.DeepEqual(got, counterProvenance) {
+		t.Fatalf("the holds' counter provenance after the migration = %q, want %q", got, counterProvenance)
 	}
 	if got, want := rowsAsText(t, store, stepRunsStamps), []string{"LEGION-221 implementer 'default' 2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phases rows of LEGION-221 after the migration = %q, want %q: the fill stamps its task's step", got, want)
@@ -671,6 +961,9 @@ func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) 
 	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 held '' 0 '' true held - -",
 		"LEGION-222 held '' 0 '' false held admitted -"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the holds after the roll forward = %q, want %q: the default task written again held with its origin unknown, the origin admitted known", got, want)
+	}
+	if got := rowsAsText(t, store, stepRunsCounterProvenance); !reflect.DeepEqual(got, counterProvenance) {
+		t.Fatalf("the holds' counter provenance after the roll forward = %q, want the unknown hold reclassified: %q", got, counterProvenance)
 	}
 	if got, want := rowsAsText(t, store, stepRunsStamps), []string{"LEGION-221 implementer 'default' 2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phases rows of LEGION-221 after the roll forward = %q, want %q: the fill stamps its task's step again", got, want)

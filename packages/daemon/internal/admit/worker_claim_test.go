@@ -71,7 +71,7 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 			}
 			for _, run := range open {
 				if run.Ref.Place() == place {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						t.Fatalf("end the open run of %s at %+v: %v", key, place, err)
 					}
 				}

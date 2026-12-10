@@ -101,6 +101,22 @@
 -- (merging, verifying, done after a merge), since its one row is then the retro's
 -- (record.RoleRowAt). The architect's row runs no step and keeps none.
 --
+-- plan_tasks.legacy_phase_counts records the reset rule of a converted no-plan generation.
+-- It defaults false. Only the conversion insert sets it true, where stands is neither admitted
+-- nor awaiting_person. A hold from admitted resumes admitted and would take a native default
+-- plan at its first step. A hold with no known origin still stands at held, not admitted.
+-- Started no-plan generations never take plan rows in the release before, so their rounds,
+-- conflict_rounds, backward_moves and cap_told reset on every tree return. ClearTreeGeneration
+-- keeps that rule on their current task rows, excluding the root, without changing pass.
+-- Native owner and default plans keep their counts. A new generation starts with false.
+-- Only the conversion insert writes this provenance. Tree returns do not change it.
+--
+-- The way back drops legacy_phase_counts. Retained converted plans then follow the native rule,
+-- as the release before reads them as native defaults. The roll forward adds the column false
+-- and does not reclassify those existing plans. This loses their phases-owned reset rule for
+-- the rest of that generation, but not their counts. A no-plan generation created during the
+-- rollback window, or restored by the unknown-hold way back, is classified when converted again.
+--
 -- No second copy of the plan's task tree, and no start held on a task. plan_tasks.part_of,
 -- owner_role and parent_ref, the part, the owner's role and the `parent` of each task's block,
 -- go: the plan document is their one source, which register_plan reads at the version in force
@@ -193,7 +209,7 @@
 -- no step since the upgrade, and deletes the plan of that generation (issue_plans, with its tasks
 -- and steps), keeping plan_branches and run_retros. It drops every column this file adds to
 -- step_starts, the role of each run among them, to issues (issue_state) and to plan_tasks
--- (hold_origin_unknown, with its check), drops the function step_run_role, writes
+-- (hold_origin_unknown, with its check, and legacy_phase_counts), drops the function step_run_role, writes
 -- claim_agent_from_steps back as 20261203110224_claim_session_agent wrote it and
 -- issues_hold_reason_follows_hold back as 0020_hold_reason_and_controller_notice wrote it, and
 -- deletes this migration's version row, so the roll forward runs this file again.
@@ -320,7 +336,8 @@
 --         and plan.issue = t.issue and plan.generation = t.generation;
 --   end if;
 -- end $$;
--- alter table plan_tasks drop constraint if exists plan_tasks_hold_origin_unknown_check, drop column if exists hold_origin_unknown;
+-- alter table plan_tasks drop constraint if exists plan_tasks_hold_origin_unknown_check, drop column if exists hold_origin_unknown,
+--   drop column if exists legacy_phase_counts;
 -- with sinks as (
 --   select t.issue, t.generation, t.task from plan_tasks t
 --   where not exists (select 1 from plan_tasks dependent
@@ -420,11 +437,13 @@ from placed p;
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 select issue, generation, 0, 'default', '', '', now() from step_runs_unplanned;
 
+alter table plan_tasks add column legacy_phase_counts boolean not null default false;
+
 insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, hold_reason, running_kind,
-  position, branch, pass, rounds, conflict_rounds, backward_moves, cap_told)
+  position, branch, pass, rounds, conflict_rounds, backward_moves, cap_told, legacy_phase_counts)
 select u.issue, u.generation, 'default', 0, 'The project''s default steps.', true, u.state, u.task_hold_reason, u.running_kind,
   u.position, 'legion/' || u.issue, coalesce(c.pass, 0), coalesce(c.rounds, 0), coalesce(c.conflict_rounds, 0),
-  coalesce(c.backward_moves, '{}'::jsonb), coalesce(c.cap_told, 0)
+  coalesce(c.backward_moves, '{}'::jsonb), coalesce(c.cap_told, 0), u.stands not in ('admitted', 'awaiting_person')
 from step_runs_unplanned u
 left join lateral (select p.pass, p.rounds, p.conflict_rounds, p.backward_moves, p.cap_told from phases p
     where p.issue = u.issue and p.role = 'implementer'
@@ -516,8 +535,20 @@ left join lateral (select p.entry, p.entry_task, p.entry_given_task, p.entry_fro
   on true
 left join lateral (select plan.artifact_id, plan.version from issue_plans plan
     where plan.issue = w.issue and plan.generation = w.generation order by plan.version desc limit 1) given on true
-left join lateral (select pr.repo, pr.number from pull_requests pr
-    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch) opened on true
+-- The own pull request of the run's branch in the issue's repository, linked or not, as record's
+-- ownOnBranch and pickOwnRow choose it: a merge as the task's own first; never an open row that
+-- follows a merge of its branch onto its base; then, of the rows not closed, the lowest number onto
+-- the issue's default branch, else the lowest number; where every row closed unmerged, the highest.
+left join lateral (select pr.repo, pr.number from pull_requests pr join issues i on i.key = pr.issue
+    where w.generation = w.current and pr.issue = w.issue and pr.branch = w.branch
+      and (coalesce(nullif(i.github_repo, ''), i.repo, '') = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+      and not (pr.state = 'open' and pr.base <> '' and exists (select 1 from pull_requests m
+        where m.issue = pr.issue and m.branch = pr.branch and m.base = pr.base and lower(m.repo) = lower(pr.repo)
+          and m.state = 'merged' and not m.merged_into_issue_base))
+    order by pr.merged_as_own desc, pr.state <> 'closed' desc,
+      (pr.state <> 'closed' and i.default_branch <> '' and pr.base = i.default_branch) desc,
+      case when pr.state <> 'closed' then pr.number end, pr.number desc
+    limit 1) opened on true
 where s.issue = w.issue and s.task = w.task and s.kind = w.kind and s.place = w.place;
 
 alter table step_starts

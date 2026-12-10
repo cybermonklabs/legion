@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -56,7 +57,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 			t.Fatalf("the worker of the %s's step = %s, %v; want its own claim %s, no run of the step being open", tc.role, worker, err, own)
 		}
 		row, _ := record.StepRowOf(rows, step.Role, step.Task, step.Place.Position)
-		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, nil, issue, step.Phase, row)
+		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, ghrepo.Renames{}, nil, issue, step.Phase, row)
 		if want := tc.want(step); err != nil || !owed || !reflect.DeepEqual(row, want) {
 			t.Fatalf("the %s's step's row = %+v, owed %t (%v); want %+v, owed its turn", tc.role, row, owed, err, want)
 		}
@@ -106,7 +107,7 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				owed, err := PhaseWorkerOwedTurn(ctx, m.engine.store, tx, child, step.Phase, row)
+				owed, err := PhaseWorkerOwedTurn(ctx, m.engine.store, m.engine.cfg.RepositoryRenames, tx, child, step.Phase, row)
 				if err != nil {
 					return err
 				}

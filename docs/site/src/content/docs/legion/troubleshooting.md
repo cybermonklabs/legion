@@ -354,13 +354,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
-stranded claim names it, or its next change's start waits for the head its last pull request
-merged: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
+stranded claim names it, or its next change's start waits for the head of the merge that change
+starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record names no merged head reads
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -696,10 +696,12 @@ session, and pi-legion reads the refusal as a content filter, as it reads every 
 Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
 (`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
 for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
-cooldown runs; the first run after it ends serves on the session's own model again. Nothing else
-ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
-of the daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
-no return of its own. The daemon sends the task again on the ladder above, as for every error that
+cooldown runs; the first turn after it ends serves on the session's own model again, in the same
+task: the run on the fallback ends before that turn's request, and the session goes on with the
+task in a new run on its own model, with no prompt of the daemon's between. Nothing else ends that
+cooldown: no prompt of the daemon's, no message and no input. pi-legion keeps no cooldown and no
+deadline, and makes no return of its own. The daemon sends the task again on the ladder above, as
+for every error that
 clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
 content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
@@ -1529,19 +1531,32 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
-The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
-It sends the task when that turn ends, and the adoption runs then.
-It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+**A phase task waits for other claims that hold adoption, for background work, and for its own agent's turn.**
+The daemon does not send a phase task while another non-architect claim of the same issue is in a turn.
+A prompt on its way to any other claim of that issue also holds adoption.
+An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
+An architect's send in flight and any background work that the architect reports still hold adoption.
+
+When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
+The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
+A daemon restart starts that wait clock again because no stored record dates the first turn hold.
+The daemon queues no further turn-hold notice for that delivery while the task remains held.
+
+The notice does not release the hold.
+After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
+
+The daemon holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
+
 When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
 It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
+
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 
@@ -1568,7 +1583,9 @@ A search that finds no line for a time before the first line does not show that 
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
-  `inTurn` names the claim whose turn holds it.
+  `inTurn` names the claim whose turn or send holds it.
+  `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
+  `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, and `kinds` names the work the session reported, if any.
@@ -3012,9 +3029,14 @@ tells nothing: that completion decides the issue.
   [Secrets Broker](/legion/broker/) with its own ServiceAccount token, read from `token_file`, at
   every start and again before each credential expires; pods wait to be enrolled until a login
   succeeds. The answer says why: `ACCOUNT_NOT_LISTED` (the broker's `BROKER_SERVICE_LOGINS` does not
-  name the daemon's ServiceAccount for `legion-daemon`: add it and redeploy the broker),
-  `TOKEN_EXPIRED` or `TOKEN_INVALID` (the token file is stale, or not a token for the broker's
-  issuer and audience: check the daemon's projected-token volume), `TOKEN_TOO_LONG_LIVED` (the
+  name the daemon's ServiceAccount for `legion-daemon`, or its entry does not name the issuer of the
+  daemon's own cluster: add it and redeploy the broker), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
+  token file is stale, or not a token of an issuer the broker's `BROKER_K8S_OIDC_ISSUER` names for
+  its audience: check the daemon's projected-token volume), `ISSUER_UNAVAILABLE` (a `503` with
+  `Retry-After`: the broker has not read the issuer of the daemon's cluster yet, which its boot line
+  `broker: kubernetes issuer … read=false` says, or the token names a key the broker does not hold
+  while it cannot read that issuer's key set, which it logs as
+  `broker: kubernetes issuer cannot be read`), `TOKEN_TOO_LONG_LIVED` (the
   token lives longer than an hour from its issue: set the projected token's `expirationSeconds`,
   or `kubectl create token`'s `--duration`, to at most an hour), `TOKEN_LOGIN_OFF` (the broker
   trusts no Kubernetes token issuer), `read the ServiceAccount token` (the file is missing), a
@@ -3023,17 +3045,17 @@ tells nothing: that completion decides the issue.
   asked. The line names the class the failure was sorted into (`class`), the retry schedule that
   class takes (`schedule`), the wait before the next login (`retry_in`) and the cause (`error`).
   When a login got no HTTP answer, or a 408, a 429 or a 5xx answer from the broker or its front
-  door (the broker is down, out of reach, cannot reach its database, cannot read the key set of
-  the cluster's token issuer, or will not take a login yet), the daemon retries 2 s later,
-  doubling to at most 10 s, so it logs in within about 10 s of the broker serving again. After a
-  429 it waits at least as long as the answer's `Retry-After` asks, at most 5 minutes, and after a
-  503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
-  `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that key set, and the daemon
-  sends nothing to the route that answered so (its login, a pod's enrollment, a session's
-  registration or a release) before the wait has passed. After any other failure it retries 30 s
-  later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a token file
-  it could not read, and a fault on the daemon's own side — a TLS handshake that failed, or a host
-  name that does not resolve — which no wait of seconds fixes.
+  door (the broker is down, out of reach, cannot reach its database, cannot read the discovery
+  document or the key set of the token's issuer, or will not take a login yet), the daemon retries
+  2 s later, doubling to at most 10 s, so it logs in within about 10 s of the broker serving again.
+  After a 429 it waits at least as long as the answer's `Retry-After` asks, at most 5 minutes, and
+  after a 503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
+  `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that discovery document or key
+  set, and the daemon sends nothing to the route that answered so (its login, a pod's enrollment, a
+  session's registration or a release) before the wait has passed. After any other failure it
+  retries 30 s later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a
+  token file it could not read, and a fault on the daemon's own side — a TLS handshake that failed,
+  or a host name that does not resolve — which no wait of seconds fixes.
 
   ```sh
   legion state --config legion.yaml --json | jq .agentSecretsLogin
@@ -3051,9 +3073,10 @@ tells nothing: that completion decides the issue.
   and enrolls the key with it; check the two hosts' clocks.
 - **`supervise: agent-secrets: enrollment refused; waiting for the shim's next hello`** with
   `403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod`. The token is not
-  this pod's: it names another pod UID, it is not signed by the cluster the broker trusts
-  (`BROKER_K8S_OIDC_ISSUER`), or it is for another audience. An expired token is answered
-  `POD_TOKEN_EXPIRED` instead, and a token the broker cannot check, because it cannot read that
-  cluster's key set, `503 ISSUER_UNAVAILABLE`: the daemon logs `enrollment failed; retrying on the
-  next observation`, keeps the pod's key and enrolls it again no sooner than the answer's
-  `Retry-After` allows.
+  this pod's: it names another pod UID, it is not signed by an issuer the broker's
+  `BROKER_K8S_OIDC_ISSUER` names, or it is for another audience. An expired token is answered
+  `POD_TOKEN_EXPIRED` instead, and a token the broker cannot check, because it cannot read the
+  discovery document or the key set of the token's issuer, `503 ISSUER_UNAVAILABLE`, which decides
+  nothing about the pod: the daemon logs
+  `supervise: agent-secrets: enrollment failed; retrying on the next observation`, keeps the pod's
+  key and enrolls it again no sooner than the answer's `Retry-After` allows.

@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hold",
+    srcs = [
+        "hold.go",
+        "verdict.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/hold",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/metrics",
+    ],
+)
+
+go_test(
+    name = "hold_test",
+    srcs = [
+        "bounds_test.go",
+        "deadline_test.go",
+        "export_test.go",
+        "hold_test.go",
+        "verdict_internal_test.go",
+    ],
+    embed = [":hold"],
+    deps = [
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
+)

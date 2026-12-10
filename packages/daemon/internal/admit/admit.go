@@ -1374,7 +1374,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 			}
 			rowsOf[held.issue.Key] = rows
 		}
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, tx, held.issue, held.step.Phase, stepRow(rows, held.step))
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.step.Phase, stepRow(rows, held.step))
 		if err != nil {
 			return nil, err
 		}
@@ -4442,7 +4442,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// owners are decided, rather than beside the start below, so the member's other roles come
 		// back as they do for any phase with no owner.
 		if len(owners) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, tx, member)
+			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
 			if err != nil {
 				return err
 			}

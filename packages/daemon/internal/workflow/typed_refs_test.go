@@ -44,8 +44,8 @@ func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task 
 // stands at its first step with no run. y is held and released there, in one fact, with no run:
 // held for the escalation and then running again with no hold reason, its step still waiting for
 // its agent, and its pull request read through its task before any run. x's pass hands k on, and
-// that start is y's first: it inserts y's run 1, whose reference reads y's pull request on the run's
-// stored branch, and ends. z is stopped before its first run: stopped at no act for its reason.
+// that start is y's first: it inserts y's run 1, whose reference reads the pull request that run
+// names, and ends. z is stopped before its first run: stopped at no act for its reason.
 // No hold, release or stop adds a run.
 //
 // The fault it catches is a task operation that needs a run's reference, which refuses or skips a
@@ -193,7 +193,7 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 		if got, found, err := engine.store.Run(ctx, tx, xRef); err != nil || !found || got.Ref != xRef || got.Mark != record.RunEnded {
 			t.Fatalf("Run of x's first reference = %+v, %t, %v; want that run, ended by x's pass", got, found, err)
 		}
-		if got, ended, err := engine.store.EndRun(ctx, tx, yRef); err != nil || !ended || got.Ref != yRef || got.Mark != record.RunEnded {
+		if got, ended, err := engine.store.EndRun(ctx, tx, yRef, ""); err != nil || !ended || got.Ref != yRef || got.Mark != record.RunEnded {
 			t.Fatalf("EndRun of y's first reference = %+v, %t, %v; want that run ended", got, ended, err)
 		}
 		return nil

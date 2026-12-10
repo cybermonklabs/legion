@@ -1,12 +1,5 @@
 package textcheck
 
-// internal/store's plan_needs_way_back_test.go runs the committed copy beside it and reads no text
-// outside its package; these lines hold the copy to its rollback procedure page in the text-check
-// job.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads packages/daemon/internal/store/plan_needs_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../store/plan_needs_way_back_extract.txt for `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, the committed copy it holds the procedure block for the needs' way back to (`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`)
-
 import "testing"
 
 // The way back of the release that records each task's needs runs no migration, so no migration

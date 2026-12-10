@@ -126,8 +126,8 @@ type RunEntry struct {
 	MovedBack bool
 }
 
-// RunPullRequest is the pull request a run names: the one of its branch (Run.Branch), by its
-// repository and its number.
+// RunPullRequest is the pull request a run names: the own pull request of its branch (Run.Branch),
+// by its repository and its number.
 type RunPullRequest struct {
 	Repo   string
 	Number int
@@ -136,15 +136,19 @@ type RunPullRequest struct {
 // Run is one run of a step of an issue as its row holds it: its StepRef; the claim that runs it,
 // never empty; the role that works it (Role); the entry its start raised; the document and the
 // version of the plan in force at its generation ("" and 0 for the project's default steps); its
-// branch, the task's or the issue's (PlanTask.BranchOf); the pull request of that branch, nil until
-// a write of that pull request names it (Postgres.PutPullRequest); the moment its start wrote, zero
-// where it is unknown (an uncounted run whose role's entry recorded none); where it stands (Mark);
-// the record its start wrote (Kept), which the end of a run no step of its walk holds writes again
-// (workflow's endOffWalk); what its start read of its agent (StartTotals, KeepStartTotals), nil
-// where it kept nothing; whom its owner-step reached (OwnerTold, MarkOwnerStepTold); and the moment
-// its last owner-step ended, told or not (NoticeEndedAt, MarkOwnerStepEnded), zero where none has:
-// the owner's silence runs from the latest of its last step, the run's start and that moment
-// (workflow.OwnerSilentSince).
+// branch, the task's or the issue's (PlanTask.BranchOf); the own pull request of that branch, the
+// one at its start and, while the run is open, the one each write of a pull request of that branch
+// leaves there (Postgres.PutPullRequest), nil where none has stood, which an ended run keeps; the
+// moment its start wrote, zero where it is unknown (an uncounted run whose role's entry recorded
+// none); where it stands (Mark); the record its start wrote (Kept), which the end of a run no step
+// of its walk holds writes again (workflow's endOffWalk); what its start read of its agent
+// (StartTotals, KeepStartTotals), nil where it kept nothing; whom its owner-step reached
+// (OwnerTold, MarkOwnerStepTold); the moment its last owner-step ended, told or not
+// (NoticeEndedAt, MarkOwnerStepEnded), zero where none has: the owner's silence runs from the
+// latest of its last step, the run's start and that moment (workflow.OwnerSilentSince); and the
+// commit its start named (StartCommit), the head of its task's own pull request then, and the
+// commit its end named (EndCommit, EndRun), each "" for none, and EndCommit "" until the run ends
+// (workflow's startStep and endRun).
 //
 // Role is the role the run's step runs as, which the run stores (pods.RunRoleSQL): its start wrote
 // it from the plan rows in force then, by the one rule of the role that works a place (PlaceRole),
@@ -173,6 +177,8 @@ type Run struct {
 	StartTotals   *StartTotals
 	OwnerTold     OwnerTold
 	NoticeEndedAt time.Time
+	StartCommit   string
+	EndCommit     string
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -300,7 +306,7 @@ var runRole = pods.RunRoleSQL("step_starts")
 // alias, as runRole names it.
 var runColumns = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	owner_told_launch, owner_told_session, owner_notice_ended_at, ` + runRole
+	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -344,10 +350,11 @@ func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
 // StartRun inserts the run a start of place on task begins, at the place's next count of starts
 // (the highest the place holds, plus one, across every generation), open, with every column in one
 // insert: the claim, the task's generation, the moment and entry start names, the record start builds
-// for that run (RunStart.Record), the version of the plan in force at that generation, the task's
-// branch or the issue's, the pull request stored on that branch, and the role the run's step runs
-// as (Run.Role), read from the plan rows in force at this start by the store's function of the rule
-// PlaceRole states (step_run_role, store migration 20261207052831), which no write changes after.
+// for that run (RunStart.Record) and the commit that record names (Run.StartCommit), with no end
+// commit, the version of the plan in force at that generation, the task's branch or the issue's, the
+// own pull request of that branch (ownOnBranch), and the role the run's step runs as (Run.Role),
+// read from the plan rows in force at this start by the store's function of the rule PlaceRole
+// states (step_run_role, store migration 20261207052831), which no write changes after.
 // It answers the run. A start that names no claim is refused before anything is written: every run
 // names the claim that runs it. The lock every fact applies under holds two starts of one place
 // apart, and the key, and the one open run of a place (step_starts_open_run), refuse a second
@@ -367,10 +374,16 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 }
 
 // insertRun pairs a store-read task identity with the allocated attempt and inserts its open run
-// with what start names (StartRun, OpenUncountedStep), answering the stored row.
+// with what start names (StartRun, OpenUncountedStep), answering the stored row. The run's branch
+// is its task's at the task's generation, else the issue's, and the pull request it names is the
+// own pull request of that branch as every read of a branch's pull request chooses it
+// (ownOnBranch): a linked one, one of another repository and one a later pull request of the branch
+// passes over name no run. The start commit is the one the record names, and a new run names no
+// end commit.
 func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart) (Run, error) {
 	ref := StepRef{task: task, kind: place.Kind, place: place.Position, starts: starts}
-	kept, err := json.Marshal(start.Record(ref))
+	written := start.Record(ref)
+	kept, err := json.Marshal(written)
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -378,24 +391,38 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	if !start.StartedAt.IsZero() {
 		at = new(start.StartedAt.UTC())
 	}
+	var branch string
+	if err := tx.QueryRow(ctx, `select coalesce(nullif((select task.branch from plan_tasks task
+		where task.issue = $1 and task.generation = $2 and task.task = $3), ''), $4)`,
+		task.issue, int64(task.generation), task.id, claim.IssueBranch(task.issue)).Scan(&branch); err != nil {
+		return Run{}, fmt.Errorf("%s: read the branch of its task: %w", describe, err)
+	}
+	own, err := ownOnBranch(ctx, tx, task.issue, branch, describe, "insertRun")
+	if err != nil {
+		return Run{}, err
+	}
+	var prRepo *string
+	var prNumber *int
+	if own != nil {
+		prRepo, prNumber = &own.Repo, &own.Number
+	}
 	// Clear the place's obligation in the same statement that opens its next run.
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
-		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, role)
+		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
+		start_commit, end_commit, role)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
-			coalesce(given.artifact_id, ''), coalesce(given.version, 0), on_branch.branch, opened.repo, opened.number,
-			step_run_role($1, $2, $3, $4, $5)
-		from (select coalesce(nullif((select task.branch from plan_tasks task
-				where task.issue = $1 and task.generation = $2 and task.task = $3), ''), $15) as branch) on_branch
+			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
+			$18::text, '', step_run_role($1, $2, $3, $4, $5)
+		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
-		left join pull_requests opened on opened.issue = $1 and opened.branch = on_branch.branch
 		returning `+runColumns,
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		claim.IssueBranch(task.issue)))
+		branch, prRepo, prNumber, textOf(written.StartCommit)))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -791,17 +818,18 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepE
 	return entry, nil
 }
 
-// EndRun is the end of the run ref names, in the transaction that writes that run's end. An open
-// run it marks ended, and answers that run, marked, and true. It marks nothing otherwise, and
-// answers false: the run's end was written already, since the settle of an earlier fact ended it.
-// The update locks the row, so two transactions that end one run at one time end it once: the
-// second finds no open run once the first commits.
-func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error) {
+// EndRun is the end of the run ref names, in the transaction that writes that run's end, at
+// endCommit, the commit the end names ("" for none). An open run it marks ended with that commit,
+// and answers that run, marked, and true. It marks nothing otherwise, and answers false: the run's
+// end was written already, since the settle of an earlier fact ended it, and the commit that end
+// named stands. The update locks the row, so two transactions that end one run at one time end it
+// once: the second finds no open run once the first commits.
+func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit string) (Run, bool, error) {
 	if ref.zero() {
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), errNoRun)
 	}
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `update step_starts set run = 'ended' where `+runKey+` and run = 'open'
-		returning `+runColumns, ref.keyArgs()...))
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `update step_starts set run = 'ended', end_commit = $7 where `+runKey+` and run = 'open'
+		returning `+runColumns, ref.keyArgs(endCommit)...))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
 	}
@@ -918,7 +946,8 @@ func scanRun(row pgx.Row) (Run, error) {
 	var kept, totals []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
-		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended, &run.Role); err != nil {
+		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
+		&run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)

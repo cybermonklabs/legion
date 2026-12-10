@@ -496,34 +496,64 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		}
 	})
 
-	t.Run("a tree readmission resets only each returning member's current task counts", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
-		parent := pathsRoot
-		putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: testProject, Title: pathsChild, Tree: pathsRoot, Parent: &parent, Phase: phase.Reviewing,
-			Generation: 2, Status: "needs_review", Rank: "B", LastDispatchSeq: 1})
-		counts := record.ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
-			BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
-		seedOwnersPlan(t, pool, pathsChild, pathsRoot, 2, record.PlanTask{State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: counts})
-		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: counts})
+	t.Run("a tree readmission resets only legacy phases-owned counts", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			owner  bool
+			legacy bool
+		}{
+			{name: "owner plan", owner: true},
+			{name: "native default"},
+			{name: "converted started no-plan", legacy: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				lingeringRoot(t, pool)
+				parent := pathsRoot
+				putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: pathsChild, Tree: pathsRoot, Parent: &parent, Phase: phase.Reviewing,
+					Generation: 2, Status: "needs_review", Rank: "B", LastDispatchSeq: 1})
+				counts := record.ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
+					BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+				if tc.owner {
+					seedOwnersPlan(t, pool, pathsChild, pathsRoot, 2, record.PlanTask{State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: counts})
+				}
+				old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
+					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: counts})
+				inTx(t, pool, func(tx pgx.Tx) {
+					ctx, records := context.Background(), record.NewStore()
+					if !tc.owner {
+						if err := records.PutReturnCounts(ctx, tx, pathsChild, 2, "default", counts); err != nil {
+							t.Fatalf("write the returning member's counts: %v", err)
+						}
+					}
+					if tc.legacy {
+						if _, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = $1 and generation = 2`, pathsChild); err != nil {
+							t.Fatalf("seed the converted started generation's provenance: %v", err)
+						}
+					}
+				})
 
-		readmitAndOpen(t, pool, admission)
+				readmitAndOpen(t, pool, admission)
 
-		assertPlanUnchanged(t, pool, pathsChild, 1, old)
-		if got := issue(t, pool, pathsChild); got.Generation != 2 {
-			t.Fatalf("the returning member's generation = %d, want 2: only its tree's run starts again", got.Generation)
-		}
-		current := storedPlanAt(t, pool, pathsChild, 2)
-		if current == nil || len(current.Tasks) != 1 {
-			t.Fatalf("the returning member's current plan = %+v, want its one task", current)
-		}
-		if got := current.Tasks[0].Counts; got.Pass != counts.Pass || got.Rounds != 0 || got.ConflictRounds != 0 ||
-			len(got.BackwardMoves) != 0 || got.CapTold != 0 {
-			t.Fatalf("the returning member's current counts = %+v, want pass %d kept and every return count reset", got, counts.Pass)
+				assertPlanUnchanged(t, pool, pathsChild, 1, old)
+				if got := issue(t, pool, pathsChild); got.Generation != 2 {
+					t.Fatalf("the returning member's generation = %d, want 2: only its tree's run starts again", got.Generation)
+				}
+				current := storedPlanAt(t, pool, pathsChild, 2)
+				if current == nil || len(current.Tasks) != 1 {
+					t.Fatalf("the returning member's current plan = %+v, want its one task", current)
+				}
+				want := counts
+				if tc.legacy {
+					want = record.ReturnCounts{Pass: counts.Pass}
+				}
+				if got := current.Tasks[0].Counts; !reflect.DeepEqual(got, want) {
+					t.Fatalf("the returning member's current counts = %+v, want %+v", got, want)
+				}
+			})
 		}
 	})
 

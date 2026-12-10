@@ -28,6 +28,19 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25
+      # The unit ci.yaml's first job answers formal_models from: the Go comparisons the manifest
+      # names (their packages and every package they import), the airlock's Lean model build, and
+      # the job's step target, which holds the manifest, every file of each model's directory, each
+      # code path a model lists and the files the steps read. No step runs it with bazel test: the
+      # models command runs every model, one leg each, once Bazel reaches any of them
+      # (.github/ci-notes/ci.md#the-formal-models-and-the-code-they-cover).
+      BAZEL_UNIT: formal-models/formal-models
+      BAZEL_TARGETS: >-
+        //packages/envoy/modelreplay/fixturelock:fixturelock_test
+        //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
+        //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
+        //packages/envoy/internal/cipher/proxyrules:airlock_model
+        //.github/ci/jobs:formal-models_steps
     outputs:
       models: ${{ steps.select.outputs.models }}
       save-fuzz-corpus: ${{ steps.select.outputs.save-fuzz-corpus }}
@@ -49,7 +62,8 @@ jobs:
         env:
           MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
         run: '"$RUNNER_TEMP/models" run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12'
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # Every model of the manifest, one leg each, at the run's depth, or the models a dispatch
+      # names: Bazel decided that the job runs, so no change list narrows the models here.
       - name: Select models
         id: select
         env:
@@ -61,9 +75,6 @@ jobs:
           if [[ -n "$MODEL_IDS" ]]; then
             read -r -a ids <<< "$MODEL_IDS"
             for id in "${ids[@]}"; do args+=("--model=$id"); done
-          elif [[ "$MODELS_DEPTH" == ci && "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_EVENT_NAME" != schedule ]]; then
-            base=$(.github/scripts/edited-migrations-base.sh)
-            args+=(--changed-since "$base")
           fi
           models=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
           # A colon ends the model ID so one model can't restore another model's corpus.

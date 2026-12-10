@@ -94,6 +94,6 @@ func startTestRun(ctx context.Context, tx pgx.Tx, task record.TaskID, place reco
 
 // endTestRun ends a run and returns whether the store changed it.
 func endTestRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (bool, error) {
-	_, ended, err := record.NewStore().EndRun(ctx, tx, ref)
+	_, ended, err := record.NewStore().EndRun(ctx, tx, ref, "")
 	return ended, err
 }

@@ -92,7 +92,7 @@ func seedEndedRun(t *testing.T, h *harness, key string, place int, token claim.T
 			return err
 		}
 		if found && latest.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -104,7 +104,7 @@ func seedEndedRun(t *testing.T, h *harness, key string, place int, token claim.T
 		if err != nil {
 			return err
 		}
-		_, _, err = records.EndRun(ctx, tx, run.Ref)
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("seed the ended run of step %d of %s under %s at entry %d: %v", place, key, token, entry, err)

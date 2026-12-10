@@ -76,7 +76,7 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 		if err != nil || open {
 			return err
 		}
-		_, _, err = records.EndRun(t.Context(), tx, run.Ref)
+		_, _, err = records.EndRun(t.Context(), tx, run.Ref, "")
 		return err
 	})
 }

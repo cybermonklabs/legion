@@ -103,7 +103,7 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 		if run.Role != role || run.Ref.Generation() != issue.Generation {
 			continue
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
 		place := TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
@@ -144,7 +144,7 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
 	if ran && latest.Mark == RunOpen {
-		if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
 			return Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
 	}
@@ -154,7 +154,7 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
-	ended, _, err := records.EndRun(ctx, tx, started.Ref)
+	ended, _, err := records.EndRun(ctx, tx, started.Ref, "")
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -414,7 +414,7 @@ func seedEndOpenRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue,
 			kept = true
 			continue
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return false, err
 		}
 	}
@@ -434,7 +434,7 @@ func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, 
 	if err != nil {
 		return err
 	}
-	_, _, err = records.EndRun(ctx, tx, run.Ref)
+	_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 	return err
 }
 
@@ -465,7 +465,7 @@ func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, to
 		latest = &read
 	}
 	if latest.Mark == RunOpen {
-		if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
 			return Run{}, err
 		}
 	}

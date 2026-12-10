@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "runtime",
+    srcs = [
+        "backend.go",
+        "conn.go",
+        "drift.go",
+        "leakcheck.go",
+        "locator.go",
+        "outcome.go",
+        "paneenv.go",
+        "podimage.go",
+        "runtime.go",
+        "secretfiles.go",
+        "secretname.go",
+        "spawnspec.go",
+        "spendattrs.go",
+        "systemprompt.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/shimwire",
+    ],
+)
+
+go_test(
+    name = "runtime_test",
+    srcs = [
+        "backend_test.go",
+        "drift_test.go",
+        "leakcheck_test.go",
+        "locator_test.go",
+        "natsseeds_test.go",
+        "outcome_test.go",
+        "paneenv_test.go",
+        "podlacks_test.go",
+        "runtime_test.go",
+        "secretfiles_test.go",
+        "secretname_test.go",
+        "spawnspec_test.go",
+        "spendattrs_test.go",
+        "systemprompt_test.go",
+        "variant_test.go",
+    ],
+    embed = [":runtime"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/podsafety",
+    ],
+)

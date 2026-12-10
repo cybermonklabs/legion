@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "conflicts",
+    srcs = [
+        "client.go",
+        "gitrepo.go",
+        "method.go",
+        "packs.go",
+        "stats.go",
+        "worker.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "conflicts_test",
+    srcs = [
+        "export_test.go",
+        "gitrepo_argv_test.go",
+        "maintain_test.go",
+        "method_test.go",
+        "worker_test.go",
+    ],
+    embed = [":conflicts"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)
