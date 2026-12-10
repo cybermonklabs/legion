@@ -32,8 +32,8 @@ const PANE_MIN_WIDTH = 480;
 /** The grid's columns: the list at the width the reader set, the line, and the pane, which takes
  *  all that is left. The list gives way to its minimum before the pane goes under its own, so
  *  both minimums hold at every width the two fit in. */
-export function columnTemplate(listWidth: number): string {
-  return `minmax(${LIST_MIN_WIDTH}px, ${listWidth}px) auto minmax(${PANE_MIN_WIDTH}px, 1fr)`;
+export function columnTemplate(_listWidth: number): string {
+  return `minmax(${LIST_MIN_WIDTH}px, ${DEFAULT_LIST_WIDTH}px) auto minmax(${PANE_MIN_WIDTH}px, 1fr)`;
 }
 
 /** `width` as a list width the line may stand at: whole pixels, at least the list's minimum and
