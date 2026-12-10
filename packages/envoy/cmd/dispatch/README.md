@@ -4296,7 +4296,9 @@ A session's write on an issue answers `session_writes_since_human`, the session'
 So a write reads at most the person's one entry and the cap's writes with their rows, however many events the issue holds; without them the person's newest event was read by walking `events_pkey` back from the newest event of the table, which on an issue no person had written on read every event of the table, and the count read every event of the issue.
 The count writes its type list, `sessionWriteTypes`, into its text, so the planner proves each predicate under the generic plan too; a change to that list needs a new index whose predicate holds the new list.
 On a local Postgres 18 with 1,523,420 events, the concurrent builds took 3.6 s and 1.9 s and the indexes hold 12 MB and 28 MB; 10,000 single-row inserts of a mix of session comments, person messages and session document versions took 0.218 ms each with them and 0.204 ms without (the medians of five rounds, with `synchronous_commit` off).
+Production's `events` held 2,870,703 live rows in a 2,773 MB heap (6,314 MB with its indexes) when read on 2026-12-10 at 01:49Z, so each build reads about twice the local table, twice over.
 Both are built `concurrently`, outside the runner's transaction, and a start applies them before it serves.
+A `dispatch` command released before this change prints a capped count as it is, "You've sent 100 messages", where the session may have sent more; its thresholds at 3 and 6 do not change, and the command released with this change says "100 or more".
 Each census answers `0`.
 
 Migration `20261125143901_issues_last_event_at` adds two nullable columns to `issues`, `last_event_at` (`timestamptz`) and `last_event_at_seq` (`bigint`), with no default and no check: the time and the seq of the issue's newest event.
