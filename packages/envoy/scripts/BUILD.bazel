@@ -741,22 +741,20 @@ exports_files(
 
 # Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): its half that builds an
 # earlier release from git history (no-sandbox, and no-cache, since its input is a commit, not a
-# file), the previous build and the first-rollout build. The same job's step "Build the basebuild
-# unit's base release" runs the first again, with the commit that step pins as BASE_COMMIT and a
-# directory of its own: the base release its basebuild unit's test reads. dispatch-two-builds-same
-# runs the first as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
-# build-dispatch-build.sh from the checkout, which builds the commit the step names
-# (--test_env=PREVIOUS_COMMIT or FIRST_ROLLOUT_COMMIT: a commit the job's resolve steps read from
-# the release tags, or the base release's pin) from a git archive of it, into the directory the
-# step names (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which for the previous and
-# first-rollout builds the job's cache restore may already hold whole; no cache holds the base
-# release. Its one file input is the script, which the job's _steps target holds too, so a change
-# to it runs the whole job: the commits it builds there, the previous release's tag, the first
-# rollout's pin and the base release's pin, are older than the checkout, and the build reads their
-# trees out of git history, not the checkout's files. Built at HEAD, it reads this tree's install,
-# contracts, web app, dispatch command and server, which
-# //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step target, holds
-# instead. The job's steps run these before the tests that read the directories.
+# file), the previous build and the first-rollout build; dispatch-two-builds-same runs the first
+# as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
+# build-dispatch-build.sh from the checkout, which builds the commit the unit names
+# (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from
+# the release tags) from a git archive of it, into the directory the unit names
+# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may
+# already hold whole. Its one file
+# input is the script, which the job's _steps target holds too, so a change to it runs the whole
+# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
+# older than the checkout, and the build reads their trees out of git history, not the checkout's
+# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
+# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
+# target, holds instead. The job's unit runs these before the two-build tests that read the
+# directories.
 [
     step_test(
         name = name,

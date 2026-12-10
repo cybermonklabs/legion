@@ -660,6 +660,7 @@ job_steps_test(
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:require-go-test-pass.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],

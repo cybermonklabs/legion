@@ -846,7 +846,7 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
-  # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
+  # The earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
   # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
@@ -854,12 +854,14 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
     # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22); two misses at most per run.
+    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
+    # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
     timeout-minutes: 30
     outputs:
       # The key of each build's entry, which dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
+      base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
     steps:
       # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -939,7 +941,38 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-  # The entries of the two Dispatch builds this repository keeps no more.
+      # The basebuild unit's pin, read out of dispatch-two-builds' env as the first-rollout pin is.
+      - name: Read the base release's commit from dispatch-two-builds' pin
+        run: |
+          commit=$(yq -r '.jobs["dispatch-two-builds"].env.BASE_COMMIT' .github/workflows/ci-job-dispatch-two-builds.yaml)
+          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::.github/workflows/ci-job-dispatch-two-builds.yaml's dispatch-two-builds job sets BASE_COMMIT to '$commit', not a full commit sha"
+            exit 1
+          fi
+          echo "BASE_COMMIT=$commit" >> "$GITHUB_ENV"
+
+      - id: dispatch-base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-base
+          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.BASE_COMMIT }}
+          lookup-only: true
+
+      - name: Build the base release
+        if: steps.dispatch-base.outputs.cache-hit != 'true'
+        env:
+          BASE_BUILD: ${{ runner.temp }}/dispatch-base
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$BASE_BUILD"
+
+      - if: steps.dispatch-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-base
+          key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
+
+  # The entries of the Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
@@ -947,7 +980,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout]
+        build: [previous, first-rollout, base]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

@@ -95,6 +95,9 @@ jobs:
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
+      # The basebuild unit's pin: the base release its test reads, which ci-caches.yaml's
+      # dispatch-builds job reads from here to fill the entry the restore below keys on it.
+      BASE_COMMIT: 62110c253b58ea2c852b60b85a7cd371f4951eac
       BAZEL_UNIT: dispatch-two-builds/dispatch-two-builds
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:dispatch_previous_build
@@ -277,18 +280,24 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
-      # The pin and the directory go as --test_env values: PREVIOUS_COMMIT in a step's env names the
-      # previous build alone, as the deployment reads it from the job's log. No cache holds this build.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the basebuild unit's base release
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-base
+          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.BASE_COMMIT }}
+      # The base release at the basebuild unit's pin, BASE_COMMIT, whose key ci-caches.yaml's
+      # dispatch-builds job fills on main.
       - name: Build the basebuild unit's base release
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
         env:
-          BASE_COMMIT: 62110c253b58ea2c852b60b85a7cd371f4951eac
-          BASE_BUILD: ${{ runner.temp }}/dispatch-base
           BASE_TMPDIR: ${{ runner.temp }}/basebuild-tmpdir
         run: |
-          bazel test --config=ci --test_timeout=1800 "--test_env=PREVIOUS_COMMIT=$BASE_COMMIT" "--test_env=DISPATCH_PREVIOUS_BUILD=$BASE_BUILD" //packages/envoy/scripts:dispatch_previous_build
+          packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$RUNNER_TEMP/dispatch-base"
           mkdir -p "$BASE_TMPDIR"
-          ln -s "$BASE_BUILD/envoy-dispatch" "$BASE_TMPDIR/base-dispatch"
+          ln -s "$RUNNER_TEMP/dispatch-base/envoy-dispatch" "$BASE_TMPDIR/base-dispatch"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -342,21 +351,7 @@ jobs:
           TEST: TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept
           # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
           LEG: dispatch-two-builds-first-rollout-gate-1
-        run: |
-          index="$RUNNER_TEMP/go-test-events/bazel/$LEG/executed.jsonl"
-          listed=
-          [ ! -f "$index" ] || listed=$(jq -r --arg dir "$RUNNER_TEMP/go-test-events" '"\($dir)/\(.events)"' "$index")
-          if [ -z "$listed" ]; then
-            echo "::error::$index names no result this run executed, so nothing shows that $TEST ran"
-            exit 1
-          fi
-          mapfile -t files <<<"$listed"
-          ends=$(jq -nr --arg test "$TEST" '[inputs | select(.Test == $test) | .Action | select(. == "pass" or . == "skip" or . == "fail")] | unique | join(" ")' "${files[@]}")
-          if [ "$ends" != pass ]; then
-            echo "::error::$TEST ended in '${ends:-no event of its own}' in this run's events, not in a pass alone: ${files[*]}"
-            exit 1
-          fi
-          echo "$TEST passed in this run: ${files[*]}"
+        run: .github/scripts/require-go-test-pass.sh
       # TMPDIR is step env, not --test_env: Bazel gives this no-sandbox target's local action the
       # client's TMPDIR, where baseRelease reads the base-dispatch the build step above linked.
       - name: Basebuild test of the decisions document against its base release
@@ -377,21 +372,7 @@ jobs:
           TEST: TestNoReadReachesTheDecisionsDocument
           # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
           LEG: dispatch-two-builds-basebuild-1
-        run: |
-          index="$RUNNER_TEMP/go-test-events/bazel/$LEG/executed.jsonl"
-          listed=
-          [ ! -f "$index" ] || listed=$(jq -r --arg dir "$RUNNER_TEMP/go-test-events" '"\($dir)/\(.events)"' "$index")
-          if [ -z "$listed" ]; then
-            echo "::error::$index names no result this run executed, so nothing shows that $TEST ran"
-            exit 1
-          fi
-          mapfile -t files <<<"$listed"
-          ends=$(jq -nr --arg test "$TEST" '[inputs | select(.Test == $test) | .Action | select(. == "pass" or . == "skip" or . == "fail")] | unique | join(" ")' "${files[@]}")
-          if [ "$ends" != pass ]; then
-            echo "::error::$TEST ended in '${ends:-no event of its own}' in this run's events, not in a pass alone: ${files[*]}"
-            exit 1
-          fi
-          echo "$TEST passed in this run: ${files[*]}"
+        run: .github/scripts/require-go-test-pass.sh
       # dispatch-browser.yaml's shard job's step of this name, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's

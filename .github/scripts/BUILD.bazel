@@ -976,7 +976,8 @@ harness_test(
 )
 
 # Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
-# per-job disk caches, using a stand-in gh on PATH.
+# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
+# PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -1313,6 +1314,7 @@ exports_files(
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
+        "require-go-test-pass.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",

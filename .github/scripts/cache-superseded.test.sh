@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Harness for .github/scripts/cache-superseded.sh: commit-batch mode over shared per-platform
 # repository caches (bazel-repository-<os>-<arch>) and per-job disk caches
-# (bazel-disk-<os>-<arch>-[<job>]), using a stand-in gh on PATH.
+# (bazel-disk-<os>-<arch>-[<job>]), and build mode over the Dispatch builds' keys
+# (dispatch-<build>-build-<os>-<arch>-<hash>-<commit>), using a stand-in gh on PATH.
 #
 # Run from anywhere: bash .github/scripts/cache-superseded.test.sh
 set -euo pipefail
@@ -110,6 +111,75 @@ REF=refs/heads/main SHA=$SHA run_superseded "$caches_bad" "bazel-repository-Linu
 check "exits 1" "$(is "$status" 1)"
 check "deletes nothing" "$(is "$deleted" "")"
 check "names the refusal" "$(contains "$out" 'id that is not a number')"
+
+HASH_NEW=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+HASH_OLD=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+BASE_KEEP="dispatch-base-build-Linux-X64-$HASH_NEW-$NEW"
+PREVIOUS_KEEP="dispatch-previous-build-Linux-X64-$HASH_NEW-$NEW"
+FIRST_ROLLOUT_KEEP="dispatch-first-rollout-build-Linux-X64-$HASH_NEW-$NEW"
+# Every ref's entries of the three builds, newest first, as GitHub returns for --sort created_at
+# --order desc. The stand-in answers every --key with all of them, so each cleanup must pick its
+# own build's entries out of the list.
+caches_builds=$(cat <<JSON
+[
+  {"id": 400, "key": "dispatch-base-build-Linux-X64-$HASH_NEW-$SHA", "ref": "refs/heads/main"},
+  {"id": 401, "key": "$BASE_KEEP", "ref": "refs/heads/main"},
+  {"id": 402, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
+  {"id": 403, "key": "dispatch-base-build-Linux-X64-$HASH_NEW-$OLD", "ref": "refs/heads/main"},
+  {"id": 404, "key": "$BASE_KEEP", "ref": "refs/pull/1/merge"},
+  {"id": 405, "key": "dispatch-base-build-Linux-ARM64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 406, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/feature"},
+  {"id": 500, "key": "$PREVIOUS_KEEP", "ref": "refs/heads/main"},
+  {"id": 501, "key": "dispatch-previous-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 502, "key": "$PREVIOUS_KEEP", "ref": "refs/pull/1/merge"},
+  {"id": 600, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"},
+  {"id": 601, "key": "dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 602, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/pull/1/merge"}
+]
+JSON
+)
+
+echo "case: build mode: a base key is accepted"
+KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "[{\"id\": 401, \"key\": \"$BASE_KEEP\", \"ref\": \"refs/heads/main\"}]" "" build
+check "exits 0" "$(is "$status" 0)"
+check "does not refuse its shape" "$(is "$(contains "$out" 'does not have the shape')" false)"
+check "deletes nothing beside the one kept entry" "$(is "$deleted" "")"
+
+echo "case: build mode: older base entries of main and every other ref's base entries are deleted"
+KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "exits 0" "$(is "$status" 0)"
+check "deletes main's older base entries (402, 403) and the other refs' (404, 406)" \
+  "$(is "$deleted" "402 403 404 406")"
+check "keeps main's newer base entry (400), the kept one (401) and ARM64's (405)" \
+  "$(is "$(contains " $deleted " ' 400 \| 401 \| 405 ')" false)"
+
+echo "case: build mode: previous and first-rollout entries survive a base cleanup, and base entries survive theirs"
+KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "the base cleanup deletes no previous or first-rollout entry" \
+  "$(is "$(contains " $deleted " ' 50[0-9] \| 60[0-9] ')" false)"
+KEEP=$PREVIOUS_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "the previous cleanup exits 0" "$(is "$status" 0)"
+check "the previous cleanup deletes its own older and other-ref entries alone (501, 502)" \
+  "$(is "$deleted" "501 502")"
+KEEP=$FIRST_ROLLOUT_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "the first-rollout cleanup exits 0" "$(is "$status" 0)"
+check "the first-rollout cleanup deletes its own older and other-ref entries alone (601, 602)" \
+  "$(is "$deleted" "601 602")"
+
+echo "case: build mode: an unknown family is refused and nothing is deleted"
+unknown="dispatch-other-build-Linux-X64-$HASH_NEW-$NEW"
+KEEP=$unknown REF=refs/heads/main run_superseded \
+  "[{\"id\": 700, \"key\": \"$unknown\", \"ref\": \"refs/heads/main\"}, {\"id\": 701, \"key\": \"dispatch-other-build-Linux-X64-$HASH_OLD-$OLD\", \"ref\": \"refs/heads/main\"}]" "" build
+check "exits 1" "$(is "$status" 1)"
+check "deletes nothing" "$(is "$deleted" "")"
+check "names the refusal" "$(contains "$out" 'does not have the shape dispatch-builds gives it')"
+
+echo "case: build mode: a kept key absent from the listing deletes nothing"
+KEEP="dispatch-base-build-Linux-X64-$HASH_OLD-$SHA" REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "exits 0" "$(is "$status" 0)"
+check "deletes nothing" "$(is "$deleted" "")"
+check "warns that the kept entry is not among main's" \
+  "$(contains "$out" '::warning::the new dispatch-base-build-Linux-X64- entry is not among this ref')"
 
 echo "case: unknown mode exits 2 with usage"
 REF=refs/heads/main SHA=$SHA run_superseded "[]" "" bogus
