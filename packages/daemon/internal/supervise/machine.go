@@ -4667,17 +4667,20 @@ type podGrant struct {
 // the process the launch let go answered there; askPod says why.
 //
 // The first try that the pause lets through stops the process an automatic stale-plugin
-// replacement let go, before it asks its issue pod's gate, so the try holds no pod's start while
-// that stop waits, and before the runtime resumes the session over it (stopsLetGo, launchNow says
-// why). A try a hold meets instead — the pause's, or a park at the pod's gate — has the hold stop
-// it (stopLetGo), and the try the hold later runs stops nothing more (heldTryWake); a park that
-// follows this stop asks the runtime to stop a process already stopped, which it answers as one
-// gone. Every try after a failed one stops it too (stopPrevious). A stop the runtime refuses is
-// recorded (stopUnconfirmed) and logged at Warn, and the try goes on to the gate and its start, as
-// a held try goes on to its hold (stopLetGo): the runtime's Resume then waits that process out as
-// its contract says, so a process that did stop is resumed over, and one still running fails the
-// start, which is the failed start every launch already has — charged, the process stopped
-// again, and the next try or the failed claim.
+// replacement let go, before it asks its issue pod's gate and before the runtime resumes the
+// session over it (stopsLetGo, launchNow says why). The load that process still holds on the pod —
+// a stale registration's relaunch comes within that load's settle — ends first, as askPod would
+// end it (podProcessEnded), so the pod's next start is let in while the stop waits; and the stop
+// comes before the ask, so the try holds no pod's start either. A try a hold meets instead — the
+// pause's, or a park at the pod's gate — has the hold stop it (stopLetGo), and the try the hold
+// later runs stops nothing more (heldTryWake); a park that follows this stop asks the runtime to
+// stop a process already stopped, which it answers as one gone. Every try after a failed one stops
+// it too (stopPrevious). A stop the runtime refuses is recorded (stopUnconfirmed) and logged at
+// Warn, and the try goes on to the gate and its start, as a held try goes on to its hold
+// (stopLetGo): the runtime's Resume then waits that process out as its contract says, so a process
+// that did stop is resumed over, and one still running fails the start, which is the failed start
+// every launch already has — charged, the process stopped again, and the next try or the failed
+// claim.
 //
 // The pause is checked after the write because the wake gate's check came before it (reserveWake),
 // and a pause can begin between the two: its catch-up reads the claim's published view
@@ -4716,6 +4719,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 			if l.stopsLetGo {
 				l.stopsLetGo = false
+				if m.gated() && m.podLoad != nil {
+					m.endLoad(podProcessEnded)
+				}
 				m.stopLetGo(starting, "the runtime's resume to find that process gone")
 			}
 			var parked bool

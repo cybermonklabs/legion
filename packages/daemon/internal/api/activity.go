@@ -64,17 +64,15 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stale := supervise.StaleRefusesCalls(held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-	var stored bool
 	if stale {
-		stored = s.storeStaleActivity(w, r, m, held.Generation, req)
-	} else {
-		stored = s.storeActivity(w, r, held.Generation, req)
-	}
-	if !stored {
+		if !s.storeStaleActivity(w, r, m, held.Generation, req) {
+			return
+		}
+		if !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
+			s.raiseStaleRefresh(req.ClaimToken, "activity")
+		}
+	} else if !s.storeActivity(w, r, held.Generation, req) {
 		return
-	}
-	if stale && !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
-		s.raiseStaleRefresh(req.ClaimToken, "activity")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

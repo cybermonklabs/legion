@@ -268,36 +268,72 @@ func (r *podGateAtStop) Suspend(ctx context.Context, loc runtime.Locator) error 
 // (launchTries). Under the Sandbox runtime that stop can wait out a launcher's reconnect (its
 // Suspend's bound, the boot timeout and the termination grace), and a try that held the pod's start
 // meanwhile would keep the pod's other roles from starting. So the pod's start is free when the
-// stop is made, and the try is granted it at once after.
+// stop is made, and the try is granted it at once after. A stale registration comes while the
+// load of the process that registered still holds the pod, within its settle: that load ends
+// before the stop, as the try's ask would end it, so the tester waiting behind it is let in first.
 func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testing.T) {
-	h := podHarness(t, "")
-	r := h.podRole(claim.RoleImplementer, StateSuspended)
-	h.runs(r)
-	if holder := h.podHolder(); holder != "" {
-		t.Fatalf("%s holds the pod's start after the implementer's load ended, want it free", holder)
-	}
-	c := r.m.View().Claim
-	live := *c.Locator
-	h.reportActivityOf(r.token, c.Generation)
-	rt := &podGateAtStop{Runtime: h.rt, holder: h.podHolder}
-	r.m.deps.Runtime = rt
-	r.m.deps.PluginContract = refreshContract
+	t.Run("load-ended", func(t *testing.T) {
+		h := podHarness(t, "")
+		r := h.podRole(claim.RoleImplementer, StateSuspended)
+		h.runs(r)
+		if holder := h.podHolder(); holder != "" {
+			t.Fatalf("%s holds the pod's start after the implementer's load ended, want it free", holder)
+		}
+		c := r.m.View().Claim
+		live := *c.Locator
+		h.reportActivityOf(r.token, c.Generation)
+		rt := &podGateAtStop{Runtime: h.rt, holder: h.podHolder}
+		r.m.deps.Runtime = rt
+		r.m.deps.PluginContract = refreshContract
 
-	h.mustPostTo(r.m, StalePlugin{Claim: r.token, Trigger: "sweep"})
+		h.mustPostTo(r.m, StalePlugin{Claim: r.token, Trigger: "sweep"})
 
-	if n := suspendsOf(h.rt.Calls(), live); n != 1 {
-		t.Fatalf("the replacement suspended the process it let go %d times, want once", n)
-	}
-	rt.mu.Lock()
-	held := slices.Clone(rt.held)
-	rt.mu.Unlock()
-	if len(held) != 1 || held[0] != "" {
-		t.Errorf("the stop of the process let go was made while %q held the pod's start, want it made before the try asked the gate", held)
-	}
-	h.wantStarts(r.token, 2)
-	if holder := h.podHolder(); holder != r.token {
-		t.Errorf("%q holds the pod's start after the replacement started, want %s: its try was granted after the stop", holder, r.token)
-	}
+		if n := suspendsOf(h.rt.Calls(), live); n != 1 {
+			t.Fatalf("the replacement suspended the process it let go %d times, want once", n)
+		}
+		if held := rt.heldAtStops(); len(held) != 1 || held[0] != "" {
+			t.Errorf("the stop of the process let go was made while %q held the pod's start, want it made before the try asked the gate", held)
+		}
+		h.wantStarts(r.token, 2)
+		if holder := h.podHolder(); holder != r.token {
+			t.Errorf("%q holds the pod's start after the replacement started, want %s: its try was granted after the stop", holder, r.token)
+		}
+	})
+
+	t.Run("registration-during-load", func(t *testing.T) {
+		h := podHarness(t, "")
+		implementer := h.podRole(claim.RoleImplementer, StateSuspended)
+		tester := h.podRole(claim.RoleTester, StateSuspended)
+		h.mustPostTo(implementer.m, RequestResume{Claim: implementer.token, By: SuspendedByOperator})
+		h.wantStarts(implementer.token, 1)
+		h.parks(tester, RequestResume{Claim: tester.token, By: SuspendedByOperator}, 0)
+		c := implementer.m.View().Claim
+		live := *c.Locator
+		rt := &podGateAtStop{Runtime: h.rt, holder: h.podHolder}
+		implementer.m.deps.Runtime = rt
+		implementer.m.deps.PluginContract = refreshContract
+		implementer.m.deps.PluginRelaunchable = true
+
+		err := h.postTo(implementer.m, RequestRegister{Claim: implementer.token, Generation: c.Generation,
+			Session: implementer.session, SessionFile: implementer.sessionFile, CapabilityHash: []byte("capability"),
+			PluginContract: staleContract})
+
+		wantStaleRefusal(t, err)
+		if n := suspendsOf(h.rt.Calls(), live); n == 0 {
+			t.Fatal("the registration's relaunch never stopped the process it let go")
+		}
+		if held := rt.heldAtStops(); len(held) == 0 || held[0] != tester.token {
+			t.Errorf("the stop of the process let go was made while %q held the pod's start, want the tester's start let in before it: the implementer's load ends first", held)
+		}
+		h.wantGrantedStart(tester, 1)
+	})
+}
+
+// heldAtStops is the claim that held the pod's start at each Suspend, in order.
+func (r *podGateAtStop) heldAtStops() []claim.Token {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.held)
 }
 
 // refusedResumeStopLine is the line a replacement writes where the runtime refuses the stop of

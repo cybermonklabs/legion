@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -108,30 +107,6 @@ type testSupervisor struct {
 type raisedRefresh struct {
 	token   claim.Token
 	trigger string
-}
-
-// refreshRaises is every stale-plugin refresh a route raised through the harness's
-// Options.RaiseStaleRefresh, in order. The daemon's raise posts the claim's machine its refresh;
-// this one hands it to no machine, so a test reads what the route asked of the daemon, and no
-// decision of the machine's follows from it.
-type refreshRaises struct {
-	mu     sync.Mutex
-	raised []raisedRefresh
-}
-
-// raise records one raise (Options.RaiseStaleRefresh).
-func (r *refreshRaises) raise(token claim.Token, trigger string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.raised = append(r.raised, raisedRefresh{token: token, trigger: trigger})
-}
-
-// raises is every stale-plugin refresh a route has raised so far (Options.RaiseStaleRefresh), in
-// order.
-func (h *harness) raises() []raisedRefresh {
-	h.raised.mu.Lock()
-	defer h.raised.mu.Unlock()
-	return slices.Clone(h.raised.raised)
 }
 
 // noteRead records one claims read a route made (testSupervisor.read).
@@ -305,8 +280,10 @@ type harness struct {
 	handoffs *statusRecorder
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
-	// raised is every stale-plugin refresh a route raised (Options.RaiseStaleRefresh).
-	raised *refreshRaises
+	// raised is each stale-plugin refresh a route raised (Options.RaiseStaleRefresh), in order. The
+	// daemon's raise posts the claim's machine its refresh; this one hands it to no machine, so a
+	// test reads what the route asked of the daemon, and no decision of the machine's follows.
+	raised *[]raisedRefresh
 }
 
 // lockedLog is a text log a handler writes while a test reads it.
@@ -394,7 +371,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
-	raised := &refreshRaises{}
+	raised := &[]raisedRefresh{}
 	h := &harness{
 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
 		readied:            readied,
@@ -412,10 +389,12 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable, Deployment: deployment,
-		ClaimReady:        func(c supervise.Claim) { *readied = append(*readied, c) },
-		PromptAgents:      testPromptAgents,
-		PodUpdateRounds:   func() PodUpdateRounds { return *rounds },
-		RaiseStaleRefresh: raised.raise,
+		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
+		PromptAgents:    testPromptAgents,
+		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
+		RaiseStaleRefresh: func(token claim.Token, trigger string) {
+			*raised = append(*raised, raisedRefresh{token: token, trigger: trigger})
+		},
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())
