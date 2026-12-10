@@ -11,7 +11,6 @@ import { agentStreamControlSubject } from "@legion/contracts"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
-  PROCESS_WAIT_MS,
   ROW_TIMEOUT_MS,
   type SessionBroker,
   sessionBroker,
@@ -50,7 +49,6 @@ async function startWithEarlyClear(broker?: SessionBroker) {
       async () => run.broker.subscribed.includes(agentStreamControlSubject(BEFORE)),
       "the live view started on the id the server had",
       run.state,
-      PROCESS_WAIT_MS,
     )
     return { run, mod }
   } catch (error) {
@@ -70,13 +68,11 @@ test(
         async () => run.sessions.includes(AFTER),
         "the server to adopt the /clear and register the new id",
         run.state,
-        PROCESS_WAIT_MS,
       )
       await waitFor(
         async () => run.broker.subscribed.includes(agentStreamControlSubject(AFTER)),
         "the live view's control subject under the new id",
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
-        PROCESS_WAIT_MS,
       )
       expect(run.broker.unsubscribed).toContain(agentStreamControlSubject(BEFORE))
       expect(
@@ -107,7 +103,6 @@ test(
         async () => run.broker.subscribed.includes(control),
         "the live view's control subject under the new id",
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
-        PROCESS_WAIT_MS,
       )
       // Taken once, on a connection whose CONNECT presented a token traded for the new id: not on
       // the old id's credential, which the auth service would refuse it.

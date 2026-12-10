@@ -1368,7 +1368,8 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-  // Three launches, each of which may wait out `waitFor`'s own 5 s deadline.
+  // Three launches, each a server's start. This row's own 20 s ends it before its waits' deadline
+  // (`waitFor`: the command's guard less a margin) would.
 }, 20_000)
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {

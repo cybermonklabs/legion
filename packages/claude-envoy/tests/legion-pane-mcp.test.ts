@@ -45,11 +45,11 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // environment. It registers once the transcript exists, claims the claim token's role, says
 // ready, offers the `legion` tool beside the Envoy tools, advertises the Send (steer) the bridge
 // serves, and hands an Envoy delivery to the inbox. The server runs with Bun's transpiler cache off
-// (`./transpiler-cache.ts`), and each wait on it, its MCP requests included, gives up by name 5 s
-// inside the row's hang guard, this file's default (`ROW_GUARD_MS`, 120 s; `untilTheGuard`,
-// `./row-deadline.ts`), where a fixed 20 s and
-// 5 s waits stood before: the start that writes that cache into an empty HOME first is what failed
-// the other server rows (`envoy-channel-mcp.test.ts`).
+// (`./transpiler-cache.ts`). Each wait on it ends at the row's deadline (`waitFor`), and each of its
+// MCP requests gives up by name 5 s inside the row's hang guard, this file's default
+// (`ROW_GUARD_MS`, 120 s; `untilTheGuard`, `./row-deadline.ts`), where a fixed 20 s and 5 s waits
+// stood before: the start that writes that cache into an empty HOME first is what failed the other
+// server rows (`envoy-channel-mcp.test.ts`).
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
   const root = await mkdtemp(join(rootParent, rootPrefix))
   const configDir = join(root, "claude")
@@ -198,7 +198,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
       () => stderr,
-      untilTheGuard(),
     )
     expect(daemonCalls).toEqual([
       {
@@ -239,7 +238,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => roles.length > 0,
       "the pane to claim its role at its first turn",
       () => stderr,
-      untilTheGuard(),
     )
     // The claim names the process that made it — the one id this server minted and registers
     // with — so the listener holds the role for this `claude` alone (dispatch://INFRA-783).
@@ -297,7 +295,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => inboxLines.length > 0,
       "the delivery to reach the inbox",
       () => stderr,
-      untilTheGuard(),
     )
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")

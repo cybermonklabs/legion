@@ -768,7 +768,6 @@ describe("a shared owner's standby startup failures", () => {
             undefined,
           "the shutdown successor to stop after the thread ends",
           () => stderr,
-          10_000,
         )
       }
       listener.stop(true)
@@ -789,7 +788,6 @@ describe("a shared owner's standby startup failures", () => {
       async () => registrations.includes(thread),
       "the live thread registered despite standby startup failure",
       () => stderr,
-      10_000,
     )
     return {
       first,
@@ -858,7 +856,6 @@ describe("a shared owner's standby startup failures", () => {
       },
       "the recovered standby's real ownership entry",
       () => JSON.stringify(seen),
-      10_000,
     )
     expect(seen.published).toBe(true)
     for (let now = 303_250; now <= 305_000; now += 250) seen = await run.tick(now)
@@ -923,7 +920,6 @@ describe("a shared owner's standby startup failures", () => {
           ),
         "the original loaded thread's runtime before shutdown",
         () => JSON.stringify(run.registryHistory),
-        10_000,
       )
       const firstInstance = run.registeredInstance()
       if (firstInstance === undefined) throw new Error("the original thread has no registration")
@@ -935,7 +931,6 @@ describe("a shared owner's standby startup failures", () => {
         async () => run.registrations.length === 2,
         "the real shutdown successor to register the loaded thread",
         () => JSON.stringify(stopped),
-        10_000,
       )
       expect(run.registrations).toEqual([run.thread, run.thread])
       await waitFor(
@@ -946,7 +941,6 @@ describe("a shared owner's standby startup failures", () => {
           ),
         "the loaded thread's runtime on the shutdown successor",
         () => JSON.stringify(stopped),
-        10_000,
       )
       expect(await run.whoami()).toMatchObject({ session_id: run.thread })
       const successorInstance = run.registeredInstance()
@@ -981,7 +975,6 @@ describe("a shared owner's standby startup failures", () => {
         ),
       "the original runtime before the unpublished successor attempt",
       () => run.stderr(),
-      10_000,
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
@@ -1015,7 +1008,6 @@ describe("a shared owner's standby startup failures", () => {
         ),
       "the original runtime before its end marker",
       () => run.stderr(),
-      10_000,
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
@@ -1026,11 +1018,12 @@ describe("a shared owner's standby startup failures", () => {
       return result
     })
     try {
+      // The fact is an order: the ended thread leaves before the shutdown, held on its sibling's
+      // unpublished successor, settles. So the wait ends at whichever comes first.
       await waitFor(
-        async () => run.deregistrations.some(({ deleted }) => deleted),
-        "the ended thread to leave while its sibling's successor is still starting",
+        async () => settled || run.deregistrations.some(({ deleted }) => deleted),
+        "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
         () => JSON.stringify(run.registryHistory),
-        2_000,
       )
       expect(settled).toBe(false)
       expect(run.deregistrations).toEqual([
@@ -1200,7 +1193,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       async () => loadedLooks >= 2 && (await hasStandbyServer(serversDirectory, owner)),
       "the standby to stand by for ownership and see the loaded thread twice",
       state,
-      10_000,
     )
     return {
       app,
@@ -1237,14 +1229,18 @@ describe("a standby still waiting for ownership when Codex stops the app server"
 
     app.kill("SIGKILL")
     await app.exited
+    const exitedAt = performance.now()
     // The thread leaves the Agents page within 10 s of the app server's exit.
     await waitFor(
       async () => deregistrations.length > 0,
       "the DELETE of the thread the stopped owner kept registered",
       state,
-      10_000,
     )
-    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    expect(
+      performance.now() - exitedAt,
+      "the delay in ms from the app server's exit to the DELETE",
+    ).toBeLessThanOrEqual(10_000)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([{ session: thread, instance }])
     expect(existsSync(registration)).toBe(false)
@@ -1263,7 +1259,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     } = await standingBy("standby-stops-first")
 
     standby.kill("SIGTERM")
-    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     // The app server runs on, so its thread may be loaded: the registration stays the owner's.
     expect(deregistrations).toEqual([])
@@ -1280,7 +1276,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     // The standby takes a start it cannot read as the app server gone, and stops; the app server
     // runs on, so its thread may be loaded.
     standby.send(app.pid)
-    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
@@ -1290,7 +1286,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       async () => stderr().includes(`could not read whether Codex app server ${app.pid} exited`),
       "the standby's warning that the registrations stay",
       state,
-      10_000,
     )
   })
 })

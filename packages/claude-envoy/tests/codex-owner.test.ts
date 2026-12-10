@@ -92,20 +92,6 @@ const asRoot = process.getuid?.() === 0
  *  any runner: 60 s, inside the package's own `--timeout=150000` (`bun run test`). */
 const WAITING_ROW_TIMEOUT_MS = 60_000
 
-/** How long before its timeout a waiting row's waits give up. It covers the time from Bun starting
- *  the row's timer to the row's first line, and the last turn of `waitFor` (a 5 ms sleep and one
- *  look at the condition), so a wait that never ends fails by its own name before Bun's timeout
- *  fails the row by none. */
-const WAITING_ROW_MARGIN_MS = 1_000
-
-/** Read at a waiting row's start: the time its waits have left from now, its timeout less the
- *  margin. A wait takes it as its deadline, so the waits share the row's budget, not a bound of
- *  their own. */
-function rowBudget(): () => number {
-  const end = performance.now() + WAITING_ROW_TIMEOUT_MS - WAITING_ROW_MARGIN_MS
-  return () => end - performance.now()
-}
-
 describe("the owner of a codex process's Envoy session", () => {
   const root = temporaryDirectory("codex-owner")
 
@@ -317,7 +303,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test.skipIf(asRoot)(
     "a standby that cannot list the directory keeps its entry and says so, and goes on once it can",
     async () => {
-      const left = rowBudget()
       const directory = join(root, "standby-unlisted")
       await registerServer(directory, 101, "s101") // 1, the owner
       const running = new Set([101, 303])
@@ -343,7 +328,7 @@ describe("the owner of a codex process's Envoy session", () => {
         ended = true
       })
       try {
-        await waitFor(async () => published.length > 0, "the first entry", state, left())
+        await waitFor(async () => published.length > 0, "the first entry", state)
         const entry = join(directory, `${published[0]}.json`)
         // Write and search, no read: the server cannot list the directory.
         chmodSync(directory, 0o300)
@@ -353,7 +338,6 @@ describe("the owner of a codex process's Envoy session", () => {
             async () => warnings.length > 0 || !existsSync(entry),
             "a warning, or the entry gone",
             state,
-            left(),
           )
           expect(existsSync(entry)).toBe(true)
         } finally {
@@ -362,7 +346,7 @@ describe("the owner of a codex process's Envoy session", () => {
         expect(warnings).toHaveLength(1)
         expect(warnings[0]).toContain("EACCES")
         running.delete(101)
-        await waitFor(async () => ended, "the standby to own", state, left())
+        await waitFor(async () => ended, "the standby to own", state)
         expect(owned).toBe(published[0])
         expect(published).toHaveLength(1)
       } finally {
@@ -375,7 +359,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test(
     "a standby whose number another server took publishes again behind it and leaves that server's entry",
     async () => {
-      const left = rowBudget()
       const directory = join(root, "taken")
       await registerServer(directory, 101, "s101") // 1, the owner
       const running = new Set([101, 303, 404])
@@ -413,7 +396,6 @@ describe("the owner of a codex process's Envoy session", () => {
           async () => published.length > 1 || looks > 3,
           "a second entry, or four looks",
           state,
-          left(),
         )
         expect(published).toEqual([2, 3])
         expect(JSON.parse(readFileSync(join(directory, "2.json"), "utf8"))).toEqual({
@@ -423,7 +405,7 @@ describe("the owner of a codex process's Envoy session", () => {
         running.delete(101)
         expect((await currentOwner(directory, probe))?.pid).toBe(404)
         running.delete(404)
-        await waitFor(async () => ended, "303 to own", state, left())
+        await waitFor(async () => ended, "303 to own", state)
         expect(owned).toBe(3)
       } finally {
         abort.abort()
@@ -435,7 +417,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test.skipIf(asRoot)(
     "a standby that cannot publish again says so once however many looks fail, and again after one has succeeded",
     async () => {
-      const left = rowBudget()
       const directory = join(root, "unwritable")
       await registerServer(directory, 101, "s101") // 1, the owner
       // A dead server's whole temporary file: every look reads it and asks about 999 once for each
@@ -469,19 +450,14 @@ describe("the owner of a codex process's Envoy session", () => {
         (text) => warnings.push(text),
       )
       const threeFailedLooks = () =>
-        waitFor(
-          async () => listings >= (streakFrom ?? Infinity) + 3,
-          "three failed looks",
-          state,
-          left(),
-        )
+        waitFor(async () => listings >= (streakFrom ?? Infinity) + 3, "three failed looks", state)
       try {
         await threeFailedLooks()
         expect(warnings).toHaveLength(1)
         expect(warnings[0]).toContain("EACCES")
         expect(published).toEqual([2])
         chmodSync(directory, 0o700)
-        await waitFor(async () => published.length > 1, "an entry published again", state, left())
+        await waitFor(async () => published.length > 1, "an entry published again", state)
         expect(published).toEqual([2, 2])
         streakFrom = undefined
         breakNext = true
@@ -499,7 +475,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test(
     "a server whose entry vanished publishes it again, at the back",
     async () => {
-      const left = rowBudget()
       const directory = join(root, "c")
       await registerServer(directory, 101, "s101")
       const abort = new AbortController()
@@ -533,7 +508,7 @@ describe("the owner of a codex process's Envoy session", () => {
         ended = true
       })
       try {
-        await waitFor(async () => looks >= 2 || ended, "two looks", state, left())
+        await waitFor(async () => looks >= 2 || ended, "two looks", state)
         expect(published).toHaveLength(1)
         rmSync(join(directory, `${published[0]}.json`))
         // A look under way may have read the directory before the removal. The next finds the entry
@@ -543,7 +518,6 @@ describe("the owner of a codex process's Envoy session", () => {
           async () => looks >= removed + 3 || ended,
           "three looks after the removal",
           state,
-          left(),
         )
         // Published again, behind the live server that published first, and reported, so the server
         // can remove it when it stops.
@@ -614,7 +588,6 @@ describe("watching the record", () => {
   test(
     "reads an end marked before the watch began, though nothing moves the record again",
     async () => {
-      const left = rowBudget()
       const record = codexSessionRecordFile(root, 9)
       await writeCodexSessionRecord(record, {
         codex_executable: null,
@@ -635,7 +608,7 @@ describe("watching the record", () => {
         50,
       )
       try {
-        await waitFor(async () => seen.length > 0, "the watch's first look", undefined, left())
+        await waitFor(async () => seen.length > 0, "the watch's first look")
       } finally {
         stop()
       }
@@ -732,14 +705,12 @@ describe("the shared Codex mutation gate", () => {
             stderr: "pipe",
           },
         )
-        const left = rowBudget()
         await waitFor(
           async () =>
             releaseFailures >= 3 &&
             readdirSync(directory).filter((name) => /^\d+\.json$/.test(name)).length === 2,
           "autonomous release retries while another process waits",
           () => `release failures ${releaseFailures}, successor exit ${successor?.exitCode}`,
-          left(),
         )
         expect(warnings).toBe(1)
         expect(readFileSync(ticket, "utf8")).toBe(abandoned)
@@ -759,7 +730,6 @@ describe("the shared Codex mutation gate", () => {
           async () => !existsSync(ticket),
           "the original ticket to be released",
           () => `ticket exists ${existsSync(ticket)}`,
-          rowBudget()(),
         )
       }
     })
@@ -813,7 +783,6 @@ describe("the shared Codex mutation gate", () => {
         async () => !existsSync(ticket),
         "the failed cleanup to recover",
         () => `ticket exists ${existsSync(ticket)}`,
-        rowBudget()(),
       )
     }
   })
@@ -966,12 +935,10 @@ describe("the shared Codex mutation gate", () => {
       })
       let next: Promise<string> | undefined
       try {
-        const left = rowBudget()
         await waitFor(
           async () => existsSync(entered),
           "the mutation holder's critical section",
           () => `holder ${holder.pid}, exit ${holder.exitCode}`,
-          left(),
         )
         const ticket = (await readdir(directory)).find((name) => /^\d+\.json$/.test(name))
         if (ticket === undefined) throw new Error("the holder published no numbered ticket")
@@ -991,7 +958,6 @@ describe("the shared Codex mutation gate", () => {
             (await readdir(directory)).filter((name) => /^\d+\.json$/.test(name)).length === 2,
           "the successor's mutation ticket",
           () => `holder ${holder.pid}, exit ${holder.exitCode}`,
-          left(),
         )
         expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
         holder.kill("SIGKILL")

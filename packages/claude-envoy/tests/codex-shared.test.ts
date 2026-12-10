@@ -384,7 +384,7 @@ function until(
   condition: () => boolean,
   what: string,
 ): Promise<void> {
-  return waitFor(async () => condition(), what, run.describeState, PROCESS_WAIT_MS)
+  return waitFor(async () => condition(), what, run.describeState)
 }
 
 describe("under Codex's shared app server", () => {
@@ -598,7 +598,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     await waitFor(
       () =>
@@ -608,7 +607,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread A's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami(B)).toMatchObject({ session_id: B, dir: join(run.root, "beta") })
     expect(await whoami(A)).toMatchObject({ session_id: A, dir: join(run.root, "alpha") })
@@ -691,7 +689,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime on the next server to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami()).toMatchObject({ session_id: B })
   })
@@ -869,7 +866,6 @@ describe("under Codex's shared app server", () => {
         async () => run.live(B),
         "the late first prompt registered by a successor",
         run.describeState,
-        10_000,
       )
       await until(
         run,
@@ -890,7 +886,6 @@ describe("under Codex's shared app server", () => {
           ),
         "the late first prompt's runtime to answer",
         run.describeState,
-        10_000,
       )
       expect(await whoami()).toMatchObject({ session_id: B })
       // A replacement must keep the newly live runtime, not clean it as an ended registration.
