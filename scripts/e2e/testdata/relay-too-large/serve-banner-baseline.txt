@@ -1,20 +1,20 @@
 == serve
-Dispatch             http://127.0.0.1:36753
-Agents page          http://127.0.0.1:36753/agents
+Dispatch             http://127.0.0.1:33625
+Agents page          http://127.0.0.1:33625/agents
 the browser sends    X-Dispatch-User: live-delivery
                      on every request, and is that person; nothing else signs it in
                      (Dispatch runs DISPATCH_IDENTITY=header:X-Dispatch-User with
                      DISPATCH_IDENTITY_HEADER_TRUSTED=1)
 the page is          /scratch/repo/packages/dispatch/web/dist, built from this checkout
-Oh My Pi session     01a25df2-cc60-7424-8d2d-f2d33842bf40
-  transcript         /scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T03-15-22-848Z_01a25df2-cc60-7424-8d2d-f2d33842bf40.jsonl
-Claude Code session  3a29afcf-32f0-4cc2-9efe-01f636249f0a
+Oh My Pi session     01a25e6e-6bf6-7014-823b-43d32d781396
+  transcript         /scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T05-30-24-630Z_01a25e6e-6bf6-7014-823b-43d32d781396.jsonl
+Claude Code session  ccfeb416-3502-45e4-8cfa-2c05572b788c
   CLAUDE_CONFIG_DIR  /scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config
-  transcript         /scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/3a29afcf-32f0-4cc2-9efe-01f636249f0a.jsonl
+  transcript         /scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/ccfeb416-3502-45e4-8cfa-2c05572b788c.jsonl
 Dispatch issues      LIVE-1 (followed) and LIVE-2 (direct messages)
-both sessions have   Dispatch on, at http://127.0.0.1:36753 with this run's agent token
-Dispatch database    session_delivery_2084_aa9ebf
+both sessions have   Dispatch on, at http://127.0.0.1:33625 with this run's agent token
+Dispatch database    session_delivery_2089_cb6987
 evidence             /scratch/evidence/relay-fixtures/baseline/stack
-restart Claude Code  kill -USR1 2084
-stop it with         Ctrl-C, or kill 2084: the teardown stops every process and drops the database
-[03:15:32Z] serving; this run publishes nothing and judges nothing until it is stopped
+restart Claude Code  kill -USR1 2089
+stop it with         Ctrl-C, or kill 2089: the teardown stops every process and drops the database
+[05:30:36Z] serving; this run publishes nothing and judges nothing until it is stopped

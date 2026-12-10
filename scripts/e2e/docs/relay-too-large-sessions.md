@@ -1,9 +1,9 @@
 # relay-too-large-sessions.sh
 
-Runs the real-session check for messages too large to relay (`c-real-sessions`) against a real Oh My Pi session and a real Claude Code session, captures every external output that check reads, and checks the check's reader against committed captures of those outputs.
+Runs the live check for messages too large to relay against a real Oh My Pi session and a real Claude Code session, captures every external output that check reads, and checks the check's reader against committed captures of those outputs.
 It has three modes:
 
-- The live proof (the default) runs the stack, sends steps 1 to 3 of `c-real-sessions`, reads step 4, and has [`lib/relay-too-large-parser.ts`](../lib/relay-too-large-parser.ts) judge the run.
+- The live proof (the default) runs the stack, sends the check's steps 1 to 3, reads step 4, and has [`lib/relay-too-large-parser.ts`](../lib/relay-too-large-parser.ts) judge the run.
   Exit 0 means the judge found every pass criterion met for both sessions.
 
 - `--capture-fixtures <dir>` runs the same stack and steps with a fixed, predetermined batch of probes, keeps every raw answer, and judges nothing.
@@ -61,6 +61,7 @@ The live proof and the capture launch [`envoy-session-delivery.sh`](envoy-sessio
 They do not source or replace the harness.
 Both `--build-from` and `--plugins-from` require full 40-character commit SHAs present in the local checkout, and the checkout must have no modifications to tracked files so `HEAD` matches the manifest.
 Each run needs a new or empty directory: the capture's `<dir>`, or the live proof's `--evidence <dir>`.
+A symlink to a directory counts as that directory, so a symlink to a non-empty one is refused too.
 A live proof given no `--evidence` makes its own with `mktemp -d "${TMPDIR:-/tmp}/relay-too-large-sessions.XXXXXX"`.
 
 Before starting the stack, the driver installs `natscli` (`github.com/nats-io/natscli/nats@v0.5.2`) into `<dir>/bin/nats` and builds `scripts/e2e/lib/relay-capture-sizes.go` via `go build -overlay` inside `packages/envoy`.
@@ -88,7 +89,7 @@ For both clients (`pi`, then `cc`), the driver writes every input file and its m
 3. Send one multi-line calibration message per client (`<first-line>\n` plus 512 ASCII letters) through `POST /v1/messages/send`, read its stored copy back from the stream, and compute exact `overhead` and `stored_header_bytes` alongside the builder reading from `relay-capture-sizes`.
    From those dimensions alone, size each probe: an envelope of `M + 1` bytes, then 20 bytes shorter each, its expected sizes recorded in `manifest.json` before it is sent.
    The capture lays down its whole batch before sending any of it, down to the first envelope whose `data_bytes + stored_header_bytes <= M` (the relay-band probe, confirmed past the head's `relay_room`), sends every probe in the batch, and keeps every raw answer regardless of status.
-   The live proof follows the stop rule of `c-real-sessions`: it lays each probe down just before sending it, and stops at the first answer that is not `413` or at the first `413` whose body names a relay frame (`which reaches a session in a relay frame of`), sending no shorter text after either.
+   The live proof lays each probe down just before sending it, and stops at the first answer that is not `413` or at the first `413` whose body names a relay frame (`which reaches a session in a relay frame of`), sending no shorter text after either.
    A live ladder that reaches the head's `relay_room` with neither stops there, and its judge fails it.
    Both record `k` (`planned_band_probes` and `admitted_band_probes`) from the laid-down probes and curl's `%{http_code}` rather than from log parsing.
    Read the last stored sequence per subject, wait for consumers to settle, and snapshot `listener-shared.log`, both transcripts, both consumers, and `/v1/sessions` (`after-probes`).
@@ -102,7 +103,7 @@ The live proof runs `bun scripts/e2e/lib/relay-too-large-parser.ts --judge <dir>
 ## The judge
 
 The judge reads only the run's directory, and only formats the committed fixtures hold.
-It takes the independent values from the run's `manifest.json` (the inputs, the stream's read-back copies, the sockets' holders, the harness's command and PID) and holds both sessions to every pass criterion of `c-real-sessions`:
+It takes the independent values from the run's `manifest.json` (the inputs, the stream's read-back copies, the sockets' holders, the harness's command and PID) and holds both sessions to every pass criterion of the check:
 
 - Discovery agrees: the banner's session IDs, transcript paths, `CLAUDE_CONFIG_DIR`, evidence directory and PID, both port files, the Dispatch URL, natsd's logged ports, `/v1/sessions`, `/varz` (`max_payload` of `1048576`) and the three `/healthz` bodies.
 
@@ -110,7 +111,8 @@ It takes the independent values from the run's `manifest.json` (the inputs, the 
 
 - Each consumer's ack floor was short of the injection before it, passed the injection's sequence after the later message, and passed the later message's sequence after the probes.
 
-- Each transcript holds exactly one notice (`a message too large to deliver:`, naming the injected event ID, its topic and its `1048476` bytes) before exactly one later message, the calibration once after them, and no record of a probe.
+- Each transcript holds exactly one notice whose summary is the one the relay writes, `a message too large to deliver: <event ID> on <topic>, 1048476 bytes`, with the injected event ID and its topic, before exactly one later message, the calibration once after them, and no record of a probe.
+  A record that names a longer event ID, topic or size in that summary is no notice of the injection.
   Only conversation records count: Oh My Pi's `envoy-message` cards and user messages, and Claude Code's non-meta user messages and queued prompts.
 
 - Listener `shared`'s log holds exactly one notice WARN line (`session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message`) for each session, naming its session ID, stream sequence, event ID and topic, after the later message and after the probes, and no `session relay acknowledged a message too large to relay; the session does not receive it` line.
@@ -127,13 +129,14 @@ Those values come from the captures' inputs and independent reads, never from th
 
 The check fails unless:
 
-- every fixture of every row of the capture table is present, with its source and its expected value in `manifest.json`;
+- every fixture the table below lists is present, with its source and its expected value in `manifest.json`;
 
 - every head fixture reads exactly as `manifest.json` expects and passes every criterion of the judge;
 
 - every baseline fixture reads exactly as `manifest.json` expects, the judge's criteria reject the baseline for main's reasons (no notice in either transcript, main's silent-acknowledgement WARN line once per session after step 1 and `1 + k` times after the probes, and a `200` for the band probe), and its discovery agrees;
 
 - each mutation of the fixtures fails the check with its own diagnostic.
+  A mutation that changes or names a PID, a port or a session ID reads that value from the fixtures' own `manifest.json` rather than pinning the captured one.
 
 The mutations cover a missing fixture, source or expected value; a missing, duplicated or misordered notice or later-message record; a probe's text in a transcript; malformed `413` and later-send answers and wrong probe sizes; a consumer floor that did not advance; a missing, duplicated or wrong-session WARN line; a wrong publish stream or sequence; a later send answered other than `200`; missing, duplicated, empty or misordered banner fields; missing, non-numeric and out-of-range port files; a natsd log with no client or monitor port; and discovered IDs, paths and ports that disagree with the independent record.
 [`lib/relay-too-large-parser.test.ts`](../lib/relay-too-large-parser.test.ts) runs the check, each reader, each mutation and the judge.
@@ -168,7 +171,9 @@ Raw HTTP bodies keep a `.body` name so the tree's formatter leaves their bytes a
 | `RELAY_CAPTURE_HOLD_S` | `30` | Seconds to hold after consumer settlement before taking snapshots |
 
 The live proof and the capture need these; `--check-fixtures` reads none of them.
-All other `SESSION_DELIVERY_*` variables (such as prebuilt binary inputs or model overrides) pass through unchanged to `envoy-session-delivery.sh`.
+The driver gives `envoy-session-delivery.sh` its own `SESSION_DELIVERY_EVIDENCE_DIR`, `<dir>/stack`, whatever the caller set.
+It refuses the harness's prebuilt parts (`SESSION_DELIVERY_NATSD_BIN`, `SESSION_DELIVERY_DISPATCH_BIN`, `SESSION_DELIVERY_OIDC_ISSUER_BIN`, `SESSION_DELIVERY_LISTENER_BIN`, `SESSION_DELIVERY_LEGION_BIN` and `SESSION_DELIVERY_WEB_DIST`) with exit `2`: the harness then builds every part from the commits the manifest names, since the driver cannot tell which commit built a part its caller hands it.
+Every other `SESSION_DELIVERY_*` variable (such as the model or the Claude Code version) passes through unchanged.
 The driver unsets any caller `NATS_*` variables before invoking `natscli`.
 
 ## Evidence layout
@@ -202,6 +207,7 @@ The live proof and the capture write the same layout:
 
 - `1`: a step of the capture or the live proof failed (`FAIL <step>: ...`, also recorded in `manifest.json` under `failure`).
 
-- `2`: invalid arguments, missing prerequisite environment input or tool, dirty checkout, or non-empty run directory.
+- `2`: a refusal the driver makes itself before it starts the stack: invalid arguments (an option given an empty value among them), a missing prerequisite environment input or tool, a prebuilt part, a dirty checkout, or a non-empty run directory.
+  A prerequisite only `envoy-session-delivery.sh` checks is not one of these: a harness that exits before its serving line fails the `serve` step with `1`, whatever its own status, and `serve.stdout` holds its reason.
 
 - `130` / `143`: interrupted by `SIGINT` / `SIGTERM` (the exit trap still sends `SIGTERM` to the harness and waits for teardown).

@@ -526,16 +526,18 @@ The session gets a notice in its place: a message from Envoy (`source` `envoy`) 
 own topic, under the same headers and reply subject, whose summary begins
 `a message too large to deliver:` and whose payload names the message's stream sequence, its size,
 its delivery's size and the limit, and its event id, topic, source, sender session, summary and
-GitHub repository where they fit. Each text is cut to one line of 160 characters, a repository
-longer than GitHub allows and a role the notice would have to cut are left out, and a notice that
-is still too large is sent bare: with none of the message's texts, and the subject the message was
-stored on as its topic. The payload's `cut` names each text the notice does not carry as the
-message held it. The session answers the notice as it would the message: its `done` marks the
-message delivered, and a `nak` has the message sent again, and so the notice again. The listener
-marks nothing delivered on its own, and logs one warning for each notice it sends, naming the
-session, the stream sequence, the event and the topic, so a `nak`, or a restart of the session's
-delivery before the session answered, sends the notice and its warning again. The messages after
-it still arrive.
+GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
+and one that is empty or longer gives way to the subject the message was stored on. The event id,
+source, sender session and summary are each cut to one line of 160 characters. A repository
+longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
+whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
+and the subject the message was stored on as its topic. The payload's `cut` names each text the
+notice does not carry as the message held it. The session answers the notice as it would the
+message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
+the notice again. The listener marks nothing delivered on its own, and logs one warning for each
+notice it sends, naming the session, the stream sequence, the event and the topic, so a `nak`, or
+a restart of the session's delivery before the session answered, sends the notice and its warning
+again. The messages after it still arrive.
 The one message no notice stands for is one on a NATS server whose payload limit cannot hold even
 the bare notice with the listener's headers: the listener sends nothing, starts the session's
 delivery again at the first message it has not marked delivered, as after any send that fails,

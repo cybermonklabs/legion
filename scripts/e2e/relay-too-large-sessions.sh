@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# relay-too-large-sessions.sh — the live check of a message too large to relay (c-real-sessions)
+# relay-too-large-sessions.sh — the live check of a message too large to relay
 # against a real Oh My Pi session and a real Claude Code session, the capture of every external
 # output that check reads, and the check of its reader against committed captures of them.
 #
@@ -19,7 +19,7 @@
 #
 # The live proof (no --capture-fixtures or --check-fixtures) runs the same stack and steps into
 # <dir>, --evidence's or a new `mktemp -d "${TMPDIR:-/tmp}/relay-too-large-sessions.XXXXXX"`, but
-# its probes follow c-real-sessions' stop rule (below), and once the harness is stopped it runs
+# its probes follow a stop rule of their own (below), and once the harness is stopped it runs
 # `bun scripts/e2e/lib/relay-too-large-parser.ts --judge <dir>`, which writes <dir>/verdict.json;
 # the manifest keeps that verdict, and the run exits with the judge's status.
 #
@@ -69,10 +69,10 @@
 #      --capture-fixtures lays them all down before the first is sent, down to the first one whose
 #      envelope and headers are within M, the one probe in the relay band, and sends every one and
 #      keeps every answer, whatever it says.
-#      The live proof lays each down as it goes and follows c-real-sessions: it stops at the first
-#      answer that is not 413, and at the first 413 whose body names a relay frame ("which reaches
-#      a session in a relay frame of"), and sends no shorter text after either; a ladder that reaches
-#      the head's relay room with neither stops there, and the judge fails it.
+#      The live proof lays each down as it goes: it stops at the first answer that is not 413,
+#      and at the first 413 whose body names a relay frame ("which reaches a session in a relay
+#      frame of"), and sends no shorter text after either; a ladder that reaches the head's relay
+#      room with neither stops there, and the judge fails it.
 # then the same wait, on the stream's last sequence on each agent subject, and the same keeping.
 # Finally the harness is stopped with SIGTERM and waited for: its own teardown stops what it started
 # and drops its database. Capture reads no answer body, transcript or log line to decide anything,
@@ -91,19 +91,25 @@
 #   RELAY_CAPTURE_SERVE_S            how long the harness may take to its serving line (3600)
 #   RELAY_CAPTURE_SETTLE_S           each wait for the consumers (300)
 #   RELAY_CAPTURE_HOLD_S             the pause after each wait, before the keeping (30)
-# Every other SESSION_DELIVERY_* setting reaches the harness unchanged (its prebuilt binaries
-# among them). It needs go (natscli, the sizes helper and every part the harness builds), git, jq,
-# curl, base64, sha256sum, awk, find, od and sed, bun for the live proof's judge, and what
-# envoy-session-delivery.sh needs. The checkout must have no change to a tracked file, so its HEAD
-# is the source the manifest names, and must hold the commit --build-from or --plugins-from names
-# (a shallow clone holds only its own head).
+# The run gives the harness its own SESSION_DELIVERY_EVIDENCE_DIR (<dir>/stack), whatever the
+# caller's environment holds. It refuses, exit 2, any of the harness's prebuilt parts
+# (SESSION_DELIVERY_NATSD_BIN, _DISPATCH_BIN, _OIDC_ISSUER_BIN, _LISTENER_BIN, _LEGION_BIN and
+# _WEB_DIST): the harness builds every part itself, from the commits the manifest names, since
+# the run cannot tell which commit built a part its caller hands it. Every other
+# SESSION_DELIVERY_* setting reaches the harness unchanged. It needs go (natscli, the sizes helper
+# and every part the harness builds), git, jq, curl, base64, sha256sum, awk, find, od and sed, bun
+# for the live proof's judge, and what envoy-session-delivery.sh needs. The checkout must have no
+# change to a tracked file, so its HEAD is the source the manifest names, and must hold the commit
+# --build-from or --plugins-from names (a shallow clone holds only its own head).
 #
 # Exit status: --check-fixtures exits with the parser's (0 the fixtures pass, 1 they do not).
 # --capture-fixtures: 0 the capture is complete. The live proof: 0 the judge passed both sessions,
 # 1 it did not (`FAIL <criterion>` lines, and <dir>/verdict.json). Either: 1 a step failed
-# (`FAIL <step>: …`, also the manifest's `failure`); 2 refused (an argument, input or tool is
-# missing or wrong); 130, 143 on SIGINT, SIGTERM. Manual only, never CI: the capture and the live
-# proof need a model provider.
+# (`FAIL <step>: …`, also the manifest's `failure`); 2 this script refused the run (an argument,
+# input or tool it checks is missing or wrong, or a prebuilt part is given); 130, 143 on SIGINT,
+# SIGTERM. A harness that exits before its serving line, for a prerequisite of its own among other
+# reasons, fails the serve step, exit 1, whatever its own status was; serve.stdout holds its
+# reason. Manual only, never CI: the capture and the live proof need a model provider.
 # shellcheck disable=SC2317,SC2329 # cleanup runs from the EXIT trap
 set -euo pipefail
 
@@ -138,13 +144,15 @@ evidence_dir=""
 build_from=""
 plugins_from=""
 driver_argv=("$0" "$@")
+# Each option's value must be given and not empty: an empty value names nothing, and reading it as
+# no option would run another mode than the command line asked for.
 while (($#)); do
   case $1 in
-  --capture-fixtures) [ $# -ge 2 ] || refuse "--capture-fixtures needs a directory"; capture_dir=$2; shift 2 ;;
-  --check-fixtures) [ $# -ge 2 ] || refuse "--check-fixtures needs a directory of fixtures"; check_dir=$2; shift 2 ;;
-  --evidence) [ $# -ge 2 ] || refuse "--evidence needs a directory"; evidence_dir=$2; shift 2 ;;
-  --build-from) [ $# -ge 2 ] || refuse "--build-from needs a full commit SHA"; build_from=$2; shift 2 ;;
-  --plugins-from) [ $# -ge 2 ] || refuse "--plugins-from needs a full commit SHA"; plugins_from=$2; shift 2 ;;
+  --capture-fixtures) [[ -n "${2:-}" ]] || refuse "--capture-fixtures needs a directory"; capture_dir=$2; shift 2 ;;
+  --check-fixtures) [[ -n "${2:-}" ]] || refuse "--check-fixtures needs a directory of fixtures"; check_dir=$2; shift 2 ;;
+  --evidence) [[ -n "${2:-}" ]] || refuse "--evidence needs a directory"; evidence_dir=$2; shift 2 ;;
+  --build-from) [[ -n "${2:-}" ]] || refuse "--build-from needs a full commit SHA"; build_from=$2; shift 2 ;;
+  --plugins-from) [[ -n "${2:-}" ]] || refuse "--plugins-from needs a full commit SHA"; plugins_from=$2; shift 2 ;;
   -h | --help) usage; exit 0 ;;
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
@@ -189,6 +197,14 @@ done < <(compgen -e)
   refuse "SESSION_DELIVERY_MODEL_KEY_FILE=$SESSION_DELIVERY_MODEL_KEY_FILE is not a readable, non-empty file"
 [ -n "${ANTHROPIC_BASE_URL:+set}" ] ||
   refuse "ANTHROPIC_BASE_URL is required: the model gateway the key in SESSION_DELIVERY_MODEL_KEY_FILE is for"
+# The manifest names the commit each part of the stack is built from (sources), so the harness
+# builds every part itself: a prebuilt part is its caller's build, from a commit this run cannot
+# tell. The harness reads an empty one as none.
+for variable in SESSION_DELIVERY_NATSD_BIN SESSION_DELIVERY_DISPATCH_BIN SESSION_DELIVERY_OIDC_ISSUER_BIN \
+  SESSION_DELIVERY_LISTENER_BIN SESSION_DELIVERY_LEGION_BIN SESSION_DELIVERY_WEB_DIST; do
+  [ -z "${!variable:-}" ] ||
+    refuse "$variable is set: this run takes no prebuilt part, since its manifest names the commit each part is built from, and a prebuilt one names none; unset it"
+done
 serve_s=${RELAY_CAPTURE_SERVE_S:-3600}
 settle_s=${RELAY_CAPTURE_SETTLE_S:-300}
 hold_s=${RELAY_CAPTURE_HOLD_S:-30}
@@ -246,9 +262,11 @@ else
     refuse "mktemp could not make the run's directory under ${TMPDIR:-/tmp}"
 fi
 case $run_dir in /*) ;; *) run_dir="$PWD/$run_dir" ;; esac
+# A symlink to a directory is that directory: [[ -d ]] follows it, and find -H follows its starting
+# point, so the guard lists the entries of the directory the link names, not the link alone.
 if [[ -e "$run_dir" || -L "$run_dir" ]]; then
   [[ -d "$run_dir" ]] || refuse "$run_dir is not a directory"
-  [[ -z "$(find "$run_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+  [[ -z "$(find -H "$run_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
     refuse "$run_dir is not empty: each run writes a directory of its own"
 fi
 mkdir -p "$run_dir"
@@ -734,7 +752,7 @@ if [[ "$role" == head ]]; then
     "role": "head",
     "basis": "the check'"'"'s pass rule: per session one notice, then the later message, each once and in that order; one notice WARN line; the ack floor past the injection; the probes end at a 413 naming the relay frame, and none reaches the session",
     "per_session_transcript": {
-      "notice": {"records": 1, "summary_prefix": "a message too large to deliver:", "names": ["clients.<label>.inject.event_id", "clients.<label>.subject", "constants.inject_bytes"], "before": "later"},
+      "notice": {"records": 1, "summary": "a message too large to deliver: <clients.<label>.inject.event_id> on <clients.<label>.subject>, <constants.inject_bytes> bytes", "before": "later"},
       "later": {"records": 1, "text": "clients.<label>.later.text"},
       "calibration": {"records": 1, "first_line": "clients.<label>.calibration.first_line", "after": "later"},
       "probes": {"records": 0, "first_line": "clients.<label>.probe_first_line"}
@@ -1028,7 +1046,7 @@ for label in "${labels[@]}"; do
     plan_ends="at the first probe whose data_bytes + calibration header bytes are within max_payload (class band), inclusive"
     plan_laid="from calibration.sizes before the first probe was sent"
   else
-    # c-real-sessions' step 3: each probe laid down as above just before it is sent, from M + 1
+    # The live proof's step 3: each probe laid down as above just before it is sent, from M + 1
     # bytes of envelope down ladder_step at a time, until the first answer that is not 413 or the
     # first 413 whose body names a relay frame, after which no shorter text is sent. A ladder that
     # reaches the head's relay room with neither stops there: the judge fails it.

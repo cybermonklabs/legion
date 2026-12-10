@@ -26,8 +26,11 @@ const relayTooLargeReason = "too_large"
 // be a notice (relayNoticeClaimed).
 const relayNoticeDedupePrefix = "envoy." + relayTooLargeReason + "."
 
-// relayNoticeFieldRunes is the most runes a notice copies of any one text of the message it stands
-// for (noticeField): the 160 runes of a summary line (contracts.OneLineSummary).
+// relayNoticeFieldRunes is the most runes a notice copies of each text of the message it cuts to
+// one line (noticeField): the 160 runes of a summary line (contracts.OneLineSummary). Those texts
+// are the event id, source, source session, summary and trace id, and the topic only where the
+// notice's own summary names it; noticeTexts.carried keeps the topic, the repo and the role mark
+// whole, or leaves each out or replaces it by a rule of its own.
 const relayNoticeFieldRunes = 160
 
 // githubOwnerRunes and githubNameRunes are the longest owner and repository name GitHub allows, the
@@ -305,12 +308,14 @@ func heldNoticeTexts(original contracts.Envelope, data []byte) noticeTexts {
 	return held
 }
 
-// carried is what a notice carries of a message that holds held, each text bounded: cut to one
-// line of relayNoticeFieldRunes (noticeField); a repo past GitHub's own limits left out whole
-// (noticeRepo), and so is one readers disagree on; a role mark the notice would change left out
-// whole, since a role mark cut short would name another role to the session that reads it; and a
-// topic that is empty or past what NATS takes as a subject (contracts.SubjectMaxBytes), which no
-// publish of the bus made, replaced by subject, the one the stream stored the message on.
+// carried is what a notice carries of a message that holds held, each text bounded: the event
+// id, source, source session, summary and trace id cut to one line of relayNoticeFieldRunes
+// (noticeField); the topic whole up to what NATS takes as a subject (contracts.SubjectMaxBytes),
+// and one that is empty or past that, which no publish of the bus made, replaced by subject, the
+// one the stream stored the message on; a repo whole, or left out whole past GitHub's own limits
+// (noticeRepo), and so is one readers disagree on; and a role mark whole, or left out whole where
+// the notice would change it, since a role mark cut short would name another role to the session
+// that reads it.
 func (held noticeTexts) carried(subject string) noticeTexts {
 	topic := held.originalTopic
 	if strings.TrimSpace(topic) == "" || len(topic) > contracts.SubjectMaxBytes {

@@ -520,9 +520,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 // measuring it (!nc.initc). So the size checks refuse nothing on it, whatever the message's size:
 // a publish of a body twice any server's default bound is answered by the wait for that
 // connection, here a deadline already past, and never as too large. A max payload of 0 refuses
-// nothing at any size, so 2 MiB proves the row. The row is cybermonklabs/legion#5734's
-// TestABoundOfZeroRefusesNothingForItsSize (the Envoy flakes peer's builder), which closed in
-// favour of this pull request.
+// nothing at any size, so 2 MiB proves the row.
 func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())

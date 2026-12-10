@@ -1,20 +1,20 @@
 {
   "stream_name": "ENVOY_NOTIFICATIONS",
-  "name": "s-01a25df2-a669-7140-849c-61f63b159863",
+  "name": "s-01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
   "config": {
     "ack_policy": "explicit",
     "ack_wait": 60000000000,
     "deliver_policy": "by_start_sequence",
-    "durable_name": "s-01a25df2-a669-7140-849c-61f63b159863",
-    "name": "s-01a25df2-a669-7140-849c-61f63b159863",
+    "durable_name": "s-01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+    "name": "s-01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
     "filter_subjects": [
-      "notifications.agent.*.01a25df2-a669-7140-849c-61f63b159863",
-      "notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
+      "notifications.agent.*.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+      "notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
       "notifications.dispatch.issue.LIVE-1",
       "notifications.dispatch.issue.LIVE-1.\u003e",
       "notifications.dispatch.issue.LIVE.LIVE-1",
       "notifications.dispatch.issue.LIVE.LIVE-1.\u003e",
-      "notifications.team.live-delivery-49aa"
+      "notifications.team.live-delivery-0be7"
     ],
     "max_ack_pending": 1024,
     "max_deliver": -1,
@@ -30,20 +30,20 @@
     },
     "pause_until": "0001-01-01T00:00:00Z"
   },
-  "created": "2026-12-10T03:15:14.843033993Z",
+  "created": "2026-12-10T05:30:34.194515844Z",
   "delivered": {
     "consumer_seq": 2,
     "stream_seq": 7,
-    "last_active": "2026-12-10T03:15:27.498049378Z"
+    "last_active": "2026-12-10T05:30:44.311948177Z"
   },
   "ack_floor": {
     "consumer_seq": 2,
     "stream_seq": 7,
-    "last_active": "2026-12-10T03:15:30.720142231Z"
+    "last_active": "2026-12-10T05:30:44.766860694Z"
   },
   "num_ack_pending": 0,
   "num_redelivered": 0,
   "num_waiting": 1,
   "num_pending": 0,
-  "ts": "2026-12-10T03:16:04.257067734Z"
+  "ts": "2026-12-10T05:31:22.95763929Z"
 }

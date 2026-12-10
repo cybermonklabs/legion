@@ -3,41 +3,45 @@
   "note": "Excerpts of two real captures of scripts/e2e/relay-too-large-sessions.sh --capture-fixtures, one at the head and one with --build-from the main baseline. Each fixture is a whole file the capture kept, or whole lines of one, byte for byte, as files names it. The values under sides and expected come from each capture's inputs and its independent reads (the stream's copies, curl's status codes, the sockets' holders, the run's own command and pid), never from scripts/e2e/lib/relay-too-large-parser.ts, which bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures scripts/e2e/testdata/relay-too-large holds to them.",
   "provenance": {
     "job": "job/<capture-job>",
-    "route": "one builds Job per capture, in the route and environment of c-real-sessions; the Job's own evidence keeps every raw file",
+    "route": "one isolated build Job per real capture; the Job evidence retains every raw file",
     "natscli": "go install github.com/nats-io/natscli/nats@v0.5.2",
     "head": {
-      "commit": "3882a7a9adac7bad69fe1936bd10231ccaf92edb",
-      "run_id": "80bcd0733f51",
-      "started": "2026-12-10T03:12:09Z",
-      "ended": "2026-12-10T03:16:41Z",
+      "commit": "4a75eb4d10066200d3190f58888953cc8a150e03",
+      "run_id": "0483c4da0382",
+      "started": "2026-12-10T05:28:11Z",
+      "ended": "2026-12-10T05:32:00Z",
       "cwd": "/scratch/repo",
       "capture": "bash scripts/e2e/relay-too-large-sessions.sh --capture-fixtures /scratch/evidence/relay-fixtures/head",
       "harness": "SESSION_DELIVERY_EVIDENCE_DIR=/scratch/evidence/relay-fixtures/head/stack bash /scratch/repo/scripts/e2e/envoy-session-delivery.sh --serve",
-      "harness_pid": 2095,
+      "harness_pid": 2055,
       "held_port": {
-        "keep-listener-shared": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/head/stack/ports/keep-listener-shared.port --socket /tmp/envoy-keep.s81C6TiV/keep-listener-shared.sock",
-        "keep-dispatch": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/head/stack/ports/keep-dispatch.port --socket /tmp/envoy-keep.s81C6TiV/keep-dispatch.sock"
+        "keep-listener-shared": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/head/stack/ports/keep-listener-shared.port --socket /tmp/envoy-keep.4pI89E1K/keep-listener-shared.sock",
+        "keep-dispatch": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/head/stack/ports/keep-dispatch.port --socket /tmp/envoy-keep.4pI89E1K/keep-dispatch.sock"
       },
       "natsd": "/scratch/evidence/relay-fixtures/head/stack/bin/natsd -p -1 -m -1 -js -store_dir /scratch/evidence/relay-fixtures/head/stack/nats-store",
-      "natsd_sockets": "client port 35749 and monitor port 37395, both held by natsd pid 10470 alone (the kernel's socket table and /proc/10470/cmdline)"
+      "natsd_sockets": "client port 42987 and monitor port 35443, both held by natsd pid 10287 alone (the kernel socket table and /proc/10287/cmdline)"
     },
     "baseline": {
       "commit": "843acbaa181a3a27152f30c7c6799c7d97766d39",
-      "checkout_head": "3882a7a9adac7bad69fe1936bd10231ccaf92edb",
+      "checkout_head": "4a75eb4d10066200d3190f58888953cc8a150e03",
       "built_from_baseline": "the listener, the bridge and both plugins; natsd, Dispatch, the harness and the sizes helper are the checkout head's",
-      "run_id": "0b4a9b3cac44",
-      "started": "2026-12-10T03:12:11Z",
-      "ended": "2026-12-10T03:16:49Z",
+      "run_id": "8e372680caed",
+      "started": "2026-12-10T05:28:10Z",
+      "ended": "2026-12-10T05:31:49Z",
       "cwd": "/scratch/repo",
       "capture": "bash scripts/e2e/relay-too-large-sessions.sh --build-from 843acbaa181a3a27152f30c7c6799c7d97766d39 --capture-fixtures /scratch/evidence/relay-fixtures/baseline",
       "harness": "SESSION_DELIVERY_EVIDENCE_DIR=/scratch/evidence/relay-fixtures/baseline/stack bash /scratch/repo/scripts/e2e/envoy-session-delivery.sh --serve --build-from 843acbaa181a3a27152f30c7c6799c7d97766d39",
-      "harness_pid": 2084,
+      "harness_pid": 2089,
       "held_port": {
-        "keep-listener-shared": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/baseline/stack/ports/keep-listener-shared.port --socket /tmp/envoy-keep.7otSFgb4/keep-listener-shared.sock",
-        "keep-dispatch": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/baseline/stack/ports/keep-dispatch.port --socket /tmp/envoy-keep.7otSFgb4/keep-dispatch.sock"
+        "keep-listener-shared": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/baseline/stack/ports/keep-listener-shared.port --socket /tmp/envoy-keep.h8ZQ9Y0b/keep-listener-shared.sock",
+        "keep-dispatch": "python3 /scratch/repo/scripts/e2e/lib/held-port.py keep --port-file /scratch/evidence/relay-fixtures/baseline/stack/ports/keep-dispatch.port --socket /tmp/envoy-keep.h8ZQ9Y0b/keep-dispatch.sock"
       },
       "natsd": "/scratch/evidence/relay-fixtures/baseline/stack/bin/natsd -p -1 -m -1 -js -store_dir /scratch/evidence/relay-fixtures/baseline/stack/nats-store",
-      "natsd_sockets": "client port 33855 and monitor port 46229, both held by natsd pid 10853 alone (the kernel's socket table and /proc/10853/cmdline)"
+      "natsd_sockets": "client port 43441 and monitor port 36237, both held by natsd pid 10716 alone (the kernel socket table and /proc/10716/cmdline)"
+    },
+    "capture_hostnames": {
+      "head": "capture-head",
+      "baseline": "capture-baseline"
     }
   },
   "constants": {
@@ -80,22 +84,22 @@
     "pi-notice.jsonl": {
       "side": "head",
       "source": "snapshots/pi.after-probes.jsonl",
-      "excerpt": "lines 19 (the notice), 24 (the session's assistant turn after it), 26 (the later message) and 31 (the calibration), each whole"
+      "excerpt": "lines 19, 24, 26, 31, each whole (conversation records plus an ignored assistant or metadata record)"
     },
     "claude-notice.jsonl": {
       "side": "head",
       "source": "snapshots/cc.after-probes.jsonl",
-      "excerpt": "lines 67 (the notice), 73 (its last-prompt record, which quotes the notice's first words), 80 (the later message) and 89 (the calibration), each whole"
+      "excerpt": "lines 66, 71, 79, 88, each whole (conversation records plus an ignored assistant or metadata record)"
     },
     "pi-baseline.jsonl": {
       "side": "baseline",
       "source": "snapshots/pi.after-probes.jsonl",
-      "excerpt": "lines 19 (the later message), 24 (the session's assistant turn after it) and 26 (the calibration), each whole"
+      "excerpt": "lines 19, 24, 26, each whole (conversation records plus an ignored assistant or metadata record)"
     },
     "claude-baseline.jsonl": {
       "side": "baseline",
       "source": "snapshots/cc.after-probes.jsonl",
-      "excerpt": "lines 66 (the later message), 72 (its last-prompt record, which quotes the later message) and 79 (the calibration), each whole"
+      "excerpt": "lines 62, 68, 75, each whole (conversation records plus an ignored assistant or metadata record)"
     },
     "baseline-admitted.headers": {
       "side": "baseline",
@@ -110,12 +114,12 @@
     "shared-head.log": {
       "side": "head",
       "source": "snapshots/listener-shared.after-probes.log",
-      "excerpt": "lines 22, 37 (pi's notice WARN line), 38, 39 (cc's notice WARN line), 40 and 48 (a probe's 413 send line), each whole; its first 5 lines are within the 46 lines of snapshots/listener-shared.after-later.log"
+      "excerpt": "lines 22, 35, 36, 38, 39, 48, each whole; its first 5 lines are within the 46 lines of snapshots/listener-shared.after-later.log"
     },
     "shared-baseline.log": {
       "side": "baseline",
       "source": "snapshots/listener-shared.after-probes.log",
-      "excerpt": "lines 22, 35 (pi's injection), 36, 38 (cc's injection), 39, 49 (a probe's 413 send line), 57, 58 (pi's band probe), 68 and 69 (cc's band probe), each whole; its first 5 lines are within the 46 lines of snapshots/listener-shared.after-later.log"
+      "excerpt": "lines 22, 36, 37, 38, 39, 49, 57, 58, 68, 69, each whole; its first 5 lines are within the 47 lines of snapshots/listener-shared.after-later.log"
     },
     "stored-publish.stdout": {
       "side": "head",
@@ -233,47 +237,47 @@
         "admitted_band_probes": "k: the band probes curl's %{http_code} answered 2xx (probe-08.status, 413 for both)"
       },
       "independent": {
-        "piSession": "01a25df2-a669-7140-849c-61f63b159863",
-        "ccSession": "db130933-5669-48ba-a56e-f957a2ed2045",
-        "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T03-15-13-129Z_01a25df2-a669-7140-849c-61f63b159863.jsonl",
+        "piSession": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+        "ccSession": "ccb9fea2-5821-47bb-879f-685053f67e60",
+        "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl",
         "ccConfigDir": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config",
-        "ccTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/db130933-5669-48ba-a56e-f957a2ed2045.jsonl",
+        "ccTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/ccb9fea2-5821-47bb-879f-685053f67e60.jsonl",
         "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
-        "harnessPid": 2095,
-        "listenerPort": 59829,
-        "dispatchPort": 37477,
-        "natsdClientPort": 35749,
-        "natsdMonitorPort": 37395,
+        "harnessPid": 2055,
+        "listenerPort": 43865,
+        "dispatchPort": 51503,
+        "natsdClientPort": 42987,
+        "natsdMonitorPort": 35443,
         "maxPayload": 1048576
       },
       "clients": {
         "pi": {
-          "sessionId": "01a25df2-a669-7140-849c-61f63b159863",
-          "subject": "notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
-          "consumer": "s-01a25df2-a669-7140-849c-61f63b159863",
+          "sessionId": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+          "subject": "notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+          "consumer": "s-01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
           "stream": "ENVOY_NOTIFICATIONS",
-          "injectEventId": "rtl-80bcd0733f51-pi",
+          "injectEventId": "rtl-0483c4da0382-pi",
           "injectSeq": 6,
           "injectBytes": 1048476,
-          "laterText": "relay capture later message 80bcd0733f51-pi",
+          "laterText": "relay capture later message 0483c4da0382-pi",
           "laterSeq": 7,
-          "laterEventId": "f4d719b31f0987fbd74b21dedee56553",
-          "calibrationLine": "relay capture calib 80bcd0733f51-pi",
-          "probeLine": "relay capture probe 80bcd0733f51-pi"
+          "laterEventId": "012ebe00127c9407cb5cf207ccf89ff9",
+          "calibrationLine": "relay capture calib 0483c4da0382-pi",
+          "probeLine": "relay capture probe 0483c4da0382-pi"
         },
         "cc": {
-          "sessionId": "db130933-5669-48ba-a56e-f957a2ed2045",
-          "subject": "notifications.agent.db130933-5669-48ba-a56e-f957a2ed2045",
-          "consumer": "s-db130933-5669-48ba-a56e-f957a2ed2045",
+          "sessionId": "ccb9fea2-5821-47bb-879f-685053f67e60",
+          "subject": "notifications.agent.ccb9fea2-5821-47bb-879f-685053f67e60",
+          "consumer": "s-ccb9fea2-5821-47bb-879f-685053f67e60",
           "stream": "ENVOY_NOTIFICATIONS",
-          "injectEventId": "rtl-80bcd0733f51-cc",
+          "injectEventId": "rtl-0483c4da0382-cc",
           "injectSeq": 8,
           "injectBytes": 1048476,
-          "laterText": "relay capture later message 80bcd0733f51-cc",
+          "laterText": "relay capture later message 0483c4da0382-cc",
           "laterSeq": 9,
-          "laterEventId": "56034f35bcd743a54dc17ec68f57d6a5",
-          "calibrationLine": "relay capture calib 80bcd0733f51-cc",
-          "probeLine": "relay capture probe 80bcd0733f51-cc"
+          "laterEventId": "7c83d21627eda34066a82cc258517e36",
+          "calibrationLine": "relay capture calib 0483c4da0382-cc",
+          "probeLine": "relay capture probe 0483c4da0382-cc"
         }
       },
       "probes": {
@@ -303,51 +307,51 @@
         "independent": "as for the head, from the baseline capture's own run",
         "clients": "as for the head, from the baseline capture's own inputs and stream reads",
         "probes": "as for the head: the same calibration sizes (159 header bytes) and the head's bus.RelayFrameHeaderBytes (320), from the checkout's sizes helper",
-        "shared_log_after_later_lines": "lines 1 to 5 of shared-baseline.log come from the 46 lines of the after-later snapshot",
+        "shared_log_after_later_lines": "lines 1 to 5 of shared-baseline.log come from the 47 lines of the after-later snapshot",
         "admitted_band_probes": "k: the band probes curl's %{http_code} answered 2xx (probe-08.status, 200 for both), so main's silent-acknowledgement WARN line stands once per session after step 1 and 1 + k = 2 times after the probes"
       },
       "independent": {
-        "piSession": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
-        "ccSession": "3a29afcf-32f0-4cc2-9efe-01f636249f0a",
-        "piTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T03-15-22-848Z_01a25df2-cc60-7424-8d2d-f2d33842bf40.jsonl",
+        "piSession": "01a25e6e-6bf6-7014-823b-43d32d781396",
+        "ccSession": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
+        "piTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T05-30-24-630Z_01a25e6e-6bf6-7014-823b-43d32d781396.jsonl",
         "ccConfigDir": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config",
-        "ccTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/3a29afcf-32f0-4cc2-9efe-01f636249f0a.jsonl",
+        "ccTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/ccfeb416-3502-45e4-8cfa-2c05572b788c.jsonl",
         "evidenceDir": "/scratch/evidence/relay-fixtures/baseline/stack",
-        "harnessPid": 2084,
-        "listenerPort": 59193,
-        "dispatchPort": 36753,
-        "natsdClientPort": 33855,
-        "natsdMonitorPort": 46229,
+        "harnessPid": 2089,
+        "listenerPort": 52647,
+        "dispatchPort": 33625,
+        "natsdClientPort": 43441,
+        "natsdMonitorPort": 36237,
         "maxPayload": 1048576
       },
       "clients": {
         "pi": {
-          "sessionId": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
-          "subject": "notifications.agent.01a25df2-cc60-7424-8d2d-f2d33842bf40",
-          "consumer": "s-01a25df2-cc60-7424-8d2d-f2d33842bf40",
+          "sessionId": "01a25e6e-6bf6-7014-823b-43d32d781396",
+          "subject": "notifications.agent.01a25e6e-6bf6-7014-823b-43d32d781396",
+          "consumer": "s-01a25e6e-6bf6-7014-823b-43d32d781396",
           "stream": "ENVOY_NOTIFICATIONS",
-          "injectEventId": "rtl-0b4a9b3cac44-pi",
+          "injectEventId": "rtl-8e372680caed-pi",
           "injectSeq": 6,
           "injectBytes": 1048476,
-          "laterText": "relay capture later message 0b4a9b3cac44-pi",
+          "laterText": "relay capture later message 8e372680caed-pi",
           "laterSeq": 7,
-          "laterEventId": "426a96578ebda9999c570f0a98decc65",
-          "calibrationLine": "relay capture calib 0b4a9b3cac44-pi",
-          "probeLine": "relay capture probe 0b4a9b3cac44-pi"
+          "laterEventId": "77c22c8d3bae8d388ff03d5f0e97afe5",
+          "calibrationLine": "relay capture calib 8e372680caed-pi",
+          "probeLine": "relay capture probe 8e372680caed-pi"
         },
         "cc": {
-          "sessionId": "3a29afcf-32f0-4cc2-9efe-01f636249f0a",
-          "subject": "notifications.agent.3a29afcf-32f0-4cc2-9efe-01f636249f0a",
-          "consumer": "s-3a29afcf-32f0-4cc2-9efe-01f636249f0a",
+          "sessionId": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
+          "subject": "notifications.agent.ccfeb416-3502-45e4-8cfa-2c05572b788c",
+          "consumer": "s-ccfeb416-3502-45e4-8cfa-2c05572b788c",
           "stream": "ENVOY_NOTIFICATIONS",
-          "injectEventId": "rtl-0b4a9b3cac44-cc",
+          "injectEventId": "rtl-8e372680caed-cc",
           "injectSeq": 8,
           "injectBytes": 1048476,
-          "laterText": "relay capture later message 0b4a9b3cac44-cc",
+          "laterText": "relay capture later message 8e372680caed-cc",
           "laterSeq": 9,
-          "laterEventId": "f9a44aabc8adc9023b98222e174d9f29",
-          "calibrationLine": "relay capture calib 0b4a9b3cac44-cc",
-          "probeLine": "relay capture probe 0b4a9b3cac44-cc"
+          "laterEventId": "91f9208d2d3d4f5178b35617ffd0e0fd",
+          "calibrationLine": "relay capture calib 8e372680caed-cc",
+          "probeLine": "relay capture probe 8e372680caed-cc"
         }
       },
       "probes": {
@@ -375,60 +379,60 @@
   },
   "expected": {
     "serve-banner-head.txt": {
-      "dispatchUrl": "http://127.0.0.1:37477",
-      "piSession": "01a25df2-a669-7140-849c-61f63b159863",
-      "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T03-15-13-129Z_01a25df2-a669-7140-849c-61f63b159863.jsonl",
-      "ccSession": "db130933-5669-48ba-a56e-f957a2ed2045",
+      "piSession": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+      "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl",
+      "ccSession": "ccb9fea2-5821-47bb-879f-685053f67e60",
       "ccConfigDir": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config",
-      "ccTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/db130933-5669-48ba-a56e-f957a2ed2045.jsonl",
+      "ccTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/ccb9fea2-5821-47bb-879f-685053f67e60.jsonl",
       "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
-      "harnessPid": 2095
+      "harnessPid": 2055,
+      "dispatchUrl": "http://127.0.0.1:51503"
     },
     "serve-banner-baseline.txt": {
-      "dispatchUrl": "http://127.0.0.1:36753",
-      "piSession": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
-      "piTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T03-15-22-848Z_01a25df2-cc60-7424-8d2d-f2d33842bf40.jsonl",
-      "ccSession": "3a29afcf-32f0-4cc2-9efe-01f636249f0a",
+      "piSession": "01a25e6e-6bf6-7014-823b-43d32d781396",
+      "piTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T05-30-24-630Z_01a25e6e-6bf6-7014-823b-43d32d781396.jsonl",
+      "ccSession": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
       "ccConfigDir": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config",
-      "ccTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/3a29afcf-32f0-4cc2-9efe-01f636249f0a.jsonl",
+      "ccTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/ccfeb416-3502-45e4-8cfa-2c05572b788c.jsonl",
       "evidenceDir": "/scratch/evidence/relay-fixtures/baseline/stack",
-      "harnessPid": 2084
+      "harnessPid": 2089,
+      "dispatchUrl": "http://127.0.0.1:33625"
     },
-    "ports/keep-listener-shared-head.port": 59829,
-    "ports/keep-dispatch-head.port": 37477,
-    "ports/keep-listener-shared-baseline.port": 59193,
-    "ports/keep-dispatch-baseline.port": 36753,
+    "ports/keep-listener-shared-head.port": 43865,
+    "ports/keep-dispatch-head.port": 51503,
+    "ports/keep-listener-shared-baseline.port": 52647,
+    "ports/keep-dispatch-baseline.port": 33625,
     "natsd-ports-head.log": {
-      "clientPort": 35749,
-      "monitorPort": 37395
+      "clientPort": 42987,
+      "monitorPort": 35443
     },
     "natsd-ports-baseline.log": {
-      "clientPort": 33855,
-      "monitorPort": 46229
+      "clientPort": 43441,
+      "monitorPort": 36237
     },
     "sessions-head.body": [
       {
-        "sessionId": "01a25df2-a669-7140-849c-61f63b159863",
+        "sessionId": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
         "delivery": "consumer"
       },
       {
-        "sessionId": "db130933-5669-48ba-a56e-f957a2ed2045",
+        "sessionId": "ccb9fea2-5821-47bb-879f-685053f67e60",
         "delivery": "consumer"
       }
     ],
     "sessions-baseline.body": [
       {
-        "sessionId": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
+        "sessionId": "01a25e6e-6bf6-7014-823b-43d32d781396",
         "delivery": "consumer"
       },
       {
-        "sessionId": "3a29afcf-32f0-4cc2-9efe-01f636249f0a",
+        "sessionId": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
         "delivery": "consumer"
       }
     ],
     "natsd-varz.body": {
       "maxPayload": 1048576,
-      "port": 35749
+      "port": 42987
     },
     "listener-healthz.body": {
       "kind": "listener",
@@ -450,22 +454,22 @@
     "later-send": {
       "status": 200,
       "refusal": null,
-      "eventId": "f4d719b31f0987fbd74b21dedee56553",
-      "recipient": "01a25df2-a669-7140-849c-61f63b159863",
-      "topic": "notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
-      "payloadSummary": "relay capture later message 80bcd0733f51-pi"
+      "eventId": "012ebe00127c9407cb5cf207ccf89ff9",
+      "recipient": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+      "topic": "notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+      "payloadSummary": "relay capture later message 0483c4da0382-pi"
     },
     "later-stored.json": {
-      "subject": "notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
+      "subject": "notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
       "seq": 7,
       "dataBytes": 411,
-      "natsMsgId": "agent.01a25df2-a669-7140-849c-61f63b159863.007e056613985dbb9c6deff104932be3:notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
-      "eventId": "f4d719b31f0987fbd74b21dedee56553",
-      "topic": "notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
-      "payloadSummary": "relay capture later message 80bcd0733f51-pi"
+      "natsMsgId": "agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab.f80ad46535940d2b6037172a0a21e705:notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+      "eventId": "012ebe00127c9407cb5cf207ccf89ff9",
+      "topic": "notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+      "payloadSummary": "relay capture later message 0483c4da0382-pi"
     },
     "consumer-before.json": {
-      "name": "s-01a25df2-a669-7140-849c-61f63b159863",
+      "name": "s-01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
       "stream": "ENVOY_NOTIFICATIONS",
       "ackFloorStreamSeq": 5,
       "deliveredStreamSeq": 5,
@@ -473,7 +477,7 @@
       "numAckPending": 0
     },
     "consumer-after.json": {
-      "name": "s-01a25df2-a669-7140-849c-61f63b159863",
+      "name": "s-01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
       "stream": "ENVOY_NOTIFICATIONS",
       "ackFloorStreamSeq": 7,
       "deliveredStreamSeq": 7,
@@ -483,19 +487,35 @@
     "pi-notice.jsonl": {
       "lines": 4,
       "conversation": 3,
-      "notice": [1],
-      "noticeLike": [1],
-      "later": [3],
-      "calibration": [4],
+      "notice": [
+        1
+      ],
+      "noticeLike": [
+        1
+      ],
+      "later": [
+        3
+      ],
+      "calibration": [
+        4
+      ],
       "probe": []
     },
     "claude-notice.jsonl": {
       "lines": 4,
       "conversation": 3,
-      "notice": [1],
-      "noticeLike": [1],
-      "later": [3],
-      "calibration": [4],
+      "notice": [
+        1
+      ],
+      "noticeLike": [
+        1
+      ],
+      "later": [
+        3
+      ],
+      "calibration": [
+        4
+      ],
       "probe": []
     },
     "pi-baseline.jsonl": {
@@ -503,8 +523,12 @@
       "conversation": 2,
       "notice": [],
       "noticeLike": [],
-      "later": [1],
-      "calibration": [3],
+      "later": [
+        1
+      ],
+      "calibration": [
+        3
+      ],
       "probe": []
     },
     "claude-baseline.jsonl": {
@@ -512,8 +536,12 @@
       "conversation": 2,
       "notice": [],
       "noticeLike": [],
-      "later": [1],
-      "calibration": [3],
+      "later": [
+        1
+      ],
+      "calibration": [
+        3
+      ],
       "probe": []
     },
     "shared-head.log": {
@@ -521,17 +549,17 @@
       "notices": [
         {
           "line": 2,
-          "sessionId": "01a25df2-a669-7140-849c-61f63b159863",
+          "sessionId": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
           "streamSeq": 6,
-          "eventId": "rtl-80bcd0733f51-pi",
-          "topic": "notifications.agent.01a25df2-a669-7140-849c-61f63b159863"
+          "eventId": "rtl-0483c4da0382-pi",
+          "topic": "notifications.agent.01a25e6e-8af3-7572-8f51-a21bf4cf54ab"
         },
         {
           "line": 4,
-          "sessionId": "db130933-5669-48ba-a56e-f957a2ed2045",
+          "sessionId": "ccb9fea2-5821-47bb-879f-685053f67e60",
           "streamSeq": 8,
-          "eventId": "rtl-80bcd0733f51-cc",
-          "topic": "notifications.agent.db130933-5669-48ba-a56e-f957a2ed2045"
+          "eventId": "rtl-0483c4da0382-cc",
+          "topic": "notifications.agent.ccb9fea2-5821-47bb-879f-685053f67e60"
         }
       ],
       "legacy": []
@@ -542,31 +570,31 @@
       "legacy": [
         {
           "line": 2,
-          "sessionId": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
+          "sessionId": "01a25e6e-6bf6-7014-823b-43d32d781396",
           "streamSeq": 6,
-          "eventId": "rtl-0b4a9b3cac44-pi",
-          "topic": "notifications.agent.01a25df2-cc60-7424-8d2d-f2d33842bf40"
+          "eventId": "rtl-8e372680caed-pi",
+          "topic": "notifications.agent.01a25e6e-6bf6-7014-823b-43d32d781396"
         },
         {
           "line": 4,
-          "sessionId": "3a29afcf-32f0-4cc2-9efe-01f636249f0a",
+          "sessionId": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
           "streamSeq": 8,
-          "eventId": "rtl-0b4a9b3cac44-cc",
-          "topic": "notifications.agent.3a29afcf-32f0-4cc2-9efe-01f636249f0a"
+          "eventId": "rtl-8e372680caed-cc",
+          "topic": "notifications.agent.ccfeb416-3502-45e4-8cfa-2c05572b788c"
         },
         {
           "line": 8,
-          "sessionId": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
+          "sessionId": "01a25e6e-6bf6-7014-823b-43d32d781396",
           "streamSeq": 11,
-          "eventId": "7be1d990327ab07b4fc08352c37cc952",
-          "topic": "notifications.agent.01a25df2-cc60-7424-8d2d-f2d33842bf40"
+          "eventId": "af2a910f32b57f039157209f2d58db1b",
+          "topic": "notifications.agent.01a25e6e-6bf6-7014-823b-43d32d781396"
         },
         {
           "line": 10,
-          "sessionId": "3a29afcf-32f0-4cc2-9efe-01f636249f0a",
+          "sessionId": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
           "streamSeq": 13,
-          "eventId": "c4f1f69928b53f9136f6277d5e62189a",
-          "topic": "notifications.agent.3a29afcf-32f0-4cc2-9efe-01f636249f0a"
+          "eventId": "eb0ea3198adc5138a26c9dc574946274",
+          "topic": "notifications.agent.ccfeb416-3502-45e4-8cfa-2c05572b788c"
         }
       ]
     },
@@ -610,10 +638,10 @@
     "baseline-admitted": {
       "status": 200,
       "refusal": null,
-      "eventId": "7be1d990327ab07b4fc08352c37cc952",
-      "recipient": "01a25df2-cc60-7424-8d2d-f2d33842bf40",
-      "topic": "notifications.agent.01a25df2-cc60-7424-8d2d-f2d33842bf40",
-      "payloadSummary": "relay capture probe 0b4a9b3cac44-pi"
+      "eventId": "af2a910f32b57f039157209f2d58db1b",
+      "recipient": "01a25e6e-6bf6-7014-823b-43d32d781396",
+      "topic": "notifications.agent.01a25e6e-6bf6-7014-823b-43d32d781396",
+      "payloadSummary": "relay capture probe 8e372680caed-pi"
     }
   }
 }

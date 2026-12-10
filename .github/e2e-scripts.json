@@ -533,7 +533,7 @@
     },
     {
       "script": "relay-too-large-sessions.sh",
-      "needs": "a builds Job or host with a model provider and a full checkout (clean tracked tree holding any --build-from or --plugins-from commit), so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), a readable non-empty model key file (SESSION_DELIVERY_MODEL_KEY_FILE), the model gateway URL, go (for natscli v0.5.2, the sizing helper and any Go parts the serve harness builds), git, jq, curl, base64, sha256sum, awk, find, od, sed, and what envoy-session-delivery.sh --serve needs (bun with node_modules, socat 1.8.0 or later, setsid, psql, tar, mkfifo and python3)"
+      "needs": "a builds Job or host with a model provider and a full checkout (clean tracked tree holding any --build-from or --plugins-from commit), so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), a readable non-empty model key file (SESSION_DELIVERY_MODEL_KEY_FILE), a model gateway (ANTHROPIC_BASE_URL), go (for natscli v0.5.2, the sizing helper and the Go parts the serving harness builds), git, jq, curl, base64, sha256sum, awk, find, od, sed, bun with node_modules, socat 1.8.0 or later, setsid, psql, tar, mkfifo and python3"
     },
     {
       "script": "envoy-session-states.sh",

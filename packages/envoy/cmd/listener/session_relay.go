@@ -1802,9 +1802,9 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // place (publishTooLargeNotice), under the same headers and the same reply subject, so the
 // session's answer to the notice settles the message as its answer to the frame would have: done
 // acknowledges it, and nak has the server deliver it again, and so the notice again. Such a
-// message never reaches the session whole, however often it is sent, and before the notice its
-// failed publish restarted the relay at the ack floor, where it came first again, so no later
-// message of the session was ever sent. A message the listener's own checks accept is held to the
+// message never reaches the session whole, however often it is sent, and a failed publish of it
+// would restart the relay at the ack floor, where it would come first again, so no later message
+// of the session would ever be sent. A message the listener's own checks accept is held to the
 // frame's room when it is stored (bus.RelayFrameHeaderBytes); the writes that keep the stream's
 // bound alone, which RelayFrameHeaderBytes names, can still store one that meets this, and so can
 // an older build, or a max payload the server has since lowered.

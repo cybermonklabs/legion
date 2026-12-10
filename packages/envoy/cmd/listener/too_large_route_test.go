@@ -139,10 +139,16 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				{"at-physical-bound", physical},
 				{"past-physical-bound", physical + 1},
 			}
+			// A row that stores no copy counts every subject of the stream, so a copy stored
+			// anywhere fails it.
+			counted := row.subject
+			if counted == "" {
+				counted = ">"
+			}
 			for _, probe := range probes {
 				t.Run(probe.name, func(t *testing.T) {
 					text := calibrationText + strings.Repeat("m", probe.data-overhead-len(calibrationText))
-					before := inventoryStoredCount(t, rig.harness.client, row.subject)
+					before := inventoryStoredCount(t, rig.harness.client, counted)
 					want := row.status
 					physicalRefusal := probe.data+headerBytes > maxPayload
 					relayRefusal := row.relayed && probe.data > room
@@ -150,7 +156,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 						want = http.StatusRequestEntityTooLarge
 					}
 					answer := call(t, text)
-					after := inventoryStoredCount(t, rig.harness.client, row.subject)
+					after := inventoryStoredCount(t, rig.harness.client, counted)
 					if answer.Code != want {
 						t.Errorf("status %d, want %d; data %d, physical %d, relay frame %d, max %d; body %.400s", answer.Code, want, probe.data, probe.data+headerBytes, probe.data+bus.RelayFrameHeaderBytes(subject), maxPayload, answer.Body.String())
 					}
@@ -159,13 +165,13 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 							inventoryRequireSizeAnswer(t, answer, physicalRefusal, probe.data, headerBytes, subject, maxPayload)
 						}
 						if after != before {
-							t.Errorf("refused message stored %d new copies on %s, want none", after-before, row.subject)
+							t.Errorf("refused message stored %d new copies on %s, want none", after-before, counted)
 						}
 						return
 					}
 					if row.subject == "" {
 						if after != before {
-							t.Errorf("refusal stored a copy")
+							t.Errorf("the %d answer stored %d new copies on %s, want none", answer.Code, after-before, counted)
 						}
 						if row.role != "" {
 							assertNothingKept(t, rig.harness.client, row.role)
@@ -255,7 +261,7 @@ func inventoryLastStored(t *testing.T, client *bus.Client, subject string) *nats
 func inventoryStoredCount(t *testing.T, client *bus.Client, subject string) uint64 {
 	t.Helper()
 	if subject == "" {
-		return 0
+		t.Fatal("UNKNOWN: no subject to count the stored messages of; \">\" counts every subject")
 	}
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(testwait.Context(t)))
 	if err != nil {

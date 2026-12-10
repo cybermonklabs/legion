@@ -2,9 +2,10 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-// The reader and judge of c-real-sessions, the live check of a message too large to relay that
-// scripts/e2e/relay-too-large-sessions.sh drives, and the check of that reading against real
-// captures of every output it reads (scripts/e2e/testdata/relay-too-large/).
+// The reader and judge of the live check of a message too large to relay that
+// scripts/e2e/relay-too-large-sessions.sh drives against a real Oh My Pi session and a real Claude
+// Code session, and the check of that reading against real captures of every output it reads
+// (scripts/e2e/testdata/relay-too-large/).
 //
 //   bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures <dir>
 //   bun scripts/e2e/lib/relay-too-large-parser.ts --judge <run-dir>
@@ -18,7 +19,7 @@ import { isDeepStrictEqual } from "node:util";
 // must fail with its own diagnostic. Exit 0 when all of that holds, 1 when any of it does not.
 //
 // --judge reads a run directory the driver wrote, its manifest.json and the raw outputs beside it,
-// holds both sessions to the pass rule of c-real-sessions, writes <run-dir>/verdict.json
+// holds both sessions to every criterion below (judgeRun), writes <run-dir>/verdict.json
 // ({pass, failures, summary}) and exits 0 on a pass, 1 on a fail. Exit 2 for a wrong command line.
 //
 // Each reader below takes one external format, and these are all the formats this file reads:
@@ -538,7 +539,9 @@ export interface TranscriptTargets {
   probeLine: string;
 }
 
-/** The line (1-based) of each conversation record of a transcript that holds each target. */
+/** The line (1-based) of each conversation record of a transcript that holds each target: for
+ *  notice, the whole summary of the injection's notice; for noticeLike, the first words of any
+ *  notice's summary (NOTICE_SUMMARY). */
 export interface TranscriptReading {
   lines: number;
   conversation: number;
@@ -606,7 +609,11 @@ export function parseTranscript(
     calibration: [],
     probe: [],
   };
-  const size = String(targets.size);
+  // The injection's notice holds the summary the relay writes of it (tooLargeMessage.notice in
+  // packages/envoy/cmd/listener/relay_too_large.go). Its event id, its topic and its size are
+  // each bounded by the words around them, so a record that holds one of them only inside a longer
+  // event id, topic or size holds no such summary.
+  const summary = `${NOTICE_SUMMARY} ${targets.eventId} on ${targets.topic}, ${targets.size} bytes`;
   for (const [index, record] of records.entries()) {
     const entry = conversationText(kind, record);
     if (entry === null) continue;
@@ -614,8 +621,7 @@ export function parseTranscript(
     reading.conversation += 1;
     if (entry.includes(NOTICE_SUMMARY)) {
       reading.noticeLike.push(line);
-      const names = [targets.eventId, targets.topic, size].every((part) => entry.includes(part));
-      if (names) reading.notice.push(line);
+      if (entry.includes(summary)) reading.notice.push(line);
     }
     if (entry.includes(targets.laterText)) reading.later.push(line);
     if (entry.includes(targets.calibrationLine)) reading.calibration.push(line);
@@ -971,7 +977,7 @@ function placeOf(index: number, count: number): Place {
   return index === count - 1 ? "last" : "middle";
 }
 
-/** Step 3 of c-real-sessions: from a 413 naming no relay frame, 20 bytes shorter at a time, to
+/** Step 3 of the live check: from a 413 naming no relay frame, 20 bytes shorter at a time, to
  *  the first 413 naming the relay frame, with no answer that is not 413 and nothing after it. */
 export function probeLadderFailures(
   label: Label,
@@ -1155,8 +1161,9 @@ function fileIn(dir: string, name: string): string | undefined {
 
 // ---- the committed fixtures ---------------------------------------------------------------------
 
-/** Each output shape the check reads, by its row of the plan's capture table (the last five are
- *  the further formats its discovery and its baseline read), and the fixtures that hold it. */
+/** Each output shape the check reads, under the name a missing fixture's diagnostic gives it (the
+ *  outputs of the live check's steps, then the last five: the further formats its discovery and
+ *  its baseline read), and the fixtures that hold it. */
 export const FIXTURE_ROWS: readonly { row: string; files: readonly string[] }[] = [
   {
     row: "nats consumer info --json before and after settlement",
@@ -1586,11 +1593,18 @@ export function loadFixtureSet(dir: string): Map<string, string> {
 // ---- the mutations ------------------------------------------------------------------------------
 
 /** A copy of the fixtures with one fault, which the check must fail with a diagnostic that holds
- *  EXPECT. */
+ *  EXPECT: words of the check's own, or, where the diagnostic names a value of the capture (a pid,
+ *  a port, a session id), words made from the manifest.json of the fixtures the copy was made of
+ *  (mutationExpect), so no mutation pins a value a new capture changes. */
 export interface Mutation {
   name: string;
-  expect: string;
+  expect: string | ((manifest: FixtureManifest) => string);
   apply: (files: Map<string, string>) => void;
+}
+
+/** What the check's diagnostic of MUTATION's copy of FILES must hold. */
+export function mutationExpect(files: ReadonlyMap<string, string>, mutation: Mutation): string {
+  return typeof mutation.expect === "string" ? mutation.expect : mutation.expect(manifestOf(files));
 }
 
 type Change = (text: string) => string;
@@ -1680,7 +1694,7 @@ const gone = () => undefined;
 
 function buildMutations(): Mutation[] {
   const list: Mutation[] = [];
-  const edit = (name: string, expect: string, file: string, change: Change) => {
+  const edit = (name: string, expect: Mutation["expect"], file: string, change: Change) => {
     list.push({ name, expect, apply: (copy) => rewrite(copy, file, change) });
   };
 
@@ -2037,7 +2051,7 @@ function buildMutations(): Mutation[] {
   });
   edit(
     "banner: a pid that is no number",
-    "the serve banner's harness pid 'x2095' is no process id",
+    (m) => `the serve banner's harness pid 'x${m.head.independent.harnessPid}' is no process id`,
     banner,
     swap(BANNER.pid, `${BANNER.pid}x`)
   );
@@ -2051,14 +2065,22 @@ function buildMutations(): Mutation[] {
 
   // The port files.
   const port = "ports/keep-listener-shared-head.port";
-  const ports: [string, string, Change][] = [
+  const ports: [string, Mutation["expect"], Change][] = [
     ["not a number", "the port file holds 'abcde', not one decimal port", () => "abcde\n"],
     ["0", "the port file holds '0', not one decimal port in 1..65535", () => "0\n"],
     ["65536", "the port file holds 65536, past 65535", () => "65536\n"],
     ["two lines", "the port file holds 2 lines, not one", (text) => text.repeat(2)],
-    ["no newline", "the port file '59829' does not end its line", (text) => text.trimEnd()],
+    [
+      "no newline",
+      (m) => `the port file '${m.head.independent.listenerPort}' does not end its line`,
+      (text) => text.trimEnd(),
+    ],
     ["empty", "the port file is empty", () => ""],
-    ["a blank before the port", "the port file holds ' 59829'", (text) => ` ${text}`],
+    [
+      "a blank before the port",
+      (m) => `the port file holds ' ${m.head.independent.listenerPort}'`,
+      (text) => ` ${text}`,
+    ],
   ];
   for (const [what, expect, change] of ports) {
     edit(`listener port file: ${what}`, expect, port, change);
@@ -2070,12 +2092,18 @@ function buildMutations(): Mutation[] {
       copy.delete(port);
     },
   });
-  edit(
-    "Dispatch port file: another port",
-    "the banner's Dispatch URL is http://127.0.0.1:37477, and the Dispatch port file names 37478",
-    "ports/keep-dispatch-head.port",
-    () => "37478\n"
-  );
+  list.push({
+    name: "Dispatch port file: another port",
+    expect: (m) => {
+      const dispatchPort = m.head.independent.dispatchPort;
+      const url = `the banner's Dispatch URL is http://127.0.0.1:${dispatchPort}`;
+      return `${url}, and the Dispatch port file names ${dispatchPort + 1}`;
+    },
+    apply: (copy) => {
+      const dispatchPort = manifestOf(copy).head.independent.dispatchPort;
+      rewrite(copy, "ports/keep-dispatch-head.port", () => `${dispatchPort + 1}\n`);
+    },
+  });
 
   // natsd's log.
   const noClient = relines((lines) => lines.filter((line) => !NATSD_CLIENT.test(line)));
@@ -2092,18 +2120,22 @@ function buildMutations(): Mutation[] {
     "natsd-ports-head.log",
     noMonitor
   );
-  edit(
-    "natsd log: client port 0",
-    "natsd's client port line holds '0'",
-    "natsd-ports-head.log",
-    swap("127.0.0.1:35749", "127.0.0.1:0")
-  );
-  edit(
-    "natsd log: monitor port 70000",
-    "natsd's monitor port line holds 70000, past 65535",
-    "natsd-ports-head.log",
-    swap("127.0.0.1:37395", "127.0.0.1:70000")
-  );
+  list.push({
+    name: "natsd log: client port 0",
+    expect: "natsd's client port line holds '0'",
+    apply: (copy) => {
+      const clientPort = manifestOf(copy).head.independent.natsdClientPort;
+      rewrite(copy, "natsd-ports-head.log", swap(`127.0.0.1:${clientPort}`, "127.0.0.1:0"));
+    },
+  });
+  list.push({
+    name: "natsd log: monitor port 70000",
+    expect: "natsd's monitor port line holds 70000, past 65535",
+    apply: (copy) => {
+      const monitorPort = manifestOf(copy).head.independent.natsdMonitorPort;
+      rewrite(copy, "natsd-ports-head.log", swap(`127.0.0.1:${monitorPort}`, "127.0.0.1:70000"));
+    },
+  });
   edit(
     "baseline natsd log: no client port",
     "natsd-ports-baseline.log: natsd's log reports no client port",
@@ -2119,56 +2151,86 @@ function buildMutations(): Mutation[] {
     ["ccConfigDir", "the banner's CLAUDE_CONFIG_DIR is", (old) => `${String(old)}x`],
     ["ccTranscript", "the banner's Claude Code transcript is", (old) => `${String(old)}x`],
     ["evidenceDir", "the banner's evidence directory is", (old) => `${String(old)}x`],
-    ["harnessPid", "the banner's harness pid is 2095", plusOne],
-    ["listenerPort", "the listener shared port file names 59829", plusOne],
-    ["dispatchPort", "the Dispatch port file names 37477", plusOne],
-    ["natsdClientPort", "natsd's log reports client port 35749", plusOne],
-    ["natsdMonitorPort", "natsd's log reports monitor port 37395", plusOne],
-    ["maxPayload", "and the server's bound is 1048577", plusOne],
   ];
   for (const [key, expect, change] of independent) {
     const path = ["sides", "head", "independent", key];
     edit(`the independent ${key} disagrees`, expect, MANIFEST, setJson(path, change));
   }
+  // A number the record holds one more of, which the diagnostic names as the fixtures hold it,
+  // beside the record's.
+  const numbers = [
+    ["harnessPid", "the banner's harness pid is"],
+    ["listenerPort", "the listener shared port file names"],
+    ["dispatchPort", "the Dispatch port file names"],
+    ["natsdClientPort", "natsd's log reports client port"],
+    ["natsdMonitorPort", "natsd's log reports monitor port"],
+  ] as const;
+  for (const [key, words] of numbers) {
+    const expect = (m: FixtureManifest) => {
+      const value = m.head.independent[key];
+      return `${words} ${value}, and the independent record is ${value + 1}`;
+    };
+    const path = ["sides", "head", "independent", key];
+    edit(`the independent ${key} disagrees`, expect, MANIFEST, setJson(path, plusOne));
+  }
+  edit(
+    "the independent maxPayload disagrees",
+    "and the server's bound is 1048577",
+    MANIFEST,
+    setJson(["sides", "head", "independent", "maxPayload"], plusOne)
+  );
   edit(
     "the baseline's independent ccSession disagrees",
     "baseline: the banner's Claude Code session is",
     MANIFEST,
     setJson(["sides", "baseline", "independent", "ccSession"], (old) => other(String(old)))
   );
-  edit(
-    "banner: another Oh My Pi session",
-    "the banner's Oh My Pi session is 01a25df2-a669-7140-849c-61f63b159860",
-    banner,
-    swap("01a25df2-a669-7140-849c-61f63b159863", "01a25df2-a669-7140-849c-61f63b159860")
-  );
-  edit(
-    "banner: another Dispatch URL",
-    "the banner's Dispatch URL is http://127.0.0.1:37478",
-    banner,
-    swap(`${BANNER.dispatch}http://127.0.0.1:37477`, `${BANNER.dispatch}http://127.0.0.1:37478`)
-  );
+  list.push({
+    name: "banner: another Oh My Pi session",
+    expect: (m) => `the banner's Oh My Pi session is ${other(m.head.independent.piSession)}`,
+    apply: (copy) => {
+      const { piSession } = manifestOf(copy).head.independent;
+      rewrite(copy, banner, swap(`${BANNER.pi}${piSession}`, `${BANNER.pi}${other(piSession)}`));
+    },
+  });
+  list.push({
+    name: "banner: another Dispatch URL",
+    expect: (m) => {
+      const moved = m.head.independent.dispatchPort + 1;
+      return `the banner's Dispatch URL is http://127.0.0.1:${moved}`;
+    },
+    apply: (copy) => {
+      const dispatchPort = manifestOf(copy).head.independent.dispatchPort;
+      const url = `${BANNER.dispatch}http://127.0.0.1:`;
+      rewrite(copy, banner, swap(`${url}${dispatchPort}`, `${url}${dispatchPort + 1}`));
+    },
+  });
   edit(
     "varz: another max_payload",
     "natsd's /varz names max_payload 1048575",
     "natsd-varz.body",
     swap('"max_payload": 1048576', '"max_payload": 1048575')
   );
-  edit(
-    "varz: another client port",
-    "natsd's /varz names client port 35748",
-    "natsd-varz.body",
-    swap('"port": 35749,', '"port": 35748,')
-  );
+  list.push({
+    name: "varz: another client port",
+    expect: (m) => {
+      const client = m.head.independent.natsdClientPort;
+      return `natsd's /varz names client port ${client - 1}, and natsd's log reports ${client}`;
+    },
+    apply: (copy) => {
+      const client = manifestOf(copy).head.independent.natsdClientPort;
+      rewrite(copy, "natsd-varz.body", swap(`"port": ${client},`, `"port": ${client - 1},`));
+    },
+  });
   edit(
     "sessions: cc on no consumer",
-    "GET /v1/sessions has no single row of session db130933",
+    (m) => `GET /v1/sessions has no single row of session ${m.head.independent.ccSession}`,
     "sessions-head.body",
     setJson([1, "delivery"], () => "socket")
   );
   edit(
     "sessions: no pi row",
-    "GET /v1/sessions has no single row of session 01a25df2",
+    (m) => `GET /v1/sessions has no single row of session ${m.head.independent.piSession}`,
     "sessions-head.body",
     (text) => `${JSON.stringify(JSON.parse(text).slice(1))}\n`
   );
@@ -2257,18 +2319,19 @@ export function mutationOutcome(
 ): MutationOutcome {
   const copy = new Map(files);
   const name = `mutation "${mutation.name}"`;
+  const expect = mutationExpect(files, mutation);
   try {
     mutation.apply(copy);
   } catch (error) {
     return { caught: false, diagnostic: `${name} could not be made: ${reasonOf(error)}` };
   }
   const found = judgeFixtures(copy).failures;
-  const match = found.find((failure) => failure.includes(mutation.expect));
+  const match = found.find((failure) => failure.includes(expect));
   if (match !== undefined) return { caught: true, diagnostic: match };
   if (found.length === 0) return { caught: false, diagnostic: `${name} passed the check` };
   return {
     caught: false,
-    diagnostic: `${name} failed without "${mutation.expect}": ${found.join("; ")}`,
+    diagnostic: `${name} failed without "${expect}": ${found.join("; ")}`,
   };
 }
 
@@ -2470,7 +2533,7 @@ const RUN_HEALTHZ: readonly [string, HealthzKind][] = [
   ["discovery/natsd-healthz.body", "natsd"],
 ];
 
-/** The verdict of the run that DIR holds, against every criterion of c-real-sessions. */
+/** The verdict of the run that DIR holds, against every criterion of the live check. */
 export function judgeRun(dir: string): Verdict {
   const failures: string[] = [];
   const summary: Record<string, unknown> = { run: dir };

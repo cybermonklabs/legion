@@ -212,10 +212,7 @@ Retain this directory and the process logs as capture evidence.
 Only the two final JSON fixtures and their gzipped request bodies are imported.
 The existing Bazel `notify_test` data glob includes both JSON fixtures and gzipped bodies.
 
-Before those real captures are imported, the fixture tests must fail for the missing relay-room
-fixture and the physical fixture's old listener pin; do not create a response by hand or skip a
-case to make them pass.
-After import, run these separately from `packages/daemon`:
+After an import, run these separately from `packages/daemon`:
 
 ```sh
 go test -count=1 -v -run '^TestEveryAnswerOfThePublishRouteHasACapturedFixture$' ./internal/notify/

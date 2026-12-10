@@ -364,14 +364,13 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 
 // A message past the max payload is refused for its size before its role is resolved: 413 naming
 // the size, its headers included, and the bound, with no Retry-After and nothing kept, whether the
-// publish asks to be kept or not. Before, a role with no live holder answered first, with keep:
-// false the 404 unclaimed the Legion daemon reads as notify.ErrNoHolder and ends a role message
-// on. The daemon now ends a role message on this 413 too (internal/daemon's permanentRefusal). The
-// keeps are each one the route takes from its caller, so no other refusal decides the row: a
-// legacy keep names its sender's session, and Dispatch's keep_for comes from Dispatch's own
-// principal with its source dispatch. Each answer is the physical refusal's - the message's own
-// size, with the headers its publish would carry, against the max payload - since a role lane is
-// no topic the stream stores, so no relay frame's room is counted.
+// publish asks to be kept or not. The Legion daemon ends a role message on this 413
+// (internal/daemon's permanentRefusal), as it does on the 404 unclaimed it reads as
+// notify.ErrNoHolder. The keeps are each one the route takes from its caller, so no other refusal
+// decides the row: a legacy keep names its sender's session, and Dispatch's keep_for comes from
+// Dispatch's own principal with its source dispatch. Each answer is the physical refusal's - the
+// message's own size, with the headers its publish would carry, against the max payload - since a
+// role lane is no topic the stream stores, so no relay frame's room is counted.
 func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -412,7 +411,7 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 }
 
 // A message to a role no session holds is kept on the role's kept lane, and its next holder is
-// handed the kept copy when it claims the role (R3): whole where the copy's relay frame fits, and
+// handed the kept copy when it claims the role: whole where the copy's relay frame fits, and
 // as the relay's notice where it does not, which the holder's done settles. The route holds a
 // message for an unheld role to the max payload alone (TooLargeToPublish), since no holder's
 // subject is known whose room it could count, and the lane's walk forwards the stored copy with

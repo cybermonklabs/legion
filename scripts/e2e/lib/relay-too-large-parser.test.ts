@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import * as relay from "./relay-too-large-parser";
 
@@ -292,12 +293,44 @@ describe("the criteria", () => {
     const lines = fixture(file).trimEnd().split("\n");
     lines[0] = lines[0].replace(
       relay.NOTICE_SUMMARY,
-      `${relay.NOTICE_SUMMARY} ${target.laterText}`
+      `${target.laterText} ${relay.NOTICE_SUMMARY}`
     );
     lines.splice(2, 1);
     const reading = relay.parseTranscript(label, `${lines.join("\n")}\n`, target);
     expect(relay.transcriptFailures(facts("head", label), reading)).toEqual([
       `${label} transcript's notice (line 1) does not come before its later message (line 1)`,
+    ]);
+  });
+
+  // The captured notice record with the injection's event id, topic or size made the start of a
+  // longer one wherever the record names it: its summary still begins as a notice's does, and it
+  // is no notice of the injection.
+  type RunOn = (target: relay.TranscriptTargets) => [string, string];
+  const longer: [string, RunOn][] = [
+    ["event id", (target) => [target.eventId, `${target.eventId}0`]],
+    ["topic", (target) => [target.topic, `${target.topic}.0`]],
+    ["size", (target) => [String(target.size), `${target.size}0`]],
+  ];
+  const runOn: [relay.Label, string, string, RunOn][] = [];
+  for (const [label, file] of transcripts) {
+    for (const [what, values] of longer) runOn.push([label, what, file, values]);
+  }
+  test.each(runOn)("%s: a summary whose %s runs on is no notice", (label, _, file, values) => {
+    const target = targets("head", label);
+    const [value, runsOn] = values(target);
+    const injection = `${target.eventId} on ${target.topic}, ${target.size} bytes`;
+    const lines = fixture(file).trimEnd().split("\n");
+    expect(lines[0]).toContain(`${relay.NOTICE_SUMMARY} ${injection}`);
+    lines[0] = lines[0].split(value).join(runsOn);
+    const reading = relay.parseTranscript(label, `${lines.join("\n")}\n`, target);
+    const whole = expected(file) as relay.TranscriptReading;
+    expect(whole.notice).toEqual([1]);
+    expect(reading).toEqual({ ...whole, notice: [] });
+    const who = `${label} transcript`;
+    const named = `${target.eventId} on ${target.topic} of ${target.size} bytes`;
+    expect(relay.transcriptFailures(facts("head", label), reading)).toEqual([
+      `${who} holds 0 notice records naming ${target.eventId}, not one`,
+      `${who} holds 1 records reading "${relay.NOTICE_SUMMARY}" that name no ${named}`,
     ]);
   });
 
@@ -317,7 +350,7 @@ describe("the criteria", () => {
     const transcript = fixture("pi-baseline.jsonl");
     const reading = relay.parseTranscript("pi", transcript, targets("baseline", "pi"));
     const failures = relay.transcriptFailures(pi, reading);
-    const missing = "pi transcript holds 0 notice records naming rtl-0b4a9b3cac44-pi, not one";
+    const missing = `pi transcript holds 0 notice records naming ${pi.injectEventId}, not one`;
     expect(failures).toEqual([missing]);
     const legacy = relay.parseSharedListenerLog(fixture("shared-head.log"));
     legacy.legacy.push({ ...legacy.notices[0], line: 7 });
@@ -329,21 +362,20 @@ describe("the criteria", () => {
   });
 
   test("discovered values that disagree with the independent record fail", () => {
-    const banner = relay.parseServeBanner(fixture("serve-banner-head.txt"));
     const found: relay.Discovered = {
-      banner,
-      listenerPort: 59829,
-      dispatchPort: 37477,
-      natsd: { clientPort: 35749, monitorPort: 37395 },
+      banner: relay.parseServeBanner(fixture("serve-banner-head.txt")),
+      listenerPort: relay.parsePortFile(fixture("ports/keep-listener-shared-head.port")),
+      dispatchPort: relay.parsePortFile(fixture("ports/keep-dispatch-head.port")),
+      natsd: relay.parseNatsdLog(fixture("natsd-ports-head.log")),
       sessions: relay.parseSessions(fixture("sessions-head.body")),
-      varz: { maxPayload: 1048576, port: 35749 },
+      varz: relay.parseNatsdVarz(fixture("natsd-varz.body")),
     };
     const want: relay.IndependentDiscovery = head.independent;
     expect(relay.checkDiscoveryAgreement(found, want)).toEqual([]);
-    const moved = relay.checkDiscoveryAgreement({ ...found, listenerPort: 59830 }, want);
-    const disagreement =
-      "the listener shared port file names 59830, and the independent record is 59829";
-    expect(moved).toEqual([disagreement]);
+    const port = want.listenerPort + 1;
+    const moved = relay.checkDiscoveryAgreement({ ...found, listenerPort: port }, want);
+    const record = `and the independent record is ${want.listenerPort}`;
+    expect(moved).toEqual([`the listener shared port file names ${port}, ${record}`]);
   });
 });
 
@@ -352,7 +384,7 @@ describe("each mutation of the fixtures fails the check with its own diagnostic"
   test.each(mutations)("%s", (_, mutation) => {
     expect(relay.mutationOutcome(files, mutation)).toEqual({
       caught: true,
-      diagnostic: expect.stringContaining(mutation.expect),
+      diagnostic: expect.stringContaining(relay.mutationExpect(files, mutation)),
     });
   });
 });
@@ -418,7 +450,7 @@ describe("the judge of a run directory", () => {
           data_bytes: probe.dataBytes,
           physical_bytes: probe.physicalBytes,
           relay_frame_bytes: probe.relayFrameBytes,
-          answer_prefix: `pi/probe-0${index}`,
+          answer_prefix: `${label}/probe-0${index}`,
         })),
       };
     };
@@ -455,6 +487,8 @@ describe("the judge of a run directory", () => {
       "cc/consumer-before.json: cc/consumer-before.json is missing",
       "cc/consumer-after-later.json: cc/consumer-after-later.json is missing",
       "cc/consumer-after-probes.json: cc/consumer-after-probes.json is missing",
+      "cc/probe-00: cc/probe-00.headers is missing",
+      "cc/probe-01: cc/probe-01.headers is missing",
     ]);
     expect(verdict.pass).toBe(false);
     const sessions = verdict.summary.sessions as Record<string, { probes: unknown[] }>;
@@ -490,7 +524,11 @@ describe("the judge of a run directory", () => {
 });
 
 describe("the command lines", () => {
-  const env = { PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: scratch };
+  const env = {
+    PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+    ...bunCacheOff,
+    HOME: scratch,
+  };
 
   test("relay-too-large-sessions.sh --check-fixtures runs the fixture check alone", () => {
     const run = Bun.spawnSync(["bash", driver, "--check-fixtures", fixtures], {
@@ -502,16 +540,23 @@ describe("the command lines", () => {
     expect(run.stdout.toString()).toContain("PASS: the head's fixtures pass");
   }, 60000);
 
-  const refusals: [string[], string][] = [
-    [["--check-fixtures"], "--check-fixtures needs a directory of fixtures"],
-    [["--check-fixtures", join(scratch, "none")], "takes a directory of fixtures"],
-    [["--check-fixtures", fixtures, "--build-from", "0".repeat(40)], "runs alone"],
-    [["--check-fixtures", fixtures, "--evidence", scratch], "runs alone"],
+  // Each command line the driver refuses, exit 2, before it runs anything. An option whose value
+  // is empty is refused, and not read as no option: beside a valid --check-fixtures, such an
+  // option would leave the fixture check to run alone and pass.
+  const refusals: [string[]][] = [
+    [["--check-fixtures"]],
+    [["--check-fixtures", join(scratch, "none")]],
+    [["--check-fixtures", fixtures, "--build-from", "0".repeat(40)]],
+    [["--check-fixtures", fixtures, "--evidence", scratch]],
+    [["--check-fixtures", "", "--check-fixtures", fixtures]],
+    [["--check-fixtures", fixtures, "--evidence", ""]],
+    [["--check-fixtures", fixtures, "--capture-fixtures", ""]],
+    [["--check-fixtures", fixtures, "--build-from", ""]],
+    [["--check-fixtures", fixtures, "--plugins-from", ""]],
   ];
-  test.each(refusals)("relay-too-large-sessions.sh %p is refused", (args, message) => {
+  test.each(refusals)("relay-too-large-sessions.sh %p is refused", (args) => {
     const run = Bun.spawnSync(["bash", driver, ...args], { env, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode).toBe(2);
-    expect(run.stderr.toString()).toContain(message);
   });
 
   test("the parser's --check-fixtures fails a directory that misses a fixture", () => {

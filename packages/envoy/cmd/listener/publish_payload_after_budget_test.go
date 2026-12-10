@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,17 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The route can spend its budget before entering the envelope transport. An oversized message
-// still belongs to the caller to fix (413); the same spent budget on a fitting message remains
-// the bus's 503. The transport hook spends the budget without wall-clock waits or route changes.
+// The route's budget can be spent before the route answers. An oversized message still belongs
+// to the caller to fix (413): its request arrives with a context whose deadline has already
+// passed, so the budget the route takes from it is spent before the route reaches its size
+// check. The same spent budget on a fitting message remains the bus's 503: the transport hook
+// moves the route's fake clock to the budget's end once the envelope has gone to the transport.
+// Neither needs a wall-clock wait or a change to the route.
 func TestThePublishRouteKeepsItsPayloadRefusalAfterItsBudgetEnds(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.payload-after-budget"
 	fake := clocktest.New(time.Now())
-	var spend bool
+	var spendAfterTransport bool
 	var deadline time.Time
 	client := setupPublishTestClient(t, bus.WithAfterPublishTransport(func(string, bool) {
-		if spend {
+		if spendAfterTransport {
 			fake.Set(deadline)
 		}
 	}))
@@ -39,24 +44,44 @@ func TestThePublishRouteKeepsItsPayloadRefusalAfterItsBudgetEnds(t *testing.T) {
 	sequence := info.State.LastSeq
 	limit := client.Connection().MaxPayload()
 	oversized := strings.Repeat("m", int(limit)+1)
+	// Where the request's budget ends.
+	type budgetEnd int
+	const (
+		// never leaves the budget unspent.
+		never budgetEnd = iota
+		// afterTransport spends it at the hook after the envelope transport.
+		afterTransport
+		// beforeArrival spends it before the route reads it: the request's own context has a
+		// deadline that has passed.
+		beforeArrival
+	)
 	for _, row := range []struct {
 		name    string
 		message string
-		spend   bool
+		ends    budgetEnd
 		want    int
 	}{
-		{"live-fitting", "a fitting message", false, http.StatusOK},
-		{"spent-fitting", "a fitting message", true, http.StatusServiceUnavailable},
-		{"spent-oversized", oversized, true, http.StatusRequestEntityTooLarge},
-		{"live-oversized", oversized, false, http.StatusRequestEntityTooLarge},
+		{"live-fitting", "a fitting message", never, http.StatusOK},
+		{"spent-fitting", "a fitting message", afterTransport, http.StatusServiceUnavailable},
+		{"spent-oversized", oversized, beforeArrival, http.StatusRequestEntityTooLarge},
+		{"live-oversized", oversized, never, http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			spend = row.spend
+			spendAfterTransport = row.ends == afterTransport
 			deadline = fake.Now().Add(listenerSendRequestBudget)
-			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, postJSON("/v1/messages/publish", sendBody(map[string]any{
+			request := postJSON("/v1/messages/publish", sendBody(map[string]any{
 				"topic": topic, "message": row.message,
-			})))
+			}))
+			if row.ends == beforeArrival {
+				spent, cancel := context.WithDeadline(request.Context(), time.Unix(0, 0))
+				defer cancel()
+				if err := spent.Err(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("UNKNOWN: the request's context, its deadline passed, reports %v, want %v, so the route would not meet a spent budget", err, context.DeadlineExceeded)
+				}
+				request = request.WithContext(spent)
+			}
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
 			if answer.Code != row.want {
 				t.Fatalf("status = %d, want %d; body = %.300s", answer.Code, row.want, answer.Body.String())
 			}

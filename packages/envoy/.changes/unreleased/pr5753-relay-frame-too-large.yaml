@@ -21,12 +21,13 @@ body: |-
   `event_id`, `original_topic`, `stream_seq`, `size`, the `frame_size` those bytes make with the
   headers, the server's `max_payload`, and the message's `source`, `source_session`,
   `payload_summary` and a GitHub event's `repo`. It is built to fit its own frame whatever the
-  message holds: each text it copies is cut to one line of 160 characters, a `repo` past GitHub's
-  own limits or named in a way readers disagree on and a role mark it would cut are left out, and a
-  topic that is empty or past what NATS takes as a subject gives way to the subject the stream
-  stored the message on. `cut` names each text the notice does not carry as the message held it,
-  the topic among them, by the payload's field name or, for the role mark and the trace id, the
-  notice envelope's.
+  message holds: its topic is kept whole up to what NATS takes as a subject, and one that is empty
+  or past that gives way to the subject the stream stored the message on; its `event_id`,
+  `source`, `source_session`, `payload_summary` and trace id are each cut to one line of 160
+  characters; and a `repo` past GitHub's own limits or named in a way readers disagree on and a
+  role mark it would cut are left out, each kept whole otherwise. `cut` names each text the notice
+  does not carry as the message held it, the topic among them, by the payload's field name or, for
+  the role mark and the trace id, the notice envelope's.
   A notice still past its frame's room is sent bare: it carries none of the message's texts, and
   its topic is the subject the stream stored the message on, so `cut` names each text the message
   held, and the topic only where the message's topic is not that subject; where it is, as it
