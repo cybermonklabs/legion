@@ -1659,8 +1659,9 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
  *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
  *  writes one, so it stays an item. Each line of `data` after its first goes in at the inner
  *  marker's column too, inside the line's quotes, and an empty one as the quotes alone, so every
- *  line of the words stays in the outer item and the inner item stays under it. The edit replaces
- *  nothing, so its undo gives back the text as it was. The caret ends after the words.
+ *  line of the words stays in the outer item and the inner item stays under it. For words that
+ *  start with a non-blank the edit replaces nothing, so its undo gives back the text as it was.
+ *  The caret ends after the words.
  *
  *  An empty inner item, its marker and a blank with nothing after them, cannot interrupt a
  *  paragraph, and CommonMark reads it as the outer item's words where the outer item's line
@@ -1675,28 +1676,30 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
  *  Words that start with blanks give the text that the same keys typed one by one give: the
  *  blanks go in at `caret` as the browser types them, before the marker widening its indent and
  *  after it its padding, which keeps the sublist the item's first block, and the words go in by
- *  this rule at the place the blanks leave. One edit, from `caret` through that place, writes
- *  both, and none is made where the words there would be the browser's own. Empty lines at the
- *  start of `data`, the blanks on them and the blanks that start its first line of words go: an
- *  item's words cannot start with an empty line in Markdown, and the Proof editor reads a paste as
- *  Markdown, which drops them, so the words start on the marker line.
+ *  this rule at the place the blanks leave. One edit writes both: it replaces the text from
+ *  `caret` through that place with the blanks, that same text and the words, the inner marker's
+ *  new line included, so one undo also gives back the text as it was. None is made where the
+ *  words there would be the browser's own. Empty lines at the start of `data`, the blanks on them
+ *  and the blanks that start its first line of words go: an item's words cannot start with an
+ *  empty line in Markdown, and the Proof editor reads a paste as Markdown, which drops them, so
+ *  the words start on the marker line.
  *
  *  Undefined anywhere else, where the typing is the browser's own, and for `data` of blanks and
  *  line breaks alone, which are no words. */
 export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
-  const wordsAt = data.search(/[^ \t\r\n]/);
-  if (wordsAt === -1) return undefined;
-  const space = data.slice(0, wordsAt);
-  if (/[\r\n]/.test(space)) return listTypingEdit(text, caret, data.slice(wordsAt));
+  const wordsStart = data.search(/[^ \t\r\n]/);
+  if (wordsStart === -1) return undefined;
+  const space = data.slice(0, wordsStart);
+  if (/[\r\n]/.test(space)) return listTypingEdit(text, caret, data.slice(wordsStart));
   if (space !== "") {
     const typed = text.slice(0, caret) + space + text.slice(caret);
-    const edit = listTypingEdit(typed, caret + wordsAt, data.slice(wordsAt));
+    const edit = listTypingEdit(typed, caret + wordsStart, data.slice(wordsStart));
     if (edit === undefined) return undefined;
     // The rule's place is past the blanks, so its edit of `typed` starts there, and the text
     // from `caret` up to it is the blanks and what stood between `caret` and the place.
     return {
       caret: edit.caret,
-      end: edit.end - wordsAt,
+      end: edit.end - wordsStart,
       start: caret,
       text: typed.slice(caret, edit.start) + edit.text,
     };

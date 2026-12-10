@@ -331,17 +331,18 @@ test("after a typed blank the words typed at the start of the outer item's words
 // the rule at the place the blanks leave, all as one edit from the caret through that place. Where
 // the words typed after the blanks are the browser's own, as after blanks that reach five columns
 // of padding, which CommonMark reads as one column and the rest as code, so are the words.
-for (const [text, caret, data, edit] of [
-  ["- - Bravo", 2, " Zed", { caret: 6, end: 2, start: 2, text: " Zed\n   " }],
-  ["- - Bravo", 2, "   Zed", { caret: 8, end: 2, start: 2, text: "   Zed\n     " }],
-  ["- - Bravo", 2, "\tZed", { caret: 6, end: 2, start: 2, text: "\tZed\n    " }],
-  ["- - Bravo", 0, " Zed", { caret: 6, end: 2, start: 0, text: " - Zed\n   " }],
-  ["- - Bravo", 1, " Zed", { caret: 6, end: 2, start: 1, text: "  Zed\n   " }],
-  ["- - Bravo", 2, "    Zed", undefined],
-  ["- - Bravo", 4, " Zed", undefined],
+const twoMarkers = "- - Bravo";
+for (const [caret, data, edit] of [
+  [2, " Zed", { caret: 6, end: 2, start: 2, text: " Zed\n   " }],
+  [2, "   Zed", { caret: 8, end: 2, start: 2, text: "   Zed\n     " }],
+  [2, "\tZed", { caret: 6, end: 2, start: 2, text: "\tZed\n    " }],
+  [0, " Zed", { caret: 6, end: 2, start: 0, text: " - Zed\n   " }],
+  [1, " Zed", { caret: 6, end: 2, start: 1, text: "  Zed\n   " }],
+  [2, "    Zed", undefined],
+  [4, " Zed", undefined],
 ] as const) {
-  test(`typing ${JSON.stringify(data)} on a line of two markers gives the text of its keys typed one by one: ${JSON.stringify(text)} at ${caret}`, () => {
-    expect(listTypingEdit(text, caret, data)).toEqual(edit);
+  test(`typing ${JSON.stringify(data)} on a line of two markers gives the text of its keys typed one by one: ${JSON.stringify(twoMarkers)} at ${caret}`, () => {
+    expect(listTypingEdit(twoMarkers, caret, data)).toEqual(edit);
   });
 }
 
@@ -416,6 +417,9 @@ function waysOf(words: string) {
 
 /** Each way the word `Zed` reaches the caret (`waysOf`). */
 const WAYS = waysOf("Zed");
+
+/** Each way the words ` Zed`, a blank and then a word, reach the caret (`waysOf`). */
+const BLANK_WAYS = waysOf(" Zed");
 
 /** Puts list typing (`listenListTyping`) and the stand-in command (`standInExecCommand`) on
  *  `field` for `check`, which reads the commands the box ran, and takes both off after it. */
@@ -493,12 +497,11 @@ for (const [before, after] of [
   ["- Alpha\n- |- Bravo", "- Alpha\n-  Zed|\n   - Bravo"],
   ["> - |- Bravo", "> -  Zed|\n>    - Bravo"],
 ] as const) {
-  const ways = waysOf(" Zed");
-  for (const way of Object.keys(ways) as (keyof typeof ways)[]) {
+  for (const way of Object.keys(BLANK_WAYS) as (keyof typeof BLANK_WAYS)[]) {
     test(`words that start with a blank and reach a line of two markers by ${way} give the text of their keys typed one by one: ${JSON.stringify(before)}`, () => {
       const field = markedBox(before);
       withListTyping(field, (commands) => {
-        ways[way](field);
+        BLANK_WAYS[way](field);
         expect(commands.map(([command]) => command)).toEqual(["insertText"]);
         expectMarked(field, after);
         expect(gfmItems(field.value).find(([text]) => text === "Bravo")).toEqual([
@@ -543,35 +546,43 @@ for (const [before, words, after, outer] of [
   }
 }
 
-// Words pasted there after empty lines go in as the words alone do, without those lines, the
-// blanks on them, or the blanks that start the first line of words: an item's words cannot start
-// with an empty line in Markdown, and the document editor reads a paste as Markdown, which drops
-// them. Line breaks and blanks with no words stay the browser's own paste. `|` marks the caret
-// before and after.
+// Words pasted or dropped there after empty lines go in as the words alone do, without those
+// lines, the blanks on them, or the blanks that start the first line of words: an item's words
+// cannot start with an empty line in Markdown, and the document editor reads a paste as Markdown,
+// which drops them. Line breaks and blanks with no words stay the browser's own paste or drop.
+// `|` marks the caret before and after, and the two ends of the selection the browser leaves over
+// the words it dropped.
 for (const [before, after] of [
   ["- Alpha\n|- - Bravo", "- Alpha\n- Zed|\n  - Bravo"],
   ["- Alpha\n- |- Bravo", "- Alpha\n- Zed|\n  - Bravo"],
   ["> - |- Bravo", "> - Zed|\n>   - Bravo"],
 ] as const) {
-  for (const words of ["Zed", "\nZed", " \n  Zed"] as const) {
-    test(`words pasted after empty lines at a line of two markers go in as the words alone do: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
-      const field = markedBox(before);
-      withListTyping(field, (commands) => {
-        insert(field, "insertFromPaste", words);
-        expect(commands.map(([command]) => command)).toEqual(["insertText"]);
-        expectMarked(field, after);
+  for (const way of ["pasted", "dropped"] as const) {
+    const put = (field: HTMLTextAreaElement, words: string) => {
+      if (way === "pasted") insert(field, "insertFromPaste", words);
+      else dropWords(field, words, field.selectionStart);
+    };
+    for (const words of ["Zed", "\nZed", " \n  Zed"] as const) {
+      test(`words ${way} after empty lines at a line of two markers go in as the words alone do: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
+        const field = markedBox(before);
+        withListTyping(field, (commands) => {
+          put(field, words);
+          expect(commands.map(([command]) => command)).toEqual(["insertText"]);
+          expectMarked(field, after);
+        });
       });
-    });
-  }
-  for (const words of ["\n", " \n "] as const) {
-    test(`line breaks and blanks pasted at a line of two markers stay the browser's own: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
-      const field = markedBox(before);
-      withListTyping(field, (commands) => {
-        insert(field, "insertFromPaste", words);
-        expect(commands).toEqual([]);
-        expectMarked(field, before.replace("|", `${words}|`));
+    }
+    for (const words of ["\n", " \n "] as const) {
+      test(`line breaks and blanks ${way} at a line of two markers stay the browser's own: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
+        const field = markedBox(before);
+        withListTyping(field, (commands) => {
+          put(field, words);
+          expect(commands).toEqual([]);
+          const selected = way === "pasted" ? `${words}|` : `|${words}|`;
+          expectMarked(field, before.replace("|", selected));
+        });
       });
-    });
+    }
   }
 }
 

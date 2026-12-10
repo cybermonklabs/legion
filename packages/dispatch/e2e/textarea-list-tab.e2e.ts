@@ -697,9 +697,9 @@ test("comment: words an input method composes at the start of a line of two mark
   }
 });
 
-/** The line of two markers the paste and drop rows below put `Zed` into: the text before, the
- *  places they put it, at the line's start and before the inner marker, the text either gives,
- *  and the items GFM reads in it, Bravo under the outer item Zed. */
+/** The line of two markers the rows below put words into: the text before, the places they put
+ *  them, at the line's start and before the inner marker, the text `Zed` gives, and the items GFM
+ *  reads in it, Bravo under the outer item Zed. */
 const TWO_MARKERS = {
   before: "- Alpha\n- - Bravo",
   items: [
@@ -792,21 +792,22 @@ for (const way of ["pressSequentially", "insertText", "composition"] as const) {
     page,
   }) => {
     const { before, items, places } = TWO_MARKERS;
+    const words = " Zed";
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
     const cdp = way === "composition" ? await page.context().newCDPSession(page) : undefined;
     for (const at of places) {
       await field.fill(before);
       await caret(field, at);
-      if (way === "pressSequentially") await field.pressSequentially(" Zed");
-      else if (way === "insertText") await page.keyboard.insertText(" Zed");
+      if (way === "pressSequentially") await field.pressSequentially(words);
+      else if (way === "insertText") await page.keyboard.insertText(words);
       else {
         await cdp?.send("Input.imeSetComposition", {
-          selectionEnd: 4,
-          selectionStart: 4,
-          text: " Zed",
+          selectionEnd: words.length,
+          selectionStart: words.length,
+          text: words,
         });
-        await cdp?.send("Input.insertText", { text: " Zed" });
+        await cdp?.send("Input.insertText", { text: words });
       }
       expect(gfmItems(await field.inputValue())).toEqual(items);
       await expect(field).toBeFocused();
