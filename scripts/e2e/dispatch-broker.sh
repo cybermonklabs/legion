@@ -23,10 +23,10 @@
 #     selection, reservation, transition and operation read among them, which the rig's Dispatch
 #     serves with DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true; with a token of another project every
 #     write on the first project's objects is accepted too, but the daemon script's step record,
-#     its rating, its experiment and its plan are refused 403 STEP_WRITER, its role holders 403
-#     ROLE_HOLDER_FORBIDDEN and its canonical-work selection, reservation and transition 403
-#     WORK_UNAUTHORIZED, since that token's session is no daemon's, and an upload into another
-#     session's conversation 403 SESSION_SCOPE.
+#     its rating, its experiment, its commits and its plan are refused 403 STEP_WRITER, its role
+#     holders 403 ROLE_HOLDER_FORBIDDEN and its canonical-work selection, reservation and
+#     transition 403 WORK_UNAUTHORIZED, since that token's session is no daemon's, and an upload
+#     into another session's conversation 403 SESSION_SCOPE.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
 #     the two above: the three long-lived clients write over three lifetimes of a 420 s token,
 #     renewing it with no restart, and stop with the broker's refusal once their pod's token is
