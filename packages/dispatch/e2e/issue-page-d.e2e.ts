@@ -226,6 +226,81 @@ async function assertBoxScrollsNot(locator: Locator, what: string): Promise<void
   ).toBeLessThanOrEqual(box.client);
 }
 
+/**
+ * Each box inside `locator` that a reader can scroll sideways, named with how far it scrolls and
+ * its two widths: `locator`'s own box and every descendant whose `overflow-x` is `auto` or
+ * `scroll`, the boxes the layout rule's instrument counts a scroll of (`layout-measure.ts`'s
+ * `box-scroll`). The measure is a scroll: each box is scrolled as far toward its end edge as it
+ * goes, its `scrollLeft` read, and the box put back where it stood. A box whose overflow is
+ * visible is no scroll container and reads 0, though its `scrollWidth` counts the press squares
+ * `assertDrawnInside` says are no measure; a box that scrolls reads how far it went.
+ */
+async function sidewaysScrolls(locator: Locator): Promise<string[]> {
+  // One read is enough: each caller reads the boxes after the row waited for its page to settle,
+  // and hands the answer to an assertion that names each box it holds.
+  return locator.evaluate((outer) => {
+    const name = (element: Element) =>
+      `${element.tagName.toLowerCase()} "${
+        element.getAttribute("aria-label") ??
+        element.getAttribute("data-sidebar-row") ??
+        element.getAttribute("data-sidebar-group") ??
+        (element.textContent ?? "").trim().slice(0, 40)
+      }"`;
+    const scrolls: string[] = [];
+    for (const box of [outer, ...outer.querySelectorAll("*")]) {
+      const overflow = getComputedStyle(box).overflowX;
+      if (box !== outer && overflow !== "auto" && overflow !== "scroll") continue;
+      const stood = box.scrollLeft;
+      box.scrollTo({ behavior: "instant", left: box.scrollWidth });
+      const reach = box.scrollLeft;
+      box.scrollTo({ behavior: "instant", left: stood });
+      if (reach > 0) {
+        scrolls.push(
+          `${name(box)} scrolls ${reach} px sideways: ${box.scrollWidth} px of content in ${box.clientWidth} px`
+        );
+      }
+    }
+    return scrolls;
+  });
+}
+
+/**
+ * Fails the row where a box inside the property groups scrolls sideways at `width`, naming each
+ * (`sidewaysScrolls`). Then the reading's control, on every run: the People group, which the
+ * sidebar draws even where its values are empty, is made to scroll sideways by inline styles -
+ * `overflow-x: auto` and a child wider than it - and the same reading has to name that group and
+ * no other box. The styles are then taken away. A reading that reads nothing passes the groups
+ * and fails here.
+ */
+async function assertGroupsScrollNot(page: Page, width: number): Promise<void> {
+  const groups = issueSidebar(page);
+  const scrolls = await sidewaysScrolls(groups);
+  expect(
+    scrolls,
+    `a box inside the property groups scrolls sideways at ${width} px: ${scrolls.join("; ")}`
+  ).toEqual([]);
+
+  const people = groups.locator('[data-sidebar-group="People"]');
+  await people.evaluate((group) => {
+    const wide = document.createElement("div");
+    wide.setAttribute("data-e2e-wide", "");
+    wide.style.height = "1px";
+    wide.style.width = `${group.clientWidth + 200}px`;
+    group.append(wide);
+    group.style.overflowX = "auto";
+  });
+  const altered = await sidewaysScrolls(groups);
+  expect(
+    altered,
+    `the reading did not name the People group alone, made to scroll sideways at ${width} px: ${altered.join("; ")}`
+  ).toEqual([expect.stringMatching(/^section "People" scrolls [1-9]\d* px sideways: /u)]);
+  // The group draws no inline style of its own, so taking the property away restores it.
+  await people.evaluate((group) => {
+    group.querySelector(":scope > [data-e2e-wide]")?.remove();
+    group.style.removeProperty("overflow-x");
+  });
+}
+
 /** The Contents pane's width beside a measured B: a quarter of B, clamped to 280-420 px. Written
  *  out here, not taken from the app's `computeContentsPaneFit`, so the rows check that rule. */
 function contentsWidthAt(body: number): number {
@@ -525,6 +600,8 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
           const slot = page.locator("[data-issue-sidebar-slot]");
           await assertDrawnInside(slot, `the sidebar slot at ${width} px`);
           await assertBoxScrollsNot(slot, `the sidebar slot at ${width} px`);
+          // At the narrowest width, no box inside the groups scrolls sideways either.
+          if (width === 320) await assertGroupsScrollNot(page, width);
           await closeDetails(page);
         }
       }

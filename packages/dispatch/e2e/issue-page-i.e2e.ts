@@ -3343,13 +3343,15 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded in a context of its own, then some twenty keys
-// pressed with every row read again after most of them, and a caret put in a node.
+// pressed with every row read again after most of them, and a caret put in a node, then the issue
+// loaded again at 1280 px for three keys more, each waited on until it lands.
 test("the tree's keys move, fold, zoom and open the focused node", async ({ browser }) => {
-  // The keys run where the whole tree is drawn. At 1440 px the property sidebar beside the body
-  // leaves a body frame B of 1088 px, so the Contents pane stands beside the tree and the tree is
-  // not read one node at a time (`page-frame.tsx`'s `useContentsPaneFit`). At 1280 px B is 928 px,
-  // under the pane's 64rem, so there the tree is read one node at a time: Right zooms into a
-  // branch, and Left on the zoom's child says the tree is zoomed to its parent already.
+  // The keys run first where the whole tree is drawn. At 1440 px the property sidebar beside the
+  // body leaves a body frame B of 1088 px, so the Contents pane stands beside the tree and the tree
+  // is not read one node at a time (`page-frame.tsx`'s `useContentsPaneFit`). At 1280 px B is
+  // 928 px, under the pane's 64rem, so there the tree is read one node at a time: Right zooms into
+  // a branch, and Left on the zoom's child says the tree is zoomed to its parent already, which the
+  // row's last part reads.
   const { context, page, seeded } = await openTree(browser, DESKTOP);
   try {
     const order = await visibleIds(page);
@@ -3538,6 +3540,71 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
     expect(await focusedRow(page), "Escape left the row as well as the caret").toBe(second);
     await page.keyboard.press("Escape");
     expect(await focusedRow(page), "the second Escape did not leave the tree").toBeNull();
+
+    // The same issue loaded again at 1280 px, where the tree is read one node at a time
+    // (`IssueTree.tsx`'s `zoomed`). Right on a folded branch zooms into it: the branch is the
+    // tree's root, and every other row drawn is under it. The next Right moves into the zoom's
+    // first child, the row after it one level deeper. Left there asks to zoom to the child's
+    // parent, which is the zoom already (`useTreeKeymap.ts`'s `tree-fold`): the focus stays on
+    // the child, the zoom stays, and the row says so.
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await focusThePage(page);
+    await expectTreeDrawn(page);
+    const narrowBranch =
+      (await drawnRows(page)).find((row) => row.visible && row.expanded === "false")?.id ?? "";
+    expect(
+      narrowBranch,
+      "at 1280 px the tree draws no folded branch for Right to zoom into"
+    ).not.toBe("");
+    await focusRow(page, narrowBranch);
+    /** The tree's root, its first drawn row, and every drawn row after it that stands at its
+     *  level or above it, which a zoom into the root draws none of. */
+    const zoomRead = async () => {
+      const [root, ...rest] = (await drawnRows(page)).filter((row) => row.visible);
+      return {
+        outside: rest
+          .filter((row) => Number(row.level) <= Number(root?.level))
+          .map((row) => row.id),
+        root: root?.id,
+      };
+    };
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(zoomRead, {
+        message: "Right on a folded branch at 1280 px did not make the branch the tree's root",
+      })
+      .toEqual({ outside: [], root: narrowBranch });
+    await expect
+      .poll(() => focusedRow(page), {
+        message: "Right on a folded branch at 1280 px moved the focus off the branch",
+      })
+      .toBe(narrowBranch);
+    const zoomedRows = (await drawnRows(page)).filter((row) => row.visible);
+    const narrowChild = zoomedRows[1]?.id ?? "";
+    expect(
+      zoomedRows[1]?.level,
+      "the zoom at 1280 px draws no row under the branch, so it has no first child to move into"
+    ).toBe(String(Number(zoomedRows[0]?.level ?? "0") + 1));
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => focusedRow(page), {
+        message: "the second Right at 1280 px did not move into the zoom's first child",
+      })
+      .toBe(narrowChild);
+    await page.keyboard.press("ArrowLeft");
+    await expect(
+      nodeRow(page, narrowChild).first().locator("[data-row-report]"),
+      "Left at 1280 px on a child of the row the tree is zoomed to says nothing at the row"
+    ).toHaveText(KEY_REPORTS.parent_zoomed);
+    expect(await focusedRow(page), "Left at 1280 px on a child of the zoom moved the focus").toBe(
+      narrowChild
+    );
+    expect(await zoomRead(), "Left at 1280 px on a child of the zoom left the zoom").toEqual({
+      outside: [],
+      root: narrowBranch,
+    });
   } finally {
     await context.close();
   }
