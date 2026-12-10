@@ -82,9 +82,14 @@ export function DecisionCard({
   statementExcerpt: (reference: string) => StatementWords;
 }): ReactNode {
   const { decision } = item;
+  // Two memos, as `fromEntry` copies a decision block's reading on each call (`ownTree`): the
+  // reading is made again only when the decision changes, so a new lookup of the statements'
+  // names keeps it, and with it the nodes the passage was painted into (`MarginDecisionText`).
+  // `withStatementTexts` keeps the card's text and its reading.
+  const cardDecision = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(fromEntry(decision), statementExcerpt),
-    [decision, statementExcerpt]
+    () => withStatementTexts(cardDecision, statementExcerpt),
+    [cardDecision, statementExcerpt]
   );
   const route = parseDispatchReference(decision.ref);
   // A decision names the record it was made in; one naming no page of this dashboard - a
