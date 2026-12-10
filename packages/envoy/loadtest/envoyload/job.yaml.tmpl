@@ -50,6 +50,16 @@ spec:
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: build-nosandbox-c4d
+      # No two harness pods share a node: two runs on one node slowed each other's session
+      # registrations from about 20 to about 5 a second on each listener (2026-12-10), so a run's
+      # measurements would carry the other run's load on the node's disk and network.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{.LabelDomain}}/kind: envoy-harness
+              topologyKey: kubernetes.io/hostname
       volumes:
         - name: work
           emptyDir:

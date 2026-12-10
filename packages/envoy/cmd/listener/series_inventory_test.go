@@ -41,8 +41,9 @@ var serviceDurableSeriesNames = []string{
 // listenerInventoryRegistry is a registry holding the listener's series that the inventories below
 // hold to their rules, each registered by the function the listener registers it through: the
 // census's (registerStreamCensusSeries) and the floor counting's (registerFloorSeries), over a
-// census store on a connection of the test's, and the machine durable's acknowledgements
-// (bus.NewDurableAcks).
+// census store on a connection of the test's, the machine durable's acknowledgements
+// (bus.NewDurableAcks), and the census records' sequence (registerCensusRecordSequence) beside the
+// process lifetime it is read with (metrics.RegisterProcessLifetime), as main registers both.
 func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	t.Helper()
 	store, err := censusstate.New(testnats.Connect(t, testnats.URL(t)))
@@ -53,14 +54,21 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	registerStreamCensusSeries(met, store)
 	registerFloorSeries(met, store)
 	bus.NewDurableAcks(met)
+	process := metrics.NewProcessIdentity()
+	metrics.RegisterProcessLifetime(met, process)
+	registerCensusRecordSequence(met, process)
 	return met
 }
+
+// censusRecordSeriesNames are the census records' sequence (registerCensusRecordSequence) and the
+// process lifetime it is read with (metrics.RegisterProcessLifetime).
+var censusRecordSeriesNames = []string{censusRecordSequenceMetric, metrics.LifetimeIDMetric, metrics.LifetimeStartMetric}
 
 // Every new series of the listener takes each of its labels from a list in code that holds other,
 // or keeps it whole where its row says so, and is served once (metricstest.CheckLabels).
 func TestEveryNewListenerSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testing.T) {
 	t.Parallel()
-	names := slices.Concat(censusSeriesNames, serviceDurableSeriesNames)
+	names := slices.Concat(censusSeriesNames, serviceDurableSeriesNames, censusRecordSeriesNames)
 	rows := make([]metricstest.Row, 0, len(names))
 	for _, name := range names {
 		rows = append(rows, metricstest.Row{Name: name})

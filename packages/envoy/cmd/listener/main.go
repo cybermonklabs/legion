@@ -114,6 +114,9 @@ type listenerDeps struct {
 	// registrationRefusals counts each registration subscribeHandler refuses, by cause
 	// (registrationRefusals); nil, which counts nothing, in a test that builds the deps without it.
 	registrationRefusals *registrationRefusals
+	// records writes the census records (census_records.go), each registration's among them;
+	// nil, which writes none, in a test that builds the deps without it.
+	records *censusRecords
 	// senderLimit is the operator's limit on the messages each agent session sends through this
 	// listener (sender_limit.go). nil is no limit, which is what every test that builds
 	// listenerDeps itself runs with.
@@ -1326,8 +1329,11 @@ func main() {
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
 	// The process's one lifetime, made at its start: the relay log names it as every record's
-	// process id (newRelayLog), so two processes of one machine id write two.
+	// process id (newRelayLog), so two processes of one machine id write two, and the census
+	// records take each record's sequence number from it, with the process-record ticker started
+	// here, at the process's start (census_records.go).
 	process := metrics.NewProcessIdentity()
+	records := newCensusRecords(logger, process, instance, listenerCensusProcessRecordInterval())
 	// The first lines of the log belong to the settings a deployment still carries and this
 	// listener does not read, before it does any other work, so an operator reading from the top
 	// meets them.
@@ -1528,6 +1534,10 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	// The process's lifetime, served once from its one identity, and the census records' sequence
+	// that reads the same identity.
+	metrics.RegisterProcessLifetime(met, process)
+	registerCensusRecordSequence(met, process)
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
@@ -2082,6 +2092,7 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
+		sockets.records = records
 	}
 	// An edge listener reads the repositories its projects' issues resolve to from the broker's
 	// GET /v1/project-repositories, with its own broker account, and its relay holds every GitHub
@@ -2132,6 +2143,7 @@ func main() {
 		known:     known,
 		census:    census,
 		stopWakes: stopWakeReports,
+		records:   records,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2165,6 +2177,7 @@ func main() {
 
 		sendsToUnresponsive:  sendsToUnresponsive,
 		registrationRefusals: registrationRefusals,
+		records:              records,
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
 		relaySockets:         sockets,
@@ -2559,6 +2572,9 @@ type listenerParts struct {
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
 	stopWakes func()
+	// records writes the census records, whose stopping record the shutdown writes after its
+	// existing steps.
+	records *censusRecords
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2599,6 +2615,18 @@ const (
 	listenerGraceMargin = 7 * time.Second
 )
 
+// stopHTTPGraceBuild is a test build's shorter first part of the stop, as time.ParseDuration reads
+// it, which a test that runs the listener's binary sets with -ldflags
+// "-X main.stopHTTPGraceBuild=<d>", so a step held through the shutdown outlasts it within
+// seconds. It is empty in every other build, which keeps stopHTTPGrace, the value stopBudget and
+// every pod's grace are rendered from.
+var stopHTTPGraceBuild string
+
+// listenerStopHTTPGrace is the first part of the stop this binary runs with.
+func listenerStopHTTPGrace() time.Duration {
+	return listenerBuildDuration("stopHTTPGraceBuild", stopHTTPGraceBuild, stopHTTPGrace)
+}
+
 // shutdownListener is the ordered shutdown every end of a start that serves /v1 comes to, a
 // signal, a fatal error or a bind that did not complete, and exits non-zero so the runtime's
 // restart policy restores the listener.
@@ -2632,7 +2660,7 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// 3. HTTP servers — the profile server closes at once, cutting off a profile in flight rather
 	//    than letting it delay the stop by the seconds it asked for; the /v1 server stops
 	//    accepting new requests and drains in-flight.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), listenerStopHTTPGrace())
 	defer cancel()
 	parts.sockets.stop()
 	parts.relays.stop(shutdownCtx)
@@ -2640,8 +2668,11 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	if parts.profile != nil {
 		_ = parts.profile.Close()
 	}
-	if err := parts.server.Shutdown(shutdownCtx); err != nil {
-		logger.Warn("http shutdown error", slog.String("error", err.Error()))
+	// The result is kept for the census records' stopping record: only a Shutdown that returned
+	// with no error shows that every request that was not hijacked has returned.
+	shutdownErr := parts.server.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
 	}
 	// A deregistration answers before its session consumer is deleted and leaves that delete
 	// running behind it (sessionDelivery.deleteAfterAnswer), so the stop waits for those still
@@ -2689,6 +2720,11 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
 
+	// The census records' stopping record comes after every step above, which keep their order and
+	// timing, and adds no wait but the one for the process-record ticker's own goroutine
+	// (censusRecords.stopping).
+	parts.records.stopping(shutdownErr)
 	logger.Info("envoy-listener shutdown complete")
+	parts.records.reach(censusHookExit)
 	os.Exit(1)
 }
