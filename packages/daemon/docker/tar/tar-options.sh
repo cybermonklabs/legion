@@ -25,7 +25,8 @@
 #                                              stage of worker.Dockerfile installs that package
 # The test takes the options of every tar call from its two `git grep` commands, and fails for
 # an option with no `option` line, for an `option` line whose option no call, `caller` line or
-# `package` line uses, and for a program's match that no `caller` or `elsewhere` line names.
+# `package` line uses, and for a program's match outside a Markdown document that no `caller` or
+# `elsewhere` line names.
 # A long option is its name before `=`.
 set -u
 LC_ALL=C
@@ -179,7 +180,8 @@ option '-m'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'kubectl cp' '-xmf - -C DIR' 'packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go'
 elsewhere 'packages/envoy/loadtest/cluster/cluster.sh' 'the tar of its runner pod, which runs debian:bookworm-slim'
-elsewhere '.github/workflows/ci-job-daemon-go.yaml' 'the tar of the GitHub runner host, through dpkg-deb --extract'
+elsewhere '.github/docker/browser.Dockerfile' 'the tar of the CI image its textsearch-build stage runs on, through dpkg-deb --extract'
+elsewhere '.github/pgvector-textsearch/pgvector-textsearch.Dockerfile' 'the tar of the CI image its builder stage runs on, through dpkg-deb --extract'
 mkdir old
 printf 'old\n' > old/f
 touch -t 200109090146.40 old/f

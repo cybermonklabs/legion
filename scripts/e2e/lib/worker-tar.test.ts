@@ -757,6 +757,9 @@ describe("tar-options.sh's inventory", () => {
       programFiles.set(match.file, [...(programFiles.get(match.file) ?? []), match.text]);
     }
     for (const [file, texts] of programFiles) {
+      // A Markdown document runs no program, so its match needs no caller or elsewhere line; a
+      // caller line that names one is still held to the document's match below.
+      if (file.endsWith(".md")) continue;
       if (!callers.some((caller) => caller.file === file) && !elsewhere.includes(file)) {
         problems.push(
           `${file} runs a program that runs tar (${texts[0].trim()}), and tar-options.sh has no caller or elsewhere line for it`

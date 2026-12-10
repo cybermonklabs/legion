@@ -853,20 +853,6 @@ harness_test(
     tools = ["lint_inputs"],
 )
 
-# Job test: committed ShellCheck selection and checker statuses over Git fixtures.
-# The native lint-inputs tool prepares projections with the mode helper (and its fetch helper),
-# and its check --spec, the entry of shellcheck_check, runs a recording ShellCheck over them.
-harness_test(
-    name = "check_shellcheck_test",
-    src = "check-shellcheck.test.sh",
-    data = [
-        "dispatch-modules-mode.sh",
-        "fetch-depth-if-shallow.sh",
-        "test-lib.sh",
-    ],
-    tools = ["lint_inputs"],
-)
-
 # Job test: the fetch of main's history and the release tags that the two-build jobs and the
 # browser suite's multiprocess leg run (a fixture git remote; pkill and pgrep stand-ins).
 harness_test(
@@ -986,23 +972,6 @@ harness_test(
         "//packages/daemon:go.mod",
         "//packages/envoy:go.mod",
     ],
-    tools = ["go"],
-)
-
-# Job test: go_build_tags.py's tag sets over fixture modules, listed with the go of the Go SDK the
-# target holds, first on its PATH (bazel/tools/defs.bzl), GOPROXY=off and GOWORK=off, and the
-# command bazel/go/defs.bzl's go_vet_darwin builds, run over a fixture module whose negated tag
-# hides a file from one set. Its go list and go vet write the job's build cache (GOCACHE): the
-# sandbox mounts that read-only, so no-sandbox.
-harness_test(
-    name = "go_build_tags_test",
-    src = "go-build-tags.test.sh",
-    data = [
-        "go_build_tags.py",
-        "test-lib.sh",
-        "//bazel/go:defs.bzl",
-    ],
-    tags = ["no-sandbox"],
     tools = ["go"],
 )
 

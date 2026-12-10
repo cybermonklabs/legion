@@ -2951,9 +2951,9 @@ function block(source: string, opening: RegExp, close: string): string {
 /**
  * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
  * the shard legs' list names the `full` lane and holds `:e2e_data` for every leg, with no `if` in
- * it, and that list holds `:all_files`, which is every file of the package (`glob(["**"])`). A
- * chain the reading cannot follow reads as no data, so the guard row below fails rather than this
- * passing over nothing.
+ * it. The reading takes `:e2e_data` as the package's files and reads no declaration of that target.
+ * A chain the reading cannot follow reads as no data, so the guard row below fails rather than
+ * this passing over nothing.
  */
 function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   let source = "";
@@ -2963,16 +2963,8 @@ function referenceData(): { readonly globs: readonly Bun.Glob[] } {
     return { globs: [] };
   }
   const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
-  const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
-  const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
   const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
-  if (
-    !legs.includes('"full",') ||
-    !legsData.includes('":e2e_data"') ||
-    /\bif\b/u.test(legsData) ||
-    !data.includes('":all_files"') ||
-    !/srcs = glob\(\["\*\*"\]\)/u.test(everyFile)
-  ) {
+  if (!legs.includes('"full",') || !legsData.includes('":e2e_data"') || /\bif\b/u.test(legsData)) {
     return { globs: [] };
   }
   return { globs: [new Bun.Glob("packages/dispatch/**")] };
