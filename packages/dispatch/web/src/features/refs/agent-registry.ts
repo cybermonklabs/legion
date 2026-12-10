@@ -291,9 +291,11 @@ export function useAgentStates(
 
 /** The rows of the sessions and roles `names` draws as the client holds them now, where the read
  *  they come from is current, else undefined: the `agents` `useAgentStates` gives while it calls
- *  them `current`, for a store seeded before that reader mounts (`tab-values.ts`). They are the
- *  full list's while a full-list reader is open and the list's latest read succeeded, else the
- *  states reads'. It reads nothing and holds no name. */
+ *  them `current`, for a store seeded before that reader mounts (`tab-values.ts`). While a
+ *  full-list reader is open and the full list holds rows or has failed, they come from the full
+ *  list, as `useAgentRegistry`'s do: its rows where its latest read succeeded, else undefined,
+ *  a retry still out after a failure included. Otherwise they are the states reads'. It reads
+ *  nothing and holds no name. */
 export function cachedAgentStates(
   client: QueryClient,
   names: RegistryNames
@@ -301,7 +303,10 @@ export function cachedAgentStates(
   const { ledger, page } = registryOf(client);
   if (page.full.any()) {
     const listed = client.getQueryState<readonly Agent[]>(agentsQuery().queryKey);
-    if (listed?.status === "success") return listed.data;
+    if (listed !== undefined) {
+      const { current, isError } = listSettled(client, listed);
+      if (listed.data !== undefined || isError) return current ? listed.data : undefined;
+    }
   }
   const registry = statesRegistry(ledger.snapshot(), namesValues(names));
   return registry.known ? (registry.rows ?? EMPTY_AGENTS) : undefined;

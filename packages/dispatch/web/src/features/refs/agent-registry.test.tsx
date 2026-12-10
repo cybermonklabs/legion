@@ -4,6 +4,7 @@ import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
+import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, NetworkError } from "../../api/client";
@@ -335,7 +336,10 @@ test("text-only names resolve and refresh through scoped reads, release polling 
 // draw, and no route change waits for it. It draws what the client holds as it renders - a
 // session another reader's read answered in its state, one no read answered as unknown and by no
 // title - and follows no answer after. Once the hold ends it names, reads and polls as a mount
-// does.
+// does. While a full-list reader is open it draws the list as the client held it when it was
+// drawn, through a change of the list and the full-list reader's close, until the hold ends. A
+// page whose readers are all held sends no read: none at the poller's cadence, and none when the
+// reader comes back to the browser tab.
 test("a reader under a hold names nothing and follows no answer, and names, reads and polls as a mount does once the hold ends", async () => {
   let listed = [session("s-1"), session("s-2", { title: "Planner" }), session("s-3")];
   const view = page(() => listed);
@@ -386,8 +390,50 @@ test("a reader under a hold names nothing and follows no answer, and names, read
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
     expect(view.fullReads).toEqual([]);
+
+    // The full-list reader keeps its place between the others, so a show that closes it draws
+    // neither of them again: the held reader is drawn again only by what it follows.
+    const beside = (full: boolean, held: ReactNode) => (
+      <>
+        {near}
+        {full ? <FullReader /> : null}
+        {held}
+      </>
+    );
+    const listedText = `s-1:running:${NOW - 3 * 60_000} s-2:running:${NOW - 3 * 60_000}`;
+    listed = [session("s-1"), session("s-2", { title: "Release planner" }), session("s-3")];
+    await view.show(beside(true, far(false)));
+    expect(view.fullReads).toHaveLength(1);
+    expect(text("far")).toBe(listedText);
+    expect(text("far-cite")).toBe("Release planner");
+    const heldFar = far(true);
+    await view.show(beside(true, heldFar));
+    listed = [session("s-2", { title: "Ship planner" }), session("s-3")];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.fullReads).toHaveLength(2);
+    expect(text("near")).toBe("s-1:not-running:-");
+    expect(text("far")).toBe(listedText);
+    expect(text("far-cite")).toBe("Release planner");
+    await view.show(beside(false, heldFar));
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
+    expect(text("far")).toBe(listedText);
+    expect(text("far-cite")).toBe("Release planner");
+    await view.show(beside(false, far(false)));
+    expect(text("far")).toBe("s-1:not-running:- s-2:running:-");
+    expect(text("far-cite")).toBe("Ship planner");
+
+    const sent = view.reads.length;
+    await view.show(far(true));
+    expect(text("far")).toBe("s-1:not-running:- s-2:running:-");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(sent);
+    setPageHidden(true);
+    setPageHidden(false);
+    await tick(0);
+    expect(view.reads).toHaveLength(sent);
   } finally {
     view.end();
+    restorePageVisibility();
   }
 });
 

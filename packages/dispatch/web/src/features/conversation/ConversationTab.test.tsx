@@ -60,6 +60,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -2418,6 +2419,54 @@ test("a comment-delivery retry disables when the target no longer advertises the
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+// The tab's store starts with the delivery targets' rows as the client holds them
+// (`cachedAgentStates`), and the tab's read of them (`TabAgents`) gives those same rows as it
+// mounts, in an array of its own. So on a return to a tab whose reads have all answered, each
+// part of a card that judges a delivery's capabilities against them (`useTabAgents`) is drawn
+// once in the commit that mounts the tab, and already judges by them.
+test("on a return to the tab, each part that judges a delivery's capabilities is drawn once", async () => {
+  const stub = stubLists({
+    agents: [agent("s1", "Planner", ["btw"]), agent("worker-session", "Worker")],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+    messages: [
+      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
+        message("reply-1", { created_at: "2026-09-09T00:01:00Z", in_reply_to: "message-1" }),
+      ]),
+    ],
+  });
+  const drawn = spyOn(tabValues, "useTabAgents");
+  const queryClient = newQueryClient();
+  let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(wholeText("Worker no longer supports Send."));
+    view.unmount();
+    drawn.mockClear();
+
+    view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
+    expect(
+      within(screen.getByRole("list", { name: "Replies" })).getAllByRole("listitem")
+    ).toHaveLength(1);
+    expect(
+      drawn,
+      "the draws of the targeted message's card, its reply and the comment's mention list"
+    ).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
     stub.restore();
   }
 });
