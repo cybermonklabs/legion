@@ -480,13 +480,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 
 	// The position: each value's lowest floor as the server reports it, under listener the lower
 	// of the two listeners' durables, and no session consumer or census durable among them.
-	positions := testwait.Until(t, "the holder to serve the server's floors after a read of the list", func() (string, bool) {
-		from := run.serverPositions(t)
-		floorListRead(t, holder)
-		served, to := servedPositions(t, holder), run.serverPositions(t)
-		return fmt.Sprintf("served %v, server %v then %v", served, from, to), maps.Equal(from, to) && maps.Equal(served, to)
-	})
-	t.Logf("positions: %s", positions)
+	t.Logf("positions: %s", run.requirePositions(t, holder))
 	listeners := []uint64{run.positionOf(t, bus.ListenerDurable("floor-a")), run.positionOf(t, bus.ListenerDurable("floor-b"))}
 	if got := servedPositions(t, holder)["listener"]; got != slices.Min(listeners) {
 		t.Fatalf("the holder serves the listener position %d, want the lower floor of the two listeners' durables %v", got, listeners)
@@ -494,8 +488,62 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	if got := servedPositions(t, holder)[metrics.Other]; got != run.positionOf(t, floorUnlisted) {
 		t.Fatalf("the holder serves the other position %d, want the unlisted durable's floor %d: no session consumer or census durable among it", got, run.positionOf(t, floorUnlisted))
 	}
-	run.require(t, "at the end", holder)
+	run.require(t, "after the positions", holder)
 	step("the positions")
+
+	// The gap: the holder stops on a quiet stream and its pin lapses, and the server pins no
+	// other listener until a message is stored. While no listener holds the pin the standby
+	// serves no position sample, and the committed totals alone; once the next stored message
+	// pins it, its reads count the floors that passed in the gap, each message once, over as many
+	// reads as the counting takes to reach the stream's last sequence.
+	standby := startCensusListener(t, uri, "floor-a", env...)
+	between := rig.storeN(t, floorWakeSubject, 2)
+	run.wire.caughtUp(t)
+	kept = run.read(t, "the gap: before the holder stops", holder)
+	holder.Killed(t)
+	testwait.Until(t, "the census durable's pin to lapse on the quiet stream", func() (string, bool) {
+		pin := run.wire.info(t).PinnedClientID
+		return pin, pin == ""
+	})
+	run.wake.acked(t, between...)
+	run.wake.awaitFloor(t, between[1])
+	floorListRead(t, standby)
+	if served := servedPositions(t, standby); len(served) != 0 {
+		t.Fatalf("the gap: %s, which the census does not pin, serves the positions %v, want none", standby.machineID, served)
+	}
+	if served := run.floorTotalsOf(t, standby.Metrics(t)); !equalTotals(served, kept) {
+		t.Fatalf("the gap: %s serves the floor totals %v while no listener holds the pin, want the committed %v", standby.machineID, served, kept)
+	}
+	wake.passed += 2
+	run.takeOver(t, standby)
+	holder = standby
+	info, err := rig.stream.Info(rig.ctx)
+	if err != nil {
+		t.Fatalf("read the stream's info: %v", err)
+	}
+	reads := 0
+	testwait.Until(t, "the new holder's reads to reach the stream's last sequence", func() (uint64, bool) {
+		floorListRead(t, holder)
+		reads++
+		_, state := rig.checkpoint(t)
+		return state.ReadFrontier, state.ReadFrontier >= info.State.LastSeq
+	})
+	run.require(t, fmt.Sprintf("the gap: once %d reads of the new holder reached the stream's last sequence %d", reads, info.State.LastSeq), holder)
+	run.read(t, "the gap: at a later read", holder)
+	run.requirePositions(t, holder)
+	step("the gap")
+}
+
+// requirePositions waits until listener, after a read of the consumer list, serves each value's
+// lowest floor as the server reports it before and after that read, and answers what it served.
+func (r *floorLive) requirePositions(t *testing.T, listener *censusListener) string {
+	t.Helper()
+	return testwait.Until(t, listener.machineID+" to serve the server's floors after a read of the list", func() (string, bool) {
+		from := r.serverPositions(t)
+		floorListRead(t, listener)
+		served, to := servedPositions(t, listener), r.serverPositions(t)
+		return fmt.Sprintf("served %v, server %v then %v", served, from, to), maps.Equal(from, to) && maps.Equal(served, to)
+	})
 }
 
 // startGatedCensusListener starts a listener process of the census build as machineID against the
