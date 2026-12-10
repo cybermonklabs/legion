@@ -69,18 +69,7 @@
     {
       "head_sha": "group-10",
       "tree": "tested-tree",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9,
-        10
-      ],
+      "members": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
       "check_conclusion": "success",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
