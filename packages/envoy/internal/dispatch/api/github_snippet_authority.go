@@ -44,13 +44,13 @@ func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	if err != nil {
 		return reader, githubapp.Credential{}, err
 	}
-	if c.State == "connected" && accessExpired(c) && s.deps.GitHubOAuth != nil {
+	if c.State == store.GitHubConnected && accessExpired(c) && s.deps.GitHubOAuth != nil {
 		if c, err = s.deps.GitHubConnections.Refresh(r.Context(), c, s.deps.GitHubOAuth); err != nil {
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed", "github_user_id", c.GitHubUserID, "state", c.State, "error", err)
 		}
 	}
 	reader.Key, reader.TokenExpiresAt = c.ReaderKey, c.AccessExpiresAt
-	if c.State != "connected" || accessExpired(c) {
+	if c.State != store.GitHubConnected || accessExpired(c) {
 		return reader, githubapp.Credential{}, nil
 	}
 	token, err := s.deps.GitHubConnections.AccessToken(r.Context(), c)
@@ -76,7 +76,7 @@ func (s *server) currentSnippetReader(ctx context.Context, reader githubauthorit
 	if err != nil {
 		return reader, err
 	}
-	if c.State != "connected" || c.ReaderKey != reader.Key {
+	if c.State != store.GitHubConnected || c.ReaderKey != reader.Key {
 		reader.Linked = false
 	}
 	reader.TokenExpiresAt = c.AccessExpiresAt

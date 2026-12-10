@@ -10,6 +10,7 @@
 package githubauthority
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -89,12 +90,15 @@ const (
 	Internal Visibility = "INTERNAL"
 )
 
+// Visibilities are every visibility ParseVisibility reads. A Decision stores one of them, or "" for
+// an answer that named no visibility, which grants nothing.
+var Visibilities = []Visibility{Public, Private, Internal}
+
 // ParseVisibility reads GitHub's spelling of a visibility, GraphQL's PUBLIC or REST's public, and
 // answers false for any other value, an empty one included: a value it cannot read names no
 // visibility, which grants nothing.
 func ParseVisibility(value string) (Visibility, bool) {
-	switch visibility := Visibility(strings.ToUpper(value)); visibility {
-	case Public, Private, Internal:
+	if visibility := Visibility(strings.ToUpper(value)); slices.Contains(Visibilities, visibility) {
 		return visibility, true
 	}
 	return "", false

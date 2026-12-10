@@ -14,7 +14,7 @@ import (
 var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
 
 // githubAccountUnlinked is the state of a principal's GitHub account that no link names.
-const githubAccountUnlinked = "unlinked"
+const githubAccountUnlinked = store.GitHubUnlinked
 
 // gitHubAccountStatus is the GET and DELETE answer of /api/v{1,2}/me/github-account:
 // one body for both versions, the state of the link of the caller's verified

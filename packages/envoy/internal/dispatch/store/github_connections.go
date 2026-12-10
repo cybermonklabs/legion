@@ -43,6 +43,18 @@ type GitHubConnection struct {
 	Now              time.Time
 }
 
+const (
+	// GitHubConnected is a linked GitHub account, whose sealed tokens Dispatch keeps and reads with.
+	GitHubConnected = "connected"
+	// GitHubReconnectRequired is a link a revocation or a failed refresh ended, holding no token.
+	GitHubReconnectRequired = "reconnect_required"
+	// GitHubUnlinked is a principal's account that no link names: one Unlink ended, or none made.
+	GitHubUnlinked = "unlinked"
+)
+
+// GitHubConnectionStates are the states a connection is in, each one github_connections stores.
+var GitHubConnectionStates = []string{GitHubConnected, GitHubReconnectRequired, GitHubUnlinked}
+
 // githubConnectionColumns are the columns of a connection row scanGitHubConnection reads, in its
 // order, with the database's clock last.
 const githubConnectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_login, ''),
@@ -58,7 +70,7 @@ func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (
 // the values extra scans into; a row that does not exist is the unlinked connection of generation
 // zero, and extra is left as it is.
 func scanGitHubConnection(row pgx.Row, principal auth.Principal, extra ...any) (GitHubConnection, error) {
-	c := GitHubConnection{ReaderKey: githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject}, State: "unlinked"}
+	c := GitHubConnection{ReaderKey: githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject}, State: GitHubUnlinked}
 	var access, refresh *time.Time
 	err := row.Scan(append([]any{&c.State, &c.GitHubUserID, &c.Login, &c.ConnectionGeneration, &c.TokenGeneration, &access, &refresh, &c.Now}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {

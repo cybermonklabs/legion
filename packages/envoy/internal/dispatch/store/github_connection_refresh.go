@@ -119,7 +119,7 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 		if err != nil {
 			return c, false, fmt.Errorf("read the GitHub connection another process refreshes: %w", err)
 		}
-		if next.State != "connected" || next.ReaderKey != c.ReaderKey {
+		if next.State != GitHubConnected || next.ReaderKey != c.ReaderKey {
 			return next, false, nil
 		}
 		if !claimHeld {

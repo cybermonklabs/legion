@@ -87,12 +87,18 @@ func (s githubTokenSeal) seal(owner string, kind githubTokenKind, token string) 
 	return sealedGithubTokenPrefix + base64.RawURLEncoding.EncodeToString(s.aeads[0].Seal(nil, nil, []byte(token), githubTokenAdditionalData(owner, kind)))
 }
 
+// sealedGitHubTokenBody is what follows the sealed form's prefix in value, and false for a value
+// in any other form, which open refuses.
+func sealedGitHubTokenBody(value string) (string, bool) {
+	return strings.CutPrefix(value, sealedGithubTokenPrefix)
+}
+
 // open is the token sealed holds for owner as a token of kind, sealed under any of the signing
 // keys. Its error never carries the token or the stored value: a value in another format, one that
 // does not decode, and one sealed under no key of the set, for another owner or as another kind
 // each fail with a fixed message.
 func (s githubTokenSeal) open(owner string, kind githubTokenKind, sealed string) (string, error) {
-	encoded, ok := strings.CutPrefix(sealed, sealedGithubTokenPrefix)
+	encoded, ok := sealedGitHubTokenBody(sealed)
 	if !ok {
 		return "", errors.New("the stored GitHub token is not in the sealed format " + sealedGithubTokenPrefix)
 	}
