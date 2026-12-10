@@ -1123,6 +1123,89 @@ test("an answer refused because the question dropped its pick holds the action u
   }
 });
 
+/** Draws `open` on a card whose answer of Ship and "Ship it today." Dispatch refuses because the
+ *  question was edited to drop Ship, and waits until the card holds the action for it: Answer,
+ *  refused. Gives back the card, its answer and comment mocks, and the client to clear. */
+async function heldAfterAnEdit() {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship now" }, { label: "Hold" }],
+  };
+  const answerAsk = answerAskAnswers().mockRejectedValueOnce(
+    new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+  );
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  const { view } = editedCard(open, edited, client);
+  await pressAnswer(view.container, "Ship", "Ship it today.");
+  await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+  const card = within(view.container);
+  expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
+  expect(card.getByRole("button", { name: ASK_FORM_WORDS.answer })).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  return { answerAsk, card, client, open, posted, view };
+}
+
+// What lets a held pick go is the reader's own act: a pick, or a change of the words. The same
+// words written back - a field that writes its text again, say - are no act, so the action stays
+// held and one press still sends nothing.
+test("a held pick stays held when the same words are written back, and a press sends nothing", async () => {
+  const { answerAsk, card, client, open, posted, view } = await heldAfterAnEdit();
+  try {
+    act(() => setAnswerDraft(open.id, "Ship it today."));
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    await userEvent.setup().click(action);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
+// An edit of the words is the reader's act: the hold goes, and with nothing picked the box is the
+// question back's again and the action Ask back, as on any ask with options.
+test("an edit of the words lets a held pick go: the box asks a question back", async () => {
+  const { card, client, view } = await heldAfterAnEdit();
+  try {
+    const user = userEvent.setup();
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.keyboard(" Or hold it?");
+    expect(card.getByLabelText(ASK_FORM_WORDS.placeholder.ask_back)).toHaveValue(
+      "Ship it today. Or hold it?"
+    );
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeInTheDocument();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
+// Clearing the box lets the hold go too: no words are left to hold, and Ask back over the empty
+// box refuses, as it does on any card.
+test("clearing the box lets a held pick go, and Ask back over the empty box is refused", async () => {
+  const { answerAsk, card, client, posted, view } = await heldAfterAnEdit();
+  try {
+    const user = userEvent.setup();
+    await user.clear(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.ask_back });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription("Write something first.");
+    await user.click(action);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
 // A draft the build before this one kept holds the reader's words and no pick, since that build
 // kept none. After a reload into this build the card cannot know what the reader had picked, so it
 // holds the action as after an edit: Answer, refused, until they pick or edit, and the words are
