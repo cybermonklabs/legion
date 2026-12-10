@@ -61,8 +61,10 @@ import {
   commentParts,
   documentParts,
   drawnExcerpts,
+  expectCalloutProvenance,
   expectDrawnUnderEmptyCut,
   expectExcerptTree,
+  expectMentionExcerpt,
   expectNoCommentWords,
   foundExcerpts,
   type GraphReadOf,
@@ -1181,8 +1183,9 @@ test("task drawing/picker-block: the [[ picker's block rows project each documen
 });
 
 // SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
-// written and one answered, and the target's Referenced by list, the picker's block rows and the
-// palette's ask hit each read on a page of its own.
+// written and one answered, two callout mentions that wait on a pass of the block-index
+// reconciliation (every 30 s), and the target's Referenced by list, the picker's block rows and
+// the palette's ask hit each read on a page of its own.
 test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
   browser,
 }, testInfo) => {
@@ -1196,7 +1199,7 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
     await listed.goto(seeded.target.path);
     const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
     const listedTrees: Carried[] = [];
-    for (const excerpt of [...seeded.citing.excerpts, seeded.ask]) {
+    for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
       const drawings = await drawnExcerpts(referencedByPanel(listed), excerpt, "the head");
       const found = await foundExcerpts(listedAnswers, excerpt, read);
       for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
@@ -1222,6 +1225,37 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
         tree: found[0].tree,
       });
     }
+    // Each callout mention's comment is decided as the store holds it at this read: on nothing
+    // for the unindexed callout's stored cut, on the block's proven recorded text for the other.
+    for (const callout of seeded.callouts) {
+      const found = await foundExcerpts(listedAnswers, callout, read);
+      evidence.add({
+        excerpt: callout.name,
+        provenance: await expectCalloutProvenance(callout, seeded.target, found),
+      });
+    }
+    // The mention inside a form is read before its drawing is asserted, so a read that lists any
+    // block of its document but the heading that holds it fails on that sentence alone.
+    const { mention } = seeded;
+    const [mentioned] = await drawnExcerpts(referencedByPanel(listed), mention, "the head");
+    const mentionReads = await foundExcerpts(listedAnswers, mention, read);
+    expectMentionExcerpt(mentionReads, mention, "the head");
+    expect(mentioned.text, "the mention's heading draws no comment").not.toContain("<!--");
+    for (const word of FIXTURE_WORDS) {
+      expect(mentioned.text, "the mention's heading draws its words").toContain(word);
+    }
+    await expect(
+      mentioned.root.locator('li[data-item-type="task"]'),
+      "the mention's heading draws no task"
+    ).toHaveCount(0);
+    listedTrees.push({ label: mention.name, tree: mentionReads[0].tree });
+    evidence.add({
+      excerpt: mention.name,
+      log: loggedEvents(mention, mentionReads),
+      render: mentioned.render,
+      shown: mentioned.text,
+      tree: mentionReads[0].tree,
+    });
     evidence.add({
       input: {
         paintBlock: await expectDrawnUnderEmptyCut(

@@ -9,7 +9,7 @@
  *  (`graph_excerpt_comments.go`), decided on the cut where a whole line of it closes the comment's
  *  paragraph and on the text it was cut from otherwise.
  *
- *  Three kinds of excerpt are seeded:
+ *  These excerpts are seeded:
  *
  *  - a document block's stored cut: a project document whose paragraphs each cite the target
  *    document, so the target's Referenced by list and the document's picker parts list each
@@ -22,7 +22,14 @@
  *    citation of the target, read in the body mode (`pmdoc.DisplayBody`), which leaves every HTML
  *    comment out on either build;
  *  - an item's head, which the read cuts from the item's own text: an ask opened on the target
- *    document, listed by its question's first 240 runes (`excerptRunes`, `refs/heads.go`).
+ *    document, listed by its question's first 240 runes (`excerptRunes`, `refs/heads.go`);
+ *  - a mention's cut: a project document whose task form's heading cites the target, listed by
+ *    that heading's block; and the spec of an issue whose callout's `title` cites the target, cut
+ *    by the block-index reconciliation from a live text the test hook
+ *    `POST /api/v1/artifacts/{id}/_test/stored-version` seeds, which differs from the stamped
+ *    version it stores beyond the cut. An unindexed callout leaves the document's own mention edge
+ *    listed, with the cut stored on it; an indexed one lists the callout's block, with the block's
+ *    stored cut and its recorded text.
  *
  *  The server logs each graph excerpt whose cut holds `<!-- -->` and each cause by which one kept
  *  the comment with no whole text to decide it (`logExcerptComments`); no row here reads that log,
@@ -30,37 +37,47 @@
  *  the event the server owes and when the read started (`loggedEvents`), for whoever holds the
  *  stack's log to match. */
 
+import { MAX_BLOCK_ID_BYTES } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { treeHead } from "../../web/src/features/refs/tree-fragment";
 import {
   answerAsk,
+  baseUrl,
   createArtifactAsk,
   createAsk,
   createComment,
   createIssue,
   createProject,
   createProjectDocument,
+  getArtifactBlocks,
+  getArtifactText,
+  userHeaders,
 } from "../api";
 import { blockId } from "../editor";
+import { sql } from "../psql";
 import { commentField, openFresh } from "../ref-picker";
 import { RENDERED_BODY } from "../reference-surfaces";
+import { sqlLiteral } from "../seed";
 import { settledValue } from "../settled";
 import { expect, type Locator, type Page } from "../test";
 import { textOf } from "../witness/step-edits";
 import {
   answerHeadCutFixture,
+  type CalloutIndexing,
+  calloutMentionFixtures,
   codeFormFixture,
   type DrawingFixture,
   formFixtures,
   itemHeadCutFixture,
+  mentionInFormFixture,
   slicedFixture,
   wordsAfterFixture,
 } from "./fixtures";
 import { expectCompleted, openSearch, type RenderMode, renderMode, searchOption } from "./mounts";
 import type { ProbedFunction } from "./paint-probes";
 import { asker, type Carried, commentsShown, expectConsumed, PROJECT, paintInputs } from "./rows";
-import { postHookOnA } from "./seed";
+import { latestText, postHookOnA, storedVersion, storeVersion, WITH_TREES } from "./seed";
 import { formOf, shownText, type WatchedAnswers } from "./surfaces";
 import { COMMENT, type FormInput, htmlOccurrences } from "./trees";
 
@@ -88,6 +105,8 @@ interface ReadNode {
   readonly kind?: string;
   readonly id?: string;
   readonly block_id?: string;
+  readonly ref?: string;
+  readonly document?: string;
   readonly parent?: { readonly kind?: string; readonly id?: string } | null;
 }
 
@@ -95,7 +114,7 @@ interface ReadNode {
  *  that task's comment out of its tree, and what the server logs of it. */
 export interface SeededExcerpt {
   readonly name: string;
-  readonly source: "document block" | "comment block" | "item head";
+  readonly source: "document block" | "document mention" | "comment block" | "item head";
   readonly fixture: DrawingFixture;
   /** The task the excerpt holds: its state, and the block after its comment where the cut keeps
    *  it (`expectBoxAndBlock`, `markerAbsence`). */
@@ -347,15 +366,23 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
 /** Everything the excerpt-kept rows draw: the target, a citing document whose blocks hold a cut
  *  right after a comment with words after it in the block's text, a cut whose text is gone and a
  *  cut its block's text does not start with, an ask on the target whose question's head the read
- *  cuts right after a comment with words after it, an answered ask whose answer's start does the
- *  same, and the issue whose Comment box hosts the picker. */
+ *  cuts right after a comment with words after it, a document whose task form's heading cites the
+ *  target, a mention in the title of an unindexed and of an indexed callout over the form, each cut
+ *  from live text with words after the comment its stamped version holds alone, an answered ask
+ *  whose answer's start keeps a comment with words after it, and the issue whose Comment box hosts
+ *  the picker. */
 export interface KeptExcerpts {
   readonly target: ExcerptTarget;
   readonly citing: CitingDocument;
   readonly ask: SeededExcerpt & { readonly askId: string };
+  readonly mention: SeededMention;
+  readonly callouts: readonly CalloutMention[];
   readonly answered: { readonly id: string; readonly fixture: DrawingFixture };
   readonly host: string;
 }
+
+/** A mention inside a task form, with the text of the heading that holds it. */
+type SeededMention = SeededExcerpt & { readonly heading: string };
 
 /** The word the answered ask's question and answer hold, which the palette searches for. */
 const ANSWER_QUERY = "zqanswerhead";
@@ -420,14 +447,327 @@ export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
     selected: [],
     text: answerFixture.markdown,
   });
+  // The callouts' cuts wait on a pass of the block-index reconciliation, which lists both at once.
+  const [mention, ...callouts] = await Promise.all([
+    seedFormMention(target),
+    seedCalloutMention(target, "unindexed"),
+    seedCalloutMention(target, "indexed"),
+  ]);
   const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
   return {
     answered: { fixture: answerFixture, id: answered.id },
     ask,
+    callouts,
     citing,
     host: host.key,
+    mention,
     target,
   };
+}
+
+/** A document whose text is a task form whose heading cites `target`, written as a person writes
+ *  one, and the mention's edge in the target's references once the block index has listed it: the
+ *  edge of a block of the document, which must be the heading that holds the mention, whose text
+ *  is `heading` (`expectMentionExcerpt`). */
+async function seedFormMention(target: ExcerptTarget): Promise<SeededMention> {
+  const fixture = mentionInFormFixture();
+  expect(fixture.markdown, "the corpus file cites the target").toContain(target.address);
+  const { artifact } = await createProjectDocument(PROJECT, {
+    content: fixture.markdown,
+    name: "keptmention.md",
+  });
+  const { markdown } = await getArtifactText(artifact.id);
+  const headings = (await getArtifactBlocks(artifact.id)).filter(({ type }) => type === "heading");
+  expect(headings.length, "the document holds one heading").toBe(1);
+  const [heading] = headings;
+  if (heading === undefined) throw new Error("the document holds no heading");
+  const is = (node: ReadNode): boolean =>
+    node.kind === "block" &&
+    [node.ref, node.document].some((at) => at?.includes(`/${artifact.slug}`) === true);
+  await awaitListed(target, "the block index lists the mention's edge", is);
+  return {
+    cause: null,
+    clamped: false,
+    fixture,
+    form: formOf(fixture),
+    heading: markdown.slice(heading.from, heading.to),
+    hidden: false,
+    is,
+    name: `a mention in ${fixture.name}'s heading`,
+    // The document is its own source, of one row, linked to the block the mention stands in.
+    rows: (panel) =>
+      rowsOf(
+        cards(panel).filter({
+          has: panel.page().locator(`a[href*="/documents/${artifact.slug}"]`),
+        })
+      ),
+    source: "document block",
+    // Whichever block of the document the read lists, it is found; `expectMentionExcerpt` then
+    // holds its text to the heading's.
+    text: () => true,
+  };
+}
+
+/** A mention in the `title` of a callout over the task form (`calloutMentionFixtures`), in the spec
+ *  of an issue of its own, and what its edge in the target's references must serve. */
+export interface CalloutMention extends SeededExcerpt {
+  readonly indexing: CalloutIndexing;
+  readonly artifactId: string;
+  /** The version the hook stored, which holds the comment alone in its task's first paragraph:
+   *  the one the block-index reconciliation stamps the cut with. */
+  readonly version: number;
+  readonly calloutId: string;
+  /** The live text's cut of the callout: its first 480 runes, which end right after the comment. */
+  readonly cut: string;
+}
+
+/** Seeds a callout mention, its callout indexed or not as `indexing` says, cut through the
+ *  block-index reconciliation from a live text that differs from its stamped version beyond the
+ *  cut. The test hook stores the stamped text as a version of an issue created with no spec, and
+ *  seeds its live tree, before that version, with the text that has words after the comment
+ *  (`SeedStoredVersionForTest`: the settlement the room's append leaves owed writes no version
+ *  over it). The version's insert leaves the document owed a block index, whose reconciliation
+ *  indexes the live text at that version (`indexOwedDocument`): each mention's cut, the callout's
+ *  first 480 runes, ends right after the comment, which is alone in its paragraph in the stamped
+ *  version and has words after it in the live text.
+ *
+ *  An unindexed callout is no node, so no block holds the mention and the document's own mention
+ *  edge is listed with the cut stored on it (`documentMentionExcerpts`), which carries no proof of
+ *  its whole text: the comment keeps its node, and the miss is logged with the cause `no proven
+ *  whole text`. An indexed callout's block is the edge (`heldByABlock` hides the document's), with
+ *  the block's stored cut, decided on the block's latest recorded text, which its SHA-256 proves
+ *  (`expectCalloutProvenance`): that text has words after the comment, so the comment keeps its
+ *  node and nothing misses. */
+async function seedCalloutMention(
+  target: ExcerptTarget,
+  indexing: CalloutIndexing
+): Promise<CalloutMention> {
+  const { stamped, live } = calloutMentionFixtures(indexing);
+  expect(stamped.markdown, `${stamped.name} cites the target`).toContain(target.address);
+  expect(
+    stamped.occurrences.map(({ qualifies }) => qualifies),
+    `${stamped.name}: the comment is alone in its task's first paragraph`
+  ).toEqual([true]);
+  expect(
+    live.occurrences.map(({ qualifies }) => qualifies),
+    `${live.name}: the comment has words after it`
+  ).toEqual([false]);
+  if (live.yjs === undefined) throw new Error(`${live.name} carries no Yjs update`);
+  const [callout] = live.tree.content ?? [];
+  expect(callout?.type, `${live.name} opens with a callout`).toBe("callout");
+  const calloutId = callout?.attrs?.blockId;
+  if (typeof calloutId !== "string") throw new Error(`${live.name}'s callout carries no id`);
+  expect(
+    Buffer.byteLength(calloutId) > MAX_BLOCK_ID_BYTES,
+    `${live.name}: the callout's id is past a graph node's bound only where it is unindexed`
+  ).toBe(indexing === "unindexed");
+  const issue = await createIssue({
+    force: true,
+    project: PROJECT,
+    title: `Mention in an ${indexing} callout`,
+  });
+  const artifactId = issue.primary_artifact_id;
+  const version = await storeVersion(artifactId, stamped.markdown, live.yjs);
+  expect(
+    (await storedVersion(artifactId, version)).markdown,
+    `${stamped.name}: the version holds the stamped text byte for byte`
+  ).toBe(stamped.markdown);
+  const { markdown } = await latestText(artifactId);
+  const cut = markdown.slice(0, BLOCK_EXCERPT_RUNES);
+  const endsCut = `${live.name}: the live text's cut ends right after the comment`;
+  expect(cut.endsWith(COMMENT), endsCut).toBe(true);
+  expect(
+    markdown.slice(BLOCK_EXCERPT_RUNES).split("\n")[0]?.trim(),
+    `${live.name}: the live text has words after the comment, past the cut`
+  ).not.toBe("");
+  const is =
+    indexing === "unindexed"
+      ? (node: ReadNode): boolean => node.kind === "artifact" && node.id === artifactId
+      : (node: ReadNode): boolean => node.kind === "block" && node.block_id === calloutId;
+  // Where the edge never serves the cut, the failure names what it served last, and from where.
+  const what = `the block-index reconciliation lists the mention in the ${indexing} callout`;
+  let served: unknown = "no edge of the node";
+  try {
+    await awaitListed(target, what, (node, excerpt) => {
+      if (!is(node)) return false;
+      served = { excerpt: excerpt ?? null, node };
+      return excerpt === cut;
+    });
+  } catch (error) {
+    const seen = `${JSON.stringify(served)}, where the cut is ${JSON.stringify(cut)}`;
+    throw new Error(`${what}: the read served ${seen}`, { cause: error });
+  }
+  return {
+    artifactId,
+    calloutId,
+    cause: indexing === "unindexed" ? "no proven whole text" : null,
+    clamped: true,
+    cut,
+    fixture: stamped,
+    form: formWith(stamped, false),
+    hidden: false,
+    indexing,
+    is,
+    name: `a mention in an ${indexing} callout's title, cut from live text past its version`,
+    // The issue's spec is its own source, of one row.
+    rows: (panel) => {
+      const link = panel.page().locator(`a[href^="/issues/${issue.key}/"]`);
+      return rowsOf(cards(panel).filter({ has: link }));
+    },
+    source: indexing === "unindexed" ? "document mention" : "document block",
+    text: (text) => text === cut,
+    version,
+  };
+}
+
+/** Asserts what decided the comment of `mention`'s excerpt in the reads `found`, as the store holds
+ *  it at the read, and answers it for the row's evidence. Unindexed, the cut stored on the mention,
+ *  stamped with the version that holds the comment alone in its paragraph, while the live text has
+ *  words after it: no text proves the cut's whole, so the comment is decided on nothing and keeps
+ *  its node (cause `no proven whole text`). Indexed, the callout block's stored cut and the block's
+ *  latest recorded text, whose SHA-256 is the one the cut was written with and which starts with
+ *  the cut: that text is the live text's callout, with words after the comment, so R6's rule on it
+ *  keeps the node, and nothing misses. */
+export async function expectCalloutProvenance(
+  mention: CalloutMention,
+  target: ExcerptTarget,
+  found: readonly FoundExcerpt[]
+): Promise<Record<string, unknown>> {
+  for (const read of found) {
+    expect(read.text, `${mention.name}: the read serves the live text's cut`).toBe(mention.cut);
+  }
+  const { markdown } = await latestText(mention.artifactId);
+  if (mention.indexing === "unindexed") {
+    const raw = await sql(
+      `select json_build_object('text', excerpt_text, 'version', excerpt_version) from refs
+       where from_kind = 'artifact' and from_id = ${sqlLiteral(mention.artifactId)}
+         and to_kind = 'artifact' and to_id = ${sqlLiteral(target.id)}`
+    );
+    expect(raw, `${mention.name}: the store holds the mention's row`).not.toBe("");
+    const stored = JSON.parse(raw) as { text: unknown; version: unknown };
+    const stamp = `${mention.name}: the mention's cut, stamped with the stamped version`;
+    expect(stored, stamp).toEqual({ text: mention.cut, version: mention.version });
+    return {
+      decided: "on nothing: a mention's stored cut carries no proof of its whole text",
+      expectedCause: mention.cause,
+      liveText: markdown,
+      stamped: { markdown: mention.fixture.markdown, version: mention.version },
+      storedCut: stored,
+    };
+  }
+  const raw = await sql(
+    `select json_build_object('excerpt', b.excerpt, 'sum', b.text_sha256,
+       'proven', b.text_sha256 = encode(sha256(convert_to(t.text, 'UTF8')), 'hex'),
+       'text', t.text, 'version', t.version)
+     from document_blocks b
+     cross join lateral (select text, version from document_block_texts
+       where artifact_id = b.artifact_id and block_id = b.block_id
+       order by version desc limit 1) t
+     where b.artifact_id = ${sqlLiteral(mention.artifactId)}
+       and b.block_id = ${sqlLiteral(mention.calloutId)}`
+  );
+  expect(raw, `${mention.name}: the store holds the callout's block and a text of it`).not.toBe("");
+  const recorded = JSON.parse(raw) as {
+    excerpt: unknown;
+    sum: unknown;
+    proven: unknown;
+    text: unknown;
+    version: unknown;
+  };
+  const served = `${mention.name}: the block edge serves the block's stored cut`;
+  expect(recorded.excerpt, served).toBe(mention.cut);
+  expect(recorded.proven, `${mention.name}: the block's recorded text has its SHA-256`).toBe(true);
+  const callout = (await getArtifactBlocks(mention.artifactId)).find(
+    ({ id }) => id === mention.calloutId
+  );
+  if (callout === undefined) throw new Error(`${mention.name}: the live text holds no callout`);
+  expect(
+    recorded.text,
+    `${mention.name}: the block's recorded whole text is the live text's callout`
+  ).toBe(markdown.slice(callout.from, callout.to));
+  const text = String(recorded.text);
+  const prefix = `${mention.name}: the recorded text starts with the cut`;
+  expect(text.startsWith(mention.cut), prefix).toBe(true);
+  expect(
+    text.slice(mention.cut.length).split("\n")[0]?.trim(),
+    `${mention.name}: the recorded text has words after the comment`
+  ).not.toBe("");
+  return {
+    decided: "on the whole text: the callout block's latest recorded text, proven by its SHA-256",
+    expectedCause: mention.cause,
+    recorded,
+    rule: "the comment has words after it in that text, so it keeps its node",
+  };
+}
+
+/** How long `awaitListed` waits: two passes of the block-index reconciliation, 30 s apart, and
+ *  the settlement of a seeded live tree between them (`DISPATCH_TEST_SETTLE_DELAY`, 250 ms). */
+const LISTED_WITHIN = 75_000;
+
+/** Reads the references of `target` through the API as alice, with their trees, until one lists an
+ *  edge `listed` takes, by its node and its excerpt's text: a version's write lists its mentions in
+ *  its own request where it can, and otherwise the block-index reconciliation does, at its next
+ *  pass, every 30 s (`BlockIndexReconcileInterval`). A pass that finds the live text ahead while a
+ *  settlement is still owed leaves the document to the pass after (`indexOwedDocument`), so the
+ *  wait covers two passes. `what` names what is awaited, for the failure. */
+async function awaitListed(
+  target: ExcerptTarget,
+  what: string,
+  listed: (node: ReadNode, excerpt: string | undefined) => boolean
+): Promise<void> {
+  const headers = { ...(await userHeaders("alice")), ...WITH_TREES };
+  const url = new URL(`/api/v1/references?${new URLSearchParams({ to: target.address })}`, baseUrl);
+  await expect
+    .poll(
+      async () => {
+        const body: unknown = await (await fetch(url, { headers })).json();
+        const edges =
+          body !== null && typeof body === "object" && "edges" in body ? body.edges : undefined;
+        return (
+          Array.isArray(edges) &&
+          edges.some(
+            (edge) =>
+              edge !== null &&
+              typeof edge === "object" &&
+              listed(edge.node ?? {}, edge.excerpt?.text)
+          )
+        );
+      },
+      { message: what, timeout: LISTED_WITHIN }
+    )
+    .toBe(true);
+}
+
+/** The sentence a read of the mention fails on where its excerpt is any block of the document but
+ *  the heading that holds the mention, such as the list or the task around it, which hold the
+ *  task's box and its comment. */
+const MENTION_ALONE = "the mention's excerpt is the form's heading that holds the mention, alone";
+
+/** Asserts each read of the mention answers the heading that holds it, alone: that block's text
+ *  byte for byte, with no task's box and no comment, in a tree that holds no list item and no
+ *  `html` node. */
+export function expectMentionExcerpt(
+  found: readonly FoundExcerpt[],
+  mention: SeededMention,
+  build: string
+): void {
+  for (const read of found) {
+    expect(read.text, MENTION_ALONE).toBe(mention.heading);
+    expect(read.text, `${build}: the mention's excerpt holds no task's box`).not.toMatch(
+      /\[[ xX]\]/
+    );
+    expect(read.text, `${build}: the mention's excerpt holds no comment`).not.toContain("<!--");
+    const types: string[] = [];
+    const walk = (node: DocumentJSON): void => {
+      types.push(node.type);
+      for (const child of node.content ?? []) walk(child);
+    };
+    walk(read.tree);
+    expect(
+      types.filter((type) => type === "list_item" || type === "html"),
+      `${build}: the mention's tree holds no list item and no html node`
+    ).toEqual([]);
+  }
 }
 
 /** One excerpt as a read of the graph answered it: its text, its tree, its node, what the read
@@ -560,8 +900,9 @@ export function expectExcerptTree(
 
 /** What the server owes the log for each read that drew `excerpt` (`logExcerptComments`): one
  *  comment event naming the node, how many comments its cut holds and how many its tree leaves
- *  out, and one miss event of its cause where it misses; nothing for a cut read in the body
- *  mode. Each read is named by when it started. */
+ *  out, and one miss event of its cause where it misses; nothing for a cut read in the body mode
+ *  or holding no `<!-- -->`. Each read is named by when it started, and the cause a miss is owed
+ *  with is named, null where none is. */
 export function loggedEvents(
   excerpt: SeededExcerpt,
   found: readonly FoundExcerpt[]
@@ -573,11 +914,16 @@ export function loggedEvents(
     startedAt: new Date(read.startedAt).toISOString(),
     to: read.to,
   }));
-  if (excerpt.source === "comment block") {
-    return { events: "none: the body mode draws no HTML comment", excerpt: excerpt.name, reads };
-  }
   const comments = commentsShown(found[0]?.text ?? "");
+  const owed = { cause: excerpt.cause, excerpt: excerpt.name, reads };
+  if (excerpt.source === "comment block") {
+    return { ...owed, events: "none: the body mode draws no HTML comment" };
+  }
+  if (comments === 0) {
+    return { ...owed, events: `none: the cut holds no ${COMMENT}` };
+  }
   return {
+    ...owed,
     events: {
       comment: {
         attrs: { comments, hidden: excerpt.hidden ? comments : 0 },
@@ -588,8 +934,6 @@ export function loggedEvents(
           ? null
           : { attrs: { cause: excerpt.cause, comments }, message: GRAPH_EXCERPT_MISS_EVENT },
     },
-    excerpt: excerpt.name,
-    reads,
   };
 }
 

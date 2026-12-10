@@ -57,8 +57,10 @@ import {
   commentParts,
   documentParts,
   drawnExcerpts,
+  expectCalloutProvenance,
   expectDrawnUnderEmptyCut,
   expectExcerptTree,
+  expectMentionExcerpt,
   foundExcerpts,
   type GraphReadOf,
   loggedEvents,
@@ -1184,8 +1186,9 @@ test("task drawing/picker-block against pinned main: each block row of the [[ pi
   await evidence.attach();
 });
 
-// SLOW(>=2s): the kept excerpts seeded, and the target's Referenced by list, the picker's block
-// rows and the palette's ask hit each read on both builds.
+// SLOW(>=2s): the kept excerpts seeded, two callout mentions waiting on a pass of the block-index
+// reconciliation (every 30 s), and the target's Referenced by list, the picker's block rows and
+// the palette's ask hit each read on both builds.
 test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, draws the comment as pinned main draws it", async ({
   browser,
 }, testInfo) => {
@@ -1200,7 +1203,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
     const listed = await watchedPageAt(headContext, "a", seeded.target.path);
     const listedMain = await watchedPageAt(mainContext, "b", seeded.target.path);
     const listedTrees: Carried[] = [];
-    for (const excerpt of [...seeded.citing.excerpts, seeded.ask]) {
+    for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
       const drawn = await drawnExcerpts(referencedByPanel(listed.page), excerpt, "the head");
       const main = await drawnExcerpts(referencedByPanel(listedMain.page), excerpt, "pinned main");
       expect(
@@ -1223,6 +1226,41 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
         pinned: main.map(({ text }) => text),
       });
     }
+    // Each callout mention's comment is decided as the store holds it at the head's read: on
+    // nothing for the unindexed callout's stored cut, on the block's proven recorded text for the
+    // other. Both builds read the one store.
+    for (const callout of seeded.callouts) {
+      const found = await foundExcerpts(listed.answers, callout, read);
+      evidence.add({
+        excerpt: callout.name,
+        provenance: await expectCalloutProvenance(callout, seeded.target, found),
+      });
+    }
+    // The mention inside a form is read on both builds before their drawings are compared, so a
+    // read that lists any block of its document but the heading that holds it fails on that
+    // sentence alone.
+    const { mention } = seeded;
+    const [mentioned] = await drawnExcerpts(referencedByPanel(listed.page), mention, "the head");
+    const mentionReads = await foundExcerpts(listed.answers, mention, read);
+    expectMentionExcerpt(mentionReads, mention, "the head");
+    const mainPanel = referencedByPanel(listedMain.page);
+    const [mentionedMain] = await drawnExcerpts(mainPanel, mention, "pinned main");
+    expectMentionExcerpt(
+      await foundExcerpts(listedMain.answers, mention, read),
+      mention,
+      "pinned main"
+    );
+    expect(mentioned.text, "the mention's heading draws as pinned main draws it").toBe(
+      mentionedMain.text
+    );
+    expect(mentioned.text, "the mention's heading draws no comment").not.toContain("<!--");
+    listedTrees.push({ label: mention.name, tree: mentionReads[0].tree });
+    evidence.add({
+      excerpt: mention.name,
+      head: mentioned.text,
+      log: loggedEvents(mention, mentionReads),
+      pinned: mentionedMain.text,
+    });
 
     const path = `/issues/${seeded.host}/conversation`;
     const picked = await watchedPageAt(headContext, "a", path);

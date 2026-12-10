@@ -98,6 +98,32 @@ export function codeFormFixture(): DrawingFixture {
   return corpus("task-form-checked-code");
 }
 
+/** The corpus file of the checked task form before a heading whose words cite the excerpt-kept
+ *  rows' target document (`dispatch://DRAW/artifact/kepttarget-md`): a mention inside the form,
+ *  whose stored cut is the heading that holds it. */
+export function mentionInFormFixture(): DrawingFixture {
+  return corpus("graph-excerpt-mention-in-a-form-heading");
+}
+
+/** Which callout holds a mention in its `title`: one whose id is longer than any graph node's
+ *  (`text.MaxBlockIDBytes`), which the block index leaves out, or one of an ordinary id, which is a
+ *  block of the graph. */
+export type CalloutIndexing = "unindexed" | "indexed";
+
+/** The corpus files of a callout whose `title` cites the excerpt-kept rows' target and which holds
+ *  the checked task form before a heading, its id as `indexing` says: the mention starts in the
+ *  callout's opening line, outside every block the callout holds, so the block that holds it is
+ *  the callout, whose first 480 runes (`BlockExcerptRunes`) end right after the task's comment.
+ *  `stamped` holds the comment alone in the task's first paragraph, and `live` the same text with
+ *  words after the comment, past those 480 runes. */
+export function calloutMentionFixtures(indexing: CalloutIndexing): {
+  readonly stamped: DrawingFixture;
+  readonly live: DrawingFixture;
+} {
+  const name = `graph-excerpt-mention-in-an-${indexing}-callout-title`;
+  return { live: corpus(`${name}-then-words`), stamped: corpus(name) };
+}
+
 /** The corpus file whose checked task has words after its comment, which keeps pinned main's
  *  drawing: a cut of it right after the comment must keep the comment too, since the text it
  *  was cut from decides it. */

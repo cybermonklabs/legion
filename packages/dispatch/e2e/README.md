@@ -476,8 +476,16 @@ The rows need Chromium: a writer's tree is read through its ProseMirror view ove
 A record names the commits it ran from.
 `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` names the commit the server and web were built from; unset, the record takes `git rev-parse HEAD` of this checkout, and a run that can read neither records the error.
 `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` names the commit whose `e2e/witness/` the run laid over that source, where the two differ; unset, the record takes the source commit.
-`bun e2e/witness/report.ts --records <dir> --out <dir> --job <name> --command <text>` turns a run's records into one Markdown document for each class of the case table, and one for the runs across two builds.
-A document past 1 MiB, its final newline counted, is split by its records' first child type, then by case, then into numbered parts of whole records; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
+`bun e2e/witness/report.ts --records <dir> --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>` turns a run's records into Markdown documents and leaves each record on disk whole.
+The first, `witness-summary.md`, has a table for each class and topology (one process, two processes, two processes on two builds) with a row for each record: its case, its order, its verdict (`loss`, `no loss`, `not producible` or `error`), and a link to the document that holds the record, beside the record's heading there.
+The link is `--link-base`, such as `dispatch://LINUX-3300/artifact/`, followed by the slug Dispatch gives the document's file name (`ArtifactSlug`, `packages/envoy/internal/dispatch/model/model.go`).
+The row also names each word, mark and box state of the class's fixture that the record lost, and each text it duplicated, as its judgement names them, with the surfaces that lost or duplicated it, or `every surface`; a schema result gives its explanation, and an error its errors.
+Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
+Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
+A record document then has a table of each case, topology and order with its verdict and what it lost or duplicated, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
+A record document past 1 MiB, its final newline counted, is split by its records' first child type, then by case, then into numbered parts of whole records; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
+A name that an earlier document took, or whose slug an earlier document's slug is, takes a numeric suffix before its document is made, so each document's title is its final name and no link reaches another document.
+A summary past 1 MiB is split by class, `witness-summary-<class>.md`, and a class whose summary of its own would pass 1 MiB is refused in the same way.
 It exits 1 when any record holds an error.
 
 `concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
@@ -497,7 +505,7 @@ A programmatic producer is identified in the first line of its record in the gen
 They attempt no producer step, transaction or raw Yjs frame, and conclude nothing about content loss.
 Their result names the source commit from `record.commits.source`, cites `@milkdown/preset-gfm/src/node/table/schema.ts` and `packages/proof-editor/src/table-editing.ts`, and keeps the observed rule in the order events.
 If a tested schema admits two paragraphs, this assessment fails rather than reporting that the step is still impossible.
-The report table distinguishes that schema result from `loss`, `no loss` and harness errors.
+The summary's table and each record document's table distinguish that schema result from `loss`, `no loss` and harness errors.
 An API producer's read-back may already contain another writer's released edit, so its producer check verifies its own target rather than requiring the earlier whole tree unchanged.
 The final judge accounts for both writers' intended deletions and still records every other missing word, mark or box as a loss.
 The header-row menu deletes the row; the separate header drag and Backspace case empties its cells and keeps the row.
@@ -531,7 +539,7 @@ DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2
 The report reads both collection runs' records, and none of the controls':
 
 ```bash
-bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <name> --command <text>
+bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>
 ```
 
 Preservation assertions alone may make a baseline run exit nonzero.
@@ -544,7 +552,10 @@ The surfaces are the live editor, a closed issue's current document, a stored ve
 They also include the Inbox short row with its title and control name, the palette's document and ask hits, a reference's hover card and the `[[` picker's ask row.
 They also include the graph excerpts a read of the reference graph answers (`GET /api/v1/references`): a project document's Referenced by list, each long excerpt clamped and then opened, and the `[[` picker's block rows.
 Those excerpts are document blocks' stored cuts, which the authenticated `_test/block-cut` hook writes on Dispatch A's own port, a comment block's stored cut, and an ask's question head, which the read cuts.
-The `excerpt-kept` rows also read an ask hit's answer start in the palette.
+The `excerpt-kept` rows also read an ask hit's answer start in the palette, and a mention inside a task form, whose excerpt must be the heading that holds it, alone.
+They also read a mention in the `title` of a callout over the task form, in the spec of an issue the `_test/stored-version` hook seeds: its version holds the comment alone in its paragraph, and its live tree, which the hook writes first, has words after the comment past the callout's first 480 runes, so the block-index reconciliation cuts the mention from that live text and stamps the cut with the version.
+A callout whose id is past a graph node's bound (`text.MaxBlockIDBytes`) is no block of the graph, so the document's own mention edge serves that cut, which no text proves: the comment keeps its node and misses with the cause `no proven whole text`.
+A callout of an ordinary id is the mention's block edge, whose stored cut is decided on the block's latest recorded text, which its SHA-256 proves: the row reads that text from the database at the read, asserts it is the live text's callout, and expects the node kept and no miss.
 The controls are the bodies whose display read drops comments, a preview holding its source while a parse is owed or because its drawing failed, and the source outputs no drawing touches.
 Each row is named `task drawing/<row>` and attaches its evidence as JSON (`RowEvidence`, `e2e/task-drawing/surfaces.ts`), a failing row too.
 
@@ -564,7 +575,7 @@ The helpers are `e2e/task-drawing/`:
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
   A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
 
-- `excerpts.ts`: the graph excerpt seeds, the Referenced by list's and the picker's reads, each excerpt's tree checks, and the log lines each read owes.
+- `excerpts.ts`: the graph excerpt seeds, the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
