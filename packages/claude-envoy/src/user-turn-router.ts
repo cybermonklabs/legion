@@ -1114,7 +1114,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  alone, as proof that the attempt's message-scoped evidence is its write (`acceptLegacyRow`),
    *  as one action on the attempt (`actOnAttempt`). The read waited outside it, so the evidence,
    *  the session and every outcome saved meanwhile are read again first. Answers whether it took
-   *  the proof. */
+   *  the proof: a Stop's mark with no row or answer under the message's tag beside it is no
+   *  evidence the thread can prove. */
   const acceptThreadProof = (key: string, actorId: string): Promise<boolean> =>
     actOnAttempt(key, () => {
       if (
@@ -1124,8 +1125,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       ) {
         return false
       }
-      state.acceptLegacyRow(key)
-      return true
+      return state.acceptLegacyRow(key)
     })
 
   /**
@@ -1134,7 +1134,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * alone (`legacyUnknown`) and Dispatch's thread of the message holds this one attempt, the row
    * is this attempt's own write (`acceptLegacyRow`), which the walk of reservations confirms once
    * Dispatch authorizes the attempt, and nothing is handed to Claude Code. Otherwise, a guarded
-   * bridge's hold of the line among them (`legacyConflict`), whether Claude Code has the Send
+   * bridge's hold of the line among them (`legacyConflict`), or a Stop's mark with no row or
+   * answer under the message's tag beside it (`stopLeftUnknown`), whether Claude Code has the Send
    * cannot be told: it is never handed over again, no Stop withdraws or names it, Dispatch's final
    * refusal retires its reservation, and where Dispatch holds it accepted and unsettled it is
    * answered with an error that says so (`answerUnknownWrite`).
@@ -1651,6 +1652,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 /** Why the frame of the Send `key` names hands nothing to Claude Code
  *  (`UserTurnState.nativeUnknown`). */
 function nativeUnknownReason(state: UserTurnState, key: string): Error {
+  if (state.leftUnknownByStop(key)) {
+    return new Error(
+      "a Stop left this attempt unknown: this session's transcript read failed, and the line the Legion bridge withdrew may be another attempt's of this message",
+    )
+  }
   if (state.legacyUnknown(key)) {
     return new Error(
       "the Legion bridge's row or answer of this message carries only the message's id, which cannot be tied to this attempt",

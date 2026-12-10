@@ -664,8 +664,9 @@ async function restoreStopLeftUnknown(file: string, keys: readonly string[]) {
   return await readUserTurnState(file)
 }
 
-// Restore the mark before applying transcript rows. An attempt's own row still proves its write,
-// but a transcript miss cannot clear the Stop's uncertainty, on restore or on a later read.
+// Restore the mark before applying transcript rows. An attempt's own row still proves its write and
+// drops the mark, but a transcript miss cannot clear the Stop's uncertainty, on restore or on a
+// later read.
 for (const restoreRead of ["succeeds", "fails"] as const) {
   test(`a saved Stop unknown mark survives a restore whose read ${restoreRead}`, async () => {
     const file = userTurnStateFile(commandState(), "stop-left-unknown-restore")
@@ -692,12 +693,88 @@ for (const restoreRead of ["succeeds", "fails"] as const) {
     expect(state.nativeWritten(unseen)).toBe(false)
     expect(state.nativeWritten(own)).toBe(true)
     expect(state.nativeUnknown(own)).toBe(false)
-    // The own row's evidence stays in memory, as every restored row's does, so the file keeps the
-    // mark until the attempt settles, and the next restart's read finds the row again.
+    expect(state.leftUnknownByStop(unseen)).toBe(true)
+    expect(state.leftUnknownByStop(own)).toBe(false)
+    // The own row's evidence stays in memory, as every restored row's does, and the next restart's
+    // read finds the row again; the mark goes with it, so the file keeps the unseen one's alone.
     await state.handle("other#1")
-    expect((await readUserTurnState(file)).unknown_writes).toEqual([unseen, own])
+    expect((await readUserTurnState(file)).unknown_writes).toEqual([unseen])
   })
 }
+
+// A Stop left an attempt unknown and saved the mark. The attempt's own row, from a later read of
+// the transcript or appended live, counts it written and drops the mark, so the next save leaves
+// the mark out. A restart whose read then fails waits for a later read, as for any restored Send,
+// rather than holding the mark that would make recovery answer a Send Claude Code wrote with the
+// error that its write cannot be told.
+for (const found of ["a later read", "a live row"] as const) {
+  test(`a Stop's saved unknown mark goes with the attempt's own row from ${found}, so a restart whose read fails holds no mark`, async () => {
+    const live = found === "a live row"
+    const file = userTurnStateFile(
+      commandState(),
+      `stop-left-unknown-own-row-${live ? "live" : "read"}`,
+    )
+    const own = "own#1"
+    const state = userTurnState(
+      file,
+      await restoreStopLeftUnknown(file, [own]),
+      undefined,
+      unreadTranscript(live ? [] : [FIRST_ATTEMPT_ROW.own]),
+    )
+    expect(state.leftUnknownByStop(own)).toBe(true)
+    if (live) state.nativeRow(FIRST_ATTEMPT_ROW.own)
+    else await state.readNativeWrites()
+    expect(state.nativeWritten(own)).toBe(true)
+    expect(state.leftUnknownByStop(own)).toBe(false)
+    await state.handle("other#1")
+    const saved = await readUserTurnState(file)
+    expect(saved.receipt_states).toContainEqual([own, "reserved"])
+    expect(saved.unknown_writes).toBeUndefined()
+    const restarted = userTurnState(file, saved, undefined, unreadTranscript())
+    expect(restarted.transcriptUnread(own)).toBe(true)
+    expect(restarted.leftUnknownByStop(own)).toBe(false)
+    expect(restarted.writeUnknown(own)).toBe(false)
+  })
+}
+
+// A Stop's mark says only that the line the bridge withdrew may be another attempt's: it is no
+// evidence that Claude Code wrote this one. Dispatch's thread holding this one attempt makes a row
+// or answer under the message's tag its write, so with none seen the thread proves nothing, and the
+// attempt stays unknown for recovery's error. A row under the tag that Claude Code appends, or a
+// bridge's answer under it, is such evidence, which the thread then settles.
+test("a Stop's unknown mark alone is no write that Dispatch's thread proves, and a row or answer under the message's tag beside it is", async () => {
+  const file = userTurnStateFile(commandState(), "stop-left-unknown-thread")
+  const keys = ["own#1", "another-message#1"]
+  const state = userTurnState(
+    file,
+    {
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key): [string, "reserved"] => [key, "reserved"]),
+    },
+    undefined,
+    unreadTranscript(),
+  )
+  for (const key of keys) {
+    await state.stopLeftUnknown(key)
+    expect(state.legacyUnknown(key)).toBe(true)
+    expect(state.acceptLegacyRow(key)).toBe(false)
+    expect(state.nativeWritten(key)).toBe(false)
+    expect(state.writeUnknown(key)).toBe(true)
+    expect(state.leftUnknownByStop(key)).toBe(true)
+  }
+  state.nativeRow(inboxUserUUID("own"))
+  state.legacyAnswer("another-message#1")
+  for (const key of keys) {
+    expect(state.acceptLegacyRow(key)).toBe(true)
+    expect(state.nativeWritten(key)).toBe(true)
+    expect(state.writeUnknown(key)).toBe(false)
+    expect(state.leftUnknownByStop(key)).toBe(false)
+  }
+  await state.handle("other#1")
+  expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
+})
 
 // Unknown marks cannot override a withdrawal or positive write evidence.
 test("a Stop leaves withdrawn and written attempts unmarked", async () => {

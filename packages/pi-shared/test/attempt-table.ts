@@ -481,7 +481,7 @@ const sourceRows = [
     "stop-withdrawals",
     "turn-state-write-fails",
     claude,
-    "one write for the Stop's withdrawals; a failed write takes each back, the Stop's answer leaves them out, and each gets an error reply",
+    "one write for the Stop's withdrawals; a failed write takes each back, the Stop's answer leaves them out, and each gets an error reply; an unread row the mod withdrew whose write is recorded or confirmed is named all the same, since no frame can write it again",
     ["user-turn-state.ts withdrawalWrite", "envoy-channel-server.ts finish"],
     [
       {
@@ -3702,7 +3702,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
     event: "thread-read",
     hosts: claude,
     outcome:
-      "Dispatch's thread decides only message-scoped evidence (`legacyUnknown`): a row under the message's legacy UUID alone, or the answer `taken` of a bridge without the guard, becomes the attempt's write only where the thread holds this attempt and no other (`threadHoldsOnly`). Under the attempt's owner (`acceptThreadProof`), the session checks again that its id has not moved, that no Stop withdrew the attempt and that the legacy evidence still stands; only then does it count that evidence as the attempt's write, in memory (`acceptLegacyRow`). Recovery then confirms the write once Dispatch authorizes the attempt, or the live answer's write records and confirms it, and nothing is handed to Claude Code. A thread that holds another attempt or two attempts, or cannot be read, proves nothing, and an answer that arrives after the attempt settled under its owner, or after the session moved, confirms nothing. A guarded bridge's hold of the line proves no write even where the thread holds that one attempt: the thread can settle that attempt only after Claude Code appends a row of the message's legacy UUID.",
+      "Dispatch's thread decides only message-scoped evidence (`legacyUnknown`): a row under the message's legacy UUID alone, or the answer `taken` of a bridge without the guard, becomes the attempt's write only where the thread holds this attempt and no other (`threadHoldsOnly`). Under the attempt's owner (`acceptThreadProof`), the session checks again that its id has not moved, that no Stop withdrew the attempt and that the legacy evidence still stands; only then does it count that evidence as the attempt's write, in memory (`acceptLegacyRow`). Recovery then confirms the write once Dispatch authorizes the attempt, or the live answer's write records and confirms it, and nothing is handed to Claude Code. A thread that holds another attempt or two attempts, or cannot be read, proves nothing, and an answer that arrives after the attempt settled under its owner, or after the session moved, confirms nothing. A guarded bridge's hold of the line proves no write even where the thread holds that one attempt: the thread can settle that attempt only after Claude Code appends a row of the message's legacy UUID. Neither does a Stop's unknown mark (`stopLeftUnknown`) with no row or answer under that UUID beside it: recovery's error is then the attempt's only answer.",
     codePaths: [
       "recoverUnknownWrites → threadProves (`getMessageThread`, `threadHoldsOnly`) → acceptThreadProof (`actOnAttempt`) → UserTurnState.acceptLegacyRow",
       "inject → messageTagWrite (a bridge without the guard: `UserTurnState.legacyAnswer`) → threadProves → acceptThreadProof → write",

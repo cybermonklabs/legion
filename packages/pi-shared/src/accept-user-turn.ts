@@ -444,6 +444,14 @@ function claimFrameHandoff(key: string, ends: Promise<unknown>): void {
   void ends.then(end, end);
 }
 
+/** Whether a frame accepted in this process still owns the handoff of the attempt `key` names
+ *  (`frameHandoffs`). A read only: it takes no owner and changes no claim, so its answer can
+ *  change at the next await. A host's Stop reads it before it records the withdrawal of an
+ *  attempt that no frame it captured holds: such a frame settles the attempt itself. */
+export function frameOwnsHandoff(key: string): boolean {
+  return frameHandoffs.has(key);
+}
+
 /** The attempts whose unaccepted path this process took and settled: the ordinary accept made
  *  after "no acceptance" answered 200 and that answer was handled, or Dispatch refused it for
  *  good. Recovery asks Dispatch to recover none of them again. It lives for this process only:

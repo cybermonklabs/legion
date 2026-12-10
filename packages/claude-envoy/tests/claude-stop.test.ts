@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/pi-shared/dispatch-user-turn"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -1183,6 +1184,59 @@ test("a relay that closes on the frame of a withdrawn Send, which Dispatch answe
   }
 })
 
+// The process before a restart accepted Send S/1, and this session's Dispatch was built before
+// write receipts. A Stop's snapshot holds S/1 as a restored reservation, and S/1's frame comes
+// after that snapshot: Dispatch answers its recovery accepted with no write receipt, and the frame
+// waits behind a card the bridge holds, owning S/1's handoff. The relay closes while the bridge's
+// answer to the Stop is on its way, and the frame posts the moved Send's reply, which says the Send
+// can reach the agent if this session resumes. The Stop then records its withdrawals and leaves
+// S/1 to its frame: a withdrawal named now would show S/1 Not run after that reply.
+test("a Stop leaves alone a restored Send whose frame, accepted after the Stop's snapshot, posted the moved Send's reply as its relay closed", async () => {
+  const id = messageId(366)
+  const key = `${id}#1`
+  const rig = await bridge(undefined, undefined, { restored: reservedAttempt(id, 1) })
+  let open = true
+  let closeReply: (() => Promise<"done" | "nak">) | undefined
+  const lifetime = {
+    isOpen: () => open,
+    started: () => undefined,
+    replyOnClose: (reply: () => Promise<"done" | "nak">) => {
+      closeReply = reply
+    },
+  }
+  let card: Promise<unknown> = Promise.resolve()
+  let sent: Promise<unknown> = Promise.resolve()
+  try {
+    card = rig.delivery.enqueue(send(367, { kind: "session" }), openDelivery)
+    void card.catch(() => undefined)
+    const cardLine = await rig.next(0)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    sent = rig.delivery.enqueue(send(366), lifetime)
+    void sent.catch(() => undefined)
+    await waitFor(
+      async () => !rig.state.canRecover(key) && closeReply !== undefined,
+      "S/1's recovery answered without a write receipt",
+    )
+    expect(rig.recoveries).toEqual([id])
+    open = false
+    expect(await closeReply?.()).toBe("nak")
+    expect(rig.replies).toEqual([{ id, body: MOVED_ACCEPTED_SEND_REPLY }])
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    cardLine.answer({ ok: true })
+    expect(await card).toBe(true)
+    await expect(sent).rejects.toThrow()
+    expect(rig.requests).toHaveLength(2)
+    expect(rig.replies).toHaveLength(1)
+  } finally {
+    rig.close()
+    await card.catch(() => undefined)
+    await sent.catch(() => undefined)
+  }
+})
+
 /** The turn state a pane's server restarts from where the process before it accepted attempt
  *  `attempt` of message `id`, handed its Send to the bridge and died before it recorded the
  *  bridge's write. */
@@ -1343,6 +1397,115 @@ test("a Stop the bridge answers for a message whose one unsettled attempt is a r
     expect(await rig.delivery.enqueue(send(332, { attempt: 7 }), openDelivery)).toBe("withdrawn")
     expect(rig.requests).toHaveLength(1)
     expect(rig.replies).toEqual([])
+  } finally {
+    rig.close()
+  }
+})
+
+// The restarted process's read of Claude Code's transcript failed, so whether Claude Code has the
+// restored Z/7 is unknown. The person's retry, Z/8, is accepted and handed to the bridge, and the
+// inbox socket closes before the bridge answers: Z/8's frame rejects and leaves its slot, while the
+// bridge keeps its line queued. Before a frame of Z/8 is handed again, the person presses Stop, and
+// Z/8 is a reservation the Stop withdraws on its own record, or a frame of it that came again waits
+// in the queue behind a card. The bridge answers `stopped [Z]` for Z/8's line. Z/8 is a candidate
+// for that line beside Z/7, so the Stop withdraws and names Z/8 alone, and leaves Z/7 unknown: a
+// withdrawal of Z/7 would show a Send that may have run as Not run.
+for (const retry of ["a reservation", "a frame waiting in the queue"] as const) {
+  test(`a Stop the bridge answers for a message whose restored attempt's transcript read failed, beside a retry whose frame failed while the bridge kept its line and which is now ${retry}, withdraws and names the retry alone and leaves the restored attempt unknown`, async () => {
+    const queued = retry === "a frame waiting in the queue"
+    const sequence = queued ? 364 : 363
+    const id = messageId(sequence)
+    const restoredKey = `${id}#7`
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: reservedAttempt(id, 7),
+      nativeRows: unreadTranscript([]),
+      thread: () => [7, 8],
+    })
+    let card: Promise<unknown> = Promise.resolve()
+    let again: Promise<unknown> = Promise.resolve()
+    try {
+      expect(rig.state.transcriptUnread(restoredKey)).toBe(true)
+      const sent = rig.delivery.enqueue(send(sequence, { attempt: 8 }), openDelivery)
+      const line = await rig.next(0)
+      line.disconnect()
+      await expect(sent).rejects.toThrow("closed before it answered")
+      let stopIndex = 1
+      /** Answers the card's line, which Z/8's next frame waits behind; unset with no such frame. */
+      let answerCard: (() => void) | undefined
+      if (queued) {
+        card = rig.delivery.enqueue(send(365, { kind: "session" }), openDelivery)
+        void card.catch(() => undefined)
+        const cardLine = await rig.next(1)
+        answerCard = () => cardLine.answer({ ok: true })
+        again = rig.delivery.enqueue(send(sequence, { attempt: 8 }), openDelivery)
+        void again.catch(() => undefined)
+        await waitFor(async () => rig.recoveries.includes(id), "the recovery of Z/8's next frame")
+        stopIndex = 2
+      }
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(stopIndex)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+      expect(await stopped).toEqual({
+        outcome: "stopped",
+        withdrawn: [id],
+        withdrawn_attempts: [8],
+      })
+      const saved = await readUserTurnState(rig.stateFile)
+      expect(saved.withdrawn).toEqual([[`${id}#8`, ""]])
+      expect(saved.unknown_writes).toEqual([restoredKey])
+      expect(rig.state.withdrawal(restoredKey)).toBeUndefined()
+      expect(rig.state.writeUnknown(restoredKey)).toBe(true)
+      if (answerCard !== undefined) {
+        answerCard()
+        expect(await card).toBe(true)
+        expect(await again).toBe("withdrawn")
+      }
+      expect(rig.requests).toHaveLength(stopIndex + 1)
+    } finally {
+      rig.close()
+      await card.catch(() => undefined)
+      await again.catch(() => undefined)
+    }
+  })
+}
+
+// The process before a restart left Z/7 unknown at a Stop, beside another attempt of the message,
+// and saved the mark, and the restarted process's read of the transcript fails too. The bridge
+// answers a Stop naming the message, whose one unsettled attempt here is Z/7: the Stop neither
+// withdraws nor names it, and stderr says a Stop left it unknown, as a frame of Z/7 that returns to
+// the listener says. Dispatch's thread of the message holds Z/7 alone, but no row or answer under
+// the message's tag was seen, and the mark is no evidence of a write, so the thread proves nothing:
+// recovery answers Z/7 with the error that its write cannot be told, and posts no write receipt.
+test("a Stop the bridge answers for a message whose one unsettled attempt an earlier Stop left unknown says so and names nothing, and Dispatch's thread holding that attempt alone proves no write of it", async () => {
+  const id = messageId(368)
+  const key = `${id}#7`
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: { ...reservedAttempt(id, 7), unknown_writes: [key] },
+    nativeRows: unreadTranscript([]),
+    thread: () => [7],
+  })
+  try {
+    expect(rig.state.leftUnknownByStop(key)).toBe(true)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(0)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    expect(rig.logs).toContain(
+      `envoy-channel: the Legion bridge withdrew a line of message ${id}, whose unsettled attempt this Stop neither withdraws nor names: a Stop left it unknown: its transcript read failed beside another candidate attempt of the message, whose line this may be\n`,
+    )
+    await expect(rig.delivery.enqueue(send(368, { attempt: 7 }), openDelivery)).rejects.toThrow(
+      "a Stop left this attempt unknown",
+    )
+    await rig.router.recover()
+    expect(rig.state.receiptConfirmed(key)).toBe(true)
+    expect(rig.written).toEqual([])
+    expect(rig.replies).toEqual([
+      expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+    ])
+    expect(rig.requests).toHaveLength(1)
   } finally {
     rig.close()
   }
@@ -2236,17 +2399,22 @@ test("a tmux Stop records the withdrawal of an attempt whose row the mod withdre
   }
 })
 
-// As on the bridge path, the answer names an attempt whose row the mod withdrew only once the
-// record of its withdrawal is on disk: one whose record could not be written is left out, so
-// Dispatch does not mark it Not run.
-test("a tmux Stop leaves out of its answer an attempt whose row the mod withdrew and whose withdrawal record could not be written", async () => {
+// The answer names an attempt whose row the mod withdrew once the record of its withdrawal is on
+// disk, so that no frame of it under another event id writes the Send again. Here the mod stored
+// the row, the router posted its write receipt, and the record could not be written. No frame can
+// write a Send whose receipt Dispatch holds (`receiptConfirmed`), and the mod's note told the agent
+// not to act on the row: the answer names the attempt all the same, so Dispatch marks it Not run
+// rather than showing it delivered with no reply ever to come.
+test("a tmux Stop names an attempt whose row the mod withdrew and whose write is confirmed, though its withdrawal record could not be written", async () => {
   const id = messageId(351)
+  const key = `${id}#1`
   const session = await terminalSession({
     withdraw: async () => {
       throw new Error("the disk is full")
     },
   })
   expect(await session.delivery.enqueue(send(351), openDelivery)).toBe(true)
+  expect(session.state.receiptConfirmed(key)).toBe(true)
   const terminal = terminalStop({
     mark: session.delivery.markWaitingPersonMessages,
     unread: () => [...session.unread],
@@ -2255,10 +2423,96 @@ test("a tmux Stop leaves out of its answer an attempt whose row the mod withdrew
   const { token } = await terminal.armed
   await terminal.keyed
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id], rows: [id] } })
-  expect(await pending).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+  expect(await pending).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
   expect(session.logs).toContain(
     `envoy-channel: could not record that a Stop withdrew message ${id} — the disk is full\n`,
   )
+  expect(session.state.withdrawal(key)).toBeUndefined()
+  await settled()
+  expect(session.replies).toEqual([])
+})
+
+// The mod stored the row of a person's Send and its answer to that write was lost, so no write of
+// the attempt is recorded, and the record of the Stop's withdrawal could not be written either. A
+// frame of the attempt under another event id could still write the Send, so the answer leaves the
+// attempt out, and Dispatch does not mark it Not run. The mod's note told the agent not to act on
+// the row, and no recovery pass reads a withdrawal that is not recorded, so the Stop answers the
+// attempt with its error reply itself.
+test("a tmux Stop leaves out of its answer an attempt whose row the mod withdrew, whose write is not recorded and whose withdrawal record could not be written, and answers it with the Stop's error reply", async () => {
+  const id = messageId(360)
+  const key = `${id}#1`
+  const asked = Promise.withResolvers<void>()
+  const lost = Promise.withResolvers<void>()
+  const session = await terminalSession({
+    write: async (keep) => {
+      keep()
+      asked.resolve()
+      await lost.promise
+      throw new Error("the mod link closed before the mod answered")
+    },
+    withdraw: async () => {
+      throw new Error("the disk is full")
+    },
+  })
+  const first = session.delivery.enqueue(send(360), openDelivery)
+  void first.catch(() => undefined)
+  try {
+    await asked.promise
+    const terminal = terminalStop({
+      mark: session.delivery.markWaitingPersonMessages,
+      unread: () => [...session.unread],
+    })
+    const pending = terminal.stop.stopTurn(TURN)
+    const { token } = await terminal.armed
+    await terminal.keyed
+    terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id], rows: [id] } })
+    expect(await pending).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(session.state.nativeWritten(key)).toBe(false)
+    expect(session.state.receiptConfirmed(key)).toBe(false)
+    await waitFor(
+      async () => session.replies.length > 0,
+      "the Stop's error reply on the attempt its answer left out",
+    )
+    expect(session.replies).toEqual([{ id, error: STOP_WITHDREW_SEND }])
+    expect(session.state.withdrawal(key)).toBeUndefined()
+    expect(session.logs).toContain(
+      `envoy-channel: could not record that a Stop withdrew message ${id} — the disk is full\n`,
+    )
+  } finally {
+    lost.resolve()
+    await first.catch(() => undefined)
+  }
+})
+
+// The mod's commit also names a message no attempt of this session accounts for, so the Stop is
+// refused and its answer names nothing. The row the mod's note withdrew is recorded withdrawn and
+// left out, and its write receipt is confirmed, so no recovery pass owes it an answer
+// (`UserTurnState.stopAnswerDue`): the Stop answers it with its error reply at once.
+test("a tmux Stop refused for a message it cannot identify answers a row the mod withdrew, whose write is confirmed, with the Stop's error reply", async () => {
+  const id = messageId(361)
+  const unknown = messageId(362)
+  const key = `${id}#1`
+  const session = await terminalSession()
+  expect(await session.delivery.enqueue(send(361), openDelivery)).toBe(true)
+  expect(session.state.receiptConfirmed(key)).toBe(true)
+  const terminal = terminalStop({
+    mark: session.delivery.markWaitingPersonMessages,
+    unread: () => [...session.unread],
+  })
+  const pending = terminal.stop.stopTurn(TURN)
+  const { token } = await terminal.armed
+  await terminal.keyed
+  terminal.complete({
+    stopReason: "aborted",
+    stop: { token, withdrawn: [id, unknown], rows: [id] },
+  })
+  await expect(pending).rejects.toThrow(unknown)
+  expect(session.state.withdrawal(key)).toBe("")
+  await waitFor(
+    async () => session.replies.length > 0,
+    "the Stop's error reply on the row its refused answer left out",
+  )
+  expect(session.replies).toEqual([{ id, error: STOP_WITHDREW_SEND }])
 })
 
 test("tmux counts the mod's unread rows after server reconnect, refuses 101 before accept, and holds the next Send until the note", async () => {
