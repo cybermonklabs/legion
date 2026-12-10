@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared immutable commit graph for the merge-window tests.
+# Shared immutable commit graph from priority-conflicts.test.sh.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
 # No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below, and no
