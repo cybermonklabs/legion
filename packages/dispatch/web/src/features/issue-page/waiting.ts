@@ -198,19 +198,15 @@ function useOnDashboard(): boolean {
   return address?.preset === "dashboard" && address.target === undefined;
 }
 
-/**
- * Drops a press of the header's count whose focus is owed where the address leaves Dashboard,
- * and as the header goes (`useWaitingPress`). It reads the address in a component of its own
- * beside the header's properties line (`IssuePropertiesRow.tsx`'s `WaitingPressHold`), as the
- * press does in the count's control, so a change of the address draws neither the line nor the
- * controls in it again.
- */
-export function useWaitingPressHold(): void {
+/** Drops a press of the header's count whose focus is owed where the address leaves Dashboard,
+ *  and as the header goes (`useWaitingPress`); it draws nothing. */
+export function WaitingPressHold(): null {
   const onDashboard = useOnDashboard();
   useEffect(() => {
     if (!onDashboard) settle();
   }, [onDashboard]);
   useEffect(() => settle, []);
+  return null;
 }
 
 /**
@@ -218,7 +214,7 @@ export function useWaitingPressHold(): void {
  * draws, it asks the Dashboard drawn to walk (`useWaitingWalk`), or holds the press for the
  * Dashboard that is still being fetched; anywhere else it holds the press and pushes Dashboard's
  * explicit address. A press held while the address leaves Dashboard, or while the page is left, is
- * dropped (`useWaitingPressHold`), so it is never the reader's after they moved on.
+ * dropped (`WaitingPressHold`), so it is never the reader's after they moved on.
  */
 export function useWaitingPress(issueKey: string): () => void {
   const navigate = useNavigate();

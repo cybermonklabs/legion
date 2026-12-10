@@ -35,7 +35,7 @@ import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
-import { useWaitingPress, useWaitingPressHold } from "./waiting";
+import { useWaitingPress, WaitingPressHold } from "./waiting";
 
 /**
  * The header's one properties line (the prototype's `#hdr-props`): the status, the priority,
@@ -238,13 +238,6 @@ function WaitingCount({ count, issueKey }: { count: number; issueKey: string }):
       </span>
     </button>
   );
-}
-
-/** Drops a press of the count whose focus is owed once the address leaves Dashboard, or the
- *  header goes (`useWaitingPressHold`); it draws nothing. */
-function WaitingPressHold(): null {
-  useWaitingPressHold();
-  return null;
 }
 
 /** How many segments the bar draws one child each before it is one bar instead: past this the

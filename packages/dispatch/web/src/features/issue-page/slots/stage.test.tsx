@@ -260,12 +260,17 @@ function timersByHand(): {
   };
 }
 
-/** A stage consumer whose mount and focus can be read apart from the filters' reads. */
-function raceViews(mounted: string[]) {
+/** A stage consumer whose mount and focus can be read apart from the filters' reads, and whose
+ *  draws and effect cleanups are logged where a case asks for them. */
+function raceViews(mounted: string[], drawn: string[] = [], cleaned: string[] = []) {
   function Destination(): ReactNode {
     const { pathname } = useLocation();
+    drawn.push(pathname);
     useEffect(() => {
       mounted.push(pathname);
+      return () => {
+        cleaned.push(pathname);
+      };
     }, [pathname]);
     return (
       <div aria-label={CONTROL_LABELS.tree} role="tree">
@@ -336,27 +341,10 @@ test("a switch keeps the view it leaves in the page, hidden and drawn no more, u
   const frames = framesByHand();
   const drawn: string[] = [];
   const cleaned: string[] = [];
-  function KeptView(): ReactNode {
-    const { pathname } = useLocation();
-    drawn.push(pathname);
-    useEffect(
-      () => () => {
-        cleaned.push(pathname);
-      },
-      [pathname]
-    );
-    return (
-      <div aria-label={CONTROL_LABELS.tree} role="tree">
-        <div aria-level={1} data-node-row="" role="treeitem" tabIndex={0}>
-          {pathname}
-        </div>
-      </div>
-    );
-  }
   const spec = presetPath(KEY, "spec");
   const decisions = presetPath(KEY, "decisions");
   const stage = drawAtBrowserEntry(spec, issueDetails(), {
-    views: { ...raceViews([]), decisions: KeptView, spec: KeptView },
+    views: raceViews([], drawn, cleaned),
   });
   try {
     const row = stage.getByRole("treeitem");

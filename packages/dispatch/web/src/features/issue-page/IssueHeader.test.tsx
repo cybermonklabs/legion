@@ -284,6 +284,20 @@ function renderHeader(path = "/issues/CORE-1", queryClient = headerClient()) {
   return render(headerTree(path, queryClient));
 }
 
+/** `renderHeader` at a browser entry, which a case that follows another address needs. */
+function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return renderAtBrowserEntry(
+    path,
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <IssueScope />
+        <HeaderAlone />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+}
+
 /** Opens the header's one actions control, which is where the pin, close, reopen and the control
  *  that sets the parent live (row one holds the actions, never a property). */
 async function openIssueActions(): Promise<void> {
@@ -299,16 +313,7 @@ async function openIssueActions(): Promise<void> {
 test("the header follows issue and user-state cache updates after a preset-only address change", async () => {
   const restore = stubHeader(issue);
   const queryClient = headerClient();
-  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const view = renderAtBrowserEntry(
-    "/issues/CORE-1/plan",
-    <QueryClientProvider client={queryClient}>
-      <KeymapProvider>
-        <IssueScope />
-        <HeaderAlone />
-      </KeymapProvider>
-    </QueryClientProvider>
-  );
+  const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -646,22 +651,13 @@ test("the count draws no control where nothing waits", async () => {
 // press whose focus is owed in a component of its own (`WaitingPressHold`), so a preset switch
 // draws neither the line nor the controls in it again. The case counts the line's draws by its
 // read of what waits on the reader (`useWaitingItems`), which it makes once in each draw and which
-// nothing else in the header makes. With the line reading the address itself, as it did through
-// `useWaitingPress`, the switch draws it again and the case fails.
+// nothing else in the header makes. With the line reading the address itself, the switch draws it
+// again and the case fails.
 test("a preset switch draws the header's properties line no more", async () => {
   const restore = stubThreadAndStaleApproval();
   const queryClient = headerClient();
-  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const draws = spyOn(waitingItems, "useWaitingItems");
-  const view = renderAtBrowserEntry(
-    "/issues/CORE-1/plan",
-    <QueryClientProvider client={queryClient}>
-      <KeymapProvider>
-        <IssueScope />
-        <HeaderAlone />
-      </KeymapProvider>
-    </QueryClientProvider>
-  );
+  const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
   try {
     const count = await screen.findByTestId("issue-whose-turn");
     await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
