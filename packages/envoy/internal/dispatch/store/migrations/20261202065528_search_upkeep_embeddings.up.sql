@@ -1,5 +1,5 @@
--- Vector and queue writes change the same effective item. Serialize them on the source slot,
--- then compare their before and after classes against a fresh snapshot of the other table.
+-- Active vector and queue writes serialize on the source slot before comparing their
+-- before and after classes against a fresh snapshot of the other table.
 -- Keep the stored-window ages even while a process of the release before serves. This migration
 -- installs only the triggers on embeddings; a later one attaches the same function to the queue.
 set local lock_timeout = '500ms';
@@ -13,33 +13,29 @@ declare
   v_new_windows boolean;
   v_queue boolean := tg_table_name = 'embedding_queue';
   v_marking boolean;
+  v_changed_kinds text[];
+  v_changed_ids text[];
   v_projection text;
   v_rows text;
   v_marks bigint;
 begin
-  if tg_op <> 'INSERT' then
+  if tg_op = 'DELETE' then
     select pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
         case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
         pg_catalog.bool_or(kind <> 'issue')
     into v_old_slots, v_old_windows from old_rows
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');
   end if;
-  if tg_op <> 'DELETE' then
+  if tg_op = 'INSERT' then
     select pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
         case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
         pg_catalog.bool_or(kind <> 'issue')
     into v_new_slots, v_new_windows from new_rows
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');
   end if;
-  if v_old_slots is null and v_new_slots is null then
+  if tg_op <> 'UPDATE' and v_old_slots is null and v_new_slots is null then
     return null;
   end if;
-  perform public.search_upkeep_touch_slots(v_old_slots || v_new_slots);
-  v_marking := (select marking from public.search_upkeep_state where id);
-  if v_marking is not true and not coalesce(v_old_windows, false) and not coalesce(v_new_windows, false) then
-    return null;
-  end if;
-
   -- Only interpolate the transition relations that exist for this event and the fixed
   -- projection for this table. No vector or text is copied into the working rows.
   v_projection := $projection$
@@ -49,6 +45,46 @@ begin
   else
     'false as dead, embedding is not null as has_vector, embedded_hash, model'
   end;
+  if tg_op = 'UPDATE' then
+    -- Claims, renewals and retries already hold their item rows. If their class and age
+    -- inputs stayed the same, do not wait for a slot a text writer took before those rows.
+    -- Text is read only as has_text, and vectors only as a null test.
+    execute pg_catalog.format($query$
+      select pg_catalog.array_agg(kind), pg_catalog.array_agg(id),
+             pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
+               case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
+             pg_catalog.bool_or(kind <> 'issue')
+      from (
+        select kind, id from (
+          select %1$s from old_rows
+          where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+        ) o full join (
+          select %1$s from new_rows
+          where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+        ) n using (kind, id)
+        where o.kind is null or n.kind is null
+          or (o.has_text, o.content_hash, o.pending_since, o.dead, o.has_vector, o.embedded_hash, o.model)
+             is distinct from
+             (n.has_text, n.content_hash, n.pending_since, n.dead, n.has_vector, n.embedded_hash, n.model)
+      ) changed_keys
+    $query$, v_projection) into v_changed_kinds, v_changed_ids, v_old_slots, v_old_windows;
+    if v_changed_kinds is null then
+      return null;
+    end if;
+  end if;
+  -- Before activation starts, or while marking is off, queue-only writers are gated
+  -- off. A head window writer locks each stored row before its queue row, even on a
+  -- no-op upsert, so those row locks already serialize ages against older writers.
+  -- Do not make an older writer wait for a slot while it holds those stored rows.
+  if coalesce((select marking and (holder is not null or activated_at is not null)
+               from public.search_upkeep_state where id), false) then
+    perform public.search_upkeep_touch_slots(v_old_slots || v_new_slots);
+  end if;
+  v_marking := (select marking from public.search_upkeep_state where id);
+  if v_marking is not true and not coalesce(v_old_windows, false) and not coalesce(v_new_windows, false) then
+    return null;
+  end if;
+
   if tg_op <> 'INSERT' then
     v_rows := 'select -1 as side, ' || v_projection || ' from old_rows';
   end if;
@@ -63,6 +99,8 @@ begin
     with changed as materialized (
       select * from (%s) r
       where r.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+        and ($3::text[] is null or (r.kind, r.id) in (
+          select kind, id from unnest($3::text[], $4::text[]) as k(kind, id)))
     ), keys as (
       select distinct kind, id from changed
     ), inputs as (
@@ -116,7 +154,7 @@ begin
     where $1 and n.kind = 'issue' and n.side = 1
       and (o.has_text, o.content_hash, o.has_vector, o.embedded_hash, o.model, o.dead, o.waited_since)
           is distinct from (n.has_text, n.content_hash, n.has_vector, n.embedded_hash, n.model, n.dead, n.waited_since)
-  $query$, v_rows) using v_marking, v_queue;
+  $query$, v_rows) using v_marking, v_queue, v_changed_kinds, v_changed_ids;
   get diagnostics v_marks = row_count;
   if v_marks > 0 then
     perform pg_catalog.pg_notify('dispatch_upkeep', '');

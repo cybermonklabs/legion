@@ -150,3 +150,310 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 		t.Fatalf("queue %q, kept shape %q, both should contain %q", queued, old, md)
 	}
 }
+
+// The old scanner locks its whole batch before either UPDATE runs. Both branches must
+// run in one statement, even when one branch updates no row.
+const releaseBeforeEmbeddingScan = `
+	with head as (
+		select kind, id, (text_snapshot !~ '[^[:space:]]') as nothing from embeddings
+		where embedded_hash is distinct from content_hash
+		  and next_attempt_at <= now() and not dead
+		order by next_attempt_at, kind, id limit $1 for update skip locked
+	), settled as (
+		update embeddings e
+		set embedding = null, embedded_hash = e.content_hash, model = $2::text, embedded_at = now(),
+		    attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now()
+		from head where head.nothing and e.kind = head.kind and e.id = head.id
+		returning e.kind, e.id
+	), claimed as (
+		update embeddings e set next_attempt_at = now() + interval '2 minutes'
+		from head where not head.nothing and e.kind = head.kind and e.id = head.id
+		returning e.kind, e.id, e.text_snapshot, e.content_hash, e.attempt_count, e.confirmed_failures
+	)
+	select (select count(*) from claimed), (select count(*) from settled)`
+
+func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
+	f := openFixture(t, false)
+	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
+	const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
+	exec(t, f.Pool, `insert into embeddings
+		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
+		values ($1, $2, 'Pending text', $3, 'an older hash', 'test-model', $4::text::vector, '2025-01-02'),
+		       ($1, $2 || '-stored', 'Stored text', $5, $5, 'test-model', $4::text::vector, '2025-01-01')`,
+		kind, id, hash("Pending text"), vector, hash("Stored text"))
+	exec(t, f.Pool, `delete from search_upkeep_marks`)
+	if n := number(t, f, `select count(*) from search_upkeep_window_ages`); n != 1 {
+		t.Fatalf("seed left %d stored ages, want 1", n)
+	}
+	state := func(q store.Queryer) string {
+		t.Helper()
+		var snapshot string
+		must(t, q.QueryRow(t.Context(), `select jsonb_build_object(
+			'marks', (select jsonb_agg(m order by id) from search_upkeep_marks m),
+			'ages', (select jsonb_agg(to_jsonb(a) || jsonb_build_object('xmin', a.xmin::text)
+				order by kind, id) from search_upkeep_window_ages a))::text`).Scan(&snapshot))
+		return snapshot
+	}
+	before := state(f.Pool)
+	claim := begin(t, f, pgx.ReadCommitted)
+	var claimed, settled int
+	must(t, claim.QueryRow(t.Context(), releaseBeforeEmbeddingScan, 10, "test-model").Scan(&claimed, &settled))
+	if claimed != 1 || settled != 0 {
+		t.Fatalf("scan claimed %d rows and settled %d; want 1 and 0", claimed, settled)
+	}
+	if after := state(claim); after != before {
+		t.Fatalf("claim changed marks or stored ages:\nbefore %s\nafter  %s", before, after)
+	}
+	slot := upkeep.ItemSlot(kind, id)
+	const lockSlot = `select slot from search_upkeep_window_slots
+		where slot = search_upkeep_slot($1, $2) for update nowait`
+	var locked int
+	must(t, f.Pool.QueryRow(t.Context(), lockSlot, slot.Kind, slot.Owner).Scan(&locked))
+	must(t, claim.Rollback(t.Context()))
+
+	// Changing an input still takes the same slot, even if this pending window's
+	// unmatched class happens to stay the same.
+	write := begin(t, f, pgx.ReadCommitted)
+	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
+	sqlState(t, f.Pool.QueryRow(t.Context(), lockSlot, slot.Kind, slot.Owner).Scan(&locked), "55P03")
+}
+
+func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
+	for _, table := range []string{"embeddings", "embedding_queue"} {
+		t.Run(table, func(t *testing.T) {
+			f := openFixture(t, false)
+			exec(t, f.Pool, `update search_upkeep_state set holder = '53cc19b4-269c-44a7-8bdf-5a21908c1db5' where id`)
+			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
+			exec(t, f.Pool, `insert into embeddings
+				(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
+				values ($1, $2, 'Stored text', $3, $3, 'test-model', $4::text::vector, '2025-01-01')`,
+				kind, id, hash("Stored text"), vector)
+			if table == "embedding_queue" {
+				exec(t, f.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, pending_since)
+					values ($1, $2, 'Queued text', $3, '2025-01-02')`, kind, id, hash("Queued text"))
+			}
+			type updateCase struct {
+				name, set string
+				locks     bool
+			}
+			cases := []updateCase{
+				{"claim or renewal", "next_attempt_at = now() + interval '2 minutes'", false},
+				{"retry", "attempt_count = attempt_count + 1, confirmed_failures = confirmed_failures + 1, next_attempt_at = now() + interval '1 minute'", false},
+				{"dead model", "dead_model = 'another-model'", false},
+				{"text presence", "text_snapshot = ' '", true},
+				{"hash", "content_hash = 'changed'", true},
+				{"age", "pending_since = pending_since + interval '1 hour'", true},
+				{"key", "id = id || '-moved'", true},
+				{"ignored new kind", "kind = 'document'", true},
+			}
+			if table == "embeddings" {
+				cases = append(cases,
+					updateCase{"dead old shape", "dead = true", false},
+					updateCase{"vector absence", "embedding = null", true},
+					updateCase{"embedded hash", "embedded_hash = 'changed'", true},
+					updateCase{"model", "model = 'another-model'", true})
+			} else {
+				cases = append(cases, updateCase{"dead", "dead = true", true})
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					tx := begin(t, f, pgx.ReadCommitted)
+					exec(t, tx, `update `+table+` set `+tc.set+` where kind = $1 and id = $2`, kind, id)
+					slot := upkeep.ItemSlot(kind, id)
+					var locked int
+					err := f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
+						where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+					if tc.locks {
+						sqlState(t, err, "55P03")
+					} else {
+						must(t, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%t", marking), func(t *testing.T) {
+			f := openFixture(t, false)
+			if !marking {
+				registerOlder(t, f)
+			} else {
+				exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
+			}
+			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
+			slot := upkeep.ItemSlot(kind, id)
+			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2,
+				'[{"suffix":"b1","text":"Queued text","covers":["b1"]},
+				  {"suffix":"b2","text":"Pending sibling","covers":["b2"]}]')`, slot.Kind, slot.Owner)
+			// The old scanner stores the queued text, then an old text writer leaves
+			// the queue unchanged while replacing only the old shape with blank text.
+			exec(t, f.Pool, `update embeddings set embedding = $3::text::vector,
+				embedded_hash = content_hash, model = 'test-model'
+				where kind = $1 and id = $2`, kind, id, vector)
+			exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
+			var reachable bool
+			must(t, f.Pool.QueryRow(t.Context(), `select e.text_snapshot !~ '[^[:space:]]'
+				and q.text_snapshot ~ '[^[:space:]]' and e.embedding is not null
+				and e.embedded_hash = q.content_hash and e.embedded_hash is distinct from e.content_hash
+				from embeddings e join embedding_queue q using (kind, id)
+				where e.kind = $1 and e.id = $2`, kind, id).Scan(&reachable))
+			if !reachable {
+				t.Fatal("the two writers did not leave the blank old shape with a matched queued text")
+			}
+			exec(t, f.Pool, `delete from search_upkeep_marks`)
+			tx := begin(t, f, pgx.ReadCommitted)
+			var claimed, settled int
+			must(t, tx.QueryRow(t.Context(), releaseBeforeEmbeddingScan, 10, "test-model").Scan(&claimed, &settled))
+			if claimed != 1 || settled != 1 {
+				t.Fatalf("scan claimed %d rows and settled %d; want 1 and 1", claimed, settled)
+			}
+			var marks, matched, unmatched, ages int
+			must(t, tx.QueryRow(t.Context(), `select count(*),
+				coalesce(sum(items) filter (where (key::jsonb->>1)::boolean), 0),
+				coalesce(sum(items) filter (where not (key::jsonb->>1)::boolean), 0),
+				(select count(*) from search_upkeep_window_ages)
+				from search_upkeep_marks where source = 'window' and kind = $1`, kind).
+				Scan(&marks, &matched, &unmatched, &ages))
+			if marking && (marks != 2 || matched != -1 || unmatched != 1) {
+				t.Fatalf("settling left %d marks, matched delta %d and unmatched delta %d; want 2, -1 and 1",
+					marks, matched, unmatched)
+			}
+			if !marking && marks != 0 || ages != 0 {
+				t.Fatalf("settling left %d marks and %d ages; want no marks while the gate is off and no ages", marks, ages)
+			}
+			var locked int
+			err := f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
+				where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+			if marking {
+				sqlState(t, err, "55P03")
+			} else {
+				must(t, err)
+			}
+		})
+	}
+}
+
+func TestAnOldVectorStoreAndAWindowWriteDoNotDeadlock(t *testing.T) {
+	oldEmbeddingWriteBesideAWindowWrite(t, false)
+}
+
+func TestAnOldBlankSettlementAndAWindowWriteDoNotDeadlock(t *testing.T) {
+	oldEmbeddingWriteBesideAWindowWrite(t, true)
+}
+
+func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
+	t.Helper()
+	for _, older := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older registered=%t", older), func(t *testing.T) {
+			f := openFixture(t, false)
+			if older {
+				registerOlder(t, f)
+			}
+			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
+			slot := upkeep.ItemSlot(kind, id)
+			const windows = `[{"suffix":"b1","text":"Queued text","covers":["b1"]}]`
+			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2, $3::jsonb)`, slot.Kind, slot.Owner, windows)
+			const storeVector = `update embeddings e
+				set embedding = $3::text::vector, embedded_hash = e.content_hash, model = 'test-model',
+				    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+				where kind = $1 and id = $2`
+			if blank {
+				exec(t, f.Pool, storeVector, kind, id, vector)
+				exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
+			}
+			old, head := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
+			// Hold the old write's row and the head's slot before either statement
+			// runs, so starting one goroutine first cannot hide the lock inversion.
+			exec(t, old, `select from embeddings where kind = $1 and id = $2 for update`, kind, id)
+			must(t, upkeep.LockSlots(t.Context(), head, slot))
+			stored := async(func() error {
+				if blank {
+					var claimed, settled int
+					if err := old.QueryRow(t.Context(), releaseBeforeEmbeddingScan, 10, "test-model").Scan(&claimed, &settled); err != nil {
+						return err
+					}
+					if claimed != 0 || settled != 1 {
+						return fmt.Errorf("scan claimed %d and settled %d; want 0 and 1", claimed, settled)
+					}
+				} else if _, err := old.Exec(t.Context(), storeVector, kind, id, vector); err != nil {
+					return err
+				}
+				return old.Commit(t.Context())
+			})
+			written := async(func() error {
+				if _, err := head.Exec(t.Context(), `select embedding_windows_enqueue($1, $2, $3::jsonb)`,
+					slot.Kind, slot.Owner, windows); err != nil {
+					return err
+				}
+				return head.Commit(t.Context())
+			})
+			must(t, testwait.Receive(t, "the old embedding write to commit", stored))
+			must(t, testwait.Receive(t, "the head window write to commit", written))
+			if n := number(t, f, `with source as (
+				select kind, id, model, pending_since as written_at from embeddings e
+				where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
+				  and not exists (select from embedding_queue q where (q.kind, q.id) = (e.kind, e.id))
+			)
+			select count(*) from source s full join search_upkeep_window_ages a using (kind, id)
+			where s.id is null or a.id is null or (s.model, s.written_at) is distinct from (a.model, a.written_at)`); n != 0 {
+				t.Fatalf("stored ages differ from source in %d rows", n)
+			}
+		})
+	}
+}
+
+func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
+	for _, table := range []string{"embeddings", "embedding_queue"} {
+		t.Run(table, func(t *testing.T) {
+			f := openFixture(t, false)
+			exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
+			const kind = "document_block"
+			const changed = "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
+			const unchanged = "53cc19b4-269c-44a7-8bdf-5a21908c1db5#b1"
+			ids := []string{changed, unchanged}
+			exec(t, f.Pool, `insert into embeddings
+				(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
+				select $1, id, 'Stored text', $3, $3, 'test-model', $4::text::vector, '2025-01-01'
+				from unnest($2::text[]) as k(id)`, kind, ids, hash("Stored text"), vector)
+			set := "model = case when id = $1 then 'another-model' else model end"
+			if table == "embedding_queue" {
+				exec(t, f.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
+					select kind, id, text_snapshot, content_hash from embeddings`)
+				set = "dead = (id = $1)"
+			}
+			exec(t, f.Pool, `create table test_age_writes (id text);
+				create function test_record_age_write() returns trigger language plpgsql as $$
+				begin insert into test_age_writes values (new.id); return new; end $$;
+				create trigger test_record_age_write before insert on search_upkeep_window_ages
+				for each row execute function test_record_age_write()`)
+			tx := begin(t, f, pgx.ReadCommitted)
+			exec(t, tx, `update `+table+` set next_attempt_at = now() + interval '2 minutes', `+set+`
+				where kind = 'document_block' and id = any($2::text[])`, changed, ids)
+			for _, id := range ids {
+				slot := upkeep.ItemSlot(kind, id)
+				var locked int
+				err := f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
+					where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+				if id == changed {
+					sqlState(t, err, "55P03")
+				} else {
+					must(t, err)
+				}
+			}
+			var recomputed int
+			must(t, tx.QueryRow(t.Context(), `select count(*) from test_age_writes where id = $1`, unchanged).Scan(&recomputed))
+			if recomputed != 0 {
+				t.Fatalf("the mixed update recomputed the unchanged window's age %d times", recomputed)
+			}
+			if table == "embeddings" {
+				must(t, tx.QueryRow(t.Context(), `select count(*) from test_age_writes where id = $1`, changed).Scan(&recomputed))
+				if recomputed != 1 {
+					t.Fatalf("the mixed update recomputed the changed window's age %d times; want 1", recomputed)
+				}
+			}
+		})
+	}
+}
