@@ -13,6 +13,7 @@ import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
+import { editorAttributes } from "./editor-attributes";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -61,12 +62,6 @@ export type EditorOptions = CreateProofEditorOptions & {
   watchPicture: WatchPicture;
 };
 export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promise<EditorHandle>;
-
-export const editorAttributes = {
-  "aria-label": "Document editor",
-  "aria-multiline": "true",
-  role: "textbox",
-} as const;
 
 /** The whole model a browser check reads on demand: serialized document text, with the model's
  *  selection beside it so a missing link can be distinguished from a held or empty selection. */
