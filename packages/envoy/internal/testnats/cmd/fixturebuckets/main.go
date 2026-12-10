@@ -136,7 +136,10 @@ func run(args []string, stdout io.Writer) error {
 		}
 		options = append(options, seed)
 	}
-	provision := []testnats.ProvisionOption{testnats.WithInputs(topology.Inputs{SessionMaxAge: *sessionMaxAge})}
+	provision := []testnats.ProvisionOption{
+		testnats.WithInputs(topology.Inputs{SessionMaxAge: *sessionMaxAge}),
+		testnats.WithoutSessionConsumersBucket(),
+	}
 	if *replicas > 0 {
 		provision = append(provision, testnats.WithReplicas(*replicas))
 	}

@@ -151,6 +151,12 @@ func TestFixturebucketsAppliesTheTableOnEveryRun(t *testing.T) {
 		t.Fatalf("jetstream: %v", err)
 	}
 	for _, row := range topology.DeclaredFor(topology.DefaultInputs()) {
+		if row.Name() == "KV_"+topology.SessionConsumersBucket {
+			if _, err := js.StreamInfo(row.Name()); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Errorf("fixturebuckets created %s without a sentinel (read: %v), which blocks fixed-mode listener rigs", row.Name(), err)
+			}
+			continue
+		}
 		info, err := js.StreamInfo(row.Name())
 		if err != nil {
 			t.Errorf("the server holds no %s after fixturebuckets ran: %v", row.Name(), err)
