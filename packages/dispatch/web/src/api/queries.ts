@@ -6,17 +6,20 @@ import {
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
+  skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import type { AdvancesListing } from "../features/project/issues-table-data";
+import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
+  type DispatchApiClient,
   isGitHubTokenUnavailable,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { readerOf } from "./read-purpose";
 import type {
@@ -503,6 +506,59 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(open ? ["open"] : []),
     ] as unknown[],
     queryFn: (context) => readerOf(context).listIssues(advancesIssuesParams(listing, open)),
+  });
+
+/** The first page of an advances listing, its first `ISSUE_PAGE_ROWS` issues
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), read through `reader`, which a table
+ *  read in pages draws while its whole read is out (`listingFirstPageQuery`, whose fetch hands
+ *  it its reader). The production probe's fixture of this request is held equal to what it sends
+ *  (`issue-pages.test.ts`), so the probe sends the request this page sends, and the lab's check
+ *  c-paged-page sends it beside `listAll`, as the page sends its first page beside its whole read
+ *  (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+export const advancesIssuePage = (
+  listing: AdvancesListing,
+  open: boolean,
+  reader: DispatchApiClient
+) =>
+  reader.listIssuePage({
+    ...advancesIssuesParams(listing, open),
+    limit: ISSUE_PAGE_ROWS,
+    offset: 0,
+  });
+
+/** Every issue of an advances listing, closed ones included, in one whole read
+ *  (`GET /api/v1/issues?advances=<id>`) through `reader`: what an issues table action checks
+ *  itself against (`listAll`, `issues-table-actions.ts`, which reads it as the person's read of
+ *  their press). The lab's check c-paged-page imports it to time it where the app calls it, and
+ *  holds that it sends exactly that one request (`listall_spans` and `listall_check` in
+ *  `e2e/acceptance/lib.sh`). */
+export const everyAdvancesIssue = (listing: AdvancesListing, reader: DispatchApiClient) =>
+  reader.listIssues(advancesIssuesParams(listing));
+
+/** The whole read of a table's listing (`IssueListing`), its open issues alone (`open`) or every
+ *  issue: a project's (`projectIssuesQuery`) or an advances listing's (`advancesIssuesQuery`). */
+export const issueListingQuery = (listing: IssueListing, open = false) =>
+  "project" in listing
+    ? projectIssuesQuery(listing.project, [], open)
+    : advancesIssuesQuery(listing, open);
+
+/** The first page of a table's listing (`advancesIssuePage`), which a table read in pages
+ *  (`readsInPages`) draws while its whole read (`issueListingQuery`) has not answered. It is an
+ *  infinite read of that one page, so the list caches' pick and refresh handling of paged lists
+ *  (`isPages`) applies to it. Its key sits under the whole read's, so one refresh of the listing
+ *  reaches both while both are read. A project's listing is read whole: its first page has no
+ *  read (`skipToken`). The page reads for what its fetch was started for (`readerOf`): the page
+ *  a person opened is theirs, read beside its whole read in the same scope, and a refresh no one
+ *  asked for is a background read. */
+export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
+  infiniteQueryOptions({
+    queryKey: [...issueListingQuery(listing, open).queryKey, "pages"],
+    queryFn:
+      "project" in listing
+        ? skipToken
+        : (context) => advancesIssuePage(listing, open, readerOf(context)),
+    initialPageParam: 0,
+    getNextPageParam: (): number | undefined => undefined,
   });
 
 /** Every live priority with the work under each and the two faults beside them

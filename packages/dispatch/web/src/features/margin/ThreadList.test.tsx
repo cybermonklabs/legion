@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -114,6 +115,28 @@ test("an anchored thread aligns to its mark and marks the hovered card", () => {
     expect(card).toHaveAttribute("data-hovered", "true");
   } finally {
     view.unmount();
+  }
+});
+
+test("a thread whose mark a fold hides stands at the hidden block without reading the mark's box", () => {
+  const hidden = document.createElement("div");
+  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+  hidden.setAttribute("hidden", "until-found");
+  const mark = hidden.appendChild(document.createElement("span"));
+  mark.setAttribute("data-id", "open-mark");
+  document.body.append(hidden);
+  const hiddenBox = spyOn(hidden, "getBoundingClientRect").mockReturnValue({ top: 260 } as DOMRect);
+  const markBox = spyOn(mark, "getBoundingClientRect").mockReturnValue({ top: 710 } as DOMRect);
+  const view = renderList();
+  try {
+    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("260px");
+    expect(hiddenBox).toHaveBeenCalled();
+    expect(markBox).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    markBox.mockRestore();
+    hiddenBox.mockRestore();
+    hidden.remove();
   }
 });
 

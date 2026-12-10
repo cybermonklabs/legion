@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
 import { type Admission, backgroundAdmission } from "../../api/background-admission";
@@ -30,8 +31,9 @@ const named: IssueReferenceSummary = {
   title: "Warm the cache",
 };
 
-/** One comment alice wrote, as the person nodes read sends it: the first line of its text, which
- *  holds a mark and a reference, and no tree of that line. */
+/** One comment alice wrote, as a Dispatch from before `title_tree` sends it: the first line of
+ *  its text, which holds a mark and a reference, and no tree of that line, so the page reads the
+ *  line's own parse. */
 const node: PersonNode = {
   created_at: "2026-11-20T09:00:00Z",
   href: "/issues/CORE-1/comments/comment-1",
@@ -205,6 +207,27 @@ test("a row whose comment its author edited says so after its kind, and one nobo
       expect(page.row("comment-standing")?.textContent).toContain("Ship it on Friday.");
     });
     expect(page.row("comment-standing")?.textContent).not.toContain("edited");
+  } finally {
+    page.restore();
+  }
+});
+
+// The line is drawn from the reading the person nodes read sends of it (`title_tree`), never a
+// parse of the title: drawn from the title's markdown, the row would read `Thursday` where the
+// tree reads `Friday`.
+test("a node's line is drawn from the tree the person nodes read sends of it", async () => {
+  const page = renderPage([
+    commentNode("comment-treed", {
+      title: "Ship it on Thursday.",
+      title_tree: displayTree("Ship it on Friday."),
+    }),
+  ]);
+
+  try {
+    await waitFor(() => {
+      expect(page.row("comment-treed")?.textContent).toContain("Ship it on Friday.");
+    });
+    expect(page.row("comment-treed")?.textContent).not.toContain("Thursday");
   } finally {
     page.restore();
   }

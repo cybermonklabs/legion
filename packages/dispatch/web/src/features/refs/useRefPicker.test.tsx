@@ -594,8 +594,10 @@ test("whole search keeps the keyword highlight on the same item when the order c
   );
 });
 
-/** A document as production's search answers it for `notes`: the keyword half names the
- *  document alone, and the whole search names the block its matched window covers as well
+/** A document hit for `notes` as the keyword half answers it: the document alone, with no
+ *  `block_id`. A search of the present answers a document by its words alone, so its whole answer
+ *  names the document the same way; a search at a past time, and a build whose present search
+ *  reads document windows by meaning, name the block the matched window covers as well
  *  (`block_id`, and the `#b-` fragment its `href` carries). */
 const notesDocumentHit: SearchResult = {
   artifact: { name: "notes.md", slug: "notes-md" },
@@ -617,7 +619,7 @@ const notesIssueHit: SearchResult = {
   snippet: "<mark>Notes</mark>",
 };
 
-test("a whole answer naming a document's block keeps the document's row and highlight, and adds the block's own row", async () => {
+test("a whole answer naming a document's block, as a past-time search's does, keeps the document's row and highlight, and adds the block's own row", async () => {
   const user = userEvent.setup();
   const whole = Promise.withResolvers<void>();
   renderHost({
@@ -663,6 +665,35 @@ test("a whole answer naming a document's block keeps the document's row and high
   );
   await user.click(screen.getByRole("option", { name: /The notes say warm the cache/ }));
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md#b-intro"));
+});
+
+test("a whole answer that names no document block, as a present search's does, keeps the document's row and adds no block row", async () => {
+  const user = userEvent.setup();
+  const whole = Promise.withResolvers<void>();
+  renderHost({
+    searchAnswer: async (_query, request) => {
+      if (request?.keywords_only) return searchResponse([notesIssueHit, notesDocumentHit]);
+      await whole.promise;
+      return searchResponse([notesDocumentHit, notesIssueHit]);
+    },
+  });
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}notes`);
+
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Documents: notes.md"]));
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() =>
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md")
+  );
+
+  whole.resolve();
+  // The whole answer's order is drawn, so the list is the whole answer's, and it holds the
+  // document's row alone: no block row, since the hit names no block.
+  await waitFor(() => expect(drawnRows()).toEqual(["Documents: notes.md", "Issues: Notes"]));
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
 });
 
 test("the matched part of a document-backed ask links to the part, not the document anchor", async () => {

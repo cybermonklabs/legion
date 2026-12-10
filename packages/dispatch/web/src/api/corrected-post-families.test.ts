@@ -1107,6 +1107,7 @@ const ROWS: readonly WriteRow[] = [
               kind: "comment",
               relations: ["authored_by"],
               title: OLD_WORDS,
+              title_tree: WORDS_TREE,
             },
             {
               created_at: "2026-11-18T00:00:00Z",

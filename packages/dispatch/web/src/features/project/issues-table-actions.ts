@@ -10,7 +10,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
+import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { INTERACTIVE_READ } from "../../api/read-purpose";
@@ -197,10 +197,7 @@ export function useIssueTableActions({
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
   // which the next action takes away as its hold begins: one hold for every table of the listing
   // (`useReadBound`).
-  const [unsettled, holdThrough] = useReadBound(
-    ("project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing))
-      .queryKey
-  );
+  const [unsettled, holdThrough] = useReadBound(issueListingQuery(listing).queryKey);
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
   // The issues the action in hand is taking out of the view, which `leaving` names: each issue its
   // writes are for, from the reader's press that began it (`perform`, and `askTarget` while its dry
@@ -239,13 +236,14 @@ export function useIssueTableActions({
   const recovery = useTableRecovery(recoveryKey, (text) =>
     setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
   );
-  /** Every issue of this table's listing, read afresh: what an action checks itself against. A
-   *  person's press of an action, or of Finish, is what reads it, so the read is theirs. */
+  /** Every issue of this table's listing, read afresh in one whole read, as a table read in pages
+   *  swaps to once its whole read answers: what an action checks itself against. A person's press
+   *  of an action, or of Finish, is what reads it, so the read is theirs. */
   const listAll = () => {
     const reader = api.reading(INTERACTIVE_READ);
     return "project" in listing
       ? reader.listIssues({ project: listing.project })
-      : reader.listIssues(advancesIssuesParams(listing));
+      : everyAdvancesIssue(listing, reader);
   };
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {

@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
-import { drawsFailure, standsFailed } from "../../api/read-failure";
+import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import {
   INTERACTIVE_READ,
   promoteFetchOutOf,
@@ -9,6 +9,7 @@ import {
   readingAs,
 } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
+import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
@@ -72,6 +73,87 @@ export function listsQueued(listing: IssueListing): boolean {
   );
 }
 
+/**
+ * Whether a table draws its listing's first page while the listing's whole read is out
+ * (`useListingRead`), rather than waiting for the whole read alone:
+ * - the work under one priority, a listing that names no statuses: it grows with the priority,
+ *   and its whole read answers too late for the page's first rows;
+ * - the work in flight under no priority, the priorities page's first fault list, whose whole read
+ *   is over the same bound.
+ *
+ * A project's listing is read whole alone, and so is the second fault list, the priority work
+ * parked in backlog or icebox, whose whole read answers within the bound.
+ */
+export function readsInPages(listing: IssueListing): listing is AdvancesListing {
+  return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");
+}
+
+/** What a table reads of its listing (`useListingRead`). */
+export interface ListingRead {
+  /** The rows read so far, in the order the server answers them, or undefined before the first
+   *  answer: the whole read's, else the first page's. */
+  readonly data: readonly IssueSummary[] | undefined;
+  /** Whether the whole listing is in: the whole read answered. While a table read in pages
+   *  draws its first page alone, this is false. */
+  readonly allIn: boolean;
+  /** How many rows the listing holds: the rows of the whole read, else the count the first page
+   *  carries. Undefined before the first answer. */
+  readonly total: number | undefined;
+  readonly isPending: boolean;
+  /** Whether the whole read is drawn as failed (`drawsFailure`): it failed, once the client's own
+   *  retries of it (`queryRetry`) are spent, and it stands failed while it is read again holding
+   *  no answer, which TanStack draws as pending with its error cleared. So the failure and its
+   *  Retry stay while an automatic refresh of it waits for the browser's budget of background
+   *  starts. */
+  readonly isError: boolean;
+  /** How many fetches of the whole read have failed since it was made or reset: a listing with no
+   *  row in yet stands failed by it (`standsFailed`). */
+  readonly errorUpdateCount: number;
+  /** Reads the listing again, the whole read, as the reader's Retry: it joins a read of it out
+   *  and promotes it, so it waits for no background start (`useReadRetry`). */
+  readonly retry: () => Promise<unknown>;
+}
+
+/**
+ * One read of a table's listing, its open issues alone (`open`) or every issue. It reads the
+ * listing whole (`issueListingQuery`). A listing read in pages (`readsInPages`) also reads its
+ * first page (`listingFirstPageQuery`), but only while the whole read has not answered: the table
+ * draws the first page as soon as it answers, in the server's order (lifecycle status, then rank),
+ * and swaps to the whole list when the whole read answers. Until then `allIn` is false, and what
+ * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
+ * first page again: a refresh reads the whole read alone.
+ *
+ * The two reads mount together, so the page a person opened reads both for them: each starts in
+ * the scope of the page's load (`initial`) or of the press or navigation that drew the table
+ * (`interactive`), and neither waits for the browser's budget of background starts. A refresh
+ * nobody asked for reads them in the background (`read-purpose.ts`).
+ *
+ * The priority page's table and its links out of the scope both take this read of the work under
+ * the priority, so the two share one set of requests. The priorities page's table of the work in
+ * flight under no priority reads its listing the same way. `enabled` false holds both reads.
+ */
+export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
+  const wholeRead = issueListingQuery(listing, open);
+  const whole = useQuery({ ...wholeRead, enabled });
+  const first = useInfiniteQuery({
+    ...listingFirstPageQuery(listing, open),
+    enabled: enabled && readsInPages(listing) && whole.data === undefined,
+  });
+  const { retry } = useReadRetry(whole, wholeRead.queryKey);
+  const page = first.data?.pages[0];
+  const rows = whole.data ?? page?.issues ?? undefined;
+  const failed = drawsFailure(whole);
+  return {
+    data: rows,
+    allIn: whole.data !== undefined,
+    total: whole.data?.length ?? page?.total,
+    isPending: rows === undefined && !failed,
+    isError: failed,
+    errorUpdateCount: whole.errorUpdateCount,
+    retry,
+  };
+}
+
 /** The name what a table keeps of its listing is held under: the ancestry it walked and the
  *  action a reload interrupted. Two listings of different rows never share one. */
 export const listingName = (listing: IssueListing): string =>
@@ -88,13 +170,16 @@ export const listingName = (listing: IssueListing): string =>
  * advance one priority: the open listing, the full one once the reader lets closed issues
  * through, and the parents neither listing carries, so every row knows which epic it belongs to.
  *
- * Two reads, never three. The open-only listing stops once the full one has answered, so a live
- * event refetches one listing. The ancestry walk has a key of its own, outside the listing's,
- * and reads each parent with no staleness of its own. Nothing observes
- * `["issue", key]`, so an event on a parent only marks it stale: this query runs again when the
- * set of missing parents changes — a parent that joins the listing, a row whose parent changes —
- * and on the whole-cache refresh after a reconnect. Until one of those happens, or the page is
- * reloaded, a closed parent renamed somewhere else keeps the title it was read with.
+ * Two listing reads, never three (`useListingRead`), each one whole read with, where the listing
+ * is read in pages, its first page beside it until the whole read answers. The open-only listing
+ * stops once the full one has answered, so a live event refetches one listing. The ancestry walk
+ * has a key of its own, outside the listing's, and reads each parent with no staleness of its own.
+ * Nothing observes `["issue", key]`, so an event on a parent only marks it stale: this query runs
+ * again when the set of missing parents changes — a parent that joins the listing, a row whose
+ * parent changes — and on the whole-cache refresh after a reconnect. Until one of those happens,
+ * or the page is reloaded, a closed parent renamed somewhere else keeps the title it was read
+ * with. A paged listing's walk waits for its whole read: a parent beyond the first page is no
+ * missing parent, and walking the first page's would read it once for nothing.
  */
 export function useIssueTableItems(
   listing: IssueListing,
@@ -105,29 +190,15 @@ export function useIssueTableItems(
   // Scoped, the listing is the priority's own, which names no project: a priority belongs to
   // none, so the work under it is every project's. A listing its open read answers whole never
   // asks for this one (`answeredWhole`, which `IssuesTable` reads).
-  const everyRead =
-    "project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing);
-  const everyIssue = useQuery({ ...everyRead, enabled: wantsDone });
+  const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openRead =
-    "project" in listing
-      ? projectIssuesQuery(listing.project, [], true)
-      : advancesIssuesQuery(listing, true);
-  const openIssues = useQuery({ ...openRead, enabled: !doneLoaded });
-  // Each listing's Retry is the reader's read, which joins a read of it out and promotes it
-  // (`useReadRetry`).
-  const everyRetry = useReadRetry(everyIssue, everyRead.queryKey);
-  const openRetry = useReadRetry(openIssues, openRead.queryKey);
+  const openIssues = useListingRead(listing, true, !doneLoaded);
   const issues = doneLoaded ? everyIssue : openIssues;
-  const issuesRetry = doneLoaded ? everyRetry : openRetry;
-  // The Retry of the listing drawn as failed, the full one's before the one the table shows, and
-  // undefined while neither is.
-  const listingRetry =
-    wantsDone && (everyIssue.isError || standsFailed(everyIssue))
-      ? everyRetry
-      : drawsFailure(issues)
-        ? issuesRetry
-        : undefined;
+  // The listing drawn as failed, the full one before the one the table shows, and undefined while
+  // neither is. Each listing's Retry is the reader's read of its whole read, which joins a read of
+  // it out and promotes it (`ListingRead.retry`).
+  const listingError =
+    wantsDone && drawsFailure(everyIssue) ? everyIssue : drawsFailure(issues) ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
   const missingParents = useMemo(() => {
     const keys = new Set(all.map((issue) => issue.key));
@@ -140,7 +211,7 @@ export function useIssueTableItems(
   const ancestryKey = ["issue-ancestors", listingName(listing), ...missingParents];
   const ancestry = useQuery({
     queryKey: ancestryKey,
-    enabled: missingParents.length > 0,
+    enabled: missingParents.length > 0 && issues.allIn,
     retry: false,
     queryFn: async (context) => {
       // Each parent is read by a fetch of its own issue's query, which reads for what this walk's
@@ -216,8 +287,7 @@ export function useIssueTableItems(
     epics,
     everyIssue,
     issues,
-    issuesRetry,
-    listingRetry,
+    listingError,
     missingParents,
   };
 }
