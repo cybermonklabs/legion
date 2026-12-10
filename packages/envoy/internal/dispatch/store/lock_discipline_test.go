@@ -23,7 +23,7 @@ import (
 // build must time out behind a holder within the test: Postgres's own lock_timeout, a timer of the
 // server that no clock of the module reaches, which a test may shorten where no verdict depends on
 // how short it is. A lock_timeout counts only the time a statement waits for a lock another session
-// holds, and each such test runs on a database of its own, where the one lock its runner or census
+// holds, and each such test runs on a database of its own, where the one lock its runner
 // waits for is the lock the test holds until it has read the outcome. So a slow server only makes
 // the timeout fire later: it neither lets the held wait through nor ends a wait the test did not
 // set up, since none comes. Autovacuum, the one session the test does not start, takes no lock on
@@ -120,7 +120,7 @@ func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, rela
 // locktype, a value of pg_locks' locktype column, and returns the moment that wait began, on the
 // database's clock (pg_locks' waitstart). A test that holds the one lock of that type the code
 // under test waits for sees that one wait. ended reports whether the wait the test expects is
-// already over, as the runner's pause or the census's return says, and a wait that ended before a
+// already over, as the runner's pause says, and a wait that ended before a
 // reading of pg_locks saw it fails the test at once: it lasted far less than the lock_timeout the
 // test holds it to.
 func lockWaitBegan(t *testing.T, store *Store, locktype string, ended func() bool) time.Time {
@@ -310,9 +310,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 	})
 }
 
-// A migration the store applies records the lock_timeout it ran under, 5s. A census of the same
-// database counts a row wherever its own lock_timeout differs, so the runner and census must
-// apply the same bound.
+// A migration the store applies records the lock_timeout it ran under, 5s.
 //
 // A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its
 // RetryBudget is zero, which pgmigrate reads as LockTimeoutRetryBudget. The pauses between
@@ -331,9 +329,7 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 		t.Errorf("the runner's discipline is LockTimeout %v, a retry budget of %v and a first pause of %v that doubles up to %v, want production's 5s, 3m0s, 2s and 10s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutRetryBudget, pgmigrate.LockTimeoutRetryPause, pgmigrate.LockTimeoutRetryPauseMax)
 	}
 	set := fstest.MapFS{
-		"migrations/0001_seen.up.sql":     {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
-		"migrations/0002_note.up.sql":     {Data: []byte("alter table seen add column note text")},
-		"migrations/0002_note.census.sql": {Data: []byte("select count(*) from seen where lock_timeout <> current_setting('lock_timeout')")},
+		"migrations/0001_seen.up.sql": {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
 	}
 	if err := store.migrateThrough(ctx, set, 1); err != nil {
 		t.Fatalf("migrate through 0001: %v", err)
@@ -344,13 +340,6 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 	if seen != "5s" {
 		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
-	}
-	report, err := census(ctx, store.Pool.Config().ConnString(), set, pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if len(report.Pending) != 1 || report.Pending[0].Count == nil || *report.Pending[0].Count != 0 {
-		t.Errorf("the census's count of rows whose lock_timeout is not its own = %+v, want one pending migration counting 0: the census waits under the lock_timeout the runner waited under", report.Pending)
 	}
 }
 

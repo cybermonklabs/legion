@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -21,17 +22,17 @@ const (
 	testSubject  = "system:serviceaccount:legion:legion-worker"
 )
 
-// newVerifierFor discovers issuer and returns a verifier for testAudience,
-// along with the published signing key.
+// newVerifierFor discovers issuer and returns a verifier for testAudience, its key-set reads armed
+// with the test's give-up, along with the published signing key.
 func newVerifierFor(t *testing.T, issuer *oidctest.Issuer) (*Verifier, *oidctest.Key) {
 	t.Helper()
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	verifier, err := New(context.Background(), issuer.URL(), testAudience)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("New(%s, %s): %v", issuer.URL(), testAudience, err)
+		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}
-	return verifier, signing
+	return NewWithKeys(issuer.URL(), testAudience, keys), signing
 }
 
 func TestVerifyAcceptsProjectedServiceAccountToken(t *testing.T) {

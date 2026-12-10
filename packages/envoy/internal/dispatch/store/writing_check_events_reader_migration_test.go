@@ -11,7 +11,7 @@ const (
 )
 
 // 20261119050002 adds writing_check_events.reader and admits the outcome exempt_no_reader. A row
-// written before it keeps its outcome and records no reader, the census refuses nothing, and after
+// written before it keeps its outcome and records no reader, and after
 // it a row names its reader and a write with no person as its reader is recorded as such; an
 // outcome the check does not name, the refused and forced outcomes of a check that refused writes
 // and a model reader's fail-open outcomes, which nothing writes, among them, is still refused.
@@ -30,9 +30,6 @@ func TestMigrationGivesTheWritingCheckEventsAReaderAndTheNoReaderOutcome(t *test
 		values ('/api/v1/issues/{key}/comments', 'POST', 'session', 's-one', 'clean')
 	`); err != nil {
 		t.Fatalf("seed a row of the schema before: %v", err)
-	}
-	if got := censusCount(t, store, writingCheckEventsReaderVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration refuses no row", got)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, writingCheckEventsReaderVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", writingCheckEventsReaderVersion, err)
