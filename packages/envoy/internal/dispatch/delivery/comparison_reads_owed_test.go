@@ -401,6 +401,7 @@ func TestOneMissOwedByManyReadsIsReadFromGitHubOnce(t *testing.T) {
 // left owed. 103 rows are owed: three default branch rows read seven times, and 100 rows of a
 // commit's place on a branch, each read 0, 1 or 2 times and owed at a moment of its own.
 func TestTheDrainReadsAtMostOneHundredOwedReadsAPass(t *testing.T) {
+	// Not parallel: it installs the process-wide default logger with logtest.SetDefault and reads that log.
 	rig := newOwedReadsRig(t)
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))

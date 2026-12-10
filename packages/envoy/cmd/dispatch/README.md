@@ -3123,7 +3123,11 @@ A process that finds it held tries again
   Beside the head pass it deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`), since the intake records them whether or not delivery is configured.
   Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
-  The next step reads at most 100 rows of `comparison_reads_owed`, default branches first, then the rows with the fewest failed reads and the oldest owes (`readOwedComparisonReads`).
+  The next step reads the GitHub reads the results read owes (the owed comparison reads, next item), also without delivery settings and under the same lease.
+  All later steps need delivery settings and the deploy repository's permission check.
+  After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
+
+- The owed comparison reads step of a delivery reconcile pass (`readOwedComparisonReads`) reads at most 100 rows of `comparison_reads_owed`, default branches first, then the rows with the fewest failed reads and the oldest owes.
   It also runs without delivery settings, under the same lease, and its GitHub calls count as `delivery_reconcile`.
   The request path stores each owing issue's observation, missing or stale, with missing winning over stale for the same key.
   GitHub is read outside a transaction; scalar answers and commit-pulls' answered markers are then stored in the transaction that settles the queue row and appends `issue.github_read_landed`.
@@ -3133,8 +3137,6 @@ A process that finds it held tries again
   A row owed again during its read keeps its newer revision, with the keys just woken marked stale, so an equal answer on the next pass sends no duplicate wake.
   A failed read stays queued and increments `reads`; a refusal deleted without an answer wakes nobody.
   Each pass logs `dispatch delivery: owed comparison reads` with `read`, `landed`, `failed` and `left`.
-  All later steps need delivery settings and the deploy repository's permission check.
-  After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
 
 - The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no row of `pull_request_deploys`, of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
   It reads the compare through `githubapp.Client.CommitOnBranch`, which asks for page 2 with one commit a page and decodes only `status`.
@@ -10113,9 +10115,9 @@ Each item below names a path with its method and identity, then its purpose.
     It is left out everywhere else, where those clients print "unknown": a commit Dispatch cannot place, a retracted result at its basis under the check's words now, and every result of a read that names `?at=`.
     It is derived from those fields alone, with no read of its own, and it is removed once no client older than pi-envoy 17.1.0 is in use.
 
-  A `before_merge` result whose commit heads no stored pull request owes a commit-pulls lookup where the stored repository answer permits it.
-  It answers `unknown` with `read_failed` until an answered lookup is stored.
-  This repairs a result recorded before its pull request opened even when no event told Dispatch of that pull request.
+  - A `before_merge` result whose commit heads no stored pull request owes a commit-pulls lookup where the stored repository answer permits it.
+    It answers `unknown` with `read_failed` until an answered lookup is stored.
+    This repairs a result recorded before its pull request opened even when no event told Dispatch of that pull request.
 
   - The delivery reconcile makes `GET /repos/{owner}/{repo}/commits/{sha}/pulls` and stores the returned heads (`delivery.Attributor.ReadThroughCommitPulls`).
     It uses `check_results.commit_repo` for a linked result, and the issue's resolved repository otherwise.
