@@ -680,13 +680,15 @@ printf 'PASS: a --before-window script exiting 0 runs after reset with the step 
 
 # (s) A root from an older Postgres must be refused without changing its data.
 native_root="${temporary_dir}/native-pg/root"
+# stack.sh on the native root, with the saved installation and no override.
+native_stack=(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh")
 native_bin="${temporary_dir}/native-pg/install/bin"
 mkdir -p "$native_bin" "$native_root/pg/data"
 printf '16\n' >"$native_root/pg/data/PG_VERSION"
 jq -n --arg b "$native_bin" '{pg_bindir: $b, postgres_version: "postgres (PostgreSQL) 18.1", ports: {postgres: 15432}}' >"$native_root/stack.json"
 before=$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")
 rc=0
-out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh" start 2>&1) || rc=$?
+out=$("${native_stack[@]}" start 2>&1) || rc=$?
 if ((rc == 0 || rc == 124)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOADTEST_ROOT"* ]] ||
   [[ $before != "$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")" ]]; then
   printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
@@ -701,7 +703,7 @@ foreign_pid=$!
 mkdir -p "$native_root/run"
 printf '%s\n' "$foreign_pid" >"$native_root/run/postgres.pid"
 rc=0
-out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh" stop postgres 2>&1) || rc=$?
+out=$("${native_stack[@]}" stop postgres 2>&1) || rc=$?
 alive_exe=$(readlink "/proc/$foreign_pid/exe" 2>/dev/null || true)
 kill -TERM "$foreign_pid" 2>/dev/null || true
 wait "$foreign_pid" 2>/dev/null || true
@@ -724,7 +726,7 @@ mkfifo "${temporary_dir}/native-pg/own-hold"
 (
   trap - INT
   # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
-  "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1"; read -r _ <"$2"' _ "$own_pidfile" \
+  "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' _ "$own_pidfile" \
     "${temporary_dir}/native-pg/own-hold" -D "$own_data"
 ) &
 own_parent=$!
@@ -735,11 +737,15 @@ for ((i = 0; i < 50; i++)); do
   sleep 0.1
 done
 if ! [[ $own_pid =~ ^[0-9]+$ ]]; then
+  # End the fake, which may still block on own-hold, and the subshell that waits on it.
+  pkill -TERM -P "$own_parent" 2>/dev/null || true
+  kill -TERM "$own_parent" 2>/dev/null || true
+  wait "$own_parent" 2>/dev/null || true
   printf 'FAIL: the fake postgres of this root wrote no pid into %s within 5 s\n' "$own_pidfile" >&2
   exit 1
 fi
 rc=0
-out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh" stop 2>&1) || rc=$?
+out=$("${native_stack[@]}" stop 2>&1) || rc=$?
 if [[ -d "/proc/$own_pid" ]]; then
   kill -TERM "$own_pid" 2>/dev/null || true
   wait "$own_parent" 2>/dev/null || true
