@@ -95,11 +95,16 @@ export function answerDraft(askId: string): string {
   return store.read(askId).text;
 }
 
-/** A write of `next` over the draft `current`'s words: a change of the words is the reader's
- *  edit, which lets a held pick go (`held`); the same words are no write. */
+/** A change of the words lets a held pick go; a question back stays held while the words differ
+ *  only in surrounding whitespace, which its send trims. The same words are no write. */
 function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDraft {
   const text = nextOf(next, current.text);
-  return text === current.text ? current : { ...current, held: false, questionBack: "", text };
+  if (text === current.text) return current;
+  // A legacy draft has no marker, but an outstanding write can still hold its words. Preserve
+  // that state on whitespace-only edits too; a real edit releases either kind of hold.
+  const questionBack =
+    text.trim() === (current.questionBack ?? current.text).trim() ? current.questionBack : "";
+  return { ...current, held: false, questionBack, text };
 }
 
 /** The ask's draft text and its setter; the component re-renders whenever any form changes the

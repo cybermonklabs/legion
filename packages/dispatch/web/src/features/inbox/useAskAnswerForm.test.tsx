@@ -1118,6 +1118,15 @@ for (const outcome of ["refused", "stopped"] as const) {
         "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer."
       );
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      const box = card.getByLabelText("Your answer");
+      const reader = userEvent.setup();
+      await reader.click(box);
+      await reader.keyboard(outcome === "stopped" ? "{Enter}" : " ");
+      await answerHeldOverQuestionBack(
+        answerAsk,
+        "Ship",
+        `Which region?${outcome === "stopped" ? "\n" : " "}`
+      );
       const resent = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => resent.promise);
       act(() => card.getByRole("radio", { name: "Ship" }).focus());
@@ -1126,8 +1135,8 @@ for (const outcome of ["refused", "stopped"] as const) {
       expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: "Which region?" });
       await act(async () => resent.reject(new ApiError(400, { error: "Still refused." })));
       await card.findByRole("alert");
-      const box = card.getByLabelText("Your answer");
-      await userEvent.setup().click(box);
+      const editedBox = card.getByLabelText("Your answer");
+      await userEvent.setup().click(editedBox);
       await userEvent.setup().keyboard(" now");
       expect(card.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
     } finally {
@@ -1170,6 +1179,100 @@ test("discarding a kept question back from b releases the hold on Answer", async
     );
     await waitFor(() => expect(screen.queryByText(S4_CLARIFICATION)).toBeNull());
     const answer = screen.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(answer).not.toHaveAttribute("aria-disabled");
+    await userEvent.setup().click(answer);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ selected: ["Ship"], text: "Which region?" })
+    );
+  } finally {
+    act(() => writes.clear());
+    second.unmount();
+  }
+});
+
+test("a legacy draft keeps the existing question-back hold through a whitespace-only edit", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(keyedPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBackWithB("Ship", "Which region?");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+  const draftKey = `dispatch.draft:answer:${open.id}`;
+  const stored = window.sessionStorage.getItem(draftKey);
+  if (stored === null) throw new Error("the tab did not keep the answer draft");
+  const legacy = JSON.parse(stored);
+  delete legacy.questionBack;
+  window.sessionStorage.setItem(draftKey, JSON.stringify(legacy));
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(keyedPage(client, open));
+  try {
+    await screen.findByText(S4_CLARIFICATION);
+    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+    const box = screen.getByLabelText("Your answer");
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.keyboard(" ");
+    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region? ");
+  } finally {
+    act(() => writes.clear());
+    page.unmount();
+  }
+});
+
+test("discarding a kept question back from Pending changes releases the hold on Answer", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(keyedPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBackWithB("Ship", "Which region?");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(keyedPage(client, open));
+  try {
+    await screen.findByText(S4_CLARIFICATION);
+    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+    // The shell's Discard must also work while the ask has no card on the page.
+    second.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const pending = within(screen.getByTestId("pending-writes"));
+    await userEvent.setup().click(pending.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    second.rerender(keyedPage(client, open));
+    const answer = screen.getByRole("button", { name: "Answer" });
     expect(answer).not.toHaveAttribute("aria-disabled");
     await userEvent.setup().click(answer);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));

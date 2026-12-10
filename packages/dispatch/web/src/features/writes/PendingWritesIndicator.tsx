@@ -22,6 +22,7 @@ import {
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
+import { clearAnswerQuestionBack } from "../inbox/answer-drafts";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import {
@@ -295,6 +296,21 @@ export function PendingWritesIndicator(): ReactNode {
   const rows = useWriteSelection("indicator", shown);
   // Before the early return, so it outlives the panel going while nothing is pending.
   const panel = usePanelFocusReturn();
+  // A kept question back can be discarded here while no card for the ask is drawn. Its request
+  // names both the ask and the words; only a successful discard releases that same draft hold.
+  const discard = (row: Write) => {
+    const body = writes.requestOf(row.id)?.body;
+    if (!writes.discard(row.id)) return;
+    if (typeof body !== "object" || body === null) return;
+    const { ask_id: askId, body: words } = body as { ask_id?: unknown; body?: unknown };
+    if (
+      typeof askId === "string" &&
+      typeof words === "string" &&
+      row.subject === `clarification:${askId}`
+    ) {
+      clearAnswerQuestionBack(askId, words);
+    }
+  };
   if (rows.length === 0) return null;
   const out = rows.filter(
     (row) =>
@@ -370,7 +386,7 @@ export function PendingWritesIndicator(): ReactNode {
                     ) : null}
                     <button
                       className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
+                      onClick={() => discard(row)}
                       type="button"
                     >
                       {DISCARD_LABEL}
@@ -392,7 +408,7 @@ export function PendingWritesIndicator(): ReactNode {
                     {waitingToSend(row) ? (
                       <button
                         className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
+                        onClick={() => discard(row)}
                         type="button"
                       >
                         {DISCARD_LABEL}
@@ -406,7 +422,7 @@ export function PendingWritesIndicator(): ReactNode {
                     </span>
                     <button
                       className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
+                      onClick={() => discard(row)}
                       type="button"
                     >
                       {DISCARD_LABEL}

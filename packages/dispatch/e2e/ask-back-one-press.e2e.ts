@@ -330,6 +330,9 @@ for (const width of WIDTHS) {
       await card.getByRole("radio", { name: /^Run it first/ }).focus();
       await page.keyboard.press("b");
       await expectAskedBack(seeded.askId, "Which region?");
+      await expect(box).toHaveValue("");
+      await expect(card.getByRole("radio", { name: /^Run it first/ })).toBeChecked();
+      await expect(action).toBeEnabled();
     } finally {
       await alice.close();
     }

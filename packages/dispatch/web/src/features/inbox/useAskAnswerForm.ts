@@ -793,7 +793,9 @@ export function useAskAnswerForm({
     failedQuestionBack.trim() !== "" &&
     answerText.trim() === failedQuestionBack.trim();
   const holdsDraftQuestionBack =
-    draftQuestionBack !== undefined && draftQuestionBack !== "" && answerText === draftQuestionBack;
+    draftQuestionBack !== undefined &&
+    draftQuestionBack !== "" &&
+    answerText.trim() === draftQuestionBack.trim();
   /** Why Answer refuses the draft as it stands, or null while it would take it. */
   const answerRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
