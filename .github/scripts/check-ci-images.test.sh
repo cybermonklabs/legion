@@ -658,8 +658,10 @@ echo "case: rule 10 — a built row whose image was built by another build workf
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
 # recipe: the workflow's own `labels:`, `outputs:`, `platforms:`, `provenance:`, build-args and
 # action pin decide the bytes that get pushed, so a change to the build step with the
-# Dockerfile untouched is a change the published image does not carry. `.github/workflows/ci.yaml#browser_image` filter selects the build for it, and before this the build read the one
-# file's hash, found it unchanged and pushed nothing.
+# Dockerfile untouched is a change the published image does not carry. The
+# `.github/workflows/ci.yaml#browser-image` caller runs the whole native job without a
+# reached-target gate, but a build that read only the Dockerfile's hash would find it unchanged
+# and push nothing.
 root=$(fixture built-label-workflow-moved)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -1257,7 +1259,7 @@ check "naming them" "$(contains "$out" 'this check takes one mode')"
 # check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
 # ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
 # "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on, whenever the ci_images filter selects it, and there it reads ghcr.io itself. This case runs
+# on, whenever the changes job selects it, and there it reads ghcr.io itself. This case runs
 # that mode over this tree's rows against a stand-in for the registry instead
 # (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
 # every run of this suite, which reaches no registry.
