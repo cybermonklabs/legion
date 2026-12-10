@@ -594,7 +594,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./cmd/merge-window
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
-          (cd ../daemon && CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/rank-window-github)
+          CGO_ENABLED=0 go -C ../daemon build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/rank-window-github
         working-directory: packages/envoy
 
       - name: Read the connections each stack's Postgres must allow, as the binaries job does

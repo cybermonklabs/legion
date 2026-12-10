@@ -522,7 +522,7 @@ It creates issues, repositories, links and board placements through the harness 
 It uses no SQL, hand-written rank answer, fixture lending, pass or verdict.
 
 `e2e/issues-list-stack-pass.ts`, run by Bun before the browser opens `/issues`, creates a git
-origin and starts the real `merge-window` worker, a private NATS fixture, the shared Go
+origin and starts the real `merge-window` worker, a private NATS fixture, the Go
 `rank-window-github` fake and a second Dispatch executable of the harness's build.
 The second Dispatch uses the harness's same local database, enables the merge window over
 `acme/widgets`, and receives only external GitHub/review/CI facts from the fixtures.

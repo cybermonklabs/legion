@@ -1,5 +1,6 @@
-// Package rankwindowgithub supplies the external GitHub facts used by the delivery-rank live
-// proofs and the browser stack-pass fixture. It implements no Dispatch rank or window decision.
+// Package rankwindowgithub supplies the external GitHub facts the browser stack pass reads,
+// through cmd/rank-window-github, and serves that pass alone: no delivery-rank live proof imports
+// it. It implements no Dispatch rank or window decision.
 package rankwindowgithub
 
 import (
@@ -88,6 +89,11 @@ func (g *GitHub) Put(p Pull) {
 func (g *GitHub) Created(head string) []CheckRun {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.runsAt(head)
+}
+
+// runsAt returns every run created at head, oldest first; the caller holds mu.
+func (g *GitHub) runsAt(head string) []CheckRun {
 	var runs []CheckRun
 	for _, run := range g.runs {
 		if run.Head == head {
@@ -236,12 +242,7 @@ func (g *GitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *GitHub) checkRuns(w http.ResponseWriter, r *http.Request, head string) {
-	var runs []CheckRun
-	for _, run := range g.runs {
-		if run.Head == head {
-			runs = append(runs, run)
-		}
-	}
+	runs := g.runsAt(head)
 	if r.URL.Query().Get("filter") == "latest" && len(runs) > 0 {
 		latest := runs[0]
 		for _, run := range runs[1:] {
@@ -333,16 +334,17 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	g.answerGraphQL(w, body)
 }
 
-func (g *GitHub) answerGraphQL(w http.ResponseWriter, body query) {
-	numbers := make([]int, 0, len(g.pulls))
-	for n := range g.pulls {
-		numbers = append(numbers, n)
-	}
-	slices.Sort(numbers)
+// nodes returns every pull's GraphQL node, in pull-request number order; the caller holds mu.
+func (g *GitHub) nodes() []any {
+	numbers := slices.Sorted(maps.Keys(g.pulls))
 	nodes := make([]any, len(numbers))
 	for i, n := range numbers {
 		nodes[i] = g.pulls[n].node()
 	}
+	return nodes
+}
+
+func (g *GitHub) answerGraphQL(w http.ResponseWriter, body query) {
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
 	switch {
@@ -350,10 +352,11 @@ func (g *GitHub) answerGraphQL(w http.ResponseWriter, body query) {
 		data["repository"] = map[string]any{"nameWithOwner": g.repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+		nodes := g.nodes()
 		data["repository"] = map[string]any{"nameWithOwner": g.repo,
 			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": strconv.Itoa(len(nodes))}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
-		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": g.nodes()}
 	default:
 		repository := map[string]any{"nameWithOwner": g.repo}
 		for i := 0; ; i++ {

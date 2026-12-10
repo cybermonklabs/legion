@@ -1,4 +1,4 @@
-// rank-window-github serves the delivery-rank proofs' GitHub fixture for browser-owned passes.
+// rank-window-github serves the browser stack pass's GitHub fixture, and that pass alone runs it.
 // Its input contains external repository, pull-request and review facts, never ranks or passes.
 package main
 

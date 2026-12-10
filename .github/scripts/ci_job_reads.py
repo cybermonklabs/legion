@@ -2791,13 +2791,18 @@ BROKER_PKGS = ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./internal/cipher/ciph
 # The bus the alone job's chromium-bus leg starts for its stack (packages/dispatch/e2e/harness-bus.ts),
 # built in the same job for the same reason.
 BUS_PKGS = ["./internal/testnats/cmd/natsd"]
+# The conflict worker the inherited-rank row's stack-pass bridge starts
+# (packages/dispatch/e2e/issues-list-stack-pass.ts), built in the same job for the same reason. The
+# bridge's other command, rank-window-github, is in packages/daemon, and the script's third line
+# builds it there.
+STACK_PASS_PKGS = ["./cmd/merge-window"]
 # The steps of .github/workflows/dispatch-browser.yaml this table cites by name.
 BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
 BROWSER_BINARIES_SCRIPT = """\
 mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./cmd/merge-window
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
-(cd ../daemon && CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/rank-window-github)"""
+CGO_ENABLED=0 go -C ../daemon build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/rank-window-github"""
 BROWSER_DASHBOARD_STEP = "Build dispatch dashboard"
 # The steps that read the stacks' connection limit before a browser step starts its stacks
 # (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS): the binaries job's, for the
@@ -3102,16 +3107,23 @@ def browser_gate(filter, job):
     # a go command in CI: each job that starts stacks there hands it the connection limit that
     # a pinned step below reads.
     gate_ = gate(filter, job, exact=[
-        # The commands the shard and alone jobs' scripts run, built once in the binaries job and
+        # The commands the shard and alone jobs run, built once in the binaries job and
         # downloaded by both: those the shard and alone jobs built before those jobs moved into a
-        # container, and natsd, the bus of the alone job's chromium-bus leg. This is the closure
-        # that build compiles and no other. The step names an output (-o) and pins
-        # CGO_ENABLED on the line, neither of which the simple form reduces, so the step is
-        # pinned whole; the Run carries that CGO_ENABLED, since the closure go lists without
-        # cgo is the one this build compiles.
+        # container, natsd, the bus of the alone job's chromium-bus leg, and the two commands the
+        # inherited-rank row's stack-pass bridge starts, merge-window and rank-window-github. The
+        # step's three builds run in two modules, so it carries a Run for each: the two envoy
+        # builds' packages, and the daemon build's ./cmd/rank-window-github. These are the
+        # closures those builds compile and no other. The step names an output (-o) and pins
+        # CGO_ENABLED on each line, neither of which the simple form reduces, so the step is
+        # pinned whole; each Run carries that CGO_ENABLED, since the closure go lists without
+        # cgo is the one these builds compile.
         pinned_step(BROWSER_BINARIES, BROWSER_BINARIES_STEP, ENVOY, BROWSER_BINARIES_SCRIPT, [
-            (ENVOY, ["./cmd/dispatch"] + BROKER_PKGS + BUS_PKGS,
-             "CGO_ENABLED=0 go build of the Dispatch server, the real broker, its dev OIDC issuer, the seeding step and natsd",
+            (ENVOY, ["./cmd/dispatch"] + BROKER_PKGS + BUS_PKGS + STACK_PASS_PKGS,
+             "CGO_ENABLED=0 go build of the Dispatch server, the real broker, its dev OIDC issuer, the seeding step, "
+             "natsd and merge-window",
+             {"mode": "build", "env": {"CGO_ENABLED": "0"}}),
+            (DAEMON, ["./cmd/rank-window-github"],
+             "CGO_ENABLED=0 go -C ../daemon build of rank-window-github, the stack pass's GitHub fixture",
              {"mode": "build", "env": {"CGO_ENABLED": "0"}}),
         ], workflow=BROWSER_SITE),
         # The stacks' connection limit, read on the host for the shard and alone jobs, whose

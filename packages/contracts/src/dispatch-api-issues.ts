@@ -175,14 +175,14 @@ export const DispatchEventIssueListSchema = z
      *  a known root. Absent means unknown, never a root: an event a Dispatch release before the
      *  member wrote carries none, and so does one such a release writes while a newer one rolls
      *  out. A reader of an event whose parent it may not read gets null. */
-    parent: z.string().nullable().optional(),
+    parent: issueFields.parent.optional(),
     /** The priority the issue resolves to, as Dispatch's stored copy of it held it when the event
      *  was written: its own priority, else that of the nearest issue above it that has one, and
      *  null where it resolves none. Absent where Dispatch could not know it then: an event of a
      *  transaction that moved a priority or a parent, whose stored copy moves at its commit, and
      *  an event of an issue with no stored copy yet, as one its own transaction created. A reader
      *  takes an absent priority as unknown, never as none. */
-    resolved_priority: IssuePrioritySchema.nullable().optional(),
+    resolved_priority: issueFields.resolved_priority,
     /** The stored keys above the issue, nearest first (parent first), up to the root or 32
      *  links. [] is a known root chain. Absent means unknown: the write batch changed a priority
      *  or parent, the issue has no stored resolved row, or that row's ancestry is not filled yet.

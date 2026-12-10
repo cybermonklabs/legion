@@ -80,7 +80,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./cmd/merge-window
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
-          (cd ../daemon && CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/rank-window-github)
+          CGO_ENABLED=0 go -C ../daemon build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/rank-window-github
         working-directory: packages/envoy
       # The shard and alone jobs' containers have no Go, so e2e/harness-postgres.ts reads the
       # stacks' connection limit from this output (DISPATCH_E2E_PG_CONNECTIONS) instead.
@@ -353,7 +353,7 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
         # Existing legs: 141 x 1.15 = 162 s -> 3 min.
-        # c-quiet: 1,954 s declared passing budget + 446 s harness/teardown margin = 40 min.
+        # c-quiet leg: 1,954 s c-quiet + 3 x 60 s failed-read rows + 266 s harness/teardown = 2,400 s (40 min).
         # This new guard is derived, not a measured CI p90 or a guarantee.
         timeout-minutes: ${{ matrix.project == 'chromium' && 40 || 3 }}
         run: |

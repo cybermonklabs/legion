@@ -119,8 +119,10 @@ check.
 ## Why the binaries job builds what the suite runs
 
 The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
-three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
-handed to the shard and alone jobs in one artifact.
+three commands, natsd, the bus of the alone job's `chromium-bus` leg, and merge-window and
+rank-window-github, the two commands the inherited-rank row's stack-pass bridge starts.
+Three builds in two modules write these seven binaries once here, and the shard and alone jobs
+get them in one artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
 inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser,
@@ -151,16 +153,18 @@ Measured over three dispatched runs, jobs 128520516081 (83 s), 128528093378 (84 
 budget, so the rule in this file's head gives this job the measured maximum of every
 step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger than that
 on purpose and is not that arithmetic. Every run of that sample restored the Go cache; a
-run that misses it builds five commands cold, which the planner measured at 3m37s for
-./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
-rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
-its own retry arithmetic rather than its measured maximum.
+run that misses it builds seven commands cold, in two modules, and two minutes would cancel
+it: the planner measured 3m37s for ./cmd/dispatch alone, a figure that predates the step's
+builds of merge-window and, in packages/daemon, rank-window-github. So the budget carries
+the cold build rather than the warm one, as the multiprocess job's Playwright install step,
+"Install Playwright Chromium", carries its own retry arithmetic rather than its measured maximum.
 
 ## Why the binaries job restores go-browser-binaries
 
 go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
-main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
-binaries) and the connections step's `go run`, each in this job's directory, and saves only what
+main with the texts of this job's two steps, the build step's three `CGO_ENABLED=0` builds (seven
+binaries, the third build in packages/daemon through `go -C ../daemon`) and the connections
+step's `go run`, each in this job's directory, and saves only what
 those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
 saves it.
 
@@ -607,12 +611,12 @@ size and digest from it.
 ## What the shard job places, and what its budget leaves for it
 
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
-shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
+shard job's measured steps above); it copies the seven binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
 
 ## Why the shard job makes the downloaded binaries executable
 
-actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all seven arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -1118,7 +1122,7 @@ shared shard.
 Only this new leg gets a 40-minute browser-step guard.
 Its four rows declare 1,954 + 3 × 60 = 2,134 s: c-quiet's 1,954 s and the default 60 s timeout
 for each failed-read regression row.
-That leaves 266 s for the harness and teardown within the unchanged 2,400 s guard.
+That leaves 266 s for the harness and teardown within the 2,400 s guard.
 Its job guard keeps the old alone job's non-browser allowance of 4 x 120 + 408 = 888 s:
 2,400 + 888 = 3,288 s, or 54 min 48 s, rounded up to 55 minutes.
 These are derived guards, not measured CI p90 values or guarantees of future runtime.
@@ -1218,7 +1222,7 @@ directory and why there is a second; the four steps are the same here.
 
 ## Why the alone job makes the downloaded binaries executable
 
-actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all seven arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
