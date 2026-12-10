@@ -145,6 +145,7 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		},
 		graphstore.KindInteraction: {{Name: "words", Kind: "string"}, {Name: "ends_at", Kind: "timestamp"}, {Name: "frame", Kind: "string"}, {Name: "source", Kind: "string"}},
 		graphstore.KindComment:     {},
+		graphstore.KindFolder:      {{Name: "name", Kind: "string"}},
 	} {
 		held, listed := types[name]
 		if !listed || !slices.Equal(held, want) {

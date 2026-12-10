@@ -179,6 +179,66 @@ export const ArtifactRemovedEventPayloadSchema = z
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
 
+/** One folder of an issue, stored as a graph node with its `name` attribute and `folder_of` /
+ *  `in_folder` tuples. */
+export const FolderSchema = z
+  .strictObject({
+    id: z.string(),
+    issue_key: z.string(),
+    project: z.string(),
+    name: z.string(),
+    parent_id: z.string().nullable(),
+    created_by: ActorSchema,
+    created_at: z.string(),
+  })
+  .readonly();
+
+export type Folder = z.output<typeof FolderSchema>;
+
+/** `folder.created`: a person created a folder under an issue. */
+export const FolderCreatedEventPayloadSchema = z
+  .strictObject({ folder: FolderSchema })
+  .readonly();
+
+export type FolderCreatedEventPayload = z.output<typeof FolderCreatedEventPayloadSchema>;
+
+/** `folder.renamed`: a person renamed a folder. */
+export const FolderRenamedEventPayloadSchema = z
+  .strictObject({ folder: FolderSchema, previous_name: z.string() })
+  .readonly();
+
+export type FolderRenamedEventPayload = z.output<typeof FolderRenamedEventPayloadSchema>;
+
+/** `folder.moved`: a person moved a folder to a new parent folder or to top level. */
+export const FolderMovedEventPayloadSchema = z
+  .strictObject({ folder: FolderSchema, previous_parent_id: z.string().nullable() })
+  .readonly();
+
+export type FolderMovedEventPayload = z.output<typeof FolderMovedEventPayloadSchema>;
+
+/** `folder.removed`: a person deleted a folder; direct children moved to `parent_id`. */
+export const FolderRemovedEventPayloadSchema = z
+  .strictObject({
+    folder: FolderSchema,
+    parent_id: z.string().nullable(),
+    moved_folders: z.array(z.string()).readonly(),
+    moved_artifacts: z.array(z.string()).readonly(),
+  })
+  .readonly();
+
+export type FolderRemovedEventPayload = z.output<typeof FolderRemovedEventPayloadSchema>;
+
+/** `artifact.placed`: a person moved an issue artifact into a folder or back to top level. */
+export const ArtifactPlacedEventPayloadSchema = z
+  .strictObject({
+    artifact: ArtifactSchema,
+    folder_id: z.string().nullable(),
+    previous_folder_id: z.string().nullable(),
+  })
+  .readonly();
+
+export type ArtifactPlacedEventPayload = z.output<typeof ArtifactPlacedEventPayloadSchema>;
+
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),

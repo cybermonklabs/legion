@@ -26,6 +26,7 @@ import type {
 import type {
   ArtifactCreatedEventPayload,
   ArtifactHumanEditedEventPayload,
+  ArtifactPlacedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
   ArtifactReviewEventPayload,
@@ -34,6 +35,10 @@ import type {
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
   DocumentRetiredEventPayload,
+  FolderCreatedEventPayload,
+  FolderMovedEventPayload,
+  FolderRemovedEventPayload,
+  FolderRenamedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
@@ -224,6 +229,26 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "artifact.removed";
       readonly payload: ArtifactRemovedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "artifact.placed";
+      readonly payload: ArtifactPlacedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "folder.created";
+      readonly payload: FolderCreatedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "folder.renamed";
+      readonly payload: FolderRenamedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "folder.moved";
+      readonly payload: FolderMovedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "folder.removed";
+      readonly payload: FolderRemovedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.version";

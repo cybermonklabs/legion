@@ -90,6 +90,11 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project default repository route", route: "PUT /api/v1/projects/{key}/default-repository (putProjectDefaultRepository)", ready: readyProjectDefaultRepository},
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id} (changeAskFollower)", ready: readyAskFollow},
+	{name: "the folder create route", route: "POST /api/v2/issues/{key}/folders (createFolderV2)", ready: readyFolderCreate},
+	{name: "the folder rename route", route: "PATCH /api/v2/folders/{id} (renameFolderV2)", ready: readyFolderRename},
+	{name: "the folder move route", route: "PUT /api/v2/folders/{id}/parent (moveFolderV2)", ready: readyFolderMove},
+	{name: "the folder delete route", route: "DELETE /api/v2/folders/{id} (deleteFolderV2)", ready: readyFolderDelete},
+	{name: "the document folder placement route", route: "PUT /api/v2/artifacts/{id}/folder (placeArtifactV2)", ready: readyArtifactPlacement},
 }
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
@@ -831,4 +836,89 @@ func (f itemRowFixture) reviewCount(t *testing.T, artifactID string) int {
 		t.Fatalf("count the document's reviews: %v", err)
 	}
 	return count
+}
+
+func createRouteLockFolder(t *testing.T, handler http.Handler, issueKey, name string) folderV2 {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/folders", map[string]any{"name": name}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create folder %q on %s: status=%d body=%s", name, issueKey, response.Code, response.Body.String())
+	}
+	return decodeBody[folderV2](t, response)
+}
+
+func readyFolderCreate(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Folder create lock")
+	return fixture.routeWrite(t, "the folder it creates",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+fixture.issueKey+"/folders", map[string]any{"name": "Designs"}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("create folder once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func readyFolderRename(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Folder rename lock")
+	folder := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Drafts")
+	return fixture.routeWrite(t, "the folder it renames",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPatch, "/api/v2/folders/"+folder.ID, map[string]any{"name": "Specs"}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("rename folder once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func readyFolderMove(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Folder move lock")
+	parent := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Parent")
+	child := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Child")
+	return fixture.routeWrite(t, "the folder it moves",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v2/folders/"+child.ID+"/parent", map[string]any{"parent_id": parent.ID}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("move folder once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func readyFolderDelete(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Folder delete lock")
+	folder := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Archive")
+	return fixture.routeWrite(t, "the folder it deletes",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodDelete, "/api/v2/folders/"+folder.ID, nil, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("delete folder once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func readyArtifactPlacement(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Artifact placement lock")
+	folder := createRouteLockFolder(t, fixture.handler, fixture.issueKey, "Filed")
+	doc := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "notes.md", "# Notes\n").Artifact
+	return fixture.routeWrite(t, "the placement it writes",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v2/artifacts/"+doc.ID+"/folder", map[string]any{"folder_id": folder.ID}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("place artifact once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+		})
 }

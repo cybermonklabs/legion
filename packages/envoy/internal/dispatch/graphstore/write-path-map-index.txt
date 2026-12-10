@@ -46,6 +46,8 @@ sql	api/comment_delivery.go	server.completeCommentDelivery	update comment_delive
 sql	api/comment_mention_claims.go	server.releaseMentionClaims	update comment_deliveries#1	W76	`server.releaseMentionClaims` (`api/comment_mention_claims.go:322-332`
 call	api/decisions.go	server.keepDecisionNode	graphstore.QueueCaused#1	W19	`keepDecisionNode` (`api/decisions.go:372-446`)
 call	api/decisions.go	server.keepDecisionNode	graphstore.QueueNodes#1	W19	`keepDecisionNode` (`api/decisions.go:372-446`)
+call	api/folders.go	queueFolderOp	graphstore.QueueCaused#1	W142	`queueFolderOp` (`api/folders.go`)
+call	api/folders.go	queueFolderOp	graphstore.QueueNodes#1	W142	`queueFolderOp` (`api/folders.go`)
 call	api/going.go	appendGoingEvent	graphstore.QueueFrameTuple#1	W117	`appendGoingEvent` / `endGoingRun` (`api/going.go:266,388`)
 call	api/going.go	goRunGone	graphstore.WriteState#1	W120	`goRunGone` (`api/going.go:632-633,745-758,820-863`)
 call	api/going.go	lockGoingRun	graphstore.WriteRun#1	W117	`lockGoingRun` (`api/going.go:358-375`)
@@ -142,8 +144,8 @@ call	graphcensus/backfill_sessions.go	writeSessionBatch	graphstore.WriteArms#1	W
 call	graphcensus/orphans.go	StateOrphanedGone	graphstore.Caused#1	W46	`StateOrphanedGone` (`graphcensus/orphans.go:81`)
 call	graphcensus/orphans.go	StateOrphanedGone	graphstore.QueueNodes#1	W46	`StateOrphanedGone` (`graphcensus/orphans.go:81`)
 call	graphcensus/orphans.go	StateStaleLensesGone	graphstore.WriteState#1	W46	`StateStaleLensesGone` (`graphcensus/orphans.go:217-257`)
-call	graphcensus/projects_backfill.go	writeObjectBatch	graphstore.Caused#1	W50	`writeObjectBatch` (`graphcensus/projects_backfill.go:565-646`)
-call	graphcensus/projects_backfill.go	writeObjectBatch	graphstore.QueueNodes#1	W50	`writeObjectBatch` (`graphcensus/projects_backfill.go:565-646`)
+call	graphcensus/projects_backfill.go	writeObjectNodesInTx	graphstore.Caused#1	W50	`writeObjectNodesInTx` (`graphcensus/projects_backfill.go`)
+call	graphcensus/projects_backfill.go	writeObjectNodesInTx	graphstore.QueueNodes#1	W50	`writeObjectNodesInTx` (`graphcensus/projects_backfill.go`)
 call	graphcensus/projects_backfill.go	writeScopeBatch	graphstore.FillScopes#1	W50	`writeScopeBatch` (`graphcensus/projects_backfill.go:814-832`)
 sql	graphstore/append.go	queueAppendStatement	insert into graph_tuples#1	W132	`queueAppendStatement` (`graphstore/append.go:199-286`)
 sql	graphstore/append.go	queueAppendStatement	insert into graph_tuples#2	W132	`queueAppendStatement` (`graphstore/append.go:199-286`)
@@ -250,6 +252,7 @@ migration	store/migrations/20261201075933_graph_supertags_plan_role.up.sql	-	-	W
 migration	store/migrations/20261201081635_graph_supertags_check_ci_repo.up.sql	-	-	W82	`store/migrations/20261201081635_graph_supertags_check_ci_repo.up.sql:88-201`
 migration	store/migrations/20261201193844_graph_supertags_version_15.up.sql	-	-	W82	`store/migrations/20261201193844_graph_supertags_version_15.up.sql:105-162`
 trigger	store/migrations/20261206140100_refs_forms_store_relay_trigger.up.sql	refs_store_forms_relay	insert into refs_store_forms_owed#1	W127	`store/migrations/20261206140100_refs_forms_store_relay_trigger.up.sql:37-56` adds function `refs_store_forms_relay()`
+migration	store/migrations/20261210120000_graph_supertags_folder.up.sql	-	-	W143	`store/migrations/20261210120000_graph_supertags_folder.up.sql`
 sql	store/storetest/send_request_key_column.go	SendRequestKeyColumnInsert	insert into messages#1	W138	`SendRequestKeyColumnInsert` (`store/storetest/send_request_key_column.go:32-34`
 sql	textversions/textversionstest/textversionstest.go	InsertIssue	insert into artifacts#1	W138	`InsertIssue` (`textversions/textversionstest/textversionstest.go:210-234`
 sql	textversions/textversionstest/textversionstest.go	InsertIssue	insert into issues#1	W138	`InsertIssue` (`textversions/textversionstest/textversionstest.go:210-234`

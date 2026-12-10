@@ -34,17 +34,24 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 		lens       = "00000000-0000-4000-8000-0000000002a1"
 		risk       = "00000000-0000-4000-8000-0000000002a2"
 		constraint = "00000000-0000-4000-8000-0000000002a3"
+		folder     = "00000000-0000-4000-8000-0000000002a4"
 	)
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the lens: %v", err)
 	}
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+	folderNode := graphstore.FolderNode(folder, "CORE", "Design notes", alice, at)
+	folderAttrs, err := graphstore.AttributeTuples(folderNode)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("build the folder's attribute tuples: %v", err)
+	}
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{folderNode, {
 		Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CORE",
 		MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	}}, folderAttrs); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("write the lens: %v", err)
 	}
@@ -53,7 +60,7 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 	}
 
 	agreed := storeCensusOf(t, database)
-	for _, name := range []string{"interaction_visibility_state", "lens_visibility_state"} {
+	for _, name := range []string{"interaction_visibility_state", "lens_visibility_state", "folder_visibility_state"} {
 		if held := censusKind(t, agreed, name); held.Rows != 1 || held.Nodes != 1 || held.RowDifferences+held.NodeDifferences != 0 {
 			t.Fatalf("the census of the agreeing store reads %s at %d rows, %d nodes, %+v and %+v, want one each and no difference",
 				name, held.Rows, held.Nodes, held.ReportedRows, held.ReportedNodes)
@@ -87,6 +94,12 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		 values ($1, $2, 'state', 'value', 'live', now(), '{"kind": "user", "id": "alice"}', 0, true)`,
 		graphstore.KindConstraint, constraint)
+	exec("state the folder author-visible and move its row there",
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		 values ($1, $2, 'visibility', 'value', 'author', now(), '{"kind": "user", "id": "alice"}', 0, true)`,
+		graphstore.KindFolder, folder)
+	exec("move the folder's row to author", `update graph_nodes set visibility = 'author' where kind = $1 and id = $2`,
+		graphstore.KindFolder, folder)
 
 	broken := storeCensusOf(t, database)
 	digestOf := func(attribute, value string) string {
@@ -103,6 +116,7 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 		{"interaction_visibility_state", "interaction " + run, "the row and its node disagree", "visibility_fixed:broken", true},
 		{"risk_visibility_state", "risk " + risk, "a live node no row projects", "", false},
 		{"constraint_visibility_state", "constraint " + constraint, "the row names a node the store does not hold", "", true},
+		{"folder_visibility_state", "folder " + folder, "the row and its node disagree", "visibility_fixed:broken", true},
 	} {
 		held := censusKind(t, broken, want.kind)
 		found := held.ReportedNodes

@@ -27,6 +27,7 @@ var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}
 	DocumentMissing          = Condition{"document missing"}
+	FolderMissing            = Condition{"folder missing"}
 	AskMissing               = Condition{"ask missing"}
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
@@ -445,6 +446,7 @@ var (
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
+	FolderInvalid            = Condition{"folder input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
 	LabelsInvalid            = Condition{"labels invalid"}
 	ParentInvalid            = Condition{"parent invalid"}

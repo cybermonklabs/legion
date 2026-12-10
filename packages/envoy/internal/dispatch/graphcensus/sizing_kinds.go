@@ -539,6 +539,13 @@ func storeKinds() []StoreKind {
 			" production writes no risk before this release: its node, its visibility, state and project, its" +
 			" part_of its lens, its heading, early_warning and prevention values, its authored_by, at most two aliases" +
 			" of its author, and one prevented_by",
+	}, {
+		// Counted off api's queueFolderOp: a folder node's visibility, state, project, name,
+		// folder_of and in_folder tuples, plus artifact in_folder placement.
+		Name: "folder", MovedBy: movedWithLenses, Nodes: 1, Tuples: 6, Assumed: 2 * sizingWindowDays,
+		Driver: "assumed at 2 a day, since production writes no folder before this release: its node, its" +
+			" visibility, state and project, its name value, its folder_of its issue, and an in_folder" +
+			" relation on a nested folder or placed document",
 	}}
 }
 

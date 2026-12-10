@@ -114,6 +114,9 @@ func init() {
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+		{"/issues/{key}/folders", "/issues/$issue/folders", `\bfrom\s+graph_tuples\b`},
+		{"/issues/{key}/folder-entries", "/issues/$issue/folder-entries", `\bfrom\s+artifacts\s+where\b`},
+		{"/artifacts/{id}/folder", "/artifacts/$notes/folder", `\bfrom\s+artifacts\s+where\b`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}

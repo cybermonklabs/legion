@@ -771,3 +771,14 @@ It checks free space without reserving it.
 The credential-protection file keeps a 32 MiB free-space threshold.
 The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
 It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.
+
+`e2e/acceptance/folders.sh` drives issue folders and document placement end to end against a booted server (`bun run dispatch:local`).
+It creates, renames, moves and deletes nested folders, verifies cycle refusal, files a document while confirming its identity, `ref_key`, versions and links stay intact, verifies that deleting a folder reparents only direct children while preserving deeper relationships, sends an over-bound document move (1,025-byte `ref_key`) and confirms `400 INVALID_FOLDER` with unchanged placement and no `artifact.placed` event, and subscribes a second reader to `GET /ws/live` to confirm live delivery of `folder.created`, `folder.renamed`, `folder.moved`, `artifact.placed` and `folder.removed`.
+Its inputs are `DISPATCH_URL`, `DISPATCH_TOKEN` (or `DISPATCH_TOKEN_FILE`), `PROJECT` and `DEV_SIGNIN_LOGIN`:
+
+```bash
+DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
+  DEV_SIGNIN_LOGIN=alice bash packages/dispatch/e2e/acceptance/folders.sh
+```
+
+Node-mode sections print `SKIP` until the shared operations transaction and owner-mode loader are available on `main`.

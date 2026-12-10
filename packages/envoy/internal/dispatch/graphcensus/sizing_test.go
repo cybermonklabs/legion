@@ -663,7 +663,7 @@ const (
 	busDeliveryDrive   = "outbox/publisher.go#recordBatch, the bus's delivery of comment.created"
 	receiptDrive       = "outbox/publisher.go#recordBatch, the receipt of the comment's mention"
 	fallbackDrive      = "outbox/mentions.go#recordFallbackCopies"
-	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
+	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectNodesInTx"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
 )
@@ -775,7 +775,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 		// The backfill's pass over the issues, documents, asks and messages the build before the
 		// store wrote: each one's node and its visibility, state and project, as its create states
 		// them. The seeded history's are all in project CORE, so none states parties.
-		Name: objectBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeObjectBatch"},
+		Name: objectBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeObjectNodesInTx"},
 		Database: database, Drive: passes(backfillObjectNodes),
 		Counts: map[StoredKind][]string{
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
@@ -1188,6 +1188,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
 		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
 		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
+		"folder":        {tuples: 6, writes: 2 * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]

@@ -39,6 +39,9 @@ var v1CodeExceptions = map[string]string{
 	// The marked status write's refusal of a write_id an event already carries (POST
 	// /api/v2/issues/{key}/status-writes).
 	"WRITE_ID_TAKEN 409": bothVersionRowCode,
+	// Folder routes are served in both versions by one routeRow declaration.
+	"FOLDER_NOT_FOUND 404": bothVersionRowCode,
+	"INVALID_FOLDER 400":   bothVersionRowCode,
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,

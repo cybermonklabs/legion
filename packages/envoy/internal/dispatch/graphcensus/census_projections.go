@@ -433,6 +433,7 @@ var projections = []projection{{
 	baseAttributeCensus(graphstore.KindRisk, graphstore.KindRisk, nil, ""),
 	baseAttributeCensus(graphstore.KindConstraint, graphstore.KindConstraint, nil, ""),
 	baseAttributeCensus(graphstore.KindLensKind, graphstore.KindLensKind, nil, graphstore.VisibilityProject),
+	baseAttributeCensus(graphstore.KindFolder, graphstore.KindFolder, nil, graphstore.VisibilityProject),
 }
 
 // addressBound is the store's address bound (graphstore.MaxAddressBytes) as a statement spells

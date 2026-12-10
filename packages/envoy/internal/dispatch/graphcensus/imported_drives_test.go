@@ -901,6 +901,31 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
+	}, {
+		// Creating a parent and nested folder and filing the issue's notes document into it
+		// through the folder resource routes (api/folders.go#queueFolderOp).
+		Name: "api/folders.go#queueFolderOp", Database: r.database,
+		Sites: []string{"api/folders.go#queueFolderOp"},
+		Drive: func(t *testing.T) {
+			type folderCreated struct {
+				ID string `json:"id"`
+			}
+			parent := decoded[folderCreated](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/folders",
+				map[string]any{"name": "Root folder"}, "alice", http.StatusCreated)).ID
+			child := decoded[folderCreated](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/folders",
+				map[string]any{"name": "Child folder", "parent_id": parent}, "alice", http.StatusCreated)).ID
+			r.request(t, http.MethodPut, "/api/v2/artifacts/"+r.notes+"/folder",
+				map[string]any{"folder_id": child}, "alice", http.StatusOK)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindFolder, graphstore.AttributeVisibility}: {graphstore.KindFolder},
+			{graphstore.KindFolder, graphstore.AttributeState}:      {graphstore.KindFolder},
+			{graphstore.KindFolder, graphstore.AttributeProject}:    {graphstore.KindFolder},
+			{graphstore.KindFolder, graphstore.AttributeName}:       {graphstore.KindFolder},
+			{graphstore.KindFolder, graphstore.TupleFolderOf}:       {graphstore.KindFolder},
+			{graphstore.KindFolder, graphstore.TupleInFolder}:       {graphstore.KindFolder},
+			{graphstore.KindArtifact, graphstore.TupleInFolder}:     {graphstore.KindFolder},
+		},
 	}}, askDrives(t, r)...)
 }
 

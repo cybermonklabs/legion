@@ -232,8 +232,12 @@ var storeWriteCallSites = map[string]string{
 	// and under them, and the project of the comment and block nodes written before a node named
 	// one (graphstore.FillScopes, whose lock and fill are one batch of their own), the block batch
 	// under the revision fence (lockBlockDocuments).
-	"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"graphcensus/projects_backfill.go#writeObjectNodesInTx": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// Issue folders and document folder placement: under the issue's owner lock, queueFolderOp
+	// queues folder node writes (when present), optional create recovery point, the issue-owned
+	// event and the caused tuples in one WriteBatch.
+	"api/folders.go#queueFolderOp":                     "api#TestEveryFolderWriterTakesTheStoreLockOrder",
+	"graphcensus/projects_backfill.go#writeScopeBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
 	// node's row, then the state tuple, under the removal's own event.

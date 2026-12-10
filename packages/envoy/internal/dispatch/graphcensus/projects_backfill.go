@@ -76,25 +76,6 @@ func unmarkedDocument(a string) string {
 		ownLiveStatement("n", a+".id::text", a+".issue_key") + `))`
 }
 
-// ownCreateEvent is the id of the artifacts row a's own create event, the artifact.created whose
-// payload names the row, or null for a row that has none: a document no create recorded an event
-// of (an issue's spec, which issue.created records, a conversation's file, whose owner records no
-// event) and one made before Dispatch recorded artifact.created. An issue's document's event is its
-// issue's, and a project's document's is its own (events.artifact_id), each read by the index that
-// keys that owner's events (the events table's unique (issue_key, seq) and (artifact_id, seq)),
-// whose rows hold every event, published or not.
-func ownCreateEvent(a string) string {
-	return `(case when ` + a + `.issue_key is not null then (
-			select e.id from events e
-			where e.issue_key = ` + a + `.issue_key and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = ` + a + `.id::text
-			order by e.id limit 1)
-		else (
-			select e.id from events e
-			where e.artifact_id = ` + a + `.id and e.type = 'artifact.created'
-			order by e.id limit 1)
-		end)`
-}
-
 // objectKinds are the kinds the backfill writes a node for from their rows.
 var objectKinds = []objectKind{
 	{kind: graphstore.KindIssue, read: `
@@ -104,7 +85,7 @@ var objectKinds = []objectKind{
 		order by i.key limit $2`,
 		rows: `select key, key from issues where key = any($1::text[])`},
 	{kind: graphstore.KindArtifact, read: `
-		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text
+		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + graphstore.OwnCreateEventSQL("a") + `, a.id::text
 		from artifacts a
 		where a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
 		  and ` + unmarkedDocument("a") + `
@@ -574,80 +555,151 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 				return err
 			}
 		}
-		standing, err := readStanding(ctx, tx, kind, ids)
-		if err != nil {
-			return fmt.Errorf("read which rows of the batch stand: %w", err)
-		}
-		held, err := heldNodes(ctx, tx, kind.kind, ids)
-		if err != nil {
-			return err
-		}
-		var write []graphstore.Node
-		// taken holds, by id, the gone statement of each node a writer left standing for an
-		// earlier row, which goes in before that node's live one, under the same cause.
-		taken := map[string]graphstore.Node{}
-		for _, row := range nodes {
-			node := row.Node
-			if identity, stands := standing[node.ID]; !stands || identity != row.identity {
-				continue
-			}
-			stored, found := held[node.ID]
-			// A document retired since the batch was read is owed no live node: its retirement
-			// stated it gone, in the transaction that retired it (retiredDocument).
-			if found && (stored.retired || stored.present && stored.own && stored.scoped) {
-				continue
-			}
-			node.Restates = found && stored.present && stored.own
-			if found && !stored.newest.Before(node.MadeAt) {
-				node.MadeAt = stored.newest.Add(time.Microsecond)
-			}
-			if found && stored.present && !stored.own {
-				gone := node
-				gone.State, gone.MadeBy = graphstore.StateGone, backfillActor
-				taken[node.ID] = gone
-			}
-			write = append(write, node)
-		}
-		written.Rows, written.Nodes = int64(len(write)), int64(len(write))
-		for start := 0; start < len(write); {
-			end := start + 1
-			for end < len(write) && write[end].SourceEvent == write[start].SourceEvent {
-				end++
-			}
-			run := write[start:end]
-			// A node a writer left standing for an earlier row is stated gone and then live by
-			// the run's own tuples, both under its cause: one node write of the node in this
-			// transaction leaves one mark on its row (graphstore's nodeMarks), so a second write of
-			// it would lose the first's statement, and the node write then states no state of its
-			// own beside them.
-			var stated []graphstore.Tuple
-			for _, node := range run {
-				if statement, ok := taken[node.ID]; ok {
-					stated = append(stated, stateTuple(statement), stateTuple(node))
-				}
-			}
-			// PlanUncaused sets each node's SourceEvent to the sentinel where it stands, so the
-			// run's one cause (the loop above grouped the nodes by it) is read before it.
-			cause := run[0].SourceEvent
-			made := graphstore.PlanUncaused(run, stated)
-			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, made)
-				return nil
-			}); err != nil {
-				return err
-			}
-			var appended int64
-			if err := graphstore.Caused(ctx, tx, graphstore.Counting(made, &appended), cause); err != nil {
-				return err
-			}
-			written.Tuples += appended
-			start = end
-		}
-		return nil
+		var err error
+		written, _, err = writeObjectNodesInTx(ctx, tx, kind, nodes)
+		return err
 	}); err != nil {
 		return KindBackfill{}, fmt.Errorf("write a batch of %s nodes: %w", kind.kind, err)
 	}
 	return written, nil
+}
+
+// artifactObjectKind is the KindArtifact entry of objectKinds, shared by WriteDocumentNodeOwed.
+func artifactObjectKind() objectKind {
+	for _, kind := range objectKinds {
+		if kind.kind == graphstore.KindArtifact {
+			return kind
+		}
+	}
+	panic("graphcensus: objectKinds does not list artifact")
+}
+
+// WriteDocumentNodeOwed cures the document node of artifactID inside tx when its node is missing,
+// gone, or standing for an earlier removed row, using the same under-lock logic as
+// writeObjectBatch. The caller must already hold the document's owner lock in tx. It writes under
+// the row's own create event (or the sentinel where there is none), returns the timestamp written
+// and whether a node write ran, and writes nothing for a retired, already-live-and-own, or
+// past-bound document.
+func WriteDocumentNodeOwed(ctx context.Context, tx pgx.Tx, artifactID string) (curedAt time.Time, cured bool, err error) {
+	var refKey, identity string
+	var createdAt time.Time
+	var authorJSON []byte
+	var project, session *string
+	var ownEvent *int64
+	err = tx.QueryRow(ctx, `
+		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, `+graphstore.OwnCreateEventSQL("a")+`, a.id::text
+		from artifacts a
+		where a.id = $1::uuid
+	`, artifactID).Scan(&refKey, &createdAt, &authorJSON, &project, &session, &ownEvent, &identity)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read document %s for node cure: %w", artifactID, err)
+	}
+	if !graphstore.AddressFits(refKey) {
+		return time.Time{}, false, nil
+	}
+	var author model.Actor
+	if err := json.Unmarshal(authorJSON, &author); err != nil {
+		return time.Time{}, false, fmt.Errorf("read the author of document %s: %w", artifactID, err)
+	}
+	node := graphstore.ArtifactNode(refKey, derefText(project), derefText(session), author, createdAt)
+	if ownEvent != nil {
+		node.SourceEvent = *ownEvent
+	}
+	if partiesRefused(node.Parties) {
+		return time.Time{}, false, nil
+	}
+	written, latestAt, err := writeObjectNodesInTx(ctx, tx, artifactObjectKind(), []objectRow{{Node: node, identity: identity}})
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("cure the node of document %s: %w", artifactID, err)
+	}
+	return latestAt, written.Nodes > 0, nil
+}
+
+// writeObjectNodesInTx is the under-lock body shared by writeObjectBatch and WriteDocumentNodeOwed:
+// it re-reads which rows stand and what the store holds for them, plans each owed write, and runs
+// PlanUncaused, QueueNodes and Caused in runs grouped by cause event.
+func writeObjectNodesInTx(ctx context.Context, tx pgx.Tx, kind objectKind, nodes []objectRow) (KindBackfill, time.Time, error) {
+	ids := make([]string, len(nodes))
+	for index, node := range nodes {
+		ids[index] = node.ID
+	}
+	standing, err := readStanding(ctx, tx, kind, ids)
+	if err != nil {
+		return KindBackfill{}, time.Time{}, fmt.Errorf("read which rows of the batch stand: %w", err)
+	}
+	held, err := heldNodes(ctx, tx, kind.kind, ids)
+	if err != nil {
+		return KindBackfill{}, time.Time{}, err
+	}
+	var write []graphstore.Node
+	var latestAt time.Time
+	// taken holds, by id, the gone statement of each node a writer left standing for an
+	// earlier row, which goes in before that node's live one, under the same cause.
+	taken := map[string]graphstore.Node{}
+	for _, row := range nodes {
+		node := row.Node
+		if identity, stands := standing[node.ID]; !stands || identity != row.identity {
+			continue
+		}
+		stored, found := held[node.ID]
+		// A document retired since the batch was read is owed no live node: its retirement
+		// stated it gone, in the transaction that retired it (retiredDocument).
+		if found && (stored.retired || stored.present && stored.own && stored.scoped) {
+			continue
+		}
+		node.Restates = found && stored.present && stored.own
+		if found && !stored.newest.Before(node.MadeAt) {
+			node.MadeAt = stored.newest.Add(time.Microsecond)
+		}
+		if found && stored.present && !stored.own {
+			gone := node
+			gone.State, gone.MadeBy = graphstore.StateGone, backfillActor
+			taken[node.ID] = gone
+		}
+		if node.MadeAt.After(latestAt) {
+			latestAt = node.MadeAt
+		}
+		write = append(write, node)
+	}
+	written := KindBackfill{Rows: int64(len(write)), Nodes: int64(len(write))}
+	for start := 0; start < len(write); {
+		end := start + 1
+		for end < len(write) && write[end].SourceEvent == write[start].SourceEvent {
+			end++
+		}
+		run := write[start:end]
+		// A node a writer left standing for an earlier row is stated gone and then live by
+		// the run's own tuples, both under its cause: one node write of the node in this
+		// transaction leaves one mark on its row (graphstore's nodeMarks), so a second write of
+		// it would lose the first's statement, and the node write then states no state of its
+		// own beside them.
+		var stated []graphstore.Tuple
+		for _, node := range run {
+			if statement, ok := taken[node.ID]; ok {
+				stated = append(stated, stateTuple(statement), stateTuple(node))
+			}
+		}
+		// PlanUncaused sets each node's SourceEvent to the sentinel where it stands, so the
+		// run's one cause (the loop above grouped the nodes by it) is read before it.
+		cause := run[0].SourceEvent
+		made := graphstore.PlanUncaused(run, stated)
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, made)
+			return nil
+		}); err != nil {
+			return KindBackfill{}, time.Time{}, err
+		}
+		var appended int64
+		if err := graphstore.Caused(ctx, tx, graphstore.Counting(made, &appended), cause); err != nil {
+			return KindBackfill{}, time.Time{}, err
+		}
+		written.Tuples += appended
+		start = end
+	}
+	return written, latestAt, nil
 }
 
 // stateTuple is node's state as a tuple of its own, dated and written as the node is, for a write

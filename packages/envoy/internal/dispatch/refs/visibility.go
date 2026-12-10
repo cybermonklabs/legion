@@ -227,6 +227,9 @@ func init() {
 		// day a type is reserved for whoever drafted it.
 		"supertag":  unresolvedKind(),
 		"attribute": unresolvedKind(),
+		// Issue folders are stored as nodes and tuples and served through the folder routes alone,
+		// so the generic node routes do not address them.
+		graphstore.KindFolder: unresolvedKind(),
 	}
 	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
 		if !nodeRegistry[kind].stated {

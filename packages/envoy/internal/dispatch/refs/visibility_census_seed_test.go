@@ -46,6 +46,31 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 	}
 	seedReasoning(t, ctx, database)
 	seedRun(t, ctx, database)
+	seedFolder(t, ctx, database)
+}
+
+// seedFolder writes one folder node under the census issue through graphstore.Write with its
+// name value tuple and folder_of relation, as the folder writer states one.
+func seedFolder(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	const folderID = "ce050000-1e45-4000-8000-0000000000f1"
+	at := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	node := graphstore.FolderNode(folderID, "CENSUS", "Census folder", alice, at)
+	attrTuples, err := graphstore.AttributeTuples(node)
+	if err != nil {
+		t.Fatalf("build the folder's attribute tuples: %v", err)
+	}
+	tuples := append(attrTuples, graphstore.Tuple{
+		FromKind: graphstore.KindFolder, FromID: folderID,
+		Kind: graphstore.TupleFolderOf, ToKind: graphstore.KindIssue, ToID: "CENSUS-1",
+		At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+	})
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(ctx, tx, []graphstore.Node{node}, tuples)
+	}); err != nil {
+		t.Fatalf("write a folder through the store's writer: %v", err)
+	}
 }
 
 // seedRun records one run of the command bar alice asked, as a going_requests row, and states it

@@ -756,8 +756,12 @@ var indexPasses = map[string]string{
 	// messages that their marker does not mark, each read again under its owner lock before its node is
 	// written, and the comment and block nodes that name no project, each with the row its
 	// project is read from.
-	"graphcensus/projects_backfill.go#writeObjectBatch": "the issue, document, ask and message rows their marker does not mark",
-	"graphcensus/projects_backfill.go#writeScopeBatch":  "the comment and block nodes that name no project, and the rows their project is read from",
+	"graphcensus/projects_backfill.go#writeObjectNodesInTx": "the issue, document, ask and message rows their marker does not mark",
+	// Issue folders and document placement: queueFolderOp queues the planned folder nodes and
+	// tuples with the issue-owned folder or placement event in one batch under the issue's owner
+	// lock; it reads no projection side to mend the other.
+	"api/folders.go#queueFolderOp":                     "the folder operation plan and its issue-owned event",
+	"graphcensus/projects_backfill.go#writeScopeBatch": "the comment and block nodes that name no project, and the rows their project is read from",
 	// The block-index tick's sweep of a document the release before this one removed without
 	// stating its node gone. What decides is the store's own row of the node: a document node not
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'

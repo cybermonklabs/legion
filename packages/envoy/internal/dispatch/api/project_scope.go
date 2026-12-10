@@ -96,12 +96,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -174,6 +176,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathFolder:
+		return s.projectOfFolder, true
 	}
 	return nil, false
 }
@@ -263,6 +267,21 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 		left join projects p on p.key = a.project_key
 		where a.id = $1
 	`, r.PathValue("id")))
+}
+
+// projectOfFolder reads the project_key stored on the folder's graph_nodes row and whether that
+// project is private. A non-UUID id or an unknown folder resolves to no project.
+func (s *server) projectOfFolder(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		return "", false, nil
+	}
+	return scanProjectKey(q.QueryRow(ctx, `
+		select coalesce(n.project_key, ''), coalesce(p.visibility = 'private', false)
+		from graph_nodes n
+		left join projects p on p.key = n.project_key
+		where n.kind = '`+graphstore.KindFolder+`' and n.id = $1
+	`, id))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask

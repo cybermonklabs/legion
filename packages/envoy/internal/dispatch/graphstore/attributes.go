@@ -86,6 +86,14 @@ type InteractionAttributes struct {
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }
 
+// FolderAttributes is what a folder's node row carries, as migration 20261210120000 declares on
+// the folder type: the folder's display name.
+type FolderAttributes struct {
+	Name string `json:"name"`
+}
+
+func (FolderAttributes) HasSupertag(name string) bool { return name == SupertagFolder }
+
 // attributeShape is an attribute struct as a node read decodes a row into it: the supertags the
 // struct declares and the strict decode of a row into it (attributeShapeOf). A read picks the shape
 // for the supertag of each node it reads (shapePick) and decodes through it (decodeNodeAttributes).
@@ -118,6 +126,7 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
+	attributeShapeOf[FolderAttributes]{},
 }
 
 // AttributeStructsDeclaring answers how many of this package's attribute structs declare supertag
