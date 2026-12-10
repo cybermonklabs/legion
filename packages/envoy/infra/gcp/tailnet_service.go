@@ -103,6 +103,9 @@ type tailnetServiceHost struct {
 	// node is approved, and is ready only once tailscaled holds it. Empty for a Service that
 	// terminates no TLS (TCP forwards).
 	certificate string
+	// stuckSeconds is the advertiser's first stuck bound, tailnetAdvertiseStuckSeconds when zero.
+	// Only a test sets it, to render a smaller bound so its run makes fewer fake-clock steps.
+	stuckSeconds int
 }
 
 // tailnetServiceName is the Tailscale Service's name as tailscaled, the CLI and Tailscale's API
@@ -327,6 +330,10 @@ func tailnetAdvertiserScript(h tailnetServiceHost) string {
 	if h.certificate != "" {
 		flag = h.paths.advertiseFlag()
 	}
+	stuck := h.stuckSeconds
+	if stuck == 0 {
+		stuck = tailnetAdvertiseStuckSeconds
+	}
 	vars := []struct {
 		name, value string
 	}{
@@ -338,7 +345,7 @@ func tailnetAdvertiserScript(h tailnetServiceHost) string {
 		{"service", h.service()},
 		{"certificate", h.certificate},
 		{"grace", strconv.Itoa(h.graceSeconds)},
-		{"stuck_first", strconv.Itoa(tailnetAdvertiseStuckSeconds)},
+		{"stuck_first", strconv.Itoa(stuck)},
 		{"stuck_max", strconv.Itoa(tailnetAdvertiseStuckMaxSeconds)},
 		{"pause", strconv.Itoa(tailnetDrainPauseSeconds)},
 		{"attempts", strconv.Itoa(tailnetCertOrderAttempts)},
