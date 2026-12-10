@@ -1,10 +1,11 @@
 //go:build twobuild
 
 // The stored sort values half of the two-build suite: the copies on issue_resolved of each issue's
-// rank, created_at, project_key, status and newest event id (INFRA-8202), which this tree's
-// migrations add with writer 1's deferred triggers on issues and writer 5's on issue_last_event,
-// while the previous build, which holds no code that knows them, writes their sources beside this
-// build (twobuild_harness_test.go holds the harness every half starts its builds with).
+// rank, created_at, project_key, status and newest event id, which this tree's
+// migrations add with the deferred triggers on issues that run issues_issue_resolved_values and
+// those on issue_last_event that run issue_last_event_issue_resolved, while the previous build,
+// which holds no code that knows them, writes their sources beside this build
+// (twobuild_harness_test.go holds the harness every half starts its builds with).
 
 package main
 
@@ -18,20 +19,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The previous build serves on this tree's schema, so each of its writes of an issue fires writer
-// 1, and each event it appends fires #6938's statement trigger on events and, through the row of
-// issue_last_event that trigger writes, writer 5, in that build's own transactions, although that
-// build reads and writes no copy. Through the previous build's routes the test makes a chain of
-// issues and a root, sets a priority on the chain's root, moves the root into the chain and out
-// of it, moves the chain's child with its subtree under that root, changes a status, comments,
-// moves an issue on the board, and clears the priority; beside them the test changes a status with
-// no event and deletes an issue's newest event, as operator and seed SQL do. After each write every
-// issue's copies equal their sources (requireStoredSortValuesEqualTheirSources), each null where
-// its source is, and issue_resolved equals the walk (requireIssueResolvedEqualTheWalk), so the
-// priority the priority orders sort by is the recompute's.
+// The previous build serves on this tree's schema, so each of its writes of an issue fires
+// issues_issue_resolved_values, and each event it appends fires the statement trigger on events
+// and, through the row of issue_last_event that trigger writes, issue_last_event_issue_resolved, in
+// that build's own transactions, although that build reads and writes no copy. Through the
+// previous build's routes the test makes a chain of issues and a root, sets a priority on the
+// chain's root, moves the root into the chain and out of it, moves the chain's child with its
+// subtree under that root, changes a status, comments, moves an issue on the board, and clears the
+// priority; beside them the test changes a status with no event and deletes an issue's newest
+// event, as operator and seed SQL do. After each write every issue's copies equal their sources
+// (requireStoredSortValuesEqualTheirSources), each null where its source is, and issue_resolved
+// equals the walk (requireIssueResolvedEqualTheWalk), so the priority the priority orders sort by
+// is the recompute's.
 //
 // Its control is this tree's migrations with 20261210120001 creating no trigger: the previous
-// build's status change leaves the copy of that status behind, and the census names the issue.
+// build's status change leaves the copy of that status behind, and
+// requireStoredSortValuesEqualTheirSources, which compares the copies with issues and
+// issue_last_event, names the issue.
 func TestTwoBuildsKeepTheStoredSortValuesEqualToTheirSources(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)

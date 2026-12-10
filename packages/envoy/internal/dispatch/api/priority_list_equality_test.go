@@ -586,10 +586,10 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 
 // listStatementAnswer runs one listing statement on s's connections, through the scan the route
 // reads it with, and encodes the rows as the route writes them: the page it cut beside its count,
-// or every row. ancestors is the statement's row shape as readIssueListing is told it: true for an
-// /api/v2 text, whose rows end in their cut ancestors (listingRows.ancestors), and false for an
-// /api/v1 text and main's.
-func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, ancestors bool) listAnswer {
+// or every row. v2Columns is the statement's row shape as readIssueListing is told it: true for an
+// /api/v2 text, whose rows end in their cut ancestors and last_event_id (listingRows.v2Columns),
+// and false for an /api/v1 text and main's.
+func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, v2Columns bool) listAnswer {
 	t.Helper()
 	var (
 		issues []model.IssueSummary
@@ -597,9 +597,9 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 		err    error
 	)
 	if page != nil {
-		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments, ancestors)
+		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments, v2Columns)
 	} else {
-		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments, ancestors)
+		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments, v2Columns)
 		total = len(issues)
 	}
 	if err != nil {

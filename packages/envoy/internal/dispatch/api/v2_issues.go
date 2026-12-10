@@ -203,8 +203,13 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and "+
 	"sort=-created pages grouped by project or status that name no project walk an index held in their "+
 	"order; sort=-updated pages without grouping, and grouped by project where they name no project, walk "+
-	"issue_last_event's index held in their order once its fill is done, and read the issues with no event "+
-	"after the walk; other last-update pages and priority pages sort the filtered rows. "+
+	"an index of issue_last_event, which holds each issue's newest event and is filled before the server "+
+	"listens, and read the issues with no event after the walk. Pages that name no project of sort=priority "+
+	"and sort=-priority without grouping, of sort=priority grouped by priority, project or status, of sort=rank "+
+	"and sort=-created grouped by priority, and of sort=-updated grouped by status or priority walk an index of "+
+	"the copies of their sort fields on issue_resolved once the copies' fill reads done, tested in the "+
+	"statement that reads the page, and sort the filtered rows until then. Every other page of the priority "+
+	"and last-update orders sorts the filtered rows. "+
 	"Each is one row: its own fields (%s), its last_event_id, the id of its newest event, null where it has none, "+
 	"its parent null where the reader may not read the parent (the "+
 	"issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending "+
@@ -334,7 +339,7 @@ type issueListPageV2 struct {
 
 // issueListItemV2 is one row of GET /api/v2/issues and GET /api/v2/projects/{key}/issues:
 // model.IssueSummary beside last_event_id, the id of the issue's newest event, null where the
-// issue has none (INFRA-7548's member, an added one that older readers ignore). The orders by
+// issue has none (a member added to the item, which older readers ignore). The orders by
 // last update sort by it (issueListOrdering.fields). model.IssueSummary and /api/v1's answers do
 // not change.
 type issueListItemV2 struct {
@@ -947,9 +952,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	if !ok {
 		return
 	}
-	answer := newPage(issueListItemsV2(issues), total, filters.pageQuery)
+	items := issueListItemsV2(issues)
+	answer := newPage(items, total, filters.pageQuery)
 	if !inSQL {
-		answer = pageOf(issueListItemsV2(issues), filters.pageQuery)
+		answer = pageOf(items, filters.pageQuery)
 	}
 	visibleProjects := seen
 	if viewer.All {

@@ -16,8 +16,9 @@ import (
 )
 
 // storedSortValueMigrations are the migrations of issue_resolved's copies of the list's order
-// fields (INFRA-8202's stored sort values): the columns and the functions, writer 1's triggers on
-// issues, writer 5's triggers on issue_last_event, writer 4's progress row, and the six indexes.
+// fields (the stored sort values): the columns and the functions, the triggers on issues
+// that run issues_issue_resolved_values, the triggers on issue_last_event that run
+// issue_last_event_issue_resolved, the progress row of FillIssueResolvedValues, and the six indexes.
 var storedSortValueMigrations = []string{
 	"20261210120000_issue_resolved_values",
 	"20261210120001_issue_resolved_values_trigger",
@@ -140,13 +141,13 @@ func seedStoredSortValueIssues(t *testing.T, ctx context.Context, s *Store, coun
 	}
 }
 
-// TestTheIssueResolvedValuesFillFillsADatabaseUpgradedFromTheBaseBuild holds writer 4
-// (FillIssueResolvedValues) to plan v94's upgrade: a database at the build before the copies, with
+// TestTheIssueResolvedValuesFillFillsADatabaseUpgradedFromTheBaseBuild holds
+// FillIssueResolvedValues to the upgrade of a database at the build before the copies, with
 // issues, a chain whose priorities they resolve, ties on rank and creation time, every status, and
-// rows of issue_last_event, migrates with no copy written (no migration rewrites a row); writes after
-// the migration keep their own copies through writers 1 and 5; and the fill, stopped after each
-// number of batches in turn and run again, ends each time with every copy equal to its source and
-// its row done. Its last batch records done only where nothing is owed: while the fill of
+// rows of issue_last_event: it migrates with no copy written (no migration rewrites a row); writes
+// after the migration keep their own copies through the copy triggers; and the fill, stopped after
+// each number of batches in turn and run again, ends each time with every copy equal to its source
+// and its row done. Its last batch records done only where nothing is owed: while the fill of
 // issue_resolved reads not done, the batch fails and records nothing, and once it reads done the
 // fill finishes.
 //
@@ -174,8 +175,8 @@ func TestTheIssueResolvedValuesFillFillsADatabaseUpgradedFromTheBaseBuild(t *tes
 	if done, err := s.IssueResolvedValuesFillDone(ctx); err != nil || done {
 		t.Fatalf("the values fill reads done = %t (%v) on a database with issues at the migration, want not done", done, err)
 	}
-	// Writes after the migration keep their own copies: writer 1 for a status write with no event,
-	// writer 5 for a new event.
+	// Writes after the migration keep their own copies: issues_issue_resolved_values for a status
+	// write with no event, issue_last_event_issue_resolved for a new event.
 	if _, err := s.Pool.Exec(ctx, `update issues set status = 'done' where key = 'SV-02'`); err != nil {
 		t.Fatal(err)
 	}
@@ -250,10 +251,11 @@ func TestTheIssueResolvedValuesFillFillsADatabaseUpgradedFromTheBaseBuild(t *tes
 	})
 }
 
-// TestTheCopyTriggersWriteNothingOnAnUnchangedUpdate holds writers 1 and 5 to writing a row only
-// where a copied value changes: an update of an issue's title alone, `set status = status`, and an
-// update of issue_last_event that leaves last_event_id as it is leave the row of issue_resolved
-// with its xmin. Its control is a status that does change, which writes the row.
+// TestTheCopyTriggersWriteNothingOnAnUnchangedUpdate holds issues_issue_resolved_values and
+// issue_last_event_issue_resolved to writing a row only where a copied value changes: an update of
+// an issue's title alone, `set status = status`, and an update of issue_last_event that leaves
+// last_event_id as it is leave the row of issue_resolved with its xmin. Its control is a status
+// that does change, which writes the row.
 func TestTheCopyTriggersWriteNothingOnAnUnchangedUpdate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -299,11 +301,10 @@ var (
 		"issue_last_event_issue_resolved_insert", "issue_last_event_issue_resolved_update", "issue_last_event_issue_resolved_delete"}
 )
 
-// copyCatalogViolations reads #6769's catalog rule over the copies' functions and triggers: no
-// `for share` in a function of copyFunctions, and no deferred trigger of copyTriggers whose
-// function, directly or through the functions it calls, updates issues. It reads every function of
-// the schema for the calls, as #6769's projectionCatalogViolations does
-// (store/priority_members_tree_catalog_test.go at ce22b811), whose test this branch does not hold.
+// copyCatalogViolations reads the projections' catalog rule over the copies' functions and
+// triggers: no `for share` in a function of copyFunctions, and no deferred trigger of copyTriggers
+// whose function, directly or through the functions it calls, updates issues. It reads every
+// function of the schema for the calls.
 func copyCatalogViolations(t *testing.T, ctx context.Context, s *Store) []string {
 	t.Helper()
 	rows, err := s.Pool.Query(ctx, `
@@ -339,8 +340,10 @@ func copyCatalogViolations(t *testing.T, ctx context.Context, s *Store) []string
 		}
 	}
 	writers := map[string]bool{}
+	calls := map[string]*regexp.Regexp{}
 	for name, body := range source {
 		writers[name] = updatesIssues.MatchString(body)
+		calls[name] = regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(name) + `\s*\(`)
 	}
 	for grew := true; grew; {
 		grew = false
@@ -349,7 +352,7 @@ func copyCatalogViolations(t *testing.T, ctx context.Context, s *Store) []string
 				continue
 			}
 			for callee, writes := range writers {
-				if writes && regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(callee)+`\s*\(`).MatchString(body) {
+				if writes && calls[callee].MatchString(body) {
 					writers[name], grew = true, true
 					break
 				}
@@ -390,14 +393,14 @@ func copyCatalogViolations(t *testing.T, ctx context.Context, s *Store) []string
 }
 
 // TestTheCopyFunctionsTakeNoShareLockAndUpdateNoIssues holds the copies' functions and deferred
-// triggers to #6769's catalog rule (copyCatalogViolations). Its negative control plants a
+// triggers to the projections' catalog rule (copyCatalogViolations). Its negative control plants a
 // `for share` of issues and an `update issues` in issue_resolved_copy_lock, which both writers call,
 // and the rule then names the lock and each of the five deferred triggers.
 func TestTheCopyFunctionsTakeNoShareLockAndUpdateNoIssues(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	if violations := copyCatalogViolations(t, ctx, openTestStore(t)); len(violations) != 0 {
-		t.Fatalf("the copies' catalog breaks #6769's rule:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("the copies' catalog breaks the projections' rule:\n%s", strings.Join(violations, "\n"))
 	}
 	planted := openTestStore(t)
 	if _, err := planted.Pool.Exec(ctx, `
@@ -422,18 +425,8 @@ func TestTheCopyFunctionsTakeNoShareLockAndUpdateNoIssues(t *testing.T) {
 	}
 }
 
-// waitsOnALock answers whether the backend pid waits on a lock.
-func waitsOnALock(t *testing.T, ctx context.Context, s *Store, pid uint32) bool {
-	t.Helper()
-	var waiting bool
-	if err := s.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'Lock')`, int32(pid)).Scan(&waiting); err != nil {
-		t.Fatalf("read whether backend %d waits on a lock: %v", pid, err)
-	}
-	return waiting
-}
-
 // pidOf is the backend of tx's connection.
-func pidOf(tx pgx.Tx) uint32 { return tx.Conn().PgConn().PID() }
+func pidOf(tx pgx.Tx) int32 { return int32(tx.Conn().PgConn().PID()) }
 
 // sqlCode is err's SQLSTATE, empty where it is no PostgreSQL error (block_id_key_migrations_test.go's
 // sqlState also answers the constraint).
@@ -445,10 +438,10 @@ func sqlCode(err error) string {
 	return ""
 }
 
-// TestTheBootFillBesideAStatusChangeEndsInNoDeadlock is INFRA-7305's second cycle, in exclusive
-// mode, the only mode of this branch: P changes D's status and appends an event to it, so it holds
-// D's issues row and its row of issue_last_event, and commits; a batch of writer 4 holds the
-// priority_members key exclusive and D's row of issue_resolved, whose status copy differs. P's
+// TestTheBootFillBesideAStatusChangeEndsInNoDeadlock runs a batch of FillIssueResolvedValues beside
+// a status change in exclusive mode, with no tree marker: P changes D's status and appends an event
+// to it, so it holds D's issues row and its row of issue_last_event, and commits; the batch holds
+// the priority_members key exclusive and D's row of issue_resolved, whose status copy differs. P's
 // commit waits for the key and holds no row of issue_resolved, and the batch waits on nothing of
 // P's, so both commit with no 40P01, and D's copies end equal to their sources.
 func TestTheBootFillBesideAStatusChangeEndsInNoDeadlock(t *testing.T) {
@@ -484,7 +477,7 @@ func TestTheBootFillBesideAStatusChangeEndsInNoDeadlock(t *testing.T) {
 		if len(committed) == 1 {
 			t.Fatalf("P committed while the batch held the key exclusive: %v", <-committed)
 		}
-		return "waiting", waitsOnALock(t, ctx, s, pidOf(p))
+		return "waiting", waitsForALock(t, s, pidOf(p))
 	})
 	if err := fill.Commit(ctx); err != nil {
 		t.Fatalf("the batch's commit: %v", err)
@@ -495,10 +488,9 @@ func TestTheBootFillBesideAStatusChangeEndsInNoDeadlock(t *testing.T) {
 	requireCopiesEqualTheirSources(t, ctx, s, "the batch and P")
 }
 
-// requireTreeMode skips the test on a database whose priority_members_lock has no tree mode:
-// #6769's migration 20261209070044 (head ce22b811), which this branch has not merged, makes every
-// lock entry point take the key shared in a transaction marked dispatch.dependency_locks = 'tree',
-// and the cycles of a marked reparent need it.
+// requireTreeMode skips the test on a database whose priority_members_lock has no tree mode, in
+// which every lock entry point takes the key shared in a transaction marked
+// dispatch.dependency_locks = 'tree'. The cycles of a marked reparent need it.
 func requireTreeMode(t *testing.T, ctx context.Context, s *Store) {
 	t.Helper()
 	var tree bool
@@ -508,14 +500,14 @@ func requireTreeMode(t *testing.T, ctx context.Context, s *Store) {
 		t.Fatalf("read priority_members_lock: %v", err)
 	}
 	if !tree {
-		t.Skip("needs #6769's tree mode (migration 20261209070044 at ce22b811, priority_members_lock reading dispatch.dependency_locks), which this branch has not merged; it runs on a merge of #6769's head")
+		t.Skip("needs tree mode, which this database's priority_members_lock lacks: it reads no dispatch.dependency_locks")
 	}
 }
 
-// beginMarkedReparent begins R, a transaction marked for tree mode as #6769's markDependencyLocks
-// marks a reparent, whose recompute of key's row of issue_resolved then holds that row, as a marked
-// reparent's issue_resolved_recompute holds each row of its subtree (its upsert locks a row it
-// leaves unchanged too).
+// beginMarkedReparent begins R, a transaction marked for tree mode (dispatch.dependency_locks =
+// 'tree') as a reparent is, whose recompute of key's row of issue_resolved then holds that row, as
+// a marked reparent's issue_resolved_recompute holds each row of its subtree (its upsert locks a row
+// it leaves unchanged too).
 func beginMarkedReparent(t *testing.T, ctx context.Context, s *Store, key string) pgx.Tx {
 	t.Helper()
 	r := beginHolder(t, ctx, s)
@@ -539,7 +531,7 @@ func copyCycle(t *testing.T, ctx context.Context, s *Store, write func(pgx.Tx)) 
 	committed := make(chan error, 1)
 	go func() { committed <- p.Commit(ctx) }()
 	testwait.Until(t, "P's commit to end or wait on a lock", func() (string, bool) {
-		return "neither", len(committed) == 1 || waitsOnALock(t, ctx, s, pidOf(p))
+		return "neither", len(committed) == 1 || waitsForALock(t, s, pidOf(p))
 	})
 	recomputed := make(chan error, 1)
 	go func() {
@@ -554,8 +546,8 @@ func copyCycle(t *testing.T, ctx context.Context, s *Store, write func(pgx.Tx)) 
 	return pErr, rErr
 }
 
-// requireRefusedNotDeadlocked holds the third case's outcome: P refused with 40001 and #6769's
-// message, R committed, and no 40P01.
+// requireRefusedNotDeadlocked holds the third case's outcome: P refused with 40001 and
+// IssueResolvedCopyRefusal, R committed, and no 40P01.
 func requireRefusedNotDeadlocked(t *testing.T, pErr, rErr error) {
 	t.Helper()
 	var pgErr *pgconn.PgError
@@ -575,16 +567,16 @@ func requireDeadlocked(t *testing.T, pErr, rErr error) {
 	}
 }
 
-// TestACopyWriteAfterTheFirstRefusesBesideAMarkedReparent is the first of plan v94's cycle cases
-// (INFRA-7305's architect's third case): P, with no tree marker, writes the copies of D (SV-02)
-// and then of D2 (SV-03) in one transaction, its status of each, while a marked reparent's
-// recompute R holds D2's row of issue_resolved and then asks for D's. P's copy write of D is its
-// first and takes D; its copy write of D2 meets R's row and refuses with 40001 rather than wait;
-// R then takes D and commits. No 40P01. Its negative control lets writer 1 wait on every row
-// (issue_resolved_copy_lock with no first-write mark): P holds D and waits on D2, R waits on D,
-// and the test ends in 40P01. It needs #6769's tree mode (requireTreeMode), in which R holds the key
-// shared beside P's commit; in exclusive mode R would hold it exclusive and P would wait for it
-// before it touched a row.
+// TestACopyWriteAfterTheFirstRefusesBesideAMarkedReparent is the first cycle case of the copies'
+// lock order: P, with no tree marker, writes the copies of D (SV-02) and then of D2 (SV-03) in one
+// transaction, its status of each, while a marked reparent's recompute R holds D2's row of
+// issue_resolved and then asks for D's. P's copy write of D is its first and takes D; its copy
+// write of D2 meets R's row and refuses with 40001 rather than wait; R then takes D and commits. No
+// 40P01. Its negative control lets issues_issue_resolved_values wait on every row
+// (issue_resolved_copy_lock with no first-write mark): P holds D and waits on D2, R waits on D, and
+// the test ends in 40P01. It needs tree mode (requireTreeMode), in which R holds the key shared
+// beside P's commit; in exclusive mode R would hold it exclusive and P would wait for it before it
+// touched a row. The control's subtest name calls issues_issue_resolved_values writer 1.
 func TestACopyWriteAfterTheFirstRefusesBesideAMarkedReparent(t *testing.T) {
 	t.Parallel()
 	write := func(p pgx.Tx) {
@@ -614,7 +606,7 @@ func TestACopyWriteAfterTheFirstRefusesBesideAMarkedReparent(t *testing.T) {
 			begin
 			  perform 1 from public.issue_resolved where issue_key = p_key for no key update;
 			end $$`); err != nil {
-			t.Fatalf("let writer 1 wait on every row: %v", err)
+			t.Fatalf("let issues_issue_resolved_values wait on every row: %v", err)
 		}
 		pErr, rErr := copyCycle(t, ctx, s, write)
 		requireDeadlocked(t, pErr, rErr)
@@ -622,13 +614,16 @@ func TestACopyWriteAfterTheFirstRefusesBesideAMarkedReparent(t *testing.T) {
 }
 
 // TestACopyWriteThroughWriterFiveSharesWriterOnesFirstWriteMark is the second cycle case: P holds
-// writer 1's row for D (its status of SV-02) and, through writer 5, writes D2's copy (a bare insert
-// of an event of SV-03, whose row of issue_last_event the statement trigger raises), while a marked
-// reparent's recompute R holds D2's row and then asks for D's. The two writers share one first-write
-// mark, so writer 5's write of D2 is P's second and refuses with 40001; R commits; no 40P01. Its
-// negative control gives writer 5 a mark of its own (a copy of issue_resolved_copy_lock reading
-// another setting): its write of D2 is then its first and waits on R, R waits on D, and the test
-// ends in 40P01. It needs #6769's tree mode (requireTreeMode).
+// D's row through issues_issue_resolved_values (its status of SV-02) and, through
+// issue_last_event_issue_resolved, writes D2's copy (a bare insert of an event of SV-03, whose row
+// of issue_last_event the statement trigger raises), while a marked reparent's recompute R holds
+// D2's row and then asks for D's. The two writers share one first-write mark, so
+// issue_last_event_issue_resolved's write of D2 is P's second and refuses with 40001; R commits; no
+// 40P01. Its negative control gives issue_last_event_issue_resolved a mark of its own (a copy of
+// issue_resolved_copy_lock reading another setting): its write of D2 is then its first and waits on
+// R, R waits on D, and the test ends in 40P01. It needs tree mode (requireTreeMode). Its test and
+// subtest names call issues_issue_resolved_values writer 1 (one) and
+// issue_last_event_issue_resolved writer 5 (five).
 func TestACopyWriteThroughWriterFiveSharesWriterOnesFirstWriteMark(t *testing.T) {
 	t.Parallel()
 	write := func(p pgx.Tx) {
@@ -666,11 +661,11 @@ func TestACopyWriteThroughWriterFiveSharesWriterOnesFirstWriteMark(t *testing.T)
 			"dispatch.issue_resolved_copy_waited", "dispatch.issue_resolved_copy_waited_writer5")
 		ownWriter := strings.Replace(writer, "public.issue_resolved_copy_lock(", "public.issue_resolved_copy_lock_own_mark(", 1)
 		if ownLock == lock || ownWriter == writer {
-			t.Fatal("the control found no first-write mark or no call of issue_resolved_copy_lock to give writer 5 its own")
+			t.Fatal("the control found no first-write mark or no call of issue_resolved_copy_lock to give issue_last_event_issue_resolved its own")
 		}
 		for _, definition := range []string{ownLock, ownWriter} {
 			if _, err := s.Pool.Exec(ctx, definition); err != nil {
-				t.Fatalf("give writer 5 a mark of its own: %v", err)
+				t.Fatalf("give issue_last_event_issue_resolved a mark of its own: %v", err)
 			}
 		}
 		pErr, rErr := copyCycle(t, ctx, s, write)
@@ -678,14 +673,14 @@ func TestACopyWriteThroughWriterFiveSharesWriterOnesFirstWriteMark(t *testing.T)
 	})
 }
 
-// TestTheReparentBesideAStatusChangeEndsInNoDeadlock is INFRA-7305's first cycle with the copy
-// writers in place: R, a marked reparent, moves G (SV-01) under another root and commits; P has
-// changed the status of D (SV-02), a child of G, and appended an event to it, so it holds D's issues
-// row and its row of issue_last_event and no row of issue_resolved (writers 1 and 5 run only at its
-// commit), and then waits on G's row. At R's commit issue_resolved_recompute rewrites D's row with
-// no wait, and #6769's priority_members_recompute asks for D's issues row `for share nowait`, which
-// P holds, so R refuses with 40001, or commits where P's row is free by then; P then commits, and
-// its copy writes meet no held row. No 40P01. It needs #6769's tree mode (requireTreeMode).
+// TestTheReparentBesideAStatusChangeEndsInNoDeadlock is the reparent cycle with the copy writers in
+// place: R, a marked reparent, moves G (SV-01) under another root and commits; P has changed the
+// status of D (SV-02), a child of G, and appended an event to it, so it holds D's issues row and its
+// row of issue_last_event and no row of issue_resolved (the copy writers run only at its commit),
+// and then waits on G's row. At R's commit issue_resolved_recompute rewrites D's row with no wait,
+// and tree mode's priority_members_recompute asks for D's issues row `for share nowait`, which P
+// holds, so R refuses with 40001, or commits where P's row is free by then; P then commits, and its
+// copy writes meet no held row. No 40P01. It needs tree mode (requireTreeMode).
 func TestTheReparentBesideAStatusChangeEndsInNoDeadlock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -717,7 +712,7 @@ func TestTheReparentBesideAStatusChangeEndsInNoDeadlock(t *testing.T) {
 		waited <- err
 	}()
 	testwait.Until(t, "P to wait on G's row", func() (string, bool) {
-		return "waiting", len(waited) == 1 || waitsOnALock(t, ctx, s, pidOf(p))
+		return "waiting", len(waited) == 1 || waitsForALock(t, s, pidOf(p))
 	})
 	rErr := r.Commit(ctx)
 	pErr := testwait.Receive(t, "P's commit once R ended", waited)

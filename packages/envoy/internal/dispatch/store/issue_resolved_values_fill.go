@@ -13,10 +13,9 @@ var ErrIssueResolvedValuesProgressGone = errors.New("the issue_resolved values f
 
 // IssueResolvedCopyRefusal is the message of the 40001 a copy writer of issue_resolved raises
 // where a row after its transaction's first is held by another transaction
-// (issue_resolved_copy_lock, migration 20261210120000): #6769's message for a recompute's refused
-// target row, which #6769's API answers 503 WRITE_CONFLICT and #6820's runner runs again as a new
-// attempt. Neither is in this release, so the refusal reaches its caller until they merge; the
-// tests read the message here.
+// (issue_resolved_copy_lock, migration 20261210120000). An API issue write answers it 503
+// WRITE_CONFLICT with Retry-After: 1 and applies nothing (api's priorityMembersWriteConflict), and
+// the fill of issue_last_event runs its refused batch again (FillIssueLastEventIDs).
 const IssueResolvedCopyRefusal = "priority_members_recompute: a target issue's row is held by a write in flight"
 
 // IssueResolvedValuesBatch is the number of issues one transaction of FillIssueResolvedValues
@@ -53,7 +52,7 @@ const issueResolvedValuesOwed = `
 	        where issue_resolved_values_owed(r, l))
 	     + coalesce((select case when done then 0 else 1 end from issue_resolved_fill), 0)`
 
-// IssueResolvedValuesFill is writer 4 of the copies migration 20261210120000 adds to
+// IssueResolvedValuesFill is the boot fill of the copies migration 20261210120000 adds to
 // issue_resolved (rank, created_at, project_key, status and last_event_id): it writes the copies of
 // the rows stored before 20261210120001's and 20261210120002's triggers kept them, recording its
 // progress in the row 20261210120003 creates. Each batch takes the priority_members key exclusive

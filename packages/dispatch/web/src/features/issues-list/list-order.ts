@@ -24,9 +24,10 @@ export type ListPosition = Pick<
 >;
 
 /** The value the server's last-update order sorts a row by (`issueLastEventOrder`): the id of
- *  the issue's newest event, and 0 for an issue with none, whose `last_event_id` is null, so
- *  `-updated` lists it last. Event ids are integers far below 2^53. */
-export function listLastEventID(row: Pick<ListPosition, "last_event_id">): number {
+ *  the issue's newest event, and 0 for an issue with none, whose `last_event_id` is null or, in a
+ *  row an event built in part, absent, so `-updated` lists it last. Event ids are integers far
+ *  below 2^53. */
+export function listLastEventID(row: { readonly last_event_id?: number | null }): number {
   return row.last_event_id ?? 0;
 }
 

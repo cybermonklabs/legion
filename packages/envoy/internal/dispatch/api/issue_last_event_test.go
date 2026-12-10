@@ -5,7 +5,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// baseBrokerAppendSQL is the append statement of this change's base build, INFRA-8202's head at
+// baseBrokerAppendSQL is the append statement of this change's base build, the head at
 // ce147575 (internal/dispatch/events/broker.go, QueueAppendWithLogins, for an event that carries
 // no thread logins, no owner sequence and no closed_at), frozen as a pod of that build sends it
 // during a roll: it advances issues.last_seq, last_event_at, last_event_at_seq and updated_at, and
@@ -33,7 +32,7 @@ import (
 var baseBrokerAppendSQL string
 
 // TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter holds issue_last_event to its contract
-// after every kind of write (INFRA-7548's design): for every issue, its row's last_event_id equals
+// after every kind of write: for every issue, its row's last_event_id equals
 // max(id) of its events and its row's project_key is the issue's, or the issue has no
 // row when it has no event. The writes are the API's create, comment, status change, priority
 // change and parent change, the broker's append, the base build's append statement (an older
@@ -46,34 +45,22 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 	ctx := t.Context()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 
-	if resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "PA", "name": "Project A",
-	}, "alice"); resp.Code != http.StatusCreated {
-		t.Fatalf("create project PA: status=%d body=%s", resp.Code, resp.Body.String())
-	}
+	createTestProject(t, handler, "PA")
 
-	createIssue := func(title string, extra map[string]any) model.Issue {
+	createIssue := func(title string) model.Issue {
 		t.Helper()
-		body := map[string]any{"project": "PA", "title": title, "force": true}
-		maps.Copy(body, extra)
-		resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if resp.Code != http.StatusCreated {
-			t.Fatalf("create issue %q: status=%d body=%s", title, resp.Code, resp.Body.String())
-		}
-		return decodeBody[model.Issue](t, resp)
+		return createdIssue(t, fmt.Sprintf("create issue %q", title), createIssueUnder(t, handler, "PA", title, "", nil))
 	}
 	patchIssue := func(t *testing.T, key string, body map[string]any) {
 		t.Helper()
-		if resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); resp.Code != http.StatusOK {
-			t.Fatalf("PATCH %s %v: status=%d body=%s", key, body, resp.Code, resp.Body.String())
-		}
+		succeeded(t, fmt.Sprintf("PATCH %s %v", key, body), dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"))
 	}
 
-	issueA := createIssue("Issue A", nil)
-	issueB := createIssue("Issue B", nil)
-	parent1 := createIssue("Parent 1", nil)
-	parent2 := createIssue("Parent 2", nil)
-	onlyOneEvent := createIssue("Single event issue", nil)
+	issueA := createIssue("Issue A")
+	issueB := createIssue("Issue B")
+	parent1 := createIssue("Parent 1")
+	parent2 := createIssue("Parent 2")
+	onlyOneEvent := createIssue("Single event issue")
 
 	// One issue with no events at all, so every row verifies null for issues with no event.
 	const noEventKey = "PA-999"
@@ -195,7 +182,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 		{
 			name: "create",
 			act: func(t *testing.T) {
-				created := createIssue("Created issue", nil)
+				created := createIssue("Created issue")
 				if got, want := newest(t, created.Key), newestEventOf(t, ctx, database.Pool, created.Key); got != want {
 					t.Fatalf("after create, %s last_event_id = %d, want %d", created.Key, got, want)
 				}
@@ -477,7 +464,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 			name: "parent change: child.added and child.removed on parent",
 			act: func(t *testing.T) {
 				beforeP1, beforeP2 := newest(t, parent1.Key), newest(t, parent2.Key)
-				child := createIssue("Child", nil)
+				child := createIssue("Child")
 				patchIssue(t, child.Key, map[string]any{"parent": parent1.Key})
 				afterAddP1 := newest(t, parent1.Key)
 				if afterAddP1 <= beforeP1 {
@@ -604,17 +591,29 @@ var lastUpdateGroups = []string{"none", "project", "status", "priority"}
 // in byte order, an issue with no event last in its group, and to the cut rule: a reader who may
 // not see project CC gets no item of it, a total that counts none of it, and pages whose
 // boundaries the issues of CC, newest of all, do not move. Every list is read whole by offset and
-// by position, two issues a page, and each item's last_event_id is the oracle's (null for none).
+// by position, two issues a page, and each item's last_event_id is its issue's row of
+// issue_last_event (null for none), whichever order the page read.
 //
 // The ungrouped and project lists walk issue_last_event and read the issues with no event after
 // the walk, in every state: a process serves only once its boot filled the table. The status and
-// priority lists read in the three states their readiness can be in. With the fill of
-// issue_resolved's copies done (a fresh database's progress row reads done), they walk the copies
-// of last_event_id on issue_resolved. With it owed, they sort the filtered rows by
-// issue_last_event: a copy made wrong then changes no answer. Once its row reads done again, in the
-// next statement, they walk the copies, and a wrong row of issue_last_event, which writer 5 copies,
-// moves its issue in all four lists, so the read of the progress row and of the page is one
-// statement and no process keeps an answer of it.
+// priority lists read in each state their readiness can be in, told apart by a copy of
+// last_event_id on issue_resolved that differs from its source:
+//
+//   - With the fill of issue_resolved's copies done (a fresh database's progress row reads done),
+//     they walk the copies, which equal their sources.
+//   - With its row owed, they sort the filtered rows by issue_last_event: a copy made wrong then
+//     changes no answer.
+//   - With its row done again, in the next statement, the status and priority lists walk the wrong
+//     copy and place its issue by it, while the ungrouped and project lists still place it by its
+//     row of issue_last_event; each list would place the issue elsewhere by the other value. A
+//     position names the last_event_id an item answers, which the walk of a wrong copy does not
+//     order by, so the status and priority lists are read by offset alone in this state.
+//   - A new id in the issue's row of issue_last_event, unlike its copy, fires
+//     issue_last_event_issue_resolved, which writes the copy at the statement's commit, and all
+//     four lists place the issue by the new id.
+//
+// So the read of the progress row and of the page is one statement, and no process keeps an answer
+// of it.
 func TestTheLastUpdateListsAnswerTheNewestEventOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -694,62 +693,90 @@ func TestTheLastUpdateListsAnswerTheNewestEventOrder(t *testing.T) {
 		})
 		return sorted
 	}
+	keysOf := func(rows []lastUpdateRow) []string {
+		names := make([]string, len(rows))
+		for index, row := range rows {
+			names[index] = row.key
+		}
+		return names
+	}
+	newestByKey := func(rows []lastUpdateRow) map[string]int64 {
+		ids := make(map[string]int64, len(rows))
+		for _, row := range rows {
+			ids[row.key] = row.newest
+		}
+		return ids
+	}
+	// withNewest is rows with key's newest event id set to id.
+	withNewest := func(rows []lastUpdateRow, key string, id int64) []lastUpdateRow {
+		changed := slices.Clone(rows)
+		for index := range changed {
+			if changed[index].key == key {
+				changed[index].newest = id
+			}
+		}
+		return changed
+	}
+	// requireList reads the sort=-updated list of group as bob, whole by offset and, where
+	// positions holds, by position, and holds it to rows in the oracle's order, its total to their
+	// count, and each item's last_event_id to answered's id of its key, null for 0.
+	requireList := func(t *testing.T, state, group string, rows []lastUpdateRow, answered map[string]int64, positions bool) {
+		t.Helper()
+		want := ordered(rows, group)
+		wantKeys := keysOf(want)
+		check := func(how string, items []issueListItemV2, total int) {
+			t.Helper()
+			if total != len(want) {
+				t.Errorf("%s, group=%s %s: total %d, want %d", state, group, how, total, len(want))
+			}
+			got := make([]string, len(items))
+			for index, item := range items {
+				got[index] = item.Key
+				var wantID *int64
+				if newest := answered[item.Key]; newest != 0 {
+					wantID = &newest
+				}
+				if (item.LastEventID == nil) != (wantID == nil) || (wantID != nil && *item.LastEventID != *wantID) {
+					t.Errorf("%s, group=%s %s: %s answers last_event_id %s, want %s", state, group, how, item.Key, formatNullableInt64(item.LastEventID), formatNullableInt64(wantID))
+				}
+			}
+			if !slices.Equal(got, wantKeys) {
+				t.Errorf("%s, group=%s %s: %v, want %v", state, group, how, got, wantKeys)
+			}
+		}
+		var byOffset []issueListItemV2
+		total := 0
+		for offset := 0; offset <= len(want); offset += 2 {
+			answer := readIssueView(t, handler, fmt.Sprintf("/api/v2/issues?sort=-updated&group=%s&limit=2&offset=%d", group, offset), "bob")
+			if !slices.Equal(answer.VisibleProjects, []string{"AA", "BB"}) {
+				t.Errorf("%s, group=%s: visible_projects %v, want [AA BB]", state, group, answer.VisibleProjects)
+			}
+			byOffset, total = append(byOffset, answer.Items...), answer.Total
+		}
+		check("by offset", byOffset, total)
+		if !positions {
+			return
+		}
+		var byPosition []issueListItemV2
+		after := ""
+		for range len(want) + 1 {
+			target := "/api/v2/issues?sort=-updated&group=" + group + "&limit=2"
+			if after != "" {
+				target += "&after=" + url.QueryEscape(after)
+			}
+			answer := readIssueView(t, handler, target, "bob")
+			byPosition, total = append(byPosition, answer.Items...), answer.Total
+			if len(answer.Items) < 2 {
+				break
+			}
+			after = issueRowPosition(t, answer.Items[len(answer.Items)-1], "-updated", group)
+		}
+		check("by position", byPosition, total)
+	}
 	requireLists := func(t *testing.T, state string, rows []lastUpdateRow) {
 		t.Helper()
 		for _, group := range lastUpdateGroups {
-			want := ordered(rows, group)
-			check := func(how string, items []issueListItemV2, total int) {
-				t.Helper()
-				if total != len(want) {
-					t.Errorf("%s, group=%s %s: total %d, want %d", state, group, how, total, len(want))
-				}
-				got := make([]string, len(items))
-				for index, item := range items {
-					got[index] = item.Key
-					if index >= len(want) {
-						continue
-					}
-					var wantID *int64
-					if newest := want[index].newest; newest != 0 {
-						wantID = &newest
-					}
-					if (item.LastEventID == nil) != (wantID == nil) || (wantID != nil && *item.LastEventID != *wantID) {
-						t.Errorf("%s, group=%s %s: %s answers last_event_id %s, want %s", state, group, how, item.Key, formatNullableInt64(item.LastEventID), formatNullableInt64(wantID))
-					}
-				}
-				wantKeys := make([]string, len(want))
-				for index, row := range want {
-					wantKeys[index] = row.key
-				}
-				if !slices.Equal(got, wantKeys) {
-					t.Errorf("%s, group=%s %s: %v, want %v", state, group, how, got, wantKeys)
-				}
-			}
-			var byOffset []issueListItemV2
-			total := 0
-			for offset := 0; offset <= len(want); offset += 2 {
-				answer := readIssueView(t, handler, fmt.Sprintf("/api/v2/issues?sort=-updated&group=%s&limit=2&offset=%d", group, offset), "bob")
-				if !slices.Equal(answer.VisibleProjects, []string{"AA", "BB"}) {
-					t.Errorf("%s, group=%s: visible_projects %v, want [AA BB]", state, group, answer.VisibleProjects)
-				}
-				byOffset, total = append(byOffset, answer.Items...), answer.Total
-			}
-			check("by offset", byOffset, total)
-			var byPosition []issueListItemV2
-			after := ""
-			for range len(want) + 1 {
-				target := "/api/v2/issues?sort=-updated&group=" + group + "&limit=2"
-				if after != "" {
-					target += "&after=" + url.QueryEscape(after)
-				}
-				answer := readIssueView(t, handler, target, "bob")
-				byPosition, total = append(byPosition, answer.Items...), answer.Total
-				if len(answer.Items) < 2 {
-					break
-				}
-				after = issueRowPosition(t, answer.Items[len(answer.Items)-1], "-updated", group)
-			}
-			check("by position", byPosition, total)
+			requireList(t, state, group, rows, newestByKey(rows), true)
 		}
 	}
 
@@ -764,26 +791,51 @@ func TestTheLastUpdateListsAnswerTheNewestEventOrder(t *testing.T) {
 	}
 	// A wrong copy of the issue the reader sees with the newest event: while the copies' fill is
 	// owed no list reads it.
-	top := ordered(rows, "none")[0].key
-	if _, err := database.Pool.Exec(ctx, `update issue_resolved set last_event_id = 1 where issue_key = $1`, top); err != nil {
-		t.Fatalf("make %s's copy wrong: %v", top, err)
+	top := ordered(rows, "none")[0]
+	const wrongCopy = 1
+	if _, err := database.Pool.Exec(ctx, `update issue_resolved set last_event_id = $2 where issue_key = $1`, top.key, wrongCopy); err != nil {
+		t.Fatalf("make %s's copy wrong: %v", top.key, err)
 	}
 	requireLists(t, "with the copies' fill owed over a wrong copy", rows)
 
+	// The fill done again over the wrong copy, whose source still holds top's newest event.
 	if _, err := database.Pool.Exec(ctx, `update issue_resolved_values_fill set done = true`); err != nil {
 		t.Fatalf("finish the copies' fill: %v", err)
 	}
-	// A wrong row of issue_last_event, which writer 5 copies onto issue_resolved at its commit.
-	if _, err := database.Pool.Exec(ctx, `update issue_last_event set last_event_id = 1 where key = $1`, top); err != nil {
-		t.Fatalf("make %s's row wrong: %v", top, err)
+	var source, copied int64
+	if err := database.Pool.QueryRow(ctx, `
+		select l.last_event_id, r.last_event_id
+		from issue_last_event l join issue_resolved r on r.issue_key = l.key
+		where l.key = $1`, top.key).Scan(&source, &copied); err != nil {
+		t.Fatalf("read %s's row of issue_last_event and its copy: %v", top.key, err)
 	}
-	moved := slices.Clone(rows)
-	for index := range moved {
-		if moved[index].key == top {
-			moved[index].newest = 1
+	if source != top.newest || copied != wrongCopy {
+		t.Fatalf("%s's row of issue_last_event holds %d and its copy %d, want its newest event %d and the wrong copy %d", top.key, source, copied, top.newest, wrongCopy)
+	}
+	byCopy := withNewest(rows, top.key, wrongCopy)
+	const walkedWrong = "with the copies' fill done over a wrong copy"
+	for _, group := range lastUpdateGroups {
+		if slices.Equal(keysOf(ordered(byCopy, group)), keysOf(ordered(rows, group))) {
+			t.Fatalf("group=%s places %s alike by its copy and by its row of issue_last_event, so it cannot tell which it read", group, top.key)
+		}
+		switch group {
+		case "status", "priority":
+			requireList(t, walkedWrong, group, byCopy, newestByKey(rows), false)
+		default:
+			requireList(t, walkedWrong, group, rows, newestByKey(rows), true)
 		}
 	}
-	requireLists(t, "with the copies' fill done over a wrong row", moved)
+
+	// A new id in top's row of issue_last_event, unlike its copy: issue_last_event_issue_resolved
+	// writes the copy at the statement's commit, and every list places top by the new id.
+	const movedSource = 2
+	if _, err := database.Pool.Exec(ctx, `update issue_last_event set last_event_id = $2 where key = $1`, top.key, movedSource); err != nil {
+		t.Fatalf("move %s's row of issue_last_event: %v", top.key, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select last_event_id from issue_resolved where issue_key = $1`, top.key).Scan(&copied); err != nil || copied != movedSource {
+		t.Fatalf("%s's copy of last_event_id reads %d (%v) after its source moved, want %d", top.key, copied, err, movedSource)
+	}
+	requireLists(t, "with the copies' fill done after the source moved", withNewest(rows, top.key, movedSource))
 }
 
 // The newest-update pages that walk issue_last_event (updatedIssueListsV2 and

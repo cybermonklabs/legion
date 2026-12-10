@@ -184,8 +184,13 @@ const issueListColumn = `(select jsonb_build_object(
 
 // issueRowNewestEvent is the newest event of the issue an append updates, which the append reads
 // where the issue has no row of issue_last_event yet (store.IssueNewestEventID): the key is the
-// issue's as the append's update of issues returns it.
-var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
+// issue's as the append's update of issues returns it. issueLastEventUpsertGuard is the conflict
+// clause of the append's upsert of that row, aliased stored (store.IssueLastEventOnConflict).
+// Both are built once, since the append's statement is assembled on each append.
+var (
+	issueRowNewestEvent       = store.IssueNewestEventID("issue.key")
+	issueLastEventUpsertGuard = store.IssueLastEventOnConflict("stored")
+)
 
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (store.QueueOwnerRow), which take the transaction's id, and the insert, which takes the next sequence
@@ -324,7 +329,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			select issue.key, issue.project_key, greatest(coalesce(
 				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
 			from issue
-			`+store.IssueLastEventOnConflict("stored")+`
+			`+issueLastEventUpsertGuard+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (

@@ -10,8 +10,10 @@ body: |-
   boot writes the rows of the events stored before the triggers after the migrations and before
   the server listens, exiting where that fill fails, so a process serves only over a full table.
   `sort=-updated` without grouping, and grouped by project where the request names no project,
-  walks the table's index into the page and reads the issues with no event after the walk; the
-  other groupings read the id by key from the table.
+  walks the table's index into the page and reads the issues with no event after the walk.
+  Grouped by status or priority where the request names no project, it walks the copies of the
+  id on `issue_resolved` once their fill reads done, and sorts the filtered rows until then; every
+  other last-update page sorts the filtered rows, reading each issue's id by key from the table.
 time: 2026-12-10T09:58:45Z
 custom:
     Issue: INFRA-8202

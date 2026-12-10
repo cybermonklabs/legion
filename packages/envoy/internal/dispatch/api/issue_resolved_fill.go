@@ -20,11 +20,11 @@ func RunIssueResolvedAncestorsFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedAncestorsFill)
 }
 
-// RunIssueResolvedValuesFill runs store.FillIssueResolvedValues, writer 4 of issue_resolved's
+// RunIssueResolvedValuesFill runs store.FillIssueResolvedValues, the fill of issue_resolved's
 // copies of the list's order fields, at boot in the background with no lease, as
 // RunIssueResolvedFill runs its fill, until the fill records itself done, its progress row is gone,
-// or ctx ends. Until its row reads done, the priority orders and the grouped last-update orders of
-// GET /api/v2/issues sort the filtered rows, testing the row in the statement that reads the page
+// or ctx ends. Until its row reads done, the orders that walk the copies (issueResolvedOrders) sort
+// the filtered rows, testing the row in the statement that reads the page
 // (issueResolvedValuesFilled).
 func RunIssueResolvedValuesFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedValuesFill)

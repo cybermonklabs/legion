@@ -1,7 +1,8 @@
--- 20261210120002_issue_last_event_issue_resolved_trigger.up.sql — writer 5 of the copies
--- 20261210120000 adds to issue_resolved: the three deferred constraint triggers on issue_last_event
--- (20261203094524) that run issue_last_event_issue_resolved at the commit of each write of an
--- issue's row there, which copies its last_event_id onto the issue's row of issue_resolved.
+-- 20261210120002_issue_last_event_issue_resolved_trigger.up.sql — the writer of the last_event_id
+-- copy 20261210120000 adds to issue_resolved: the three deferred constraint triggers on
+-- issue_last_event (20261203094524) that run issue_last_event_issue_resolved at the commit of each
+-- write of an issue's row there, which copies its last_event_id onto the issue's row of
+-- issue_resolved.
 --
 --   - issue_last_event_issue_resolved_insert: after an insert, every one.
 --   - issue_last_event_issue_resolved_update: after an update of last_event_id that changes it,
@@ -12,9 +13,9 @@
 --     the copy.
 -- Three triggers rather than one, since a `when` may name neither old nor new on a trigger of
 -- insert and delete together. Only the highest id an issue's row ever holds matters, and the
--- transaction that writes it fires writer 5: an upsert that a higher id overtook writes nothing
--- (store.IssueLastEventOnConflict) and fires nothing. Two transactions that write one issue's row
--- wait on that row's lock, so the one that commits last writes the copy last.
+-- transaction that writes it fires issue_last_event_issue_resolved: an upsert that a higher id
+-- overtook writes nothing (store.IssueLastEventOnConflict) and fires nothing. Two transactions that
+-- write one issue's row wait on that row's lock, so the one that commits last writes the copy last.
 --
 -- Locks and pre-deploy census: `set` and `create trigger` alone, which the census exempts from
 -- pgmigrate.CensusTableLimit. `create trigger` takes SHARE ROW EXCLUSIVE on issue_last_event,

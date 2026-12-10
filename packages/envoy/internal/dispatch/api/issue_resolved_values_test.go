@@ -77,8 +77,8 @@ func TestThePositionSeeksOfARepeatedFieldReadOneSeekEach(t *testing.T) {
 	}
 }
 
-// storedSortValueRows reads, for every issue, its copies on issue_resolved and their sources, and
-// answers the issues whose copies differ, and each issue with no row of issue_resolved.
+// storedSortValuesThatDiffer reads, for every issue, its copies on issue_resolved and their
+// sources, and answers the issues whose copies differ, and each issue with no row of issue_resolved.
 func storedSortValuesThatDiffer(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -121,16 +121,17 @@ func requireStoredSortValues(t *testing.T, handler http.Handler, database *store
 	}
 }
 
-// TestTheStoredSortValuesEqualTheirSourcesAfterEachWrite holds writers 1 and 5 to plan v94's
-// first proof, by this build's routes and by SQL beside them: after each kind of write every
-// issue's copies on issue_resolved equal their sources, null included, and its stored priority the
-// walk's. The writes are a create, a direct priority change (which moves its subtree's priority and
-// appends an issue.updated on each issue under it), a parent change, an unlink, a subtree move, a
-// status change with its event, `update issues set status = ...` with no event, a new event (a
-// comment), a delete of an issue's newest event (the copy moves back to the event before it), a
-// board move, a move between equal ranks that rewrites a run of issues (one transaction writing
-// several issues' copies, its own rows, which it never refuses), and a cleared priority. The
-// base build's writes are TestTwoBuildsKeepTheStoredSortValuesEqualToTheirSources' (cmd/dispatch).
+// TestTheStoredSortValuesEqualTheirSourcesAfterEachWrite holds the copy triggers
+// (issues_issue_resolved_values and issue_last_event_issue_resolved), by this build's routes and by
+// SQL beside them: after each kind of write every issue's copies on issue_resolved equal their
+// sources, null included, and its stored priority the walk's. The writes are a create, a direct
+// priority change (which moves its subtree's priority and appends an issue.updated on each issue
+// under it), a parent change, an unlink, a subtree move, a status change with its event, `update
+// issues set status = ...` with no event, a new event (a comment), a delete of an issue's newest
+// event (the copy moves back to the event before it), a board move, a move between equal ranks that
+// rewrites a run of issues (one transaction writing several issues' copies, its own rows, which it
+// never refuses), and a cleared priority. The base build's writes are
+// TestTwoBuildsKeepTheStoredSortValuesEqualToTheirSources' (cmd/dispatch).
 func TestTheStoredSortValuesEqualTheirSourcesAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -139,17 +140,11 @@ func TestTheStoredSortValuesEqualTheirSourcesAfterEachWrite(t *testing.T) {
 	createTestProject(t, handler, "EQ")
 	create := func(title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": "EQ", "title": title, "force": true}
-		if parent != "" {
-			body["parent"] = parent
-		}
-		return createdIssue(t, title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")).Key
+		return createdIssue(t, title, createIssueUnder(t, handler, "EQ", title, parent, nil)).Key
 	}
 	patch := func(key string, body map[string]any) {
 		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("PATCH %s %v: %d %s", key, body, response.Code, response.Body.String())
-		}
+		succeeded(t, fmt.Sprintf("PATCH %s %v", key, body), dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"))
 	}
 	check := func(after string) {
 		t.Helper()
@@ -203,10 +198,10 @@ func TestTheStoredSortValuesEqualTheirSourcesAfterEachWrite(t *testing.T) {
 
 // TestAPriorityMoveOfARootWithDescendantsCommitsWithNoRefusal holds issue_resolved_copy_lock to
 // never refusing a row its own transaction holds: a priority move of a root whose descendants
-// inherit it appends an issue.updated on each of them, whose rows of issue_last_event fire writer 5
-// for each at the commit, after the move's recompute has rewritten every one of their rows of
-// issue_resolved. Beside no other writer the move commits at once, and every copy equals its
-// source and every descendant resolves the new priority.
+// inherit it appends an issue.updated on each of them, whose rows of issue_last_event fire
+// issue_last_event_issue_resolved for each at the commit, after the move's recompute has rewritten
+// every one of their rows of issue_resolved. Beside no other writer the move commits at once, and
+// every copy equals its source and every descendant resolves the new priority.
 func TestAPriorityMoveOfARootWithDescendantsCommitsWithNoRefusal(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -214,11 +209,7 @@ func TestAPriorityMoveOfARootWithDescendantsCommitsWithNoRefusal(t *testing.T) {
 	createTestProject(t, handler, "MOVE")
 	create := func(title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": "MOVE", "title": title, "force": true}
-		if parent != "" {
-			body["parent"] = parent
-		}
-		return createdIssue(t, title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")).Key
+		return createdIssue(t, title, createIssueUnder(t, handler, "MOVE", title, parent, nil)).Key
 	}
 	root := create("The root", "")
 	var descendants []string
@@ -260,15 +251,16 @@ func TestAPriorityMoveOfARootWithDescendantsCommitsWithNoRefusal(t *testing.T) {
 	requireStoredSortValues(t, handler, database, "MOVE", "the priority move of "+root)
 }
 
-// TestAnOvertakenUpsertLeavesTheStoredSortValuesAtTheNewestEvent is plan v94's fifth proof, the
-// race that removed the copies on issue_last_event: W changes D's priority, takes event id 8 and
-// pauses before its upsert of D's row of issue_last_event; a bare insert takes id 9, whose
-// statement trigger raises the row to 9 and commits, and writer 5 copies 9; then W inserts its
-// event with id 8 and upserts the row, which the guard keeps at 9 (store.IssueLastEventOnConflict),
-// so writer 5 does not fire, and W commits, recomputing D's priority. issue_resolved then holds
-// last_event_id 9, D's recomputed priority and its status, and both grouped last-update orders
-// place D by 9. W is the append's statements as SQL, since the append writes its id and its upsert
-// in one statement that no test can pause inside.
+// TestAnOvertakenUpsertLeavesTheStoredSortValuesAtTheNewestEvent holds the copies to the race that
+// removed the copies on issue_last_event: W changes D's priority, takes event id 8 and pauses
+// before its upsert of D's row of issue_last_event; a bare insert takes id 9, whose statement
+// trigger raises the row to 9 and commits, and issue_last_event_issue_resolved copies 9; then W
+// inserts its event with id 8 and upserts the row, which the guard keeps at 9
+// (store.IssueLastEventOnConflict), so issue_last_event_issue_resolved does not fire, and W
+// commits, recomputing D's priority. issue_resolved then holds last_event_id 9, D's recomputed
+// priority and its status, and both grouped last-update orders place D by 9. W is the append's
+// statements as SQL, since the append writes its id and its upsert in one statement that no test
+// can pause inside.
 func TestAnOvertakenUpsertLeavesTheStoredSortValuesAtTheNewestEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

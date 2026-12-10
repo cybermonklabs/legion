@@ -1,5 +1,5 @@
 -- 20261210120003_issue_resolved_values_fill.up.sql — the single progress row of the boot fill of
--- the copies 20261210120000 adds to issue_resolved (store.FillIssueResolvedValues, writer 4).
+-- the copies 20261210120000 adds to issue_resolved (store.FillIssueResolvedValues).
 --
 -- 20261210120001's and 20261210120002's triggers keep the copies of every write after them; this
 -- row's fill writes the copies of the rows stored before, in committed keyset batches of issues,

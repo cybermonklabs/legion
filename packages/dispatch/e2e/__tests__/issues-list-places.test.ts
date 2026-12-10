@@ -87,7 +87,7 @@ test("a later page's read names its first page's list, and an offset or another 
 });
 
 test("isPageReadOf takes only the reads the list at an address sends", () => {
-  const position = "ALPHA,2026-12-09T08:30:00Z,ALPHA-3";
+  const position = "ALPHA,4242,ALPHA-3";
   const first = readUrl(listPageParameters(GROUPED, 0));
   const later = readUrl(listPageParameters(GROUPED, 1, position));
   expect(isPageReadOf(first, GROUPED)).toBe(true);

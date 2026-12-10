@@ -1,25 +1,10 @@
 -- pgmigrate:non-transactional
--- The index of issue_resolved for a page of GET /api/v2/issues of every project (INFRA-8202): the
+-- The index of issue_resolved for a page of GET /api/v2/issues of every project: the
 -- priority, none last, then creation time and key, newest first, the key in byte order as every
 -- creation order breaks its tie (issueKeyByteOrder). It serves sort=-created group=priority, whose
 -- group ascends and whose sort descends.
 --
--- Each expression is the one the page's walk sorts by over the copies 20261210120000 adds
--- (api's resolvedWalkFields), with the column unqualified: the planner reads an index in an order
--- only where the index's expression is the order's own. Every expression is never null, so a page
--- after a position seeks it by one row comparison (positionSeeks).
---
--- The page walks it in the statement that tests issue_resolved_values_fill (20261210120003) done,
--- and sorts the filtered rows until then (api's resolvedPageRows), so it is read only once every
--- row holds its copies. issue_resolved is one row per issue; each write of the copies or of a
--- column this index reads (writers 1 and 5 of 20261210120000, issue_resolved_recompute's priority)
--- adds an entry to it, and the pull request gives the write cost of these indexes at 221,230
--- issues.
---
--- It is built concurrently, in a migration of its own, as the store README asks of every index on
--- a table every issue write reaches: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no
--- ordinary read or write waits on. A failed build leaves an INVALID index of this name, which the
--- runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot. No
--- constraint depends on it.
+-- 20261210120004 says what the six indexes of the copies share (their expressions, the readiness
+-- test of their pages and their concurrent build).
 create index concurrently if not exists issue_resolved_priority_created_order
     on issue_resolved ((coalesce(priority, 4)), created_at desc, issue_key collate "C" desc);

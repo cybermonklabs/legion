@@ -11,10 +11,9 @@ body: |-
   `40001`, answered by issue writes as `503 WRITE_CONFLICT` with `Retry-After: 1` and nothing
   applied from the refused transaction. The original PostgreSQL cause is kept for retry
   classification; `writeIssue` adds no retry of its own. A resumable background fill with its
-  own progress row copies the rows stored before them. Until that row reads done, tested in
-  the statement that reads the page, these orders sort
-  the filtered rows as before. Six indexes on `issue_resolved`, each built concurrently, hold the
-  orders.
+  own progress row copies the rows stored before them. Until that row reads done, tested in the
+  statement that reads the page, these orders sort the filtered rows as before. Six indexes on
+  `issue_resolved`, each built concurrently, hold the orders.
 time: 2026-12-10T12:00:00Z
 custom:
     Issue: INFRA-8202

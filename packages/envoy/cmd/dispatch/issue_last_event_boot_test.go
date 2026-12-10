@@ -13,15 +13,15 @@ import (
 // issue_last_event (openDatabase).
 const issueLastEventFillFailedLine = `msg="dispatch: fill issue_last_event for the events stored before this release"`
 
-// TestDispatchExitsBeforeListeningWhenTheIssueLastEventFillFails holds the boot to #6938's rule
-// for the fill of issue_last_event, which plan v94 keeps: the fill runs after the migrations and
-// before the server listens, and a process whose fill fails exits 1 without ever listening, so the
-// lists of GET /api/v2/issues, which read issue_last_event with no test of a fill, are served only
-// over a full table. The database holds an issue with an event and no row of issue_last_event, the
-// state the migrations leave over events stored before their triggers, and a trigger the test plants
-// on issue_last_event refuses every insert, so the fill's first batch fails. The process logs the
-// fill's failure, exits 1, and never logs that it listens. Its control is the same database with the
-// planted trigger dropped: the process fills the row and serves.
+// TestDispatchExitsBeforeListeningWhenTheIssueLastEventFillFails holds the boot to its rule for
+// the fill of issue_last_event: the fill runs after the migrations and before the server listens,
+// and a process whose fill fails exits 1 without ever listening, so the lists of GET
+// /api/v2/issues, which read issue_last_event with no test of a fill, are served only over a full
+// table. The database holds an issue with an event and no row of issue_last_event, the state the
+// migrations leave over events stored before their triggers, and a trigger the test plants on
+// issue_last_event refuses every insert, so the fill's first batch fails. The process logs the
+// fill's failure, exits 1, and never logs that it listens. Its control is the same database with
+// the planted trigger dropped: the process fills the row and serves.
 func TestDispatchExitsBeforeListeningWhenTheIssueLastEventFillFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

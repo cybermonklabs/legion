@@ -1,41 +1,40 @@
 -- 20261210120000_issue_resolved_values.up.sql — copies on issue_resolved (20261205103100) of the
 -- issue fields the priority orders and the grouped last-update orders of GET /api/v2/issues sort
 -- by, and the functions of the two deferred writers that keep them and of the boot fill that
--- writes them for the rows stored before (INFRA-8202, plan "The stored sort values", in the lock
--- order INFRA-7305's architect agreed).
+-- writes them for the rows stored before, in the lock order below.
 --
 -- The copies, each nullable, which no existing row holds until the fill writes it:
 --   - rank (collate "C", as issues.rank since 0049), created_at, project_key and status: the
---     issue's own, which writer 1, issues_issue_resolved_values, writes at the commit of each write
---     of issues that changes one of them (20261210120001's triggers);
+--     issue's own, which issues_issue_resolved_values writes at the commit of each write of issues
+--     that changes one of them (20261210120001's triggers);
 --   - last_event_id: the issue's row of issue_last_event (20261203094524), null where the issue has
---     none, which writer 5, issue_last_event_issue_resolved, writes at the commit of each write of
---     that row (20261210120002's triggers): a rise, a fall (20261203094525's delete trigger lowers
---     the id when an issue's newest event goes) and a delete, which nulls the copy.
+--     none, which issue_last_event_issue_resolved writes at the commit of each write of that row
+--     (20261210120002's triggers): a rise, a fall (20261203094525's delete trigger lowers the id
+--     when an issue's newest event goes) and a delete, which nulls the copy.
 -- Each writer sets its own columns alone, so neither overwrites the other's copy, and neither is
 -- in the column list or the `when` of a recompute trigger or of priority_members_mark_exclusive.
 -- issue_resolved_recompute's insert names its own columns and its `do update set` list stays as
 -- 20261208100000 wrote it, so it leaves every copy as it is and a row it inserts holds null copies
--- until writer 1's insert trigger, which fires after it in the same commit, fills them.
+-- until issues_issue_resolved_values_insert, which fires after it in the same commit, fills them.
 --
 -- The lock order. Each writer is a deferred constraint trigger that takes the priority_members
--- key through priority_members_trigger_lock before it touches a row, in the mode #7266's stored
--- fields take it (shared, or exclusive where a twin marked the transaction), writes only the row of
--- the issue whose write fired it, and writes nothing where the copy already holds the value. No
--- function here updates issues or writes issue_last_event, and none takes `for share`. A
--- transaction waits on at most one row of issue_resolved through either writer:
+-- key through priority_members_trigger_lock before it touches a row, in the mode the stored
+-- fields of priority_members take it (shared, or exclusive where a twin marked the transaction),
+-- writes only the row of the issue whose write fired it, and writes nothing where the copy already
+-- holds the value. No function here updates issues or writes issue_last_event, and none takes
+-- `for share`. A transaction waits on at most one row of issue_resolved through either writer:
 -- issue_resolved_copy_lock keeps one first-write mark for both, the transaction-local setting
 -- dispatch.issue_resolved_copy_waited, so the first row a transaction's copy write takes may wait
 -- for its holder, and every later row is taken without a wait: a row another transaction holds
--- refuses the transaction with SQLSTATE 40001 and #6769's WRITE_CONFLICT message
--- ('priority_members_recompute: a target issue''s row is held by a write in flight'), which #6769's
--- API answers 503 WRITE_CONFLICT and #6820's runner runs again as a new attempt; this release
--- copies neither, so before they merge the refusal reaches its caller. The row's own transaction's
--- lock never refuses it. The later rows are taken `for no key update skip locked`, with a read of
--- whether the row exists where the lock took none, rather than `nowait` inside an exception block:
--- the block would run a subtransaction for each copied row, and a move between equal ranks, the
--- priority move of a large subtree's root or a seed's COPY writes thousands in one transaction. The
--- two forms refuse the same holders, `skip locked` also any that ended between the two reads.
+-- refuses the transaction with SQLSTATE 40001 and the message 'priority_members_recompute: a target
+-- issue''s row is held by a write in flight' (store.IssueResolvedCopyRefusal), which an API issue
+-- write answers 503 WRITE_CONFLICT with Retry-After: 1, applying nothing (api's
+-- priorityMembersWriteConflict). The row's own transaction's lock never refuses it. The later rows
+-- are taken `for no key update skip locked`, with a read of whether the row exists where the lock
+-- took none, rather than `nowait` inside an exception block: the block would run a subtransaction
+-- for each copied row, and a move between equal ranks, the priority move of a large subtree's root
+-- or a seed's COPY writes thousands in one transaction. The two forms refuse the same holders,
+-- `skip locked` also any that ended between the two reads.
 --
 -- The boot fill (store.FillIssueResolvedValues, a CursorFill whose progress row 20261210120003
 -- creates) writes the copies of the rows stored before these columns: issue_resolved_values_fill
@@ -64,11 +63,12 @@ alter table issue_resolved
   add column status text,
   add column last_event_id bigint;
 
--- issue_resolved_copy_lock takes p_key's row of issue_resolved for a copy writer (writer 1 or
--- writer 5) named p_function, as the agreed lock order has it: the transaction's first take waits
--- for the row's holder and sets the mark both writers read; every later take waits for no one,
--- and refuses the transaction with 40001 where another transaction holds the row. A key with no
--- row takes nothing. It is the one place either writer refuses, so its form is one function's:
+-- issue_resolved_copy_lock takes p_key's row of issue_resolved for a copy writer
+-- (issues_issue_resolved_values or issue_last_event_issue_resolved) named p_function, as the lock
+-- order above has it: the transaction's first take waits for the row's holder and sets the mark
+-- both writers read; every later take waits for no one, and refuses the transaction with 40001
+-- where another transaction holds the row. A key with no row takes nothing. It is the one place
+-- either writer refuses, so its form is one function's:
 --
 --   - A later take is `for no key update skip locked`. A row the same transaction already holds
 --     (its own recompute's, or an earlier copy write's) is never skipped, since a transaction's
@@ -76,12 +76,12 @@ alter table issue_resolved
 --     issue.updated, or a run of equal ranks it rewrites, refuses nothing beside no other writer.
 --   - Where the take locked nothing, a plain read of the row with no lock clause says whether the
 --     row exists; a row that exists was held by another transaction, and the function raises
---     serialization_failure (40001) with #6769's message for a recompute's refused target row and a
---     detail naming the writer and the issue.
+--     serialization_failure (40001) with store.IssueResolvedCopyRefusal's message and a detail
+--     naming the writer and the issue.
 --   - The holder may have ended between the two reads, which refuses a write that could have gone
---     on: such a refusal is a 40001 like any other, which #6820's runner runs again as a new attempt
---     of an API write, and which #6938's fill of issue_last_event (store.FillIssueLastEventIDs) runs
---     again as its batch.
+--     on: such a refusal is a 40001 like any other, which an API issue write answers 503
+--     WRITE_CONFLICT for its caller to send again, and which the fill of issue_last_event
+--     (store.FillIssueLastEventIDs) runs again as its batch.
 create or replace function issue_resolved_copy_lock(p_function text, p_key text) returns void language plpgsql as $$
 begin
   if coalesce(pg_catalog.current_setting('dispatch.issue_resolved_copy_waited', true), '') <> 'on' then
@@ -97,10 +97,10 @@ begin
   end if;
 end $$;
 
--- issues_issue_resolved_values is writer 1: after an insert of an issue, or an update that changes
--- its rank, created_at, project_key or status, it writes the four, as the write left them, onto the
--- issue's row of issue_resolved, which the insert's own recompute (issues_issue_resolved_insert,
--- whose name sorts before this trigger's) has inserted by then.
+-- issues_issue_resolved_values: after an insert of an issue, or an update that changes its rank,
+-- created_at, project_key or status, it writes the four, as the write left them, onto the issue's
+-- row of issue_resolved, which the insert's own recompute (issues_issue_resolved_insert, whose name
+-- sorts before this trigger's) has inserted by then.
 create or replace function issues_issue_resolved_values() returns trigger language plpgsql as $$
 begin
   perform public.priority_members_trigger_lock('issues_issue_resolved_values', false);
@@ -120,9 +120,9 @@ begin
   return null;
 end $$;
 
--- issue_last_event_issue_resolved is writer 5: after an insert of an issue's row of
--- issue_last_event, an update that changes its last_event_id, up or down, or its delete, it writes
--- the row's last_event_id, or null for a delete, onto the issue's row of issue_resolved.
+-- issue_last_event_issue_resolved: after an insert of an issue's row of issue_last_event, an update
+-- that changes its last_event_id, up or down, or its delete, it writes the row's last_event_id, or
+-- null for a delete, onto the issue's row of issue_resolved.
 create or replace function issue_last_event_issue_resolved() returns trigger language plpgsql as $$
 declare
   v_key text;

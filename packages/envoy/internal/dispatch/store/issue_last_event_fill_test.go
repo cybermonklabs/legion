@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The two migrations of issue_last_event: the table and the triggers on events that keep it. Its
@@ -25,13 +26,13 @@ var issueLastEventMigrations = []string{
 }
 
 // TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled holds store.FillIssueLastEventIDs and
-// the insert trigger's unfilled-row path to their contract (#6938's design, which this branch
-// carries): every issue with an event ends with a row of issue_last_event at its largest event id
-// and its own project, an issue with no event has no row, a locked issue is never skipped for
-// good, an issue held past the wait bound fails the fill, a batch that a copy write of
-// issue_resolved refuses with 40001 runs again and ends with the rows a fill that met no refusal
-// writes, and a second fill changes nothing. Each issue's copy of last_event_id on issue_resolved
-// (writer 5, migration 20261210120002) ends equal to its row of issue_last_event.
+// the insert trigger's unfilled-row path to their contract: every issue with an event ends with a
+// row of issue_last_event at its largest event id and its own project, an issue with no event has
+// no row, a locked issue is never skipped for good, an issue held past the wait bound fails the
+// fill, a batch that a copy write of issue_resolved refuses with 40001 runs again and ends with the
+// rows a fill that met no refusal writes, and a second fill changes nothing. Each issue's copy of
+// last_event_id on issue_resolved (issue_last_event_issue_resolved, migration 20261210120002) ends
+// equal to its row of issue_last_event.
 //
 // To stage rows "written before the migration" on a migrated test database, the test inserts the
 // issue and its events and then deletes the issue's row of issue_last_event directly rather than
@@ -218,14 +219,14 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 	})
 
 	// The batch holds two issues, PA-1 and PA-2, whose rows of issue_last_event it inserts in that
-	// order, so writer 5 copies PA-1's id first at the batch's commit, which may wait, and PA-2's
-	// second, which waits for no one. A transaction holds PA-2's row of issue_resolved, as a
-	// marked reparent's recompute holds its rows, so the batch's commit refuses with 40001 and
-	// writes nothing; the hook then ends the holder, and the batch runs again and commits. Were
-	// PA-2's copy the batch's first, writer 5 would wait for the holder: the test then sees the
-	// fill's backend wait on a lock of issue_resolved, ends the holder so nothing hangs, and fails.
-	// The negative control is the fill with no retry, #6938's `return written, err`: the refused
-	// batch would end the fill with the 40001.
+	// order, so issue_last_event_issue_resolved copies PA-1's id first at the batch's commit, which
+	// may wait, and PA-2's second, which waits for no one. A transaction holds PA-2's row of
+	// issue_resolved, as a marked reparent's recompute holds its rows, so the batch's commit refuses
+	// with 40001 and writes nothing; the hook then ends the holder, and the batch runs again and
+	// commits. Were PA-2's copy the batch's first, issue_last_event_issue_resolved would wait for the
+	// holder: the test then sees the fill's backend wait on a lock of issue_resolved, ends the holder
+	// so nothing hangs, and fails. The negative control is a fill with no retry (`return written,
+	// err`): the refused batch would end the fill with the 40001.
 	t.Run("a batch refused with 40001 runs again and writes the rows of an unrefused fill", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -276,12 +277,13 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			default:
 			}
 			// Only the fill and the holder run in this test's database, and the holder waits on
-			// nothing, so a backend of it that waits on a lock is the fill's.
+			// nothing, so a backend of it that waits on a lock is the fill's. The wait is read from
+			// pg_locks (lockwaittest.Waiting), which holds the request for the whole wait.
 			var waiting bool
 			if err := s.Pool.QueryRow(ctx, `
 				select exists (
 					select from pg_stat_activity a
-					where a.datname = current_database() and a.wait_event_type = 'Lock'
+					where a.datname = current_database() and a.`+lockwaittest.Waiting+`
 				)`).Scan(&waiting); err != nil {
 				t.Fatalf("read the lock waits of the test's database: %v", err)
 			}
@@ -463,11 +465,11 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 
 // TestTheLastEventIDFillFillsADatabaseUpgradedFromTheBaseBuild holds the migrations of
 // issue_last_event and the boot fill to the data a deployment of the build before them holds: a
-// database migrated without them (nor the copies on issue_resolved, whose writer 5 is a trigger on
-// issue_last_event) takes issues, some with events whose ids run against their sequence, one whose
-// newest event is gone and one with none, written as that build writes them, with no table to
-// keep; after the migrations no row is filled, and the fill then writes every row, each issue's
-// newest event id with its project.
+// database migrated without them (nor the copies on issue_resolved, whose writer of last_event_id
+// is a trigger on issue_last_event) takes issues, some with events whose ids run against their
+// sequence, one whose newest event is gone and one with none, written as that build writes them,
+// with no table to keep; after the migrations no row is filled, and the fill then writes every row,
+// each issue's newest event id with its project.
 func TestTheLastEventIDFillFillsADatabaseUpgradedFromTheBaseBuild(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

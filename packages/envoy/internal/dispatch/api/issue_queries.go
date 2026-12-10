@@ -303,16 +303,12 @@ const issueLastEventOrder = `coalesce(` + issueLastEventID + `, 0)`
 const issueLastEventTailEnd = `chr(1114111) collate "C"`
 
 // orderColumns are fields as an indexed page's leaf selects them, each as seek_<n>, and as the
-// leaf orders by them, each with its direction and its nulls.
+// leaf orders by them, each with its direction and its nulls (issueOrderField.term).
 func orderColumns(fields []issueOrderField) (selected, ordered string) {
 	selects, orders := make([]string, len(fields)), make([]string, len(fields))
 	for index, field := range fields {
-		direction := " asc"
-		if field.descending {
-			direction = " desc"
-		}
 		selects[index] = fmt.Sprintf("%s as seek_%d", field.expression, index+1)
-		orders[index] = field.expression + direction + field.nulls
+		orders[index] = field.term(field.expression)
 	}
 	return strings.Join(selects, ", "), strings.Join(orders, ", ")
 }
@@ -437,11 +433,12 @@ func lastEventPageRows(order issueListOrdering, filters, pageProject, pinnedJoin
 }
 
 // issueResolvedValuesFilled is true, in the statement that reads it, once the fill of
-// issue_resolved's copies of the list's order fields (store.FillIssueResolvedValues, writer 4) has
-// recorded itself done in its progress row (migration 20261210120003): from then on every row of
+// issue_resolved's copies of the list's order fields (store.FillIssueResolvedValues) has recorded
+// itself done in its progress row (migration 20261210120003): from then on every row of
 // issue_resolved holds its issue's rank, created_at, project_key and status and its row of
-// issue_last_event's last_event_id, which writers 1 and 5 (20261210120001, 20261210120002) keep at
-// each commit, the fill of issue_resolved having recorded itself done before it (store's
+// issue_last_event's last_event_id, which the deferred triggers of 20261210120001
+// (issues_issue_resolved_values) and 20261210120002 (issue_last_event_issue_resolved) keep at each
+// commit, the fill of issue_resolved having recorded itself done before it (store's
 // issueResolvedValuesOwed). It is the one readiness source of the orders that walk the copies
 // (resolvedPageRows), read in the statement whose answer depends on it, never before it, so one
 // snapshot answers both the test and the rows.
@@ -1224,9 +1221,8 @@ type listingForm struct {
 // fenced per candidate (fencedPageFilters); a newest-update page walks issue_last_event's index
 // and reads the issues with no event after it (lastEventPageRows), and a page of
 // issueResolvedOrders walks issue_resolved's copies or sorts the filtered rows, as resolved_walk
-// says in the statement (resolvedPageRows). pageProject
-// is empty for a page that orders and cuts the filtered rows. Its count is a separate read in this
-// statement, under the same snapshot.
+// says in the statement (resolvedPageRows). pageProject is empty for a page that orders and cuts
+// the filtered rows. Its count is a separate read in this statement, under the same snapshot.
 //
 // form.after writes the paged text that reads the page after a position of order
 // (readIssuePosition): its values bind the parameters after the page's offset, one for each field
@@ -1792,6 +1788,14 @@ const (
 	oneProjectPredicate = "i.project_key = $1"
 )
 
+// rankScopeProjectPredicates are the project predicates of a v2 listing in each rankScope:
+// v2's array filter for several projects beside the two above.
+var rankScopeProjectPredicates = [3]string{
+	rankScopeAll:        noProjectPredicate,
+	rankScopeOneProject: oneProjectPredicate,
+	rankScopeProjects:   "i.project_key = any($1::text[])",
+}
+
 // Ordered texts are built once, as the default texts are, for each source a listing of the
 // present reads (listingSource) and, on /api/v1, for a read at a cut, in each rankScope.
 var (
@@ -1803,11 +1807,7 @@ var (
 		var texts [2][3]issueOrderedListingTexts
 		for direction, descending := range []bool{false, true} {
 			order := issueListOrdering{sort: querySort{Field: "rank", Descending: descending}}
-			for scope, project := range [3]string{
-				rankScopeAll:        noProjectPredicate,
-				rankScopeOneProject: oneProjectPredicate,
-				rankScopeProjects:   "i.project_key = any($1::text[])",
-			} {
+			for scope, project := range rankScopeProjectPredicates {
 				texts[direction][scope] = newIssueOrderedListingTexts(true, project, order)
 			}
 		}
@@ -1820,11 +1820,7 @@ var (
 	updatedIssueListsV2 = func() [3]listingTexts {
 		order := issueListOrdering{sort: querySort{Field: "updated", Descending: true}}
 		var texts [3]listingTexts
-		for scope, project := range [3]string{
-			rankScopeAll:        noProjectPredicate,
-			rankScopeOneProject: oneProjectPredicate,
-			rankScopeProjects:   "i.project_key = any($1::text[])",
-		} {
+		for scope, project := range rankScopeProjectPredicates {
 			texts[scope] = newIssueOrderedListingTexts(true, project, order).present
 		}
 		return texts

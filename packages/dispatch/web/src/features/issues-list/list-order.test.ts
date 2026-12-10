@@ -65,7 +65,7 @@ describe("the server's captured issue lists", () => {
 
 /** What TestTheListOrderFixtureIsTheServersAnswer (packages/envoy/internal/dispatch/api) writes
  *  to testdata/list-order-ties.json: each list the page sends, read whole from the real handler
- *  over real Postgres, on a corpus whose board ranks, creation times and update times tie. Each
+ *  over real Postgres, on a corpus whose board ranks, creation times and newest events tie. Each
  *  row holds the fields compareListIssues reads, as the server wrote them. */
 interface ServerTiedList {
   readonly sort: ListSort;
@@ -261,13 +261,19 @@ describe("the server's answers over ties", () => {
       ["AB-8", "AB1-2"],
     ];
     for (const tie of ties) {
-      // Keys of two projects that differ around the project's `-`, at one rank, one creation
-      // time and one update time, so the key alone orders them wherever no group parts them.
+      // Keys of two projects that differ around the project's `-`, at one rank and one creation
+      // time, so the key alone orders them in the board order wherever no group parts them.
       const tied = items.filter((row) => tie.includes(row.key));
       expect(keysOf(tied).sort(), tie.join(" ")).toEqual([...tie].sort());
-      const positions = tied.map((row) => `${row.rank} ${row.created_at} ${row.last_event_id}`);
+      const positions = tied.map((row) => `${row.rank} ${row.created_at}`);
       expect(new Set(positions).size, tie.join(" ")).toBe(1);
     }
+    // The first set holds no event, so its issues also tie on the newest event, where the key
+    // orders them too; the second set's events have ids of their own, which order its issues in
+    // the newest-update order before the key does.
+    const [noEvents, events] = ties.map((tie) => items.filter((row) => tie.includes(row.key)));
+    expect(noEvents!.every((row) => row.last_event_id === null)).toBe(true);
+    expect(new Set(events!.map((row) => row.last_event_id)).size).toBe(events!.length);
     const keys = new Set(ties.flat());
     await expectServerOrderOf((row) => keys.has(row.key));
   });
@@ -310,7 +316,7 @@ test("rank and project use bytes; priority ties use rank, creation time and asce
   ).toBeGreaterThan(0);
 });
 
-test("newest creation sorts retain submilliseconds and break ties by descending key", () => {
+test("newest creation and newest update sorts break ties by descending key; creation keeps submilliseconds", () => {
   const left: ListPosition = {
     key: "ALPHA-2",
     status: "triage",

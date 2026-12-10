@@ -19,6 +19,7 @@ import {
   type ListPosition,
   listHierarchyMembership,
   listIssuePredicate,
+  listLastEventID,
   listLogin,
   listProjectFilter,
 } from "./list-order";
@@ -330,8 +331,8 @@ function affectedPlaces(
     if (displayed) places.add(oldPlace!);
     return places;
   }
-  // The issue's newest event is this one where it is newer than the row's (`listLastEventID`).
-  next.last_event_id = Math.max(next.last_event_id ?? 0, event.id);
+  // The issue's newest event is this one where it is newer than the row's.
+  next.last_event_id = Math.max(listLastEventID(next), event.id);
   if (next.status === undefined || next.labels === undefined || next.assignee === undefined) {
     // An unloaded retained event has no membership snapshot. It may enter any loaded page;
     // a loaded row supplies those fields without another request.

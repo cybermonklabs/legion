@@ -1,5 +1,5 @@
--- 20261210120001_issue_resolved_values_trigger.up.sql — writer 1 of the copies 20261210120000
--- adds to issue_resolved: the two deferred constraint triggers on issues that run
+-- 20261210120001_issue_resolved_values_trigger.up.sql — the writer of the issue fields' copies
+-- 20261210120000 adds to issue_resolved: the two deferred constraint triggers on issues that run
 -- issues_issue_resolved_values at the commit of each write that changes a copied field.
 --
 --   - issues_issue_resolved_values_insert: after an insert of an issue, every one.

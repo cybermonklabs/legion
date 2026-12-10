@@ -142,33 +142,38 @@ func (fill leasedFill) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // row gone, or the table it lives in gone (fill.gone, the store's sentinel for that fill:
 // store.ErrEmbeddingProjectKeyProgressGone, store.ErrSearchItemsFillGone, or the Gone of a
 // store.CursorFill: store.ErrPriorityMembersProgressGone, store.ErrPriorityMembersFieldsProgressGone,
-// store.ErrIssueResolvedProgressGone or store.ErrIssueResolvedAncestorsProgressGone) - and writes the line that says so when it is, which is
+// store.ErrIssueResolvedProgressGone, store.ErrIssueResolvedAncestorsProgressGone or
+// store.ErrIssueResolvedValuesProgressGone) - and writes the line that says so when it is, which is
 // why it is called in place of each failure's own log line rather than beside it. Both loops call
-// it, for all six fills: runLeasedFill and runUnleasedFill on a failure of the pass, and
+// it, for all seven fills: runLeasedFill and runUnleasedFill on a failure of the pass, and
 // waitThenDone, the tail both end a try with, on a failure of the read of done; the loop stops when
 // it answers true. What the two absences mean is the store's to say, and it says it in one sentinel
 // every read of that row answers with (store's progressRowGone), rather than in a SQLSTATE this
 // package would have to match for itself.
 //
-// It is a reason to stop rather than to try again. Nothing in this release deletes any of the six
+// It is a reason to stop rather than to try again. Nothing in this release deletes any of the seven
 // records: one migration creates each table and inserts its one row -
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // priority_members_fill (20261203101734), issue_resolved_fill (20261205103102),
-// priority_members_fields_fill (20261206010102) and issue_resolved_ancestors_fill (20261208100001) -
-// and no statement outside the tests removes any of them. So a database without one is one somebody repaired by hand, one restored from a dump taken
+// priority_members_fields_fill (20261206010102), issue_resolved_ancestors_fill (20261208100001) and
+// issue_resolved_values_fill (20261210120003) - and no statement outside the tests removes any of
+// them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
-// its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not
-// bring either back: the pass cannot read the progress row it starts from and the loop's own check
-// cannot read its done, so both of them fail every time. Left to try again, the embeddings
-// project_key fill's process logged two errors and took the lease every
+// its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go).
+// Waiting does not bring either back: the pass cannot read the progress row it starts from and the
+// loop's own check cannot read its done, so both of them fail every time. Left to try again, the
+// embeddings project_key fill's process logged two errors and took the lease every
 // embeddingProjectKeyFillRetry for the rest of its life. It says so once and stops. Each reader
 // meanwhile answers as it does before its fill finishes: a project-scoped meaning search by the
 // owner each arm joins, as it does whenever the embeddings fill's row cannot be read
 // (api/search.go, embeddingProjectKeysFilled); the priorities read by the walk
 // (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), and the
 // listings that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read
-// of its fill's record fails (fillRecordRead.done). Events leave unknown ancestry absent until its
-// own fill writes the row; nothing in this release reads search_items (RunSearchItemsFill).
+// of its fill's record fails (fillRecordRead.done); and the orders of issueResolvedOrders sort the
+// filtered rows where issue_resolved_values_fill holds no row, since their page's own statement
+// reads that row (issueResolvedValuesFilled), and fail where its table is gone. Events leave
+// unknown ancestry absent until its own fill writes the row; nothing in this release reads
+// search_items (RunSearchItemsFill).
 func (fill leasedFill) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false
@@ -186,10 +191,9 @@ const unleasedFillRetry = 30 * time.Second
 // priority_members (RunPriorityMembersFill), of the fields it stores (RunPriorityMembersFieldsFill),
 // of issue_resolved (RunIssueResolvedFill), of its ancestry (RunIssueResolvedAncestorsFill) and of
 // its copies of the list's order fields (RunIssueResolvedValuesFill) make their passes through it.
-// Its lines name the fill
-// and its progress table as store names them (pass.Name, pass.Table), and it stops on the sentinel
-// store wraps a missing progress row in (pass.Gone), so no name, table or sentinel of a fill is
-// written here.
+// Its lines name the fill and its progress table as store names them (pass.Name, pass.Table), and
+// it stops on the sentinel store wraps a missing progress row in (pass.Gone), so no name, table or
+// sentinel of a fill is written here.
 //
 // Why it takes no lease and reserves no connection of store.LeasePoolSize: a session lease exists
 // to keep a second process from walking the same range for hours behind the first (as the
