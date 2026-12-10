@@ -8,7 +8,7 @@ import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools";
  * `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the historical tree
  * contract. This module and `dispatch-api-history-absent.ts` are its one definition. `bun run
  * gen:go` writes its constants and its inventory of the answer's members into Go, and
- * `TestHistoricalTreeFieldInventory` holds Go's `model.HistoricalIssueTreeRead` to that inventory
+ * `TestHistoricalTreeFieldInventory` holds Go's `displaymodel.HistoricalIssueTreeRead` to that inventory
  * and writes the Go encoding of five example answers into `fixtures/historical-tree/`.
  *
  * The answer leaves out a member only as its class lets it (`HISTORICAL_TREE_MEMBER_CLASSES`),

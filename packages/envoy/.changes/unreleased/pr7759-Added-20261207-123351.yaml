@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The issue tree at a stored version has a Go wire model (model.HistoricalIssueTreeRead), which a
+  The issue tree at a stored version has a Go wire model (displaymodel.HistoricalIssueTreeRead), which a
   test holds to the inventory of its members that packages/contracts generates: for each member,
   whether it is always written, may be unknown, may not apply, may be either, or is excluded, a
   member of a reused Go type that the contract never carries, and why. The stored-version identity

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -59,7 +60,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	}), http.StatusCreated)
 	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
 	d1 := choices.address("d1")
-	read := func(block string) model.Decision {
+	read := func(block string) displaymodel.Decision {
 		t.Helper()
 		document, err := s.loadArtifact(ctx, database.Pool, choices.id)
 		if err != nil {
@@ -294,7 +295,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	}), http.StatusCreated)
 	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
 	d1 := choices.address("d1")
-	read := func() model.Decision {
+	read := func() displaymodel.Decision {
 		t.Helper()
 		document, err := s.loadArtifact(ctx, database.Pool, choices.id)
 		if err != nil {

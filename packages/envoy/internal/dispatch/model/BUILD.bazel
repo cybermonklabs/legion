@@ -2,13 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "model",
-    srcs = [
-        "deploys.go",
-        "display_tree.go",
-        "issue_tree_history.go",
-        "model.go",
-        "spec.go",
-    ],
+    srcs = ["model.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

@@ -5,7 +5,7 @@ package api
 import "github.com/sjawhar/envoy/internal/contracts"
 
 // historicalTreeShapes is every object of the issue tree answered at a stored version
-// (model.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
+// (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
 // object it holds and, for a member that may be unknown or is excluded, why. Generated from
 // HISTORICAL_TREE_SHAPES in packages/contracts, the one inventory of the answer's members.
 var historicalTreeShapes = map[string]historicalTreeShape{

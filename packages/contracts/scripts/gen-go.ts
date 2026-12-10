@@ -24,6 +24,8 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_EVENT_TYPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
@@ -106,6 +108,7 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
+  SESSION_WRITES_SINCE_HUMAN_MAX,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -690,6 +693,13 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the \`dispatch\` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = ${SESSION_WRITES_SINCE_HUMAN_MAX}
+
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
 // /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET
@@ -1135,6 +1145,17 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
 
+// DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
+// record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
+// forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document
+// is in no list of its owner's documents and takes no new text, and each version it saved stays
+// readable. The fact rides in a header, never in the strict JSON body a client of an earlier
+// release reads, and a refusal carries none. Generated from DISPATCH_DOCUMENT_RETIRED_HEADER and
+// DISPATCH_DOCUMENT_RETIRED_VALUE in packages/contracts so the server and every client name it
+// once.
+const DispatchDocumentRetiredHeader = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_HEADER)}
+const DispatchDocumentRetiredValue = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_VALUE)}
+
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
 // on a route that takes an id in its path; the refusal's candidates list the items it names.
@@ -1556,7 +1577,7 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 }
 
 // The api package's tests hold the Go types that write the issue tree at a stored version
-// (model.HistoricalIssueTreeRead) to HISTORICAL_TREE_SHAPES, so the inventory is written into a
+// (displaymodel.HistoricalIssueTreeRead) to HISTORICAL_TREE_SHAPES, so the inventory is written into a
 // test file of that package
 // (packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go), which no
 // server binary carries.
@@ -1584,7 +1605,7 @@ package api
 import "github.com/sjawhar/envoy/internal/contracts"
 
 // historicalTreeShapes is every object of the issue tree answered at a stored version
-// (model.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
+// (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
 // object it holds and, for a member that may be unknown or is excluded, why. Generated from
 // HISTORICAL_TREE_SHAPES in packages/contracts, the one inventory of the answer's members.
 var historicalTreeShapes = map[string]historicalTreeShape{

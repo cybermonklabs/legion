@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +30,7 @@ import (
 var historicalTreeFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "historical-tree")
 
 // historicalTreeMember is one member of an object of the issue tree answered at a stored version
-// (model.HistoricalIssueTreeRead): its class (contracts.HistoricalTreeMember*), the shape of the
+// (displaymodel.HistoricalIssueTreeRead): its class (contracts.HistoricalTreeMember*), the shape of the
 // object it holds, or of each element where it holds a list of them, and the reason the version's
 // records may not give it, or the contract never carries it.
 type historicalTreeMember struct {
@@ -49,8 +50,9 @@ type historicalTreeShape struct {
 }
 
 var (
-	historicalMarshaler = reflect.TypeFor[json.Marshaler]()
-	historicalModelPath = reflect.TypeFor[model.HistoricalIssueTreeRead]().PkgPath()
+	historicalMarshaler        = reflect.TypeFor[json.Marshaler]()
+	historicalModelPath        = reflect.TypeFor[model.Actor]().PkgPath()
+	historicalDisplayModelPath = reflect.TypeFor[displaymodel.HistoricalIssueTreeRead]().PkgPath()
 )
 
 // historicalReflectedMember is one member a Go type of the answer writes: the field that writes
@@ -69,8 +71,8 @@ type historicalReflectedShape struct {
 }
 
 // historicalTreeHeld is the object of the answer a field of type typ holds, a struct of package
-// model, and whether the field holds a list of them; nil for a value, such as a time, a display
-// tree or a map of strings.
+// model or displaymodel, and whether the field holds a list of them; nil for a value, such as a
+// time, a display tree or a map of strings.
 func historicalTreeHeld(typ reflect.Type) (reflect.Type, bool) {
 	list := false
 	if typ.Kind() == reflect.Pointer {
@@ -82,13 +84,13 @@ func historicalTreeHeld(typ reflect.Type) (reflect.Type, bool) {
 			typ = typ.Elem()
 		}
 	}
-	if typ.Kind() != reflect.Struct || typ.PkgPath() != historicalModelPath {
+	if typ.Kind() != reflect.Struct || (typ.PkgPath() != historicalModelPath && typ.PkgPath() != historicalDisplayModelPath) {
 		return nil, false
 	}
 	return typ, list
 }
 
-// historicalTreeReflected is every object model.HistoricalIssueTreeRead writes, by its Go type's
+// historicalTreeReflected is every object displaymodel.HistoricalIssueTreeRead writes, by its Go type's
 // name: each JSON member encoding/json writes for it (openAPIJSONFields), and, for a type that
 // writes itself as one of its fields (json.Marshaler), those fields' types. It does not go into a
 // member the inventory excludes, which the answer never carries.
@@ -132,7 +134,7 @@ func historicalTreeReflected(t *testing.T) map[string]historicalReflectedShape {
 			}
 		}
 	}
-	visit(reflect.TypeFor[model.HistoricalIssueTreeRead]())
+	visit(reflect.TypeFor[displaymodel.HistoricalIssueTreeRead]())
 	return shapes
 }
 
@@ -147,7 +149,7 @@ func historicalTreeOmittable(member openAPIJSONField) bool {
 // route gave.
 type historicalTreeExample struct {
 	name   string
-	answer model.HistoricalIssueTreeRead
+	answer displaymodel.HistoricalIssueTreeRead
 	absent []string
 }
 
@@ -176,10 +178,10 @@ const (
 
 // historicalComplete is the history of a version its own recording event bounds and whose
 // membership is complete.
-func historicalComplete(content string) model.HistoricalTreeHistory {
-	return model.HistoricalTreeHistory{
+func historicalComplete(content string) displaymodel.HistoricalTreeHistory {
+	return displaymodel.HistoricalTreeHistory{
 		Content: content, Boundary: contracts.HistoricalTreeBoundaryRecordingEvent,
-		Membership: contracts.HistoricalTreeMembershipComplete, Incomplete: []model.HistoricalTreeIncomplete{},
+		Membership: contracts.HistoricalTreeMembershipComplete, Incomplete: []displaymodel.HistoricalTreeIncomplete{},
 	}
 }
 
@@ -193,13 +195,13 @@ var historicalUnplaced = []string{"parent", "rank", "placement_seq", "author", "
 // address or its projection-only identity, its words as the version's bytes cut them, and its
 // place in the version's whole block list. What no record of such a version gives is left out
 // (historicalUnplaced, and no_conversation), each pointer from the node at index first on.
-func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string, first int) ([]model.HistoricalTreeNode, []string) {
+func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string, first int) ([]displaymodel.HistoricalTreeNode, []string) {
 	t.Helper()
 	view, err := docs.BuildLegacySourceView(version)
 	if err != nil {
 		t.Fatalf("build the source view of version %d of %s: %v", version.Number, version.ArtifactID, err)
 	}
-	var nodes []model.HistoricalTreeNode
+	var nodes []displaymodel.HistoricalTreeNode
 	var absent []string
 	for position, block := range view.Blocks {
 		if block.Typed == nil {
@@ -213,10 +215,10 @@ func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string,
 		if block.Type == "requirement" {
 			absent = append(absent, prefix+"checks")
 		}
-		nodes = append(nodes, model.HistoricalTreeNode{
+		nodes = append(nodes, displaymodel.HistoricalTreeNode{
 			Kind: "block", ID: block.ID, BlockID: block.BlockID, Supertag: block.Type, Role: "query",
 			Text:     view.Markdown[block.Typed.From:block.Typed.To],
-			Document: &model.HistoricalTreeDocument{ArtifactID: view.ArtifactID, Slug: slug, Position: position},
+			Document: &displaymodel.HistoricalTreeDocument{ArtifactID: view.ArtifactID, Slug: slug, Position: position},
 		})
 	}
 	return nodes, absent
@@ -232,16 +234,16 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	a1 := uuid.MustParse(docstest.HistoryA1)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
-	spec := model.HistoricalIssueTreeRead{
+	spec := displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-1", View: "spec", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMarkdown),
-		Documents: &model.HistoricalTreeDocuments{Spec: new(docstest.HistoryA1)}, Tuples: []model.HistoricalTreeTuple{},
+		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(docstest.HistoryA1)}, Tuples: []displaymodel.HistoricalTreeTuple{},
 	}
 	nodes, specAbsent := historicalBlockNodes(t, docs.LegacyVersion{ArtifactID: a1, Number: 1, RefKey: docstest.HistoryA1RefKey, Markdown: docstest.HistoryA1Markdown}, "spec", 0)
-	spec.Nodes = append(nodes, model.HistoricalTreeNode{
+	spec.Nodes = append(nodes, displaymodel.HistoricalTreeNode{
 		Kind: "comment", ID: "80720000-0000-4000-8000-000000000304", Supertag: "comment", Role: "context",
-		Parent: &model.HistoricalTreeParent{Kind: "block", ID: "HIST-1/spec#r-one", Supertag: "requirement", FirstLine: "Café 🧪 echo echo."},
+		Parent: &displaymodel.HistoricalTreeParent{Kind: "block", ID: "HIST-1/spec#r-one", Supertag: "requirement", FirstLine: "Café 🧪 echo echo."},
 		Author: []model.Actor{alice}, MadeAt: historyTime(t, "2026-10-01T00:00:20Z"), Text: "Comment.",
-		Anchor: &model.HistoricalTreeAnchor{Document: &model.HistoricalTreeDocumentAnchor{Anchor: model.Anchor{
+		Anchor: &displaymodel.HistoricalTreeAnchor{Document: &displaymodel.HistoricalTreeDocumentAnchor{Anchor: model.Anchor{
 			ArtifactID: docstest.HistoryA1, BlockID: new("r-one"), MarkID: "m-lost", Version: 1, Quote: "echo",
 		}}},
 	})
@@ -249,28 +251,28 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	specAbsent = append(specAbsent, "/view_of", "/tuples",
 		comment+"rank", comment+"placement_seq", comment+"state", comment+"visibility", comment+"attributes", comment+"anchor/occurrence")
 
-	eventless := model.HistoricalIssueTreeRead{
+	eventless := displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-8", View: "spec", Version: 2,
-		History: model.HistoricalTreeHistory{
+		History: displaymodel.HistoricalTreeHistory{
 			Content: contracts.HistoricalTreeContentMarkdown, Boundary: contracts.HistoricalTreeBoundaryNone, Membership: contracts.HistoricalTreeMembershipIncomplete,
-			Incomplete: []model.HistoricalTreeIncomplete{
+			Incomplete: []displaymodel.HistoricalTreeIncomplete{
 				{Part: contracts.HistoricalTreePartComments, Reason: contracts.HistoricalTreeReasonNoRecordingEvent},
 				{Part: contracts.HistoricalTreePartContext, Reason: contracts.HistoricalTreeReasonNoRecordingEvent},
 			},
 		},
-		Documents: &model.HistoricalTreeDocuments{Spec: new(historyA8)}, Cursor: new("page 2 of HIST-8 spec at version 2"),
+		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyA8)}, Cursor: new("page 2 of HIST-8 spec at version 2"),
 	}
 	eventlessNodes, eventlessAbsent := historicalBlockNodes(t, docs.LegacyVersion{ArtifactID: uuid.MustParse(historyA8), Number: 2, RefKey: "HIST-8/spec", Markdown: historyA8MD}, "spec", 0)
 	eventless.Nodes = eventlessNodes
 	eventlessAbsent = append(eventlessAbsent, "/view_of", "/tuples", "/remaining", "/comments_before")
 
-	file := model.HistoricalIssueTreeRead{
+	file := displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-9", View: "plan", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentFile),
-		Documents: &model.HistoricalTreeDocuments{Spec: new(historyS9)}, Nodes: []model.HistoricalTreeNode{},
+		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyS9)}, Nodes: []displaymodel.HistoricalTreeNode{},
 	}
-	missing := model.HistoricalIssueTreeRead{
+	missing := displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-10", View: "spec", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMissing),
-		Documents: &model.HistoricalTreeDocuments{Spec: new(historyA10)}, Nodes: []model.HistoricalTreeNode{},
+		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyA10)}, Nodes: []displaymodel.HistoricalTreeNode{},
 	}
 
 	shapes, shapesAbsent := historicalEveryShape(t)
@@ -288,7 +290,7 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 // an issue with its two halves, a comment with an orphaned document anchor and an edit, a deleted
 // one with a node anchor and its segments, and a session, with actors that carry every optional
 // member they record. Each member it leaves out is one a version may not record.
-func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string) {
+func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, []string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	var absent []string
@@ -297,11 +299,11 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 			absent = append(absent, "/nodes/"+strconv.Itoa(index)+"/"+member)
 		}
 	}
-	decision := model.HistoricalTreeNode{
+	decision := displaymodel.HistoricalTreeNode{
 		Kind: "block", ID: "HIST-4/spec#d-one", BlockID: "d-one", Supertag: "decision", Role: "query", Text: historyA4MD,
-		Document: &model.HistoricalTreeDocument{ArtifactID: historyA4, Slug: "spec"},
-		Decision: &model.HistoricalTreeDecision{
-			Decision: model.Decision{
+		Document: &displaymodel.HistoricalTreeDocument{ArtifactID: historyA4, Slug: "spec"},
+		Decision: &displaymodel.HistoricalTreeDecision{
+			Decision: displaymodel.Decision{
 				BlockID: "d-one", Heading: "Keep café.", Ref: "dispatch://HIST-4/spec#b-d-one", Text: historyA4MD,
 				TextSHA256: sha256Hex(historyA4MD), Kind: "agent", Unsure: true, Asks: []string{},
 				Links: []model.DecisionLink{{
@@ -325,79 +327,79 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 		"decision/links/0/stale", "decision/links/0/changed_since_tie", "decision/links/0/to/made_by", "decision/links/0/to/made_at",
 		"decision/links/0/to/changed_by", "decision/links/0/to/changed_at", "decision/links/0/to/state", "decision/links/0/to/visibility",
 		"decision/links/0/to/pin/state")
-	answered := model.HistoricalTreeNode{
+	answered := displaymodel.HistoricalTreeNode{
 		Kind: "ask", ID: historyQ, Supertag: "ask", Role: "query", Text: "Choose café?",
 		Author: []model.Actor{{Kind: "session", ID: "asker"}}, MadeAt: historyTime(t, "2026-10-01T00:00:10Z"),
-		Ask: &model.HistoricalTreeAsk{
+		Ask: &displaymodel.HistoricalTreeAsk{
 			Options: []model.AskOption{{Label: "A"}, {Label: "B", Description: "The second."}}, Urgency: "med",
 			Answer: new("B, exactly."), Selected: []string{"B"}, AnsweredBy: new("alice"),
 			AnsweredAt: historyTime(t, "2026-10-01T00:01:00Z"),
 		},
-		Decision: &model.HistoricalTreeDecision{Decision: model.Decision{
+		Decision: &displaymodel.HistoricalTreeDecision{Decision: displaymodel.Decision{
 			BlockID: "q-one", Heading: "Choose café?", Ref: "dispatch://HIST-4/ask/" + historyQ, Text: "Choose café?",
 			TextSHA256: sha256Hex("Choose café?"), Kind: "person", Asks: []string{historyQ}, Links: []model.DecisionLink{},
 		}},
-		BlockAnchor: &model.HistoricalTreeBlockAnchor{ArtifactID: docstest.HistoryA1, BlockID: "r-one"},
+		BlockAnchor: &displaymodel.HistoricalTreeBlockAnchor{ArtifactID: docstest.HistoryA1, BlockID: "r-one"},
 	}
 	leaveOut(1, "parent", "rank", "placement_seq", "state", "visibility", "attributes", "ask/options/0/id", "ask/options/1/id",
 		"decision/changed_version", "decision/changed_at")
-	declined := model.HistoricalTreeNode{
+	declined := displaymodel.HistoricalTreeNode{
 		Kind: "ask", ID: "80720000-0000-4000-8000-000000000103", Supertag: "ask", Role: "query", Text: "Choose again?",
-		Ask: &model.HistoricalTreeAsk{},
+		Ask: &displaymodel.HistoricalTreeAsk{},
 	}
 	leaveOut(2, historicalUnplaced...)
 	leaveOut(2, "ask/options", "ask/urgency", "ask/multiple")
-	result := model.HistoricalTreeNode{
+	result := displaymodel.HistoricalTreeNode{
 		Kind: "result", ID: historyZ, Supertag: "result", Issue: "HIST-3", Role: "context", Text: "ok",
-		Parent: &model.HistoricalTreeParent{Kind: "block", ID: "HIST-3/verification-md#c-one", Supertag: "check", FirstLine: "Pass café.", Issue: "HIST-3"},
+		Parent: &displaymodel.HistoricalTreeParent{Kind: "block", ID: "HIST-3/verification-md#c-one", Supertag: "check", FirstLine: "Pass café.", Issue: "HIST-3"},
 		Author: []model.Actor{{Kind: "session", ID: "tester"}}, MadeAt: historyTime(t, "2026-10-01T00:00:40Z"),
 		Attributes: map[string]string{
 			"surface": "api", "run": "printf ok", "observed": "ok", "commit": "1111111111111111111111111111111111111111",
 			"role": "tester", "failed": "0", "skipped": "0", "excluded": "0", "negative_control": "print bad",
 			"check_version": "1", "check_sha256": historyKSum, "verdict": "pass",
 		},
-		Result: &model.HistoricalTreeResult{
+		Result: &displaymodel.HistoricalTreeResult{
 			Verdict: "pass", CheckVersion: 1, CheckSHA256: historyKSum,
 			Retracted: &model.CheckResultRetracted{Reason: "wrong environment", Actor: alice, CreatedAt: *historyTime(t, "2026-10-01T00:03:00Z")},
 		},
 	}
 	leaveOut(3, "rank", "placement_seq", "state", "visibility")
-	check := model.HistoricalTreeNode{
+	check := displaymodel.HistoricalTreeNode{
 		Kind: "block", ID: "HIST-3/verification-md#c-one", BlockID: "c-one", Supertag: "check", Issue: "HIST-3", Role: "context",
 		Text:     strings.TrimSuffix(historyA3MD, "\n"),
-		Document: &model.HistoricalTreeDocument{ArtifactID: historyA3, Slug: "verification-md"},
-		Check:    &model.HistoricalTreeCheck{TextSHA256: historyKSum, ChangedVersion: 1},
+		Document: &displaymodel.HistoricalTreeDocument{ArtifactID: historyA3, Slug: "verification-md"},
+		Check:    &displaymodel.HistoricalTreeCheck{TextSHA256: historyKSum, ChangedVersion: 1},
 	}
 	leaveOut(4, historicalUnplaced...)
 	leaveOut(4, "no_conversation")
-	task := model.HistoricalTreeNode{
+	task := displaymodel.HistoricalTreeNode{
 		Kind: "block", ID: "HIST-2/plan-md#t2", BlockID: "t2", Supertag: "plan_task", Issue: "HIST-2", Role: "context",
 		Text:     ":::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::",
-		Document: &model.HistoricalTreeDocument{ArtifactID: historyA2, Slug: "plan-md", Position: 2},
-		Plan: &model.HistoricalTreePlan{
-			Needs: []model.HistoricalTreeNeed{{Kind: "block", ID: "HIST-2/plan-md#t1"}, {Kind: "issue", ID: "HIST-9", Half: "done"}},
+		Document: &displaymodel.HistoricalTreeDocument{ArtifactID: historyA2, Slug: "plan-md", Position: 2},
+		Plan: &displaymodel.HistoricalTreePlan{
+			Needs: []displaymodel.HistoricalTreeNeed{{Kind: "block", ID: "HIST-2/plan-md#t1"}, {Kind: "issue", ID: "HIST-9", Half: "done"}},
 			Size:  "8h", Skills: []string{"go"}, Docs: []string{},
 		},
 	}
 	leaveOut(5, historicalUnplaced...)
 	leaveOut(5, "no_conversation", "plan/position", "plan/cycle")
-	issue := model.HistoricalTreeNode{
+	issue := displaymodel.HistoricalTreeNode{
 		Kind: "issue", ID: "HIST-2", Supertag: "issue", Issue: "HIST-2", Role: "context", Text: "History two",
 		Rank: new("V"), PlacementSeq: new(int64(42)), Author: []model.Actor{{Kind: "user", ID: "alice", Proven: true}},
 		State: "live", Visibility: "project", MadeAt: historyTime(t, "2026-09-30T12:00:00Z"), Attributes: map[string]string{},
-		Plan: &model.HistoricalTreePlan{
-			Position: new(0), Needs: []model.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{},
-			Start: &model.HistoricalTreePlan{Position: new(1), Needs: []model.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{}},
-			Done:  &model.HistoricalTreePlan{Needs: []model.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{}},
+		Plan: &displaymodel.HistoricalTreePlan{
+			Position: new(0), Needs: []displaymodel.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{},
+			Start: &displaymodel.HistoricalTreePlan{Position: new(1), Needs: []displaymodel.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{}},
+			Done:  &displaymodel.HistoricalTreePlan{Needs: []displaymodel.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{}},
 		},
-		HistoricalTreeIssue: &model.HistoricalTreeIssue{
-			Documents: &model.HistoricalTreeDocuments{Spec: new(historyS2), Plan: new(historyA2)},
+		HistoricalTreeIssue: &displaymodel.HistoricalTreeIssue{
+			Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyS2), Plan: new(historyA2)},
 		},
 	}
 	leaveOut(6, "view_of", "plan/done/position", "plan/done/cycle")
-	orphaned := model.HistoricalTreeNode{
+	orphaned := displaymodel.HistoricalTreeNode{
 		Kind: "comment", ID: "80720000-0000-4000-8000-000000000301", Supertag: "comment", Role: "context", Text: "Comment.",
-		Parent: &model.HistoricalTreeParent{
+		Parent: &displaymodel.HistoricalTreeParent{
 			Kind: "block", ID: "HIST-5/spec#r-mark", Supertag: "requirement", Issue: "HIST-5",
 			FirstLine: "echo <span data-proof=\"comment\" data-id=\"m-second\" data-by=\"user:alice\">echo</span> café.",
 		},
@@ -407,37 +409,37 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 			Origin: &model.ActorOrigin{Host: "box", Machine: "machine-1", Cwd: "/work", Tmux: "main", Pane: "%1", SessionTitle: "First title"},
 		}},
 		MadeAt: historyTime(t, "2026-10-01T00:00:30Z"), EditedAt: historyTime(t, "2026-10-01T00:05:00Z"),
-		Anchor: &model.HistoricalTreeAnchor{Document: &model.HistoricalTreeDocumentAnchor{
+		Anchor: &displaymodel.HistoricalTreeAnchor{Document: &displaymodel.HistoricalTreeDocumentAnchor{
 			Anchor:          model.Anchor{ArtifactID: historyA5, BlockID: new("r-mark"), MarkID: "m-second", Version: 1, Quote: "echo", Orphaned: true},
 			ContainerNodeID: "HIST-5/spec#r-mark",
 		}},
 	}
 	leaveOut(7, "rank", "placement_seq", "state", "visibility", "attributes")
 	finding := "lens/80720000-0000-4000-8000-000000000501#b1"
-	deleted := model.HistoricalTreeNode{
+	deleted := displaymodel.HistoricalTreeNode{
 		Kind: "comment", ID: "80720000-0000-4000-8000-000000000302", Supertag: "comment", Role: "context",
 		Author: []model.Actor{{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{
 			Session: "historical-session", SessionProven: true, TokenID: "token-1", TokenName: "laptop", Scopes: []string{"person", "approve"},
 		}}},
 		MadeAt: historyTime(t, "2026-10-01T00:00:35Z"), DeletedAt: historyTime(t, "2026-10-01T00:04:00Z"), DeletedBy: &alice,
-		Anchor: &model.HistoricalTreeAnchor{Node: &model.HistoricalTreeNodeAnchor{
-			Node: model.HistoricalTreeAnchorNode{Kind: "block", ID: finding}, Quote: "risk words",
-			Segments: []model.HistoricalTreeSegment{{Block: finding, From: 0, To: 10}},
+		Anchor: &displaymodel.HistoricalTreeAnchor{Node: &displaymodel.HistoricalTreeNodeAnchor{
+			Node: displaymodel.HistoricalTreeAnchorNode{Kind: "block", ID: finding}, Quote: "risk words",
+			Segments: []displaymodel.HistoricalTreeSegment{{Block: finding, From: 0, To: 10}},
 		}},
 	}
 	leaveOut(8, "parent", "rank", "placement_seq", "state", "visibility", "attributes", "anchor/node/state")
-	session := model.HistoricalTreeNode{
+	session := displaymodel.HistoricalTreeNode{
 		Kind: "session", ID: "historical-session", Supertag: "session", Role: "context", Title: new("First title"),
 	}
 	leaveOut(9, historicalUnplaced...)
 	leaveOut(9, "text")
 
-	return model.HistoricalIssueTreeRead{
+	return displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-4", View: "decisions", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMarkdown),
-		Documents: &model.HistoricalTreeDocuments{Spec: new(historyA4)},
-		Nodes:     []model.HistoricalTreeNode{decision, answered, declined, result, check, task, issue, orphaned, deleted, session},
-		Tuples: []model.HistoricalTreeTuple{{
-			Kind: "part_of", From: model.HistoricalTreeEnd{Kind: "block", ID: "HIST-2/plan-md#t2"}, To: model.HistoricalTreeEnd{Kind: "issue", ID: "HIST-2"},
+		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyA4)},
+		Nodes:     []displaymodel.HistoricalTreeNode{decision, answered, declined, result, check, task, issue, orphaned, deleted, session},
+		Tuples: []displaymodel.HistoricalTreeTuple{{
+			Kind: "part_of", From: displaymodel.HistoricalTreeEnd{Kind: "block", ID: "HIST-2/plan-md#t2"}, To: displaymodel.HistoricalTreeEnd{Kind: "issue", ID: "HIST-2"},
 		}},
 		Cursor: new("page 2 of HIST-4 decisions at version 1"), Remaining: new(3),
 		CommentsBefore: new("2026-10-01T00:00:30.000000Z,80720000-0000-4000-8000-000000000301"),
@@ -447,7 +449,7 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 // The answer of the issue tree at a stored version has one inventory of its members,
 // HISTORICAL_TREE_SHAPES in packages/contracts, which `bun run gen:go` writes into this package's
 // tests (historicalTreeShapes), and the Go types that write the answer
-// (model.HistoricalIssueTreeRead) hold exactly its members: a field the inventory does not name, a
+// (displaymodel.HistoricalIssueTreeRead) hold exactly its members: a field the inventory does not name, a
 // row that names no field, a row whose object or list is not the field's, a member that must always
 // be written but can be left out, one that must be left out where it does not apply but cannot be,
 // and a member that can be unknown with no reason each fail here. The Go encoding of five example
