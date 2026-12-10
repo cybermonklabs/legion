@@ -235,8 +235,10 @@ type census struct {
 // jsz is the part of a server's /jsz?accounts=true&streams=true&consumers=true&raft=true the rig
 // reads.
 type jsz struct {
-	Streams  int       `json:"streams"`
-	Meta     *struct{} `json:"meta_cluster"`
+	Streams int `json:"streams"`
+	Meta    *struct {
+		Leader string `json:"leader"`
+	} `json:"meta_cluster"`
 	Accounts []struct {
 		Streams []struct {
 			Name  string `json:"name"`

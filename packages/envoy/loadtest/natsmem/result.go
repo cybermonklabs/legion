@@ -261,13 +261,19 @@ type Controls struct {
 	SampleEvery        string `json:"sample_every"`
 	ForcedSampleEvery  string `json:"forced_sample_every"`
 	NullFor            string `json:"null_for"`
+	// FreshServers is whether each post-delete negative control replaced the servers with fresh
+	// ones (-reset-file) rather than requiring the same servers to return to idle.
+	FreshServers bool `json:"fresh_servers"`
 }
 
 // Baseline keeps signed residuals against idle for every server. Before may include one new,
-// empty stream's own Raft group; AfterDelete must have no stream or consumer group left.
+// empty stream's own Raft group; AfterDelete must have no stream or consumer group left. In a
+// fresh-server run AfterDelete is the retention the delete left once the servers stopped
+// changing, and AfterReset the fresh servers' reading, which is within the idle tolerances.
 type Baseline struct {
 	Before      []ServerResidual `json:"before"`
 	AfterDelete []ServerResidual `json:"after_delete"`
+	AfterReset  []ServerResidual `json:"after_reset,omitempty"`
 }
 
 type ServerResidual struct {

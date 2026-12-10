@@ -853,3 +853,195 @@ func TestFlagsRequireARealBackupCommand(t *testing.T) {
 		t.Fatalf("backup argv or default controls were not preserved")
 	}
 }
+
+// With -reset-file, the retention a delete leaves above idle is recorded rather than refused: the
+// rig closes its connection, requests fresh servers, waits for each acknowledgement and for a meta
+// leader, connects again, identifies the servers again and requires idle before the next step.
+// Without it the same retention fails the negative control. No result names the reset file.
+func TestResetFileRestartsBetweenStepsAndVerifiesIdle(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	var mu sync.Mutex
+	retained, leaderless := true, false
+	var events []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch req.URL.Path {
+		case "/varz":
+			events = append(events, "varz")
+			fmt.Fprint(w, `{"server_name":"measured","version":"test","mem":1024}`)
+		case "/jsz":
+			switch {
+			case req.URL.RawQuery != "":
+				events = append(events, "census")
+			case leaderless:
+				leaderless = false
+				events = append(events, "leaderless")
+				fmt.Fprint(w, `{"streams":0,"meta_cluster":{}}`)
+				return
+			default:
+				events = append(events, "ready")
+			}
+			fmt.Fprint(w, `{"streams":0,"meta_cluster":{"leader":"measured"}}`)
+		case "/debug/pprof/heap":
+			if req.URL.Query().Get("debug") == "1" {
+				fmt.Fprint(w, "# runtime.MemStats\n# NumGC = 1\n# TotalAlloc = 4096\n# HeapAlloc = 1024\n# NextGC = 8192\n")
+				return
+			}
+			heap, raft := int64(1024), int64(0)
+			if retained {
+				heap, raft = 4096, 512
+			} else {
+				events = append(events, "fresh-gc")
+			}
+			if err := testHeap(w, heap, raft); err != nil {
+				t.Error(err)
+			}
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	resetFile := filepath.Join(t.TempDir(), "reset")
+	servers := []ServerConfig{{MonitorURL: server.URL, ProfileURL: server.URL}}
+	r := &rig{
+		cfg:   Config{NATSURL: url, Servers: servers, Replicas: 1, Concurrency: 1, Settle: time.Millisecond, QuiesceTimeout: 30 * time.Second, EpsilonBytes: 1, ResidualBytes: 16, RaftToleranceBytes: 16, ResetFile: resetFile},
+		names: []string{"measured"}, version: "test", heap: true, client: server.Client(), made: map[string]bool{},
+		idleRead: []Reading{{Heap: 1024}}, idleGroups: 1,
+	}
+	if err := r.connect(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.nc.Close() })
+	ctx := testwait.Context(t)
+	if err := r.createStream(ctx, jetstream.StreamConfig{Name: "RESET", Subjects: []string{"reset"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The responder stands in for the process that runs the servers: on each new request it
+	// restarts them, which here brings the readings back to idle with no meta leader at first,
+	// and acknowledges the request's number for server 0.
+	conns := make(chan *nats.Conn, 1)
+	responded := make(chan string, 2)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		handled := ""
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			data, err := os.ReadFile(resetFile + ".req")
+			seq := strings.TrimSpace(string(data))
+			if err != nil || seq == handled {
+				continue
+			}
+			handled = seq
+			var old *nats.Conn
+			select {
+			case old = <-conns:
+			case <-stop:
+				return
+			}
+			mu.Lock()
+			retained, leaderless = false, true
+			events = append(events, "ack "+seq)
+			mu.Unlock()
+			if err := writeAtomic(resetFile+".ack.0", []byte(seq+"\n")); err != nil {
+				t.Error(err)
+			}
+			responded <- fmt.Sprintf("%s closed=%t", seq, old.IsClosed())
+		}
+	}()
+
+	var costs []Cost
+	for step := 1; step <= 2; step++ {
+		seq := strconv.Itoa(step)
+		mu.Lock()
+		retained = true
+		mu.Unlock()
+		old := r.nc
+		conns <- old
+		var streams []string
+		if step == 1 {
+			streams = []string{"RESET"}
+		}
+		var cost Cost
+		if err := r.deleteAndQuiesce(ctx, streams, &cost); err != nil {
+			t.Fatalf("step %d: %v", step, err)
+		}
+		if got := testwait.Receive(t, "reset "+seq+"'s acknowledgement", responded); got != seq+" closed=true" {
+			t.Fatalf("reset %s: the responder saw %q, want the rig's connection closed before its request", seq, got)
+		}
+		if !old.IsClosed() || r.nc == old || !r.nc.IsConnected() {
+			t.Fatalf("reset %s did not replace the closed connection with a connected one", seq)
+		}
+		if request, err := os.ReadFile(resetFile + ".req"); err != nil || string(request) != seq+"\n" {
+			t.Fatalf("reset request %q (%v), want %q", request, err, seq+"\n")
+		}
+		retention, fresh := cost.Baseline.AfterDelete, cost.Baseline.AfterReset
+		if len(retention) != 1 || retention[0].Bytes != 3072 || retention[0].RaftBytes != 512 ||
+			len(fresh) != 1 || fresh[0].Bytes != 0 || fresh[0].RaftBytes != 0 {
+			t.Fatalf("reset %s: retention %+v and fresh reading %+v, want 3072 B and 512 B retained, then idle", seq, retention, fresh)
+		}
+		mu.Lock()
+		at := slices.Index(events, "ack "+seq)
+		var after []string
+		if at >= 0 {
+			after = slices.Clone(events[at+1:])
+		}
+		mu.Unlock()
+		// After the acknowledgement: the wait past a leaderless /jsz, the identification of the
+		// reconnected servers, then quiesce's census and at least two forced-GC reads at idle.
+		if len(after) < 4 || !slices.Equal(after[:4], []string{"leaderless", "ready", "varz", "census"}) {
+			t.Fatalf("reset %s: reads after the acknowledgement %v, want leaderless, ready, varz, census first", seq, after)
+		}
+		if reads := len(slices.DeleteFunc(after, func(e string) bool { return e != "fresh-gc" })); reads < 2 {
+			t.Fatalf("reset %s: %d forced-GC reads of the fresh servers, want at least 2", seq, reads)
+		}
+		costs = append(costs, cost)
+	}
+	if _, err := r.js.Stream(ctx, "RESET"); !errors.Is(err, jetstream.ErrStreamNotFound) || len(r.madeStreams()) != 0 {
+		t.Fatalf("the stream was not deleted before the reset: %v", err)
+	}
+
+	data, err := json.Marshal(Result{Controls: r.controls(), Buckets: Buckets{Replicas: 1, Cost: costs[0]}, Consumers: []Consumers{{Replicas: 1, Cost: costs[1]}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(resetFile)) || bytes.Contains(data, []byte(filepath.Dir(resetFile))) {
+		t.Fatal("the result names the reset file")
+	}
+	if !bytes.Contains(data, []byte(`"fresh_servers":true`)) || !bytes.Contains(data, []byte(`"after_reset"`)) {
+		t.Fatalf("the result does not say its servers were replaced: %s", data)
+	}
+
+	strict := &rig{
+		cfg:   Config{Servers: servers, Replicas: 1, Concurrency: 1, Settle: time.Millisecond, QuiesceTimeout: 50 * time.Millisecond, EpsilonBytes: 1, ResidualBytes: 16, RaftToleranceBytes: 16},
+		names: []string{"measured"}, heap: true, client: server.Client(), made: map[string]bool{},
+		idleRead: []Reading{{Heap: 1024}}, idleGroups: 1,
+	}
+	mu.Lock()
+	retained = true
+	mu.Unlock()
+	if err := strict.deleteAndQuiesce(t.Context(), nil, &Cost{}); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "post-delete negative control") {
+		t.Fatalf("without a reset file the retention passed the negative control: %v", err)
+	}
+
+	staleFile := filepath.Join(t.TempDir(), "stale")
+	if err := os.WriteFile(staleFile+".ack.0", []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := &rig{cfg: Config{Servers: servers, ResetFile: staleFile}}
+	if _, err := stale.resetServers(t.Context()); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("accepted an acknowledgement written before the request: %v", err)
+	}
+	if _, err := os.Stat(staleFile + ".req"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("requested a reset past a stale acknowledgement: %v", err)
+	}
+}

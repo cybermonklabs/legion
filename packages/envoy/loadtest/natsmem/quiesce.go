@@ -36,6 +36,7 @@ func (r *rig) controls() Controls {
 		EpsilonBytes: r.cfg.EpsilonBytes, ResidualBytes: r.cfg.ResidualBytes,
 		RaftToleranceBytes: r.cfg.RaftToleranceBytes, SampleEvery: r.cfg.SampleEvery.String(),
 		ForcedSampleEvery: r.cfg.ForcedSampleEvery.String(), NullFor: r.cfg.NullFor.String(),
+		FreshServers: r.cfg.ResetFile != "",
 	}
 }
 
@@ -44,6 +45,20 @@ func (r *rig) controls() Controls {
 // every deleted store must return to idle, not merely stop draining at an elevated plateau.
 // target is an optional stricter baseline (for example an idle negative control).
 func (r *rig) quiesce(ctx context.Context, expected []string, target []Reading) ([]Reading, error) {
+	return r.waitQuiet(ctx, expected, target, true)
+}
+
+// settled is quiesce's census and stability gate without its comparison to idle: it waits until
+// no stream or consumer is left and two forced-GC readings agree, and returns the second, however
+// far above idle the servers still hold. A fresh-server run records that reading as the delete's
+// retention before it replaces the servers.
+func (r *rig) settled(ctx context.Context) ([]Reading, error) {
+	return r.waitQuiet(ctx, nil, nil, false)
+}
+
+// waitQuiet is quiesce's loop; toIdle adds the comparisons of the Raft frames and the residual to
+// the idle reading.
+func (r *rig) waitQuiet(ctx context.Context, expected []string, target []Reading, toIdle bool) ([]Reading, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.QuiesceTimeout)
 	defer cancel()
 	expected = slices.Sorted(slices.Values(expected))
@@ -61,7 +76,7 @@ func (r *rig) quiesce(ctx context.Context, expected []string, target []Reading) 
 			return nil, fmt.Errorf("quiescence: %w; last census %+v; previous %+v; last %+v; %s", err, lastCensus, previous, last, reason)
 		}
 		last = current
-		reason = r.quietReason(c, expected, target, previous, current)
+		reason = r.quietReason(c, expected, target, previous, current, toIdle)
 		if reason == "" {
 			return current, nil
 		}
@@ -77,7 +92,7 @@ func (r *rig) quiesce(ctx context.Context, expected []string, target []Reading) 
 	}
 }
 
-func (r *rig) quietReason(c census, expected []string, target, previous, current []Reading) string {
+func (r *rig) quietReason(c census, expected []string, target, previous, current []Reading, toIdle bool) string {
 	if !slices.Equal(c.names, expected) || c.streams > len(expected) || c.consumerGroups != 0 || c.consumers != 0 {
 		return fmt.Sprintf("want exactly %v and zero consumers/groups, got %+v", expected, c)
 	}
@@ -96,6 +111,9 @@ func (r *rig) quietReason(c census, expected []string, target, previous, current
 	for i, reading := range current {
 		if abs(r.rise(previous[i], reading)) > r.cfg.EpsilonBytes || abs(reading.Raft-previous[i].Raft) > r.cfg.EpsilonBytes {
 			return fmt.Sprintf("server %s is still changing", r.names[i])
+		}
+		if !toIdle {
+			continue
 		}
 		if len(r.idleRead) == len(current) {
 			allowance := int64(0)
@@ -142,16 +160,35 @@ func (r *rig) residual(readings []Reading) []ServerResidual {
 	return residuals
 }
 
+// deleteAndQuiesce deletes streams and runs the post-delete negative control. Without a reset
+// file the servers must return to idle within ResidualBytes and RaftToleranceBytes. With one,
+// whatever the delete leaves once the servers stop changing is recorded as the delete's retention
+// (Baseline.AfterDelete), and fresh servers then replace it (resetServers) and must read idle
+// before the next experiment starts (Baseline.AfterReset).
 func (r *rig) deleteAndQuiesce(ctx context.Context, streams []string, cost *Cost) error {
 	if err := r.deleteStreams(ctx, streams); err != nil {
 		return err
 	}
-	after, err := r.quiesce(ctx, nil, r.idleRead)
+	if r.cfg.ResetFile == "" {
+		after, err := r.quiesce(ctx, nil, r.idleRead)
+		if err != nil {
+			return fmt.Errorf("post-delete negative control: %w", err)
+		}
+		if cost != nil {
+			cost.Baseline.AfterDelete = r.residual(after)
+		}
+		return nil
+	}
+	after, err := r.settled(ctx)
 	if err != nil {
-		return fmt.Errorf("post-delete negative control: %w", err)
+		return fmt.Errorf("post-delete retention: %w", err)
+	}
+	fresh, err := r.resetServers(ctx)
+	if err != nil {
+		return fmt.Errorf("fresh-server reset: %w", err)
 	}
 	if cost != nil {
-		cost.Baseline.AfterDelete = r.residual(after)
+		cost.Baseline.AfterDelete, cost.Baseline.AfterReset = r.residual(after), r.residual(fresh)
 	}
 	return nil
 }

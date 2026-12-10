@@ -9,6 +9,7 @@ go_library(
         "quiesce.go",
         "read.go",
         "result.go",
+        "reset.go",
         "rig.go",
         "write.go",
     ],
