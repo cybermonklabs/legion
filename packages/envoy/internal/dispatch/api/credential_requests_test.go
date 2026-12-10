@@ -356,7 +356,7 @@ func TestACredentialRelayWhoseBodyStallsIsAnsweredBodyStalled(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentSecretsURL: rig.server.URL})
 	served.readIdleLimit = time.Second
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Dispatch-User", "alice")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,7 +41,7 @@ func TestARebuildIsShedAtItsEntryWhileEveryWriteSlotIsHeld(t *testing.T) {
 		t.Fatalf("the limit had fewer than its %d slots free before the test took them", apiWriteLimit)
 	}
 	release := sync.OnceFunc(func() { slots.Release(apiWriteLimit) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 
 	// A rebuild met by the limit only at its transaction waits there until docs.WriteWaitBound
 	// and is answered then, so the answer is waited for on the test's own deadline alone.

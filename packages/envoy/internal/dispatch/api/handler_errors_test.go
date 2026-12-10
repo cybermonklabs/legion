@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -218,7 +219,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 			name: "a keyed run's limit passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded),
 			call: func(request context.Context) context.Context {
 				run, stop := context.WithTimeout(context.WithoutCancel(request), 0)
-				t.Cleanup(stop)
+				testcleanup.Add(t, stop)
 				return context.WithValue(run, requestKeyClaimKey{}, requestKeyClaim{})
 			},
 			bound: callKeyedRunLimit,

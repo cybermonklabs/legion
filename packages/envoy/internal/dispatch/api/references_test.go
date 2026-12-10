@@ -492,7 +492,7 @@ func TestIssueReferencesAnswerTheirOwnBoundWhileEveryWriteSlotIsHeld(t *testing.
 	if !slots.TryAcquire(apiWriteLimit) {
 		t.Fatalf("the test could not hold all %d slots of the write limit", apiWriteLimit)
 	}
-	t.Cleanup(func() { slots.Release(apiWriteLimit) })
+	testcleanup.Add(t, func() { slots.Release(apiWriteLimit) })
 	type answer struct {
 		response *httptest.ResponseRecorder
 		took     time.Duration

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +78,7 @@ func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	served.readIdleLimit = idleLimit
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	issue := createArtifactIssue(t, handler)
 	body := []byte(`{"body":"` + strings.Repeat("a", 30) + `"}`)
 	header := http.Header{}
@@ -137,7 +138,7 @@ func TestABodyStillArrivingAtTheWriteRequestBoundIsAnsweredBodyTooSlow(t *testin
 		return markedSince(docs.WriteRequestBound - left)(served.drainBeforeAnswer(row, served.holdWriteLimit(row.Handler)))
 	})
 	server := httptest.NewServer(nearItsBound)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 
 	edit := editRequest(t, artifactID)
 	body, err := io.ReadAll(edit.Body)
@@ -308,7 +309,7 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteReques
 	})
 	t.Run("the ceiling, the caller's write-request bound, read under an idle deadline past it", func(t *testing.T) {
 		served.readIdleLimit = 2 * bodyDrainLimit
-		t.Cleanup(func() { served.readIdleLimit = 0 })
+		testcleanup.Add(t, func() { served.readIdleLimit = 0 })
 		writer, body, sent := serve(t)
 		if answer := writer.Body.String(); writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyTooSlow.V1Name() ||
 			!strings.Contains(answer, "after the request arrived") || !strings.Contains(answer, docs.WriteRequestBound.String()) {
@@ -358,7 +359,7 @@ func TestSignedInCallersWhoseBodiesStallHoldNoWriteSlot(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	served.readIdleLimit = idleLimit
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	issue := createArtifactIssue(t, handler)
 	target := "/api/v1/issues/" + issue.Key + "/messages"
 	header := http.Header{}
@@ -504,7 +505,7 @@ func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	served.readIdleLimit = time.Second
 	server := httptest.NewServer(servedAsV1(handler))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	issue := createArtifactIssue(t, handler)
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
@@ -627,7 +628,7 @@ func TestACallerThatGivesUpWaitingForASlotIsLoggedAs499(t *testing.T) {
 	if !slots.TryAcquire(apiWriteLimit) {
 		t.Fatalf("the test could not hold all %d slots of the write limit", apiWriteLimit)
 	}
-	t.Cleanup(func() { slots.Release(apiWriteLimit) })
+	testcleanup.Add(t, func() { slots.Release(apiWriteLimit) })
 	for _, row := range []struct {
 		name string
 		// gaveUp is whether the caller closes its request while the transaction waits; the

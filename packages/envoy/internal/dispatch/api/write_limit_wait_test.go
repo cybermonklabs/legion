@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func TestATransactionThatFindsEverySlotHeldIsRefusedAtTheRequestsWaitBound(t *te
 		t.Fatalf("the test could not hold all %d slots of the write limit", apiWriteLimit)
 	}
 	held := int64(apiWriteLimit)
-	t.Cleanup(func() { slots.Release(held) })
+	testcleanup.Add(t, func() { slots.Release(held) })
 
 	// A write whose caller does not resolve is probed against nothing (holdWriteLimit): with every
 	// slot held it is answered its own 401, which tells its caller to sign in, and not the 503 that

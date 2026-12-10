@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -191,7 +192,7 @@ func holdEveryWriteSlot(t *testing.T, served *server) func() {
 		return struct{}{}, slots.TryAcquire(apiWriteLimit)
 	})
 	free := sync.OnceFunc(func() { slots.Release(apiWriteLimit) })
-	t.Cleanup(free)
+	testcleanup.Add(t, free)
 	return free
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // rebuildWatch is the document service with every rebuild a route asks it for recorded - when it
@@ -142,7 +143,7 @@ func TestARebuildWhoseBodyStallsIsAnsweredBodyStalledAtItsIdleDeadline(t *testin
 	handler, served, watch, artifact := newRebuildWatchServer(t)
 	served.readIdleLimit = time.Second
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Dispatch-User", "alice")

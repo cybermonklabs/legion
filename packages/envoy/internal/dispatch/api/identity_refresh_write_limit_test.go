@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ func TestACallerWhoseIdentityRefreshesWhileEveryWriteSlotIsHeldIsAnswered401(t *
 	if !slots.TryAcquire(apiWriteLimit) {
 		t.Fatalf("the test could not hold all %d slots of the write limit", apiWriteLimit)
 	}
-	t.Cleanup(func() { slots.Release(apiWriteLimit) })
+	testcleanup.Add(t, func() { slots.Release(apiWriteLimit) })
 
 	type answer struct {
 		code int

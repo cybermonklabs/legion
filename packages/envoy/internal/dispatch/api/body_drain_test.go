@@ -604,7 +604,7 @@ func TestTheLimitsAnswerToABodyPastItKeepsTheHeadersEveryAnswerCarries(t *testin
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	server := httptest.NewServer(servedAsV1(handler))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	issue := createArtifactIssue(t, handler)
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")

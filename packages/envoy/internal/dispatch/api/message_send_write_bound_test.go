@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -500,7 +501,7 @@ func holdIssueOwnerLock(t *testing.T, database *store.Store, issue string) pgx.T
 	if err != nil {
 		t.Fatalf("open the transaction holding %s's owner lock: %v", issue, err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if err := store.LockOwner(context.Background(), holder, store.IssueOwner(issue)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", issue, err)
 	}
