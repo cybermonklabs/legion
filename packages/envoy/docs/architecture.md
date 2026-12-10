@@ -667,8 +667,8 @@ under a new event id if a later pass copies the forward and the sender retries: 
 accepted in place of a loss nothing reports.
 
 A duplicate withdraws nothing new: the listener classifies the actual acknowledged frame and its
-server store time, not the pending request. Only a forward already stamped `kept_at` skips prompt
-withdrawal lookup. An unstamped prompt original reads
+server store time, not the pending request. A forward already stamped `kept_at` and a late-stored
+frame both skip prompt withdrawal lookup. An unstamped prompt original reads
 `notifications.envoy.kept.withdrawn.<role>.<original-stream-sequence>`: one filtered stream-info
 request establishes absence, and a present subject adds one complete stored-message read.
 Absence adds no data write. A malformed, contradictory or unreadable fact is unsettled.

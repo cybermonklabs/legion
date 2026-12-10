@@ -3,16 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -129,6 +132,12 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 		}
 	})
 	t.Run("timed_original_recovery", runTimedOriginalRecovery)
+	for _, name := range []string{"recovery crosses the resolution fence", "recovery past the fence keeps a holder that still holds the role", "an edge listener's recovery past the fence stays unsettled"} {
+		t.Run(name, func(t *testing.T) { runRecoveryResolutionFence(t, name) })
+	}
+	for _, name := range []string{"late duplicate winner the holder read", "late duplicate winner the holder has not read"} {
+		t.Run(name, func(t *testing.T) { runLateDuplicateWinner(t, name == "late duplicate winner the holder read") })
+	}
 }
 
 // runTimedOriginalRecovery recovers a withdrawn prompt original its holder's subject holds with
@@ -303,5 +312,223 @@ func runEventRootRecovery(t *testing.T, order string) {
 	}
 	if floor := processedAckFloor(t, rig, holder); floor < original.Sequence {
 		t.Fatalf("the relay did not acknowledge the recovered original: floor=%d original=%d", floor, original.Sequence)
+	}
+}
+
+// runRecoveryResolutionFence holds the live session snapshot inside recovery's resolution.
+// The resolution must not acquire a fresh fence when that old snapshot finally returns.
+func runRecoveryResolutionFence(t *testing.T, name string) {
+	t.Helper()
+	edge := name == "an edge listener's recovery past the fence stays unsettled"
+	stillHolds := name == "recovery past the fence keeps a holder that still holds the role"
+	rig := newCrashRig(t, func(s *crashRigSettings) {
+		if edge {
+			s.edge = &edgeGrant{}
+		}
+	})
+	const origin, holder, next, role = "ses_fence_original", "ses_fence_resolved", "ses_fence_current", "recovery-fence"
+	rig.gone(origin)
+	rig.gone(holder)
+	rig.gone(next)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	cfg, ctx := rig.cfg(), testwait.Context(t)
+	claimMux, passCfg := rig.away, cfg
+	if edge {
+		hubDeps, hubMux := rig.listenerOn(rig.url, "hub-machine")
+		claimMux, passCfg = hubMux, *hubDeps.delivery
+	}
+	rig.claim(claimMux, origin, role)
+	item, original := indexOriginal(t, cfg.client, origin, role)
+	indexFixture(t, cfg.client, cfg.takeoverFaults, original, nil)
+	rig.claim(claimMux, holder, role)
+	held, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	var paused sync.Once
+	var started atomic.Bool
+	setTakeoverFaults(t, cfg, takeoverFaultSet{
+		skipClaimHandover: func(string) bool { return true },
+		recoveryHolderLive: func(r, h string) {
+			if r == role && h == holder {
+				paused.Do(func() {
+					started.Store(true)
+					close(held)
+					<-gate
+				})
+			}
+		},
+		withdrawalRead: func(r string, seq uint64) error {
+			if edge && r == role && seq == original.Sequence && started.Load() {
+				// Keep a later redelivery from replacing this row's first, unsettled attempt.
+				return errors.New("the first edge recovery is the attempt under observation")
+			}
+			return nil
+		},
+	})
+	old := rig.relayed(origin, answerDone)
+	testwait.Receive(t, "recovery's live holder snapshot before its resolution returns", held)
+	if !stillHolds {
+		storeSessionHeartbeat(t, cfg.client, holder, rig.harness.sessionClock.Now().Add(-session.GoneHorizon-time.Minute))
+		rig.claim(claimMux, next, role)
+	}
+	rig.clock.advance(takeoverRecordLife + time.Minute)
+	if !stillHolds {
+		records, err := passCfg.client.TakeoverRecords(ctx, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finished := false
+		for _, record := range records {
+			if record.Record.Previous != holder {
+				continue
+			}
+			result, err := runTakeoverPass(ctx, passCfg, record)
+			if err != nil || !result.record.Record.Finished {
+				t.Fatalf("the former holder's takeover record did not finish before the replacement: %+v %v", result.record, err)
+			}
+			finished = true
+		}
+		if !finished {
+			t.Fatal("no takeover record names the resolved former holder")
+		}
+	}
+	type progress struct {
+		stored bool
+		frames []relayedFrame
+	}
+	steps := make(chan progress, 2)
+	finalGate := make(chan struct{})
+	releaseFinal := sync.OnceFunc(func() { close(finalGate) })
+	defer releaseFinal()
+	var forwards atomic.Int32
+	wantForward := int32(2)
+	if stillHolds {
+		wantForward = 1
+	}
+	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if !edge && forwards.Add(1) == wantForward {
+			steps <- progress{stored: true}
+			<-finalGate
+		}
+		return ack, nil
+	})
+	go func() { steps <- progress{frames: rig.throughMarker(old, origin)} }()
+	release()
+	first := testwait.Receive(t, "the final replacement's store or the original reader's completed attempt", steps)
+	if first.stored {
+		info, err := rig.consumers.Info(ctx, origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.AckFloor.Stream >= original.Sequence {
+			t.Fatal("the original was acknowledged before the final replacement was accepted")
+		}
+		releaseFinal()
+		first = testwait.Receive(t, "the original reader after the final replacement's acceptance", steps)
+	}
+	if got := framesOf(first.frames, item.PayloadSummary); len(got) != 0 {
+		t.Fatalf("the withdrawn original reached its old recipient: %v", frameEvents(got))
+	}
+	if edge {
+		if floor := processedAckFloor(t, rig, origin); floor >= original.Sequence {
+			t.Fatalf("an edge recovery past the fence acknowledged the unsettled original: floor=%d original=%d", floor, original.Sequence)
+		}
+		if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 0 {
+			t.Fatalf("an edge recovery wrote %d withdrawal marks", marks)
+		}
+		if !strings.Contains(rig.harness.logs.String(), errLateFrameUnsettled.Error()) {
+			t.Fatal("the edge recovery did not report its replacement as unsettled")
+		}
+		return
+	}
+	recipient := next
+	if stillHolds {
+		recipient = holder
+	}
+	stand := rig.relayed(recipient, answerDone)
+	if got := framesOf(rig.throughHandover(stand, recipient, role), item.PayloadSummary); len(got) != 1 || got[0].item.EventID != item.EventID {
+		t.Fatalf("recovery past the resolution fence delivered %v to the current holder, want event %s exactly once", frameEvents(got), item.EventID)
+	}
+	awaitAcked(t, rig.consumers, origin, original.Sequence)
+	replacement, err := readStoredAt(ctx, cfg.client, contracts.LegacyAgentSubject(holder), rig.seqOn(contracts.LegacyAgentSubject(holder), item.EventID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !frameStoredLate(item, cfg.takeoverFaults.frameStoredAt(replacement.Subject, replacement.Sequence, replacement.Time)) {
+		t.Fatal("the paused resolution did not store a late replacement on the resolved holder's subject")
+	}
+	wantMarks := 1
+	if stillHolds {
+		wantMarks = 0
+	}
+	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != wantMarks {
+		t.Fatalf("recovery wrote %d legacy marks, want %d", marks, wantMarks)
+	}
+}
+
+func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
+	t.Helper()
+	rig := newCrashRig(t)
+	const holder, role = "ses_late_winner", "late-winner"
+	rig.gone(holder)
+	rig.claim(rig.away, holder, role)
+	cfg, ctx := rig.cfg(), testwait.Context(t)
+	item, original := indexOriginal(t, cfg.client, holder, role)
+	indexFixture(t, cfg.client, cfg.takeoverFaults, original, nil)
+	rig.clock.advance(lateFrameAge + time.Minute)
+	msgID := withdrawnForwardMsgID(original.MsgID, original.Sequence)
+	// An earlier attempt stored W late under the exact id recovery will use. It has no mark.
+	winner, err := cfg.forwardAndWait(original.Subject, item, msgID, roleForwardBound(), original.Keep, holdBound{})
+	if err != nil || winner.Duplicate {
+		t.Fatalf("store the earlier late winner: %+v %v", winner, err)
+	}
+	var read atomic.Bool
+	setTakeoverFaults(t, cfg, takeoverFaultSet{
+		skipClaimHandover: func(string) bool { return true },
+		withdrawalRead: func(r string, seq uint64) error {
+			if alreadyRead && r == role && seq == original.Sequence && !read.Load() {
+				return errors.New("the original waits for the holder to read W")
+			}
+			return nil
+		},
+	})
+	held, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	var once sync.Once
+	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if ack.Duplicate && ack.Sequence == winner.Sequence {
+			once.Do(func() {
+				close(held)
+				<-gate
+			})
+		}
+		return ack, nil
+	})
+	stand := rig.relayed(holder, answerDone)
+	var got []relayedFrame
+	if alreadyRead {
+		got = framesOf(rig.throughMarker(stand, holder), item.PayloadSummary)
+		if len(got) != 1 || got[0].seq != winner.Sequence {
+			t.Fatalf("the holder did not read W before recovery: %v", frameEvents(got))
+		}
+		read.Store(true)
+	}
+	testwait.Receive(t, "recovery to meet W as a duplicate", held)
+	info, err := rig.consumers.Info(ctx, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AckFloor.Stream >= original.Sequence {
+		t.Fatal("the original was acknowledged before recovery accepted W")
+	}
+	release()
+	awaitAcked(t, rig.consumers, holder, original.Sequence)
+	got = append(got, framesOf(rig.throughHandover(stand, holder, role), item.PayloadSummary)...)
+	if len(got) != 1 || got[0].item.EventID != item.EventID || got[0].seq != winner.Sequence {
+		t.Fatalf("the validated late duplicate winner delivered %v, want W at %d exactly once", frameEvents(got), winner.Sequence)
+	}
+	if copies := countStoredMatching(t, cfg.client, bus.KeptRoleSubject(role), anyStored); copies != 0 {
+		t.Fatalf("recovery stored %d kept-lane copies of the accepted late winner, want none", copies)
 	}
 }

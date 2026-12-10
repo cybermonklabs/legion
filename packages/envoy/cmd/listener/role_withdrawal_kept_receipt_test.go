@@ -13,7 +13,7 @@ import (
 func runKeptWithdrawalReceipts(t *testing.T) {
 	t.Helper()
 	t.Run("kept receipt meaning", func(t *testing.T) {
-		for _, state := range []string{"valid foreign sender", "wrong key", "wrong role", "metadata", "malformed", "missing", "expired", "cursor ended"} {
+		for _, state := range []string{"valid foreign sender", "wrong key", "wrong role", "another role's lane", "withdrawal index", "metadata", "malformed", "missing", "expired", "cursor ended"} {
 			t.Run(state, func(t *testing.T) {
 				rig := newCrashRig(t)
 				const target, holder, role, key = "ses_kept_receipt_target", "ses_kept_receipt_holder", "kept-receipt", "kept-receipt-key"
@@ -35,6 +35,14 @@ func runKeptWithdrawalReceipts(t *testing.T) {
 				case "wrong role":
 					item.Role = "another-role"
 				}
+				subject := bus.KeptRoleSubject(role)
+				switch state {
+				case "another role's lane":
+					subject = bus.KeptRoleSubject("another-role")
+					item.Role = "another-role"
+				case "withdrawal index":
+					subject, _ = withdrawalIndexSubject(role, 1)
+				}
 				data, err := json.Marshal(item)
 				if err != nil {
 					t.Fatal(err)
@@ -45,7 +53,7 @@ func runKeptWithdrawalReceipts(t *testing.T) {
 				if state == "malformed" {
 					data = []byte("{")
 				}
-				original, err := rig.cfg().client.PublishRetained(testwait.Context(t), bus.KeptRoleSubject(role), data, bus.KeptMsgID(logicalKey, role))
+				original, err := rig.cfg().client.PublishRetained(testwait.Context(t), subject, data, bus.KeptMsgID(logicalKey, role))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -63,6 +71,13 @@ func runKeptWithdrawalReceipts(t *testing.T) {
 					}
 				}
 				answer := indexMarkedSend(t, rig, target, role, key)
+				if state == "another role's lane" || state == "withdrawal index" {
+					if got := countStoredMatching(t, rig.harness.client, bus.KeptRoleSubject(role), anyStored); got != 0 {
+						t.Fatalf("contradictory kept receipt manufactured an after-copy on the requested role's lane: stored=%d", got)
+					}
+					requireIndexUnavailable(t, answer)
+					return
+				}
 				contradictory := state == "wrong key" || state == "wrong role" || state == "metadata" || state == "malformed"
 				if contradictory {
 					requireIndexUnavailable(t, answer)

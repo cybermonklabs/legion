@@ -69,7 +69,7 @@ The exact subject is `notifications.envoy.kept.withdrawn.<role>.<original-stream
 The role uses its validated kept-lane claim key, including an explicit project where the claim key requires one.
 Facts retain the original role, key, event identity and server store time.
 An ordinary duplicate adds one filtered stream-info lookup when absent, or that lookup and one full stored-message read when present; no scan, publish or process-local absence cache settles it.
-Only stored frames already carrying `KeptAt` skip the prompt lookup; an initial kept-lane record has no such stamp.
+Stored frames carrying `KeptAt` and late-stored frames both skip the prompt lookup; an initial kept-lane record has no such stamp.
 The existing late-frame arbitration remains on its own path.
 Valid facts start bounded canonical replacement recovery; no HTTP success, original acknowledgement or takeover progress depends on a fact alone.
 Malformed or contradictory facts stay unsettled: HTTP answers `503 maybe_stored`, and consumers retain their retry/negative-ack ownership.

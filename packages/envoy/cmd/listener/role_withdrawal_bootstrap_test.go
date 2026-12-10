@@ -181,6 +181,34 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		})
 	}
 	t.Run("changed original or conflicting fact refuses the selected write", func(t *testing.T) {
+		t.Run("changed original", func(t *testing.T) {
+			client := setupPublishTestClient(t)
+			first, _ := legacyIndexFixture(t, client, "ses_bootstrap_first", "bootstrap-first")
+			second, _ := legacyIndexFixture(t, client, "ses_bootstrap_second", "bootstrap-second")
+			one := withdrawalSelection{Role: "bootstrap-first", FrameSequence: first.Sequence}
+			two := withdrawalSelection{Role: "bootstrap-second", FrameSequence: second.Sequence}
+			firstSubject, _ := withdrawalIndexSubject(one.Role, one.FrameSequence)
+			secondSubject, _ := withdrawalIndexSubject(two.Role, two.FrameSequence)
+			publish := func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+				ack, err := client.PublishRetainedIfAbsent(ctx, subject, data, msgID)
+				if err == nil && subject == firstSubject {
+					// Both candidates have been audited. The first selected write removes the
+					// second original before the bootstrap revalidates its next candidate.
+					err = client.JS().DeleteMsg(bus.Stream, second.Sequence)
+				}
+				return ack, err
+			}
+			result, err := bootstrapWithdrawalIndex(testwait.Context(t), client, withdrawalWriteSet{Frames: []withdrawalSelection{one, two}, Count: 2}, publish)
+			if got := countStoredMatching(t, client, secondSubject, anyStored); got != 0 {
+				t.Fatalf("bootstrap wrote %d facts for an original that changed after the audit", got)
+			}
+			if err == nil || !reflect.DeepEqual(result.Written, []withdrawalSelection{one}) {
+				t.Fatalf("changed original did not stop after the first selected write: written=%+v err=%v", result.Written, err)
+			}
+			if got := countStoredMatching(t, client, firstSubject, anyStored); got != 1 {
+				t.Fatalf("the first selected write stored %d facts, want one", got)
+			}
+		})
 		client := setupPublishTestClient(t)
 		original, mark := legacyIndexFixture(t, client, "ses_bootstrap_conflict", "bootstrap-conflict")
 		// A retained conflicting fact is one already materialized from this legacy mark, under
@@ -235,6 +263,44 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		}
 		if got := countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored); got != 0 {
 			t.Fatalf("missing supplied set wrote %d facts", got)
+		}
+		for _, name := range []string{"duplicate", "wrong count", "invalid role", "invalid sequence", "trailing input"} {
+			t.Run(name, func(t *testing.T) {
+				client := setupPublishTestClient(t)
+				original, _ := legacyIndexFixture(t, client, "ses_bootstrap_invalid", "bootstrap-invalid")
+				selected := withdrawalSelection{Role: "bootstrap-invalid", FrameSequence: original.Sequence}
+				set := withdrawalWriteSet{Frames: []withdrawalSelection{selected}, Count: 1}
+				switch name {
+				case "duplicate":
+					set.Frames, set.Count = append(set.Frames, selected), 2
+				case "wrong count":
+					set.Count = 2
+				case "invalid role":
+					set.Frames = append(set.Frames, withdrawalSelection{Role: "not a role", FrameSequence: original.Sequence})
+					set.Count = 2
+				case "invalid sequence":
+					set.Frames = append(set.Frames, withdrawalSelection{Role: selected.Role})
+					set.Count = 2
+				}
+				data, err := json.Marshal(set)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "trailing input" {
+					data = append(data, []byte("\n{}")...)
+				}
+				path := filepath.Join(t.TempDir(), "invalid-set.json")
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				_, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", path)
+				if got := countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored); got != 0 {
+					t.Fatalf("%s supplied set wrote %d facts", name, got)
+				}
+				if err == nil {
+					t.Fatalf("%s supplied set authorized a bootstrap: %s", name, output)
+				}
+			})
 		}
 	})
 	t.Run("an unanswered original read is unknown, never obsolete", func(t *testing.T) {

@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -167,7 +169,7 @@ func readPromptWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return bus.StoredMessage{}, false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
 		}
 	}
-	readCtx, cancel := context.WithTimeout(ctx, roleForwardTimeout)
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardTimeout)
 	defer cancel()
 	stored, found, err := cfg.client.ExactStoredMessage(readCtx, subject)
 	if err != nil {
@@ -249,12 +251,35 @@ func validateRoleWinner(actual roleStoredFrame, expected contracts.Envelope, sub
 	return nil
 }
 
+// recoveryHolderSessions keeps the leader's live session judgement as the resolution's snapshot.
+// The fault hook holds that snapshot before ResolveHolder receives it.
+type recoveryHolderSessions struct {
+	leaderHolderSessions
+	faults *takeoverFaultHooks
+	role   string
+}
+
+func (s recoveryHolderSessions) EntryState(entry session.SessionEntry) session.State {
+	state := s.leaderHolderSessions.EntryState(entry)
+	if state == session.Live {
+		if pause := s.faults.faults().recoveryHolderLive; pause != nil {
+			pause(s.role, entry.SessionID)
+		}
+	}
+	return state
+}
+
 // recoverRoleStoredFrame is shared by HTTP, the relay, the kept walk and takeover arbitration.
 // A validated fact starts it, but only the actual validated agent record ends recovery ownership.
+// It accepts a validated late duplicate winner without legacy-late arbitration: an own-holder
+// relay delivers even a marked frame, a moved-holder relay records no history when it ends a mark,
+// and the original pins the consumer floor below the winner. No record says whether the holder
+// already read that winner. The HTTP path relies on the same sender retry (answeredLateForward).
 func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, original roleStoredFrame, role, recipient string) (roleStoredFrame, error) {
 	message := recoveryMessage(original)
 	for {
-		resolved, err := roles.ResolveHolder(ctx, leaderRoleClaims{cfg.registry}, leaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+		resolvedAt := cfg.now()
+		resolved, err := roles.ResolveHolder(ctx, leaderRoleClaims{cfg.registry}, recoveryHolderSessions{leaderHolderSessions{cfg.sessions, cfg.clk()}, cfg.takeoverFaults, role}, role)
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: read the replacement holder: %v", errLateFrameUnsettled, err)
 		}
@@ -282,6 +307,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement forward: %v", errLateFrameUnsettled, err)
 		}
+		acknowledgedAt := cfg.now()
 		stored, err := readStoredAt(ctx, cfg.client, subject, ack.Sequence)
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement receipt: %v", errLateFrameUnsettled, err)
@@ -294,6 +320,24 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		actual := roleStoredFrame{frame: raw.envelope(), stored: stored}
 		if err := validateRoleWinner(actual, forward.forwarded(), subject, msgID, role); err != nil {
 			return roleStoredFrame{}, err
+		}
+		if (!ack.Duplicate || ack.Resent) &&
+			roles.ForwardStoredTooLate(resolvedAt, acknowledgedAt, listenerSendRequestBudget) &&
+			roles.ForwardStoredTooLate(resolvedAt, stored.Time, listenerSendRequestBudget) &&
+			frameStoredLate(actual.frame, stored.Time) {
+			receipt, err := settleLateForwardWithdrawal(ctx, cfg, role, resolved.Holder, actual.frame, stored.Sequence, stored.Keep)
+			if err == nil {
+				err = receipt.readErr
+			}
+			if err != nil {
+				return roleStoredFrame{}, fmt.Errorf("%w: withdraw the replacement stored past its resolution fence: %v", errLateFrameUnsettled, err)
+			}
+			if !receipt.withdrawn {
+				return actual, nil
+			}
+			original = actual
+			message = recoveryMessage(actual)
+			continue
 		}
 		withdrawn, err := promptFrameWithdrawn(ctx, cfg, actual.frame, stored.Sequence, stored.Time, role)
 		if err != nil || !withdrawn {

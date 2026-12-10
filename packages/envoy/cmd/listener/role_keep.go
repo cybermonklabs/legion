@@ -725,8 +725,8 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // record, a contradictory identity or a failed read is unsettled (errLateFrameUnsettled) and
 // selects no next link, so a contradiction is never taken for an ended copy.
 //
-// Only two transitions select the next `:after:` link: a record the stream authoritatively no
-// longer holds at seq on one of role's lanes, and a valid copy whose keep window ended
+// Only two transitions select the next `:after:` link: the stream authoritatively holds no kept
+// record at seq, and a valid copy whose keep window ended
 // (keptCopyExpired) or that its lane's cursor has passed. A valid copy still on its lane inside
 // its keep window is returned held. The copy is read field by field, as the walk reads it
 // (roleFrame.envelope), so an expects_reply word this build does not know is still held here.
@@ -761,8 +761,8 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	return keptRoleCopy{item: item, until: keptCopyDeadline(stored).UnixMilli(), sequence: seq}, true, nil
 }
 
-// readKeptRoleAt reads exactly seq under the kept prefix. It reports no message when the
-// sequence does not hold a copy on one of role's lanes, including when retention removed it.
+// readKeptRoleAt reads exactly seq under the kept prefix. It reports no message only when no kept
+// record stands there; a kept record on another role's lane or on no copy lane is a contradiction.
 func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq uint64) (bus.StoredMessage, keptLane, error) {
 	if seq == 0 {
 		return bus.StoredMessage{}, keptLane{}, nats.ErrMsgNotFound
@@ -771,9 +771,12 @@ func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq ui
 	if err != nil {
 		return bus.StoredMessage{}, keptLane{}, err
 	}
-	lane, ok := keptLaneOf(stored.Subject)
-	if stored.Sequence != seq || !ok || lane.role != role {
+	if stored.Sequence != seq {
 		return bus.StoredMessage{}, keptLane{}, nats.ErrMsgNotFound
+	}
+	lane, ok := keptLaneOf(stored.Subject)
+	if !ok || lane.role != role {
+		return bus.StoredMessage{}, keptLane{}, fmt.Errorf("%w: kept record at %d on %s is not a copy on role %s's lanes", errLateFrameUnsettled, seq, stored.Subject, role)
 	}
 	return stored, lane, nil
 }

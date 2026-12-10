@@ -142,6 +142,9 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 		if answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body); answer.Code != http.StatusOK {
 			t.Fatalf("healthy %s answered %d %s", reader, answer.Code, answer.Body.String())
 		}
+		if reader != "HTTP held echo" {
+			rig.idle(rig.cfg(), role)
+		}
 	case "Dispatch marked send":
 		if answer := indexMarkedSend(t, rig, holder, role, "parity-key"); answer.Code != http.StatusOK {
 			t.Fatalf("healthy marked send answered %d %s", answer.Code, answer.Body.String())

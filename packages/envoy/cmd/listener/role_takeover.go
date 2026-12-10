@@ -278,6 +278,9 @@ type takeoverFaultSet struct {
 	lateMarkRead    func(role string, keptSeq uint64) error
 	// withdrawalRead replaces a prompt index lookup's read failure in product tests.
 	withdrawalRead func(role string, frameSeq uint64) error
+	// recoveryHolderLive holds recovery's live holder-session snapshot before its resolution
+	// returns, after the leader's record has been read and EntryState has judged it live.
+	recoveryHolderLive func(role, holder string)
 }
 
 // takeoverFaultHooks is one listener's takeover-copy seam set (listenerDeliveryHandlerConfig's
@@ -1064,6 +1067,22 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // lane, where the walk ends it with a line of its own (judgeKeptRoleCopy), so a later reader sees
 // both.
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {
+	receipt, err := settleLateForwardWithdrawal(ctx, cfg, role, holder, forwarded, seq, keep)
+	// Keep the HTTP path's conservative answer when a duplicate's record cannot be read.
+	return receipt.withdrawn || receipt.readErr != nil, err
+}
+
+// lateForwardWithdrawal separates a duplicate record's unreadable result from a failed claim
+// read or publish. Recovery must not accept either; the HTTP path treats the former as a mark.
+type lateForwardWithdrawal struct {
+	withdrawn bool
+	readErr   error
+}
+
+// settleLateForwardWithdrawal shares the legacy claim check, mark publish and duplicate read.
+// Its read error is returned separately so recovery never mistakes an unreadable receipt for a
+// withdrawal that authorizes another replacement.
+func settleLateForwardWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (lateForwardWithdrawal, error) {
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
@@ -1079,13 +1098,13 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	// session or none. A claim that cannot be read is no withdrawal and no answer of delivered.
 	current, err := readRoleClaimHolder(context.WithoutCancel(ctx), cfg, role)
 	if err != nil {
-		return false, fmt.Errorf("read role %s's claim before withdrawing its late forward: %w", role, err)
+		return lateForwardWithdrawal{}, fmt.Errorf("read role %s's claim before withdrawing its late forward: %w", role, err)
 	}
 	if current == holder {
-		return false, nil
+		return lateForwardWithdrawal{}, nil
 	}
 	if cfg.edge != nil {
-		return false, errors.New("an edge listener cannot write a withdrawal mark")
+		return lateForwardWithdrawal{}, errors.New("an edge listener cannot write a withdrawal mark")
 	}
 	var failed error
 	for range 2 {
@@ -1103,10 +1122,9 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 			failed = err
 			continue
 		}
-		withdrawn := !ack.Duplicate
+		receipt := lateForwardWithdrawal{withdrawn: !ack.Duplicate}
 		if ack.Duplicate {
-			mark, err := keptMarkAt(publishCtx, cfg, role, ack.Sequence)
-			withdrawn = err != nil || mark
+			receipt.withdrawn, receipt.readErr = keptMarkAt(publishCtx, cfg, role, ack.Sequence)
 		}
 		cancel()
 		cfg.logger.Info("listener role send's forward was stored past its fence",
@@ -1114,15 +1132,15 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 			slog.String("event_id", forwarded.EventID),
 			slog.Uint64("forward_sequence", seq),
 			slog.Uint64("kept_sequence", ack.Sequence),
-			slog.Bool("withdrawn", withdrawn))
-		return withdrawn, nil
+			slog.Bool("withdrawn", receipt.readErr != nil || receipt.withdrawn))
+		return receipt, nil
 	}
 	cfg.logger.Warn("listener could not withdraw a role send's forward stored past its fence; the send is answered 503 maybe_stored, and a takeover may still copy it",
 		slog.String("role", role),
 		slog.String("event_id", forwarded.EventID),
 		slog.Uint64("forward_sequence", seq),
 		slog.String("error", failed.Error()))
-	return false, failed
+	return lateForwardWithdrawal{}, failed
 }
 
 // keptMarkAt reports whether the message stored at seq on one of role's kept lanes is a withdrawal mark

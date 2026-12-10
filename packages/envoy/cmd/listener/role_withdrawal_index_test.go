@@ -146,9 +146,9 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 }
 
 // emptyIndexBaseWrites is every write emptyIndexWrites (role_withdrawal_parity_test.go) stored
-// at the merge base f6e969538d9747d457ad3cf40e39593b7e7e07c6, by stream and subject, with a
-// takeover record's own id written <id>. The same file measured them there, overlaid on that
-// checkout, so these are merge-base measurements, not a first head sample.
+// at the measured commit, by stream and subject, with a takeover record's own id written <id>.
+// Measured commit: ecd205863fe5f5778b4f87bb82027163b295f310.
+// The same file measured them there, overlaid on that checkout, not at the first head sample.
 func emptyIndexBaseWrites(reader, state string) map[string]int {
 	const old, next, role = "ses_parity_old", "ses_parity_new", "write-parity"
 	stream := bus.Stream + " "
@@ -158,7 +158,7 @@ func emptyIndexBaseWrites(reader, state string) map[string]int {
 	switch reader {
 	case "HTTP confirmed repeat", "HTTP cold repeat":
 		if state == "legacy late" {
-			return map[string]int{kept: 1}
+			return map[string]int{agentOld: 1, cursor: 2, kept: 1}
 		}
 	case "kept walk":
 		if state == "legacy late" {
@@ -239,6 +239,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		recipient = next
 	}
 	ctx := testwait.Context(t)
+	readerCfg := rig.cfg()
 	switch reader {
 	case "HTTP confirmed repeat", "HTTP cold repeat", "HTTP held echo":
 		mux := rig.mux
@@ -246,7 +247,9 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 			rig.deps.confirmed.RecordStored(item.DedupeKey, holder, original.Sequence)
 			rig.deps.confirmed.RecordForward(forwardRequest(item), holder, original.Sequence)
 		} else {
-			_, mux = rig.listenerOn(rig.url, "restarted-reader")
+			var restarted *listenerDeps
+			restarted, mux = rig.listenerOn(rig.url, "restarted-reader")
+			readerCfg = *restarted.delivery
 		}
 		response := rig.send(mux, http.MethodPost, "/v1/messages/publish", body)
 		if bad {
@@ -280,6 +283,9 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 				t.Fatal("core lane accepted an unsettled original")
 			}
 			return
+		}
+		if !strings.Contains(rig.harness.logs.String(), `"msg":"listener role forwarded"`) {
+			t.Fatal("the healthy core lane forward did not end forwarded")
 		}
 	case "kept walk":
 		pending := item
@@ -380,7 +386,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		return
 	}
 	if state == "legacy late" && (reader == "HTTP confirmed repeat" || reader == "HTTP cold repeat" || reader == "kept walk") {
-		requireLegacyLateOutcome(t, rig, reader, role, recipient, message, original, storedFrame.EventID, phase)
+		requireLegacyLateOutcome(t, rig, readerCfg, reader, role, recipient, message, original, storedFrame.EventID, phase)
 		return
 	}
 	stand := rig.relayed(recipient, answerDone)
@@ -398,8 +404,9 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 // original, event E twice, unless its kept hour has ended on the moved clock; the kept walk judges
 // hours on the wall clock, so its copy is always delivered. A change to this outcome fails this
 // row by name, and RD4/empty-index-write-parity compares the same writes with the merge base.
-func requireLegacyLateOutcome(t *testing.T, rig *crashRig, reader, role, recipient, message string, original bus.StoredMessage, event string, phase time.Duration) {
+func requireLegacyLateOutcome(t *testing.T, rig *crashRig, cfg listenerDeliveryHandlerConfig, reader, role, recipient, message string, original bus.StoredMessage, event string, phase time.Duration) {
 	t.Helper()
+	rig.idle(cfg, role)
 	ofEvent := func(stored bus.StoredMessage) bool {
 		frame, err := readRoleFrame(stored.Data)
 		return err == nil && frame.envelope().EventID == event
