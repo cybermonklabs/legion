@@ -8,7 +8,11 @@ create table public.embedding_queue (
   content_hash text not null,
   covers text[],
   project_key text,
+  -- The retry counters keep embeddings' integer type: activation copies them from there, and the
+  -- release before still counts there during a roll and after a rollback.
+  -- squawk-ignore prefer-bigint-over-int
   attempt_count integer not null default 0,
+  -- squawk-ignore prefer-bigint-over-int
   confirmed_failures integer not null default 0,
   next_attempt_at timestamptz not null default now(),
   dead boolean not null default false,
@@ -48,6 +52,8 @@ create table public.search_upkeep_marks (
   key text,
   items bigint,
   title text,
+  -- spec_version is artifact_versions.number, an integer, in the shared shape above.
+  -- squawk-ignore prefer-bigint-over-int
   spec_version int,
   version_id uuid
 ) with (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
@@ -120,6 +126,8 @@ create index search_upkeep_window_ages_model on public.search_upkeep_window_ages
 -- An unindexed touch column and half-empty pages let a slot be updated without an index write.
 -- The next migration seeds the slots; writers take them in slot order before reading each other.
 create table public.search_upkeep_window_slots (
+  -- A slot is 16 bits: search_upkeep_slot masks its hash with 65535.
+  -- squawk-ignore prefer-bigint-over-int
   slot int primary key,
   touched bigint not null
 ) with (fillfactor = 50);

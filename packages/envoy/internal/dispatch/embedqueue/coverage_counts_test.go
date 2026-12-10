@@ -193,8 +193,7 @@ func countingTriggersDiffer(installed map[string]installedCountingTrigger) []str
 // read from carries the triggers that keep them (countingTriggers), each an ordinary trigger
 // that fires after its events and is enabled, on a fresh database and again after
 // withTableTriggersOff has turned each such table's triggers off and back on, as the tests that
-// seed past the triggers do. The triggers are ordinary, not `enable always`, since the migration
-// census admits no ENABLE ALWAYS TRIGGER (internal/pgmigrate/exempt.go): a write under
+// seed past the triggers do. The triggers are ordinary, not `enable always`: a write under
 // session_replication_role = replica fires none of them, and the recount is what follows it.
 func TestEveryCountedTableCarriesItsCountingTrigger(t *testing.T) {
 	t.Parallel()
