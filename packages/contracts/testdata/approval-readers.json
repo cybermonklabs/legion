@@ -326,7 +326,7 @@
       "id": "G18",
       "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by time, and the reason of each",
       "anchors": [
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "const storedTexts ="],
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var storedTexts ="],
         ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var headOfKind ="],
         ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func textsOfKind("]
       ],
