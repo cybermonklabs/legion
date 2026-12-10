@@ -583,13 +583,23 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane())', {
+  // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.
+  ...answers("InboxBody | - | form | if (!keysOnShownRow) return …", { reason: REASONS[19] }),
+  ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (inColumn && handle?.focusTarget() !== undefined)", {
     reason: REASONS[13],
   }),
-  ...answers("InboxBody | - | form | if (keysOnShownRow)", { reason: REASONS[19] }),
-  // A step from inside the column reads whether the server has closed the question it shows
-  // (`shownQuestionClosed`) to choose whether the focus goes back to its row first: it draws
-  // nothing, so no box moves with it.
+  ...answers("InboxBody | - | form | if (from !== null)", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (inColumn)", { reason: REASONS[13] }),
+  ...answers(
+    "InboxBody | - | form | if (from !== null && (inColumn ? !shownQuestionClosed() : from.contains(document.activeElement)))",
+    { reason: REASONS[13] }
+  ),
+  ...answers("InboxBody | - | form | (inColumn) ? …", { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | if (mode === "columns" && from === null && index !== -1)', {
+    reason: REASONS[13],
+  }),
+  // shownQuestionClosed's ask guard limits the closed-question focus exception to asks.
   ...answers(
     'InboxBody | - | form | if (id === undefined || byId.get(id)?.kind !== "ask") return …',
     { reason: REASONS[13] }

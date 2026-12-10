@@ -241,13 +241,14 @@ export function VersionView({
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);
       if (embedded !== undefined && highlighted !== undefined) {
-        editor.focusMark(highlighted.id);
+        let found = editor.focusMark(highlighted.id);
         // A diagram or a card above the quote that draws after this focus pushes it down, so the
-        // focus runs again once the drawing has settled; the cleanup drops it once unmounted.
-        disposeRefocus = refocusWhenSettled(
-          () => editor.focusMark(highlighted.id),
-          editor.view.dom
-        );
+        // focus runs again once the drawing has settled; the cleanup drops it once unmounted. A
+        // run opens the folds over the quote only until one has found it: a fold the reader
+        // closed over the quote since stays closed.
+        disposeRefocus = refocusWhenSettled(() => {
+          if (editor.focusMark(highlighted.id, { reveal: !found })) found = true;
+        }, editor.view.dom);
       }
       if (baseline === undefined) {
         if (onReady !== undefined) setDecorationsReady(editor);
