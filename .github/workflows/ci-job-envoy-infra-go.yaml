@@ -198,19 +198,10 @@ jobs:
           printf '%s\n' 'cf23c81dcb4af09034bc0f95652fd65b57f5e50476fa47c4fc98a6848ee7b0bc  packages/envoy/infra/scripts/writer-hold-check.sh' | sha256sum -c --quiet
           bash packages/envoy/infra/scripts/writer-hold-check.sh
       # The operator-made streams proof (c-streams-operator-made-ci): six envoy rows, ten infra rows
-      # and the linked census-barrier row. Each go test and forced-order run writes to a file of its
-      # own, so its exit status fails the step before its passes are counted; the logs print on exit.
+      # and the linked census-barrier row, verified by exact (package, test) pairs from go test -json
+      # with missing, duplicate, skipped, failed and unexpected pair refusals.
       - name: Operator-made streams proof (c-streams-operator-made-ci)
-        run: |
-          set -euo pipefail
-          d=$(mktemp -d)
-          trap 'for f in "$d"/*.out; do [ -f "$f" ] || continue; echo "::group::$(basename "$f")"; cat -- "$f"; echo "::endgroup::"; done; rm -rf -- "$d"' EXIT
-          go test -C packages/envoy ./natsgrant/ ./internal/bus/ ./internal/streamset/ ./internal/cipher/natscallout/ -run '^(TestOnlyTheOperatorCreatesOrChangesAStream|TestAStartStopsOnAMissingStream|TestEveryDeclaredStreamIsHeldToTheDeploymentsCopies|TestAServiceAnswerIsItsScopedGrantLessStreamCalls|TestNoNonOperatorGrantCanSourceTheNotificationStreamInProcess|TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn)$' -count=1 -v >"$d/envoy.out"
-          test "$(grep -c '^--- PASS: Test' "$d/envoy.out")" -eq 6
-          go test -C packages/envoy/infra ./core/ ./streams/ -run '^(TestNoRenderedStaticUserCreatesOrChangesAStream|TestTheStaticGrantSetsAreUnchanged|TestStreamsCheckChangesNothing|TestStreamsCheckListsNoSubjects|TestStreamsCheckAsksNoInfoOfAMissingStream|TestStreamsUpdateMakesAndRaisesTheMeasureStream|TestStreamsUpdateChangesOnlyReplicas|TestStreamsUpdateMakesNoCopiedBucket|TestStreamsCensusRemovesWhatIsNotDeclared|TestStreamsCensusReadsFreshNamesAfterItsBarrier)$' -count=1 -v >"$d/infra.out"
-          test "$(grep -c '^--- PASS: Test' "$d/infra.out")" -eq 10
-          bash packages/envoy/scripts/forced-order.sh -C packages/envoy/infra ./streams/ >"$d/census.out"
-          test "$(grep -c '^--- PASS: TestForcedOrderCensusBarrier (' "$d/census.out")" -eq 1
+        run: bash packages/envoy/infra/scripts/streams-operator-made-check.sh
       # The runtime exclusion proof's binaries (scripts/e2e/envoy-writer-hold.sh runs them and never
       # compiles): built from this head with their manifest, and kept as this commit's artifact.
       - name: Build and upload runtime exclusion bundle
