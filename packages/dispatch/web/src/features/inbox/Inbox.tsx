@@ -526,7 +526,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex h-14 items-center gap-3 px-3" data-inbox-compact-row="">
+      <div className="flex h-14 max-w-[480px] items-center gap-3 px-3" data-inbox-compact-row="">
         <span className="relative flex shrink-0 items-center gap-3" data-inbox-row-lead="">
           <span className="flex shrink-0 items-center justify-center" data-inbox-row-check="">
             {check}
