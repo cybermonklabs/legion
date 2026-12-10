@@ -3861,13 +3861,35 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 
 The verdict, one of the checks main's ruleset requires of this router. It needs every
 job of this file but the jobs outside its accounting
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
-skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
-verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `!cancelled()` so that a
+failed or skipped job, and a job cancelled without cancelling the whole run, still reaches a
+verdict, and fails when .github/scripts/ci-ok.sh's verdict over `toJSON(needs)` is failure.
+ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
 /repos/.../check-runs under GITHUB_TOKEN joins the Actions App's first suite at that commit
 instead, which is another workflow's as often as not (.github/scripts/post-check-run.sh's header
 holds that measurement).
+
+A whole-run cancellation differs from one job reaching its own limit: `!cancelled()` is false once the
+whole run is cancelled, so the verdict does not start on a runner after it.
+A verdict job that was created before the cancel and had not finished ends `cancelled`, whether it was queued or running.
+A verdict that completed before the cancel keeps its conclusion.
+A failed or skipped job, and a job cancelled by itself, still reach the verdict.
+A job an `if:` holds back on a run that is not cancelled is `skipped`, and a skipped job's check run is a passing required check.
+
+GitHub may also create terminal job and check records after the cancel, and a record is not an execution.
+A record created that way can be `cancelled` or `skipped` with no runner and no executed step,
+and a verdict that was queued before the cancel can end with zero or empty runner fields in place of null ones.
+So a record's existence, its runner fields and its timestamps are read as separate facts, and a missing or ambiguous one proves nothing.
+A record named exactly `ci-ok` that is `success` or `skipped` counts as a pass of the required check, so an unfinished verdict must leave none.
+`always()` stays true on a cancelled run, so it can start the verdict on a runner after the cancel.
+
+The cancellation rule in .github/scripts/ci_workflow_rules.py (rule 16) refuses a call of `always()` in the job-level `if:` of any job of ci.yaml that can carry ci-ok.
+Such a job is one whose id is ci-ok and that has no `name:`, one whose plain `name:` is ci-ok,
+and one whose `name:` expression holds ci-ok among its single-quoted literal arms, which `quoted_names` in that module reads as the names the expression can evaluate to.
+It does not evaluate any other name expression.
+It leaves step conditions alone, and it ignores a call that stands inside a quoted string.
+It is a structural check of the workflow file, not a measurement of how GitHub ends a cancelled run.
 
 A job of its own waits for a runner, and that wait is the cost of this shape: it is created
 with the run but starts only once the last of its needs has ended, when the pool is busiest
@@ -3886,7 +3908,7 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+This job's `if:` is `!cancelled()` and nothing else. On a draft, `changes` and the jobs that use its
 outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
 job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
