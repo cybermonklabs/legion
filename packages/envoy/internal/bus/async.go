@@ -188,22 +188,30 @@ func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
 	}
-	return outcomeOf(w.send(item.Topic, item, msgID))
+	return w.outcomeOf(w.send(item.Topic, item, msgID))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+	return w.outcomeOf(w.send(subject, item, msgID))
 }
 
 // outcomeOf is the channel a send's outcome comes in: err at once when the send failed before
-// anything waits, otherwise answer's result once it returns.
-func outcomeOf(answer func() error, err error) <-chan error {
+// anything waits, otherwise answer's result once it returns. Each outcome is one operation of the
+// caller async_publish, kind publish, in the bank of the window's client, counted as it is decided:
+// a window's publish is no JetStream API request, so it counts no attempt.
+func (w *window) outcomeOf(answer func() error, err error) <-chan error {
 	outcome := make(chan error, 1)
+	bank := w.client.apiBank()
 	if err != nil {
+		bank.operationReturned(CallerAsyncPublish, OperationPublish, err)
 		outcome <- err
 		return outcome
 	}
-	go func() { outcome <- answer() }()
+	go func() {
+		err := answer()
+		bank.operationReturned(CallerAsyncPublish, OperationPublish, err)
+		outcome <- err
+	}()
 	return outcome
 }
 
@@ -453,7 +461,7 @@ const requestReplies = 4
 //
 // Its inbox is unsubscribed once the outcome is decided.
 func (w *window) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
-	return outcomeOf(w.request(subject, item, opts))
+	return w.outcomeOf(w.request(subject, item, opts))
 }
 
 // request sends item as Request describes and returns what waits for its answer.

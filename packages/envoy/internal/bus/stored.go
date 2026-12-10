@@ -84,37 +84,13 @@ func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredM
 
 // LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
 // when it holds no messages. Filtered stream info distinguishes an empty subject from a failed
-// read without sending a message request that JetStream would count as an error.
+// read without sending a message request that JetStream would count as an error. Its two requests
+// are raw requests of the caller stored_read, each with an operation of its own: the info's
+// (storedSubjectTotal) and the message's (requestStoredMessage).
 func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
-	// The server reports the total number of matching subjects even past the last page.
-	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
-	request := struct {
-		Filter string `json:"subjects_filter"`
-		Offset int    `json:"offset"`
-	}{Filter: subject, Offset: math.MaxInt32}
-	data, err := json.Marshal(request)
-	if err != nil {
+	total, err := c.storedSubjectTotal(ctx, subject)
+	if err != nil || total == 0 {
 		return 0, err
-	}
-	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
-	if err != nil {
-		return 0, err
-	}
-	var info struct {
-		Total *int           `json:"total"`
-		Error *nats.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
-	}
-	if info.Error != nil {
-		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
-	}
-	if info.Total == nil || *info.Total < 0 {
-		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
-	}
-	if *info.Total == 0 {
-		return 0, nil
 	}
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
@@ -131,6 +107,40 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
 	}
 	return last.Sequence, nil
+}
+
+// storedSubjectTotal is LastStoredSequence's filtered stream info: how many of the stream's
+// subjects subject matches, one operation of the caller stored_read.
+func (c *Client) storedSubjectTotal(ctx context.Context, subject string) (total int, err error) {
+	defer func() { c.apiBank().operationReturned(CallerStoredRead, OperationAPI, err) }()
+	// The server reports the total number of matching subjects even past the last page.
+	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
+	request := struct {
+		Filter string `json:"subjects_filter"`
+		Offset int    `json:"offset"`
+	}{Filter: subject, Offset: math.MaxInt32}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return 0, err
+	}
+	reply, err := c.requestConfirmed(ctx, CallerStoredRead, streamInfoSubject, data)
+	if err != nil {
+		return 0, err
+	}
+	var info struct {
+		Total *int           `json:"total"`
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+	}
+	if info.Error != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	return *info.Total, nil
 }
 
 // StoredMessageExists reports whether the notification stream still holds the message at stream
@@ -359,12 +369,16 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 
 // requestStoredMessage decodes the fields the caller needs from a stored-message reply.
 // It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
-func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*T, error) {
+// Its request is a raw request of the caller stored_read, and what it returns one operation of
+// that caller: every stored-message read is one (storedMessage, StoredMessageExists,
+// LastStoredSequence).
+func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (message *T, err error) {
+	defer func() { c.apiBank().operationReturned(CallerStoredRead, OperationAPI, err) }()
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
+	reply, err := c.requestConfirmed(ctx, CallerStoredRead, storedMessageAPI, body)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +426,10 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // ctx has not answered, is `bus: NATS is reconnecting` (namedOn), with nats.go's error kept in the
 // chain; a request lost with its connection still wraps ErrRequestLostWithConnection there. A
 // ctx with no deadline waits the client's confirmedWait: WithRequestWait's, or storedMessageWait.
-func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+//
+// Each request is a JetStream API request of caller, the fixed caller of the method that sends it,
+// a raw request the client's bank counts at its send and reply (requestConfirmedOn).
+func (c *Client) requestConfirmed(ctx context.Context, caller JetStreamCaller, subject string, data []byte) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
@@ -425,7 +442,7 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 	if !read {
 		return nil, reconnectWaitEnded(ctx)
 	}
-	reply, err := c.requestConfirmedOn(ctx, watch, subject, data)
+	reply, err := c.requestConfirmedOn(ctx, watch, caller, subject, data)
 	return reply, namedOn(ctx, watch.conn, err)
 }
 
@@ -437,7 +454,14 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 // reports the connection lost, a reconnect's handshake can hold nats.go's connection lock, which
 // the unsubscribe waits for. So a reply taken then, also one that was waiting in the inbox, ends
 // the inbox off the caller's goroutine.
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subject string, data []byte) (*nats.Msg, error) {
+//
+// It is the raw boundary of the request in the client's bank, under caller: the attempt counts as
+// the request is published (rawSend), past every check publishConfirmed makes first, and so does a
+// refusal nats.go's own send proves, before the client names it (Client.refused); the answer
+// counts as it is taken, unless it is the no-responders status, which is no answer, as it is none
+// of the SDK's. publishConfirmed's other sends, a core publish's, a forward's and a core request's,
+// are no API requests and count nothing.
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller JetStreamCaller, subject string, data []byte) (*nats.Msg, error) {
 	conn := watch.conn
 	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
@@ -447,7 +471,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: inbox, Data: data}, conn.PublishMsg)
+	send := newRawSend(c.apiBank(), caller, conn)
+	publish := conn.PublishMsg
+	if send != nil {
+		publish = send.publishMsg
+	}
+	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: inbox, Data: data}, publish)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		return nil, err
 	}
@@ -470,6 +499,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}
+	send.answered(reply)
 	return reply, nil
 }
 

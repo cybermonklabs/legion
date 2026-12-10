@@ -146,7 +146,9 @@ const (
 
 // wrapKeyValue is WrapKeyValue, with two things its callers choose, under ctx, which bounds the
 // handle's open as well as RequestTimeout does. Its lines, the WARNs of a wait on the member and
-// of an open sent again, go where the client owning conn writes (loggerOwning).
+// of an open sent again, go where the client owning conn writes (loggerOwning). Its jetstream
+// context carries the trace of that client's bank (NewJetStreamOn), and so do the jetstream handle
+// it opens and the legacy push context nats.go derives from that handle for each watch.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -174,7 +176,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
-	js, err := jetstream.New(conn)
+	js, err := NewJetStreamOn(conn)
 	if err != nil {
 		return KeyValue{}, err
 	}

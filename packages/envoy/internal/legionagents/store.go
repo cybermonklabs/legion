@@ -118,7 +118,7 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if o.openWait <= 0 {
 		o.openWait = openTimeout
 	}
-	js, err := conn.JetStream(nats.MaxWait(o.openWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(o.openWait))
 	if err != nil {
 		return nil, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
@@ -144,7 +144,7 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 // consumer create and its wait for the next key is the read's own context, and ReadTimeout on the
 // store's scan clock as the scan's idle bound (list, WithScanClock).
 func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(wait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(wait))
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
