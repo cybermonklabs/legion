@@ -10,6 +10,11 @@ name: Row 1423 arm64 acquisition (never merges)
 # exactly those Jobs' diagnostic hunks). The recorder writes no file: it prints its records into
 # the test output (`diag-fr1423-summary` and `diag-fr1423-event` lines), which go-test.json keeps.
 #
+# The overlay also restores storm_test.go as it stood at 453e46c08072f36ca07fe91354ede157fcf18e00,
+# the parent of #8276's merge on main. #8276 deleted TestTheHubCountsAStormAnsweredPastItsTimeout,
+# whose 120-client burst ran beside the named test in the CI failure; the package runs here as it
+# did then. main keeps the deletion: this pull request never merges.
+#
 # The command is the 12 Jobs' command with the same -timeout 100m. Without it, go test's default
 # 10-minute deadline would hold all 10 iterations together, and testwait bounds every wait to that
 # deadline. In the 12 Jobs, -count=10 of this package took 556 to 881 s, and 7 of 10 runs took
@@ -96,7 +101,8 @@ jobs:
           jq -n --arg pkg "$pkg" --arg ovl "$ovl" '{Replace: {
             ($pkg + "/callout.go"): ($ovl + "/callout.go"),
             ($pkg + "/queue_test.go"): ($ovl + "/queue_test.go"),
-            ($pkg + "/zz_diag_fr1423_test.go"): ($ovl + "/zz_diag_fr1423_test.go")
+            ($pkg + "/zz_diag_fr1423_test.go"): ($ovl + "/zz_diag_fr1423_test.go"),
+            ($pkg + "/storm_test.go"): ($ovl + "/storm_test.go")
           }}' > "$OUT/overlay.json"
           cat "$OUT/overlay.json"
           echo "OVERLAY=$OUT/overlay.json" >> "$GITHUB_ENV"
