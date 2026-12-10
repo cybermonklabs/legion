@@ -17,6 +17,8 @@ import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
+import { useFollowing } from "./following";
+import { takeViewPress, useViewPress } from "./stage";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -71,7 +73,10 @@ const ViewRowCounts = memo(function ViewRowCounts({
   return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
 });
 
-/** Read the live route below the count boundary, as the row's key bindings do. */
+/** Read the live route below the count boundary, as the row's key bindings do, and the press of
+ *  a view control the page's stage took and has not followed yet (`useViewPress`), whose view the
+ *  row draws as the one on from that press's own commit. The row hands each press of a control to
+ *  that stage (`takeViewPress`). */
 function ViewRowControls({
   issue,
   signals,
@@ -81,6 +86,8 @@ function ViewRowControls({
   readonly threads: PresetSignal | undefined;
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
+  const following = useFollowing();
+  const press = useViewPress(issue.key, following);
   const route = parseIssuePath(pathname, search);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
@@ -88,22 +95,22 @@ function ViewRowControls({
   useIssueKeymap(issue.key);
   if (route === undefined) return null;
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const active = press?.preset ?? address.preset;
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
       ref={row}
     >
       <IssuePresets
-        active={address.preset}
+        active={active}
         issueKey={issue.key}
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
-          paned || address.preset !== "conversation" ? undefined : (
-            <OutlineSheet slot={{ issue, route }} />
-          )
+          paned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
         }
         signals={signals}
+        takePress={(preset, to) => takeViewPress(issue.key, preset, to)}
         threads={threads}
       />
     </div>

@@ -49,8 +49,11 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * `aria-pressed`: pressing a view turns it on and any other off, pressing the view that is on
  * turns it off, and pressing Conversation turns every view off. Each control's state is an
  * address of its own (`issue-address.ts`'s `presetPath`), so pressing one is navigation and a
- * view survives a reload and a link. The toolbar is one tab stop, the control that is pressed;
- * the arrow keys, Home and End move between the seven, and Enter and Space press.
+ * view survives a reload and a link: a press the page's stage takes (`takePress`) is drawn on in
+ * its own commit and reaches its address a frame and a task later, or at the reader's next act
+ * where that comes first, and any other press reaches it at once. The toolbar is one tab stop,
+ * the control that is pressed; the arrow keys, Home and End move between the seven, and Enter and
+ * Space press.
  *
  * A toggle is the prototype's `.tab`: its name, which is the button, named by that word alone -
  * the word a voice user says. A control's signal is beside the button in the same box, as a
@@ -80,8 +83,11 @@ export function IssuePresets({
   issueKey,
   outline,
   signals,
+  takePress,
   threads,
 }: {
+  /** The view that is on: the address's, or the view of a press the page's stage took and has not
+   *  followed yet (`slots/view-row.tsx`). */
   active: Preset;
   issueKey: string;
   /** The Outline control, beside the one control below 1024 px where the Contents pane is not
@@ -93,6 +99,11 @@ export function IssuePresets({
    *  The whole record is undefined until the counts can be read (`slots/view-row.tsx`), and until
    *  then each filter holds its signal's room empty. */
   signals?: Readonly<Record<Filter, PresetSignal>>;
+  /** Takes a press of a control first, given the view it turns on and that view's address, and
+   *  answers whether it took it: a press taken goes no further, and the page's stage, which the
+   *  view row hands it to (`slots/stage.tsx`'s `takeViewPress`), goes to the address itself. A
+   *  press not taken, or any press where none is given, goes to the address at once. */
+  takePress?: (preset: Preset, to: string) => boolean;
   /** What the Threads control draws after its name: the number of the rows of Waiting on me, in
    *  the words `new_replies` (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so
    *  it is drawn whether or not `signals` is, and it is undefined at 0 and while its read has not
@@ -137,9 +148,9 @@ export function IssuePresets({
     ) {
       return;
     }
-    navigate(
-      presetPath(issueKey, preset === active && preset !== "conversation" ? "conversation" : preset)
-    );
+    const chosen = preset === active && preset !== "conversation" ? "conversation" : preset;
+    const to = presetPath(issueKey, chosen);
+    if (takePress?.(chosen, to) !== true) navigate(to);
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);

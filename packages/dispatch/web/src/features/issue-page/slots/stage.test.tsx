@@ -1,20 +1,43 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, render, waitFor } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, useLocation } from "react-router-dom";
 
+import {
+  elementPaint,
+  elementTimingObserver,
+  spyOnRum,
+} from "../../../__tests__/first-screen-timing";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock } from "../../../api/types";
+import type { ArtifactBlock, IssueDetails } from "../../../api/types";
 import { FRAME_WAIT_MS } from "../../../components/after-components";
+import {
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../../../lib/browser-timings";
+import { TIMING_MARK } from "../../../lib/timing-contract";
 import { KEY } from "../../decision-card/decision-fixture";
+import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { parseIssuePath } from "../../refs/page-routes";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { framesByHand, waitInAct } from "../outline-fixtures";
+import { framesByHand, type HeldFrames, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES } from "../page-words";
 import { FailedReadLine } from "./failed-read-line";
-import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
-import { drawAtBrowserEntry, drawnSlot, REFUSED, stubReads } from "./stage-fixtures";
+import { ProvidersSlot } from "./providers";
+import {
+  SLOT_FILLED,
+  StageSlot,
+  VIEW_SLOTS,
+  type ViewSlotProps,
+  type ViewSlots,
+  ViewStage,
+} from "./stage";
+import { AppProviders, drawAtBrowserEntry, drawnSlot, REFUSED, stubReads } from "./stage-fixtures";
+import { ViewRowSlot } from "./view-row";
 
 /**
  * Where the focus lands when the page opens at a view's address, which the tester found landing
@@ -468,6 +491,258 @@ test("a switch's destination mounts with its stage's effects in the task that mo
     stage.unmount();
     timers.restore();
     frames.restore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+/** The page's view row and stage at the address the router holds, under the page's own
+ *  providers, as the page's root draws them (`IssueOutlinePage.tsx`), with the route read from the
+ *  address at each draw. Like the shell and every other reader of the address, the root draws
+ *  again whenever the address changes, and it logs the address of each of its draws to `located`.
+ *  The stage draws `views`. */
+function ViewRowAndStage({
+  issue,
+  located,
+  views,
+}: {
+  readonly issue: IssueDetails;
+  readonly located: string[];
+  readonly views: ViewSlots;
+}): ReactNode {
+  const { pathname, search } = useLocation();
+  located.push(pathname);
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
+      <StageSlot issue={issue} route={route} views={views} />
+    </ProvidersSlot>
+  );
+}
+
+/** Draws the page's view row and stage at Spec's address (`ViewRowAndStage`) at 1440 px, where
+ *  the row draws its seven toggles, over reads that answer nothing, with the frames held by hand
+ *  (`framesByHand`); `body` runs against them, and each is taken away after it. */
+async function atSpecWithFramesHeld(
+  body: (page: {
+    readonly frames: HeldFrames;
+    readonly located: string[];
+    readonly view: RenderResult;
+  }) => Promise<void>
+): Promise<void> {
+  const reads = stubReads();
+  const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const frames = framesByHand();
+  const located: string[] = [];
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "spec")]}>
+      <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ViewRowAndStage issue={issueDetails()} located={located} views={raceViews([])} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await body({ frames, located, view });
+  } finally {
+    view.unmount();
+    frames.restore();
+    restoreViewport();
+    replies.mockRestore();
+    for (const read of reads) read.mockRestore();
+  }
+}
+
+// A press of a view control draws its acknowledgment - its control on, its view's loading line -
+// from the press alone, in the press's own commit, and leaves the router's move, with every draw
+// of what reads the address, to the task that mounts the view a frame and a task later, where the
+// reader makes no act before it (`takeViewPress`). The case presses Plan's toggle at Spec's
+// address with the frames held: the press's commit draws Plan's toggle on and Plan's loading line
+// while the page's root, which reads the address, draws nothing; the mount's task moves the
+// address to Plan's and mounts Plan at it. With the press going to the address in its own
+// handler, the root draws Plan's address in the press's commit, and the case fails there.
+test("a press of a view control draws its control on and its loading line in its own commit, and moves to the view's address in the task that mounts the view", async () => {
+  await atSpecWithFramesHeld(async ({ frames, located, view }) => {
+    expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "spec"));
+    const toggle = view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false });
+    const drawnBefore = located.length;
+    act(() => toggle.click());
+    expect(toggle, "the press's commit left Plan's toggle off").toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(
+      view.getByRole("status", { name: PRESET_NAMES.plan }),
+      "the press's commit drew no loading line"
+    ).toHaveAttribute("aria-busy", "true");
+    expect(located.slice(drawnBefore), "the press moved the address in its own task").toEqual([]);
+
+    await waitInAct(0, frames.runNow);
+    expect(located.at(-1), "the mount's task left the address at Spec's").toBe(
+      presetPath(KEY, "plan")
+    );
+    expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
+    expect(view.queryByRole("status", { name: PRESET_NAMES.plan })).toBeNull();
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+// The reader's first act after a press of a view control makes the press's move as the act begins
+// (`useFollowPress`), and the move hands the act to the watch of the following it opens, so the
+// view mounted after it reads the act as one made before a delayed mount, as where the address
+// itself changed: here a press on blank space while Plan's loading line stands moves the address
+// to Plan's, Plan still mounts in its own task, and the focus stays on the page, where Plan's stage
+// takes none of it.
+test("a reader's act between a view control's press and its view's mount moves to the view's address and keeps the reader's place", async () => {
+  await atSpecWithFramesHeld(async ({ frames, located, view }) => {
+    act(() => view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false }).click());
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    expect(located.at(-1), "the reader's act left the address at Spec's").toBe(
+      presetPath(KEY, "plan")
+    );
+    expect(
+      view.getByRole("status", { name: PRESET_NAMES.plan }),
+      "the reader's act mounted Plan before its task"
+    ).toHaveAttribute("aria-busy", "true");
+    await waitInAct(0, frames.runNow);
+    expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
+    expect(document.activeElement, "Plan's stage took the focus the reader left").toBe(
+      document.body
+    );
+  });
+});
+
+/** Starts the browser timings' visit of each address the router moves to, for the issue page's
+ *  first screen, as the shell does (`app.tsx`'s `AppShell`). */
+function IssueVisits(): ReactNode {
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    startBrowserVisit(pathname, "/issues/:key/*", "issue", KEY);
+  }, [pathname]);
+  return null;
+}
+
+/** A stand-in view whose one row carries the issue page's Element Timing name, as a node's words
+ *  do (`RowText.tsx`): the issue page's first-screen target (`FIRST_SCREEN_TARGETS.issue`). */
+function TimedView(): ReactNode {
+  return (
+    <div aria-label={CONTROL_LABELS.tree} role="tree">
+      <div
+        aria-level={1}
+        data-node-row=""
+        role="treeitem"
+        tabIndex={0}
+        {...{ elementtiming: "issue-page-row" }}
+      >
+        The first statement.
+      </div>
+    </div>
+  );
+}
+
+// The browser timings time a visit's first screen from the press that opened it, which they keep
+// only where the press moves the address in its own task (`trackRoutePress`). A press of a view
+// control the stage takes moves it a frame and a task later, and the stage hands the press back
+// to them as it moves (`takeRoutePress`), so Plan's visit is timed from the press all the same.
+// The case presses Plan's toggle with a trusted click at Spec's address, under the browser's own
+// history and with the frames held, and delivers the Element Timing entry of Plan's row 120 ms
+// after the press. With the press left to the timings' own check, which finds the address unmoved
+// in the task after the press and drops it, Plan's visit times nothing, and the case fails at its
+// mark.
+test("a press of a view control the stage takes times its view's first screen from the press, though the address moves a frame and a task later", async () => {
+  const reads = stubReads();
+  const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const rumSpies = spyOnRum("changed");
+  const elementTiming = elementTimingObserver();
+  const originalURL = location.href;
+  const listeners: Parameters<typeof window.addEventListener>[] = [];
+  elementTiming.install();
+  history.replaceState(null, "", presetPath(KEY, "spec"));
+  // No visit or press of another case's: the page starts here, as `main.tsx` starts it, with the
+  // timings' window listeners, the press's among them.
+  identifyBrowserUser(undefined);
+  const addListener = window.addEventListener.bind(window);
+  const listen = spyOn(window, "addEventListener").mockImplementation(
+    (...args: Parameters<typeof window.addEventListener>) => {
+      listeners.push(args);
+      addListener(...args);
+    }
+  );
+  try {
+    observeBrowserTimings();
+  } finally {
+    listen.mockRestore();
+  }
+  const frames = framesByHand();
+  const view = render(
+    <BrowserRouter>
+      <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <IssueVisits />
+        <main id="main-content">
+          <ViewRowAndStage
+            issue={issueDetails()}
+            located={[]}
+            views={{ ...raceViews([]), plan: TimedView }}
+          />
+        </main>
+      </AppProviders>
+    </BrowserRouter>
+  );
+  try {
+    const pressedAt = 2_000;
+    const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+    Object.defineProperty(click, "isTrusted", { value: true });
+    Object.defineProperty(click, "timeStamp", { value: pressedAt });
+    act(() => {
+      view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false }).dispatchEvent(click);
+    });
+    expect(location.pathname, "the press moved the address in its own task").toBe(
+      presetPath(KEY, "spec")
+    );
+    await waitInAct(0, frames.runNow);
+    expect(location.pathname, "the mount's task left the address at Spec's").toBe(
+      presetPath(KEY, "plan")
+    );
+    // The entry arrives after its paint.
+    const now = spyOn(performance, "now").mockReturnValue(pressedAt + 130);
+    try {
+      elementTiming.emit([elementPaint(view.getByRole("treeitem"), pressedAt + 120)]);
+    } finally {
+      now.mockRestore();
+    }
+    const firstScreens = rumSpies.mark.mock.calls.filter(
+      ([name]) => name === TIMING_MARK.firstScreen
+    );
+    expect(firstScreens, "Plan's visit was not timed from the press").toEqual([
+      [TIMING_MARK.firstScreen, { duration_ms: 120, issue_key: KEY, render_source: "element" }],
+    ]);
+  } finally {
+    view.unmount();
+    identifyBrowserUser(undefined);
+    for (const args of listeners) window.removeEventListener(...args);
+    frames.restore();
+    rumSpies.mockRestore();
+    elementTiming.restore();
+    history.replaceState(null, "", originalURL);
+    restoreViewport();
+    replies.mockRestore();
     for (const read of reads) read.mockRestore();
   }
 });

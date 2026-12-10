@@ -125,16 +125,45 @@ function trackRoutePress(event: Event): void {
   ) {
     return;
   }
-  const from = location.pathname;
-  const candidate = { at: event.timeStamp, path: from };
+  const candidate = { at: event.timeStamp, path: location.pathname };
   navigationPress = candidate;
-  // React Router changes history in the handler, before the next task, even when React commits
-  // the route later. An unrelated click/key must not time a navigation a later task initiates.
+  settleRoutePress(candidate);
+}
+
+/** Keeps `press` as the start of the navigation it opens only where the address has moved by the
+ *  next task. React Router changes history in the handler, before the next task, even when React
+ *  commits the route later. An unrelated click/key must not time a navigation a later task
+ *  initiates. */
+function settleRoutePress(press: { readonly at: number; path: string }): void {
+  const from = press.path;
   window.setTimeout(() => {
-    if (navigationPress !== candidate) return;
-    if (location.pathname !== from) candidate.path = location.pathname;
+    if (navigationPress !== press) return;
+    if (location.pathname !== from) press.path = location.pathname;
     else navigationPress = undefined;
   }, 0);
+}
+
+/**
+ * Takes the press being handled now (`trackRoutePress`) for a page that makes the navigation the
+ * press opens itself, later than the press's own task: until then the press times no navigation,
+ * so none that another task makes meanwhile is timed from it. Answers what hands the press back,
+ * which the page calls just before its own navigation: that navigation's visit is then timed from
+ * the press (`visitStart`), as a navigation made in the press's handler is, and the press handed
+ * back is dropped by the next task where the address has not moved by then, as a press is
+ * (`settleRoutePress`). A press the page makes no navigation for is never handed back and times
+ * nothing. The new issue page's stage takes a press of a view control so, and makes its
+ * navigation a frame and a task later, or at the reader's next act (`slots/stage.tsx`'s
+ * `takeViewPress`).
+ */
+export function takeRoutePress(): () => void {
+  const press = navigationPress;
+  navigationPress = undefined;
+  return () => {
+    if (press === undefined) return;
+    const handed = { at: press.at, path: location.pathname };
+    navigationPress = handed;
+    settleRoutePress(handed);
+  };
 }
 
 function stillHere(route: RouteVisit, visibility: DrawVisibility = "visible"): boolean {
